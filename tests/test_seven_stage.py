@@ -448,6 +448,7 @@ def test_step7_exact_case_lineage_and_counts_fail_closed(
         assert all(list(item["target_results"]) == list(target_names) for item in results)
         markdown = step7_markdown({"design_summary": {"targets": stage3["design"]["targets"]},
                                    "case_results": results})
+        assert "accepted exact request cases and selected outputs." in markdown
         for name in target_names:
             assert f"{name} / synthetic-1" in markdown
         if len(target_names) > 1:

@@ -1128,7 +1128,7 @@ def _report_markdown(
                          + (f" ({', '.join(inactive_ids)})." if inactive_ids else ".")
                          + " No feedback solver is included.")
 
-    limits = ("The comparison above establishes behavior only for the accepted exact request cases and GP output. "
+    limits = ("The comparison above establishes behavior only for the accepted exact request cases and selected outputs. "
               if exact_results else
               "The comparison above establishes behavior only for the accepted saved scenario and selected outputs. ")
     lines.extend(["", "## Differences/limitations/open decisions", "",
