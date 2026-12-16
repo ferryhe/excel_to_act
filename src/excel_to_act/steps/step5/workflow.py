@@ -40,7 +40,7 @@ from excel_to_act.steps.step3.exact_cases import verify_case_semantic_pair
 from excel_to_act.steps.step4.external_inputs import validate_same_request_external_data
 from excel_to_act.steps.step4.modular_bundle import _canonical_hash
 from excel_to_act.steps.step5.variations import variation_coverage
-from excel_to_act.steps.step5.branches import verified_branch_coverage
+from excel_to_act.steps.step5.branches import verified_branch_coverage, verified_exception_tests
 
 
 _LEGACY_GP_PRIMARY = {"C3", "C4", "C6", "C7", "C8", "J48", "O26"}
@@ -1876,7 +1876,8 @@ def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any
     return sorted(records, key=lambda item: item["case_id"]), inputs
 
 
-def finalize_cases(workflow_dir: Path, case_reports: list[Path]) -> dict[str, Any]:
+def finalize_cases(workflow_dir: Path, case_reports: list[Path],
+                   exception_reports: list[Path] | None = None) -> dict[str, Any]:
     """Append one formal Stage 5 pair after every approved exact-case receipt passes."""
     try:
         root, workflow = load_workflow(workflow_dir)
@@ -1892,10 +1893,16 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path]) -> dict[str, An
         records, input_files = _verify_case_receipts(
             root, case_reports, contract, source_sha, stage4_sha, manifest_sha,
             targets, stage4["bundle"]["files"])
-        branches = verified_branch_coverage(read_json(bundle / "input_layout.json"), records)
+        layout = read_json(bundle / "input_layout.json")
+        exceptions = verified_exception_tests(layout["branch_catalog"], exception_reports or []) \
+            if "branch_catalog" in layout else {"status": "not_applicable", "included_in_coverage": False,
+                                                 "probes": [], "verified_arms": []}
+        branches = verified_branch_coverage(layout, records, exceptions["verified_arms"])
         input_files.update({"source_workbook": Path(workflow["source"]["workbook_path"]),
                             "bundle_manifest": bundle / "model_manifest.json",
-                            **{f"generated:{name}": bundle / name for name in stage4["bundle"]["files"]}})
+                            **{f"generated:{name}": bundle / name for name in stage4["bundle"]["files"]},
+                            **{f"exception:{Path(probe['path']).name}": Path(probe["path"])
+                               for probe in exceptions["probes"]}})
         if hash_file(input_files["source_workbook"]) != source_sha:
             raise ValueError("source workbook changed before formal Stage 5 finalization")
         payload = {"schema_version": "step5.validation_report.v1", "tool": "step5.finalize-cases",
@@ -1908,7 +1915,7 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path]) -> dict[str, An
                    "variable_input_contract_sha256": model_manifest["variable_input_contract_sha256"],
                    "tolerances": contract["support_domain"]["tolerances"],
                    "case_count": len(records), "cases": records, "variation_coverage": coverage,
-                   "branch_coverage": branches,
+                   "branch_coverage": branches, "exception_branch_tests": exceptions,
                    "compared": {"exact_cases": len(records),
                                 "active_formula_members": sum(item["formula_member_count"] for item in records),
                                 "required_active_formula_members": sum(item["formula_member_count"] for item in records),
@@ -1928,6 +1935,11 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path]) -> dict[str, An
                               f"Both outcomes: {branches['both']} / {branches['sites']} sites",
                               "Approved exclusions are counted as unobserved.",
                               *(f"- `{key}` — {reason}" for key, reason in branches["exclusions"].items()), "",
+                              "## Exception branch tests", "",
+                              f"Status: **{exceptions['status']}**",
+                              "Error-injection probes stay outside the branch coverage denominator.",
+                              *(f"- `{probe['path']}` — cell `{probe['cell']}` forced through `{probe['forced_cell']}`"
+                                for probe in exceptions["probes"]), "",
                               "## Variation coverage", "",
                               f"Baseline case: `{coverage['baseline_case_id']}`",
                               f"Single-input variations: {coverage['single_count']}",

@@ -922,10 +922,14 @@ def step5_run_variations(
 def step5_finalize_cases(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
     case_report: list[Path] = typer.Option(..., "--case-report", exists=True, dir_okay=False, readable=True),
+    exception_report: list[Path] | None = typer.Option(
+        None, "--exception-report", exists=True, dir_okay=False, readable=True,
+        help="Error-injection probe kept outside the branch coverage denominator",
+    ),
 ) -> None:
     """Create one formal Stage 5 pair from every current approved exact-case receipt."""
     _reject_upstream_write(workflow)
-    result = finalize_cases(workflow, case_report)
+    result = finalize_cases(workflow, case_report, exception_reports=exception_report or [])
     _emit_json(result)
     if result.get("status") != "pass":
         raise typer.Exit(code=1)

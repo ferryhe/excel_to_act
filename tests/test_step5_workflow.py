@@ -382,6 +382,8 @@ def test_formal_report_and_step6_recheck_variation_coverage(tmp_path: Path, monk
         assert "2 formula positions" in markdown
         assert "| `case-02` | single | X |" in markdown
         assert "Single-input comparisons across the matrix" in markdown
+        assert "## Exception branch tests" in markdown
+        assert payload["exception_branch_tests"]["status"] == "not_applicable"
         report_path.write_text(json.dumps(payload), encoding="utf-8")
         return {"revision": 1, "artifact": {"json": str(report_path)}}
 

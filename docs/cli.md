@@ -374,8 +374,10 @@ foreach ($case in $cases) {
     if ($LASTEXITCODE -ne 0) { throw "Reconciliation failed: $($case.case_id)" }
     $caseReports += @("--case-report", $comparison.artifact)
 }
-excel-to-act step5 finalize-cases --workflow WORKFLOW_DIR @caseReports
+excel-to-act step5 finalize-cases --workflow WORKFLOW_DIR @caseReports --exception-report FAULT.json
 ```
+
+Use `--exception-report` for each dedicated error-injection probe; repeat the option for more probes. A probe must declare `included_in_coverage: false`, bind the source hash and injected cell, and show the same native Excel and Python result. When the reviewed branch catalog excludes an error-handler arm, a matching probe is required and its file hash is recorded with the formal report. Probes never enter the branch coverage numerator or denominator.
 
 The returned `validation` from `validate` names the execution evidence file; `oracle.artifact` names the matching Excel capture; `reconcile.artifact` names that case's `case_report.json`. Each case receipt records only that request and does not advance Stage 5. `finalize-cases` requires one distinct current passing receipt per approved case and rechecks their source, request, trace, package, native result, and tolerance bindings. It writes one formal `validation_report.json/.md` pair for Agent review and actual-human acceptance. Saved-scenario evidence, fewer cases, or a successful report command cannot replace those decisions. After the formal checkpoint is approved, a native `exact_cases` workflow passes that report directly to Step 6.
 
