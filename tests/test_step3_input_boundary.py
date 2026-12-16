@@ -91,6 +91,23 @@ def _synthetic_sample_boundary(tmp_path):
     return sample, variables, axis_metadata, workbook_path
 
 
+def test_listed_sample_permits_vector_changes_at_fixed_axis_values(tmp_path):
+    sample, variables, axes, book = _synthetic_sample_boundary(tmp_path)
+    extra = json.loads(Path(sample["request_cases"][0]["path"]).read_bytes())
+    extra["external_data"]["curve"]["values"][1] = 0.4
+    path = tmp_path / "variation.json"
+    path.write_text(json.dumps(extra), encoding="utf-8")
+    sample["request_cases"].append({"path": str(path), "sha256": input_boundary.conversion.hash_file(path)})
+    args = (sample, variables, axes, book, sample["source_workbook_sha256"])
+    with pytest.raises(ValueError, match="Cartesian"):
+        input_boundary._validate_sample_boundary(*args)
+    sample.update(case_selection="listed", external_source_mode="rate_file")
+    assert input_boundary._validate_sample_boundary(*args)["request_case_count"] == 3
+    sample["case_axes"]["Age"].append(3)
+    with pytest.raises(ValueError, match="axis choices"):
+        input_boundary._validate_sample_boundary(*args)
+
+
 def test_synthetic_sample_boundary_checks_request_and_source_contract(tmp_path) -> None:
     sample, variables, axes, workbook_path = _synthetic_sample_boundary(tmp_path)
     checked = input_boundary._validate_sample_boundary(sample, variables, axes, workbook_path,

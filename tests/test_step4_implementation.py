@@ -197,7 +197,7 @@ def test_preflight_context_preserves_formula_mode_source_path_for_projection(
     stage3_path = root / "stage3.json"
     stage3_path.write_text("{}", encoding="utf-8")
     trace_path = tmp_path / "active_trace.json"
-    trace_path.write_text(json.dumps({"cells": []}), encoding="utf-8")
+    trace_path.write_text(json.dumps({"cells": [], "external_capture_sha256": "capture-file"}), encoding="utf-8")
     scope_path = tmp_path / "scope.json"
     scope_path.write_text(json.dumps({"allowed_regions": []}), encoding="utf-8")
     candidate_path = tmp_path / "candidate.json"
@@ -237,7 +237,7 @@ def test_preflight_context_preserves_formula_mode_source_path_for_projection(
     monkeypatch.setattr(implementation_module, "require_stage_approved",
                         lambda _root, _stage: (None, stage3_revision))
     monkeypatch.setattr(implementation_module, "load_current_external_bundle",
-                        lambda _path: (context, {}, capture_path, capture_file_sha))
+                        lambda _path, *, allow_no_capture: (context, {}, capture_path, capture_file_sha))
     monkeypatch.setattr(generator_module, "_latest_discovery_trace",
                         lambda _root, _revision, _source_hash: trace_path)
     implementation_input = tmp_path / "implementation.json"

@@ -1,0 +1,275 @@
+"""Standalone exploratory calculations. The original case approvals do not extend to this model."""
+import argparse
+import hashlib
+import json
+import math
+from functools import cache
+from pathlib import Path
+
+import formula_families
+import modular_runtime as runtime
+from input_adapter import _assign, _canonical_hash, _checked_axes, _checked_values, _json_value, build_values
+
+BASE = Path(__file__).resolve().parent
+
+
+def _layout():
+    data = (BASE / "manifest.json").read_bytes()
+    if hashlib.sha256(data).hexdigest() != "__MANIFEST_HASH__":
+        raise runtime.CalculationBlocked("Model manifest changed")
+    assets = {}
+    for filename, expected in json.loads(data)["files"].items():
+        content = (BASE / filename).read_bytes()
+        if hashlib.sha256(content).hexdigest() != expected:
+            raise runtime.CalculationBlocked(f"Model asset changed: {filename}")
+        if filename.endswith(".json"):
+            assets[filename] = json.loads(content)
+    layout = assets["input_layout.json"]
+    layout["raw"] = assets["source_values.json"]
+    layout["saved"] = assets["external_values.json"]["values"]
+    layout["metadata"] = assets.get("adapter_metadata.json")
+    calls = layout["calls"]
+    for slot, (addr, var, indices, name, refs) in enumerate(calls):
+        calls[slot] = (addr, var, indices, getattr(formula_families, name), refs, runtime.PendingFormula(slot))
+    layout["shared"] = {}
+    return layout
+
+
+def _inputs(layout, inputs, external_data):
+    contract = layout["variable_contract"]
+    specs = contract["mutable"]
+    if (not isinstance(inputs, dict) or (inputs.keys() != specs.keys()
+            and ("legacy_fields" not in contract or inputs.keys() != set(contract["legacy_fields"])))):
+        raise runtime.CalculationBlocked("Expected the complete set of input fields")
+    overrides = {}
+    scalars = {}
+    for key, spec in specs.items():
+        item = inputs[key] if key in inputs else {"axes": [], "values": layout["raw"][spec["bindings"][0]["address"]]}
+        if not isinstance(item, dict) or set(item) != {"values", "axes"}:
+            raise runtime.CalculationBlocked(f"Malformed input: {key}")
+        _checked_axes(item["axes"], spec, key)
+        value = item["values"]
+        _checked_values(value, spec, key)
+        rule = spec["allowed_range"]
+        if "exclusive_minimum" in rule and value <= rule["exclusive_minimum"]:
+            raise runtime.CalculationBlocked(f"{key} must exceed {rule['exclusive_minimum']}")
+        scalars[key] = value
+        overrides[spec["bindings"][0]["address"]] = value
+    for left, right in layout["domain"].get("less_or_equal", []):
+        if scalars[left] > scalars[right]:
+            raise runtime.CalculationBlocked(f"{left} exceeds {right}")
+    for limit in layout["domain"].get("sum_limits", []):
+        if sum(scalars[k] for k in limit["fields"]) > limit["maximum"]:
+            raise runtime.CalculationBlocked(f"{limit['fields']} exceed a total of {limit['maximum']}")
+    policies = layout["external_policy"]
+    if not isinstance(external_data, dict) or external_data.keys() != policies.keys():
+        raise runtime.CalculationBlocked("Expected the complete set of external rate vectors")
+    rates = {}
+    digest = _canonical_hash(inputs)
+    for key, policy in policies.items():
+        record = external_data[key]
+        if (not isinstance(record, dict) or set(record) != {"values","axes","source_sha256","version","input_sha256"}
+                or record["source_sha256"] != policy["source_sha256"] or record["version"] != policy["version"]
+                or record["input_sha256"] != digest):
+            raise runtime.CalculationBlocked(f"Stale or malformed external data: {key}")
+        spec = contract["external_specs"][key]
+        _checked_axes(record["axes"], spec, key)
+        _checked_values(record["values"], spec, key)
+        rates[key] = record["values"]
+    return overrides, rates
+
+
+def make_request(parameters=None, rates=None):
+    """Build a full request with explicit changes against the packaged source defaults."""
+    layout = _layout()
+    request = _request(layout, parameters, rates)
+    _inputs(layout, **request)
+    return request
+
+
+def _request(layout, parameters=None, rates=None):
+    contract = layout["variable_contract"]
+    parameters = {} if parameters is None else parameters
+    rates = {} if rates is None else rates
+    for changes, allowed in ((parameters, contract["mutable"]), (rates, contract["external_specs"])):
+        if not isinstance(changes, dict) or changes.keys() - allowed.keys():
+            raise runtime.CalculationBlocked("Unknown input or rate series")
+    raw, saved = layout["raw"], layout["saved"]
+    inputs = {k: {"axes": [], "values": parameters.get(k, raw[s["bindings"][0]["address"]])}
+              for k, s in contract["mutable"].items()}
+    digest = _canonical_hash(inputs)
+    external = {k: {"values": rates[k] if k in rates else saved[k].copy(), "axes": s["axes"],
+                    "source_sha256": layout["source_sha256"], "version": layout["external_policy"][k]["version"],
+                    "input_sha256": digest} for k, s in contract["external_specs"].items()}
+    return {"inputs": inputs, "external_data": external}
+
+
+def _evaluate(values, calls, targets, order=None, include_cells=True):
+    # Resolve only executed branches and selected table rows, without recursive Python calls.
+    roots = []
+    for slot, (_, variable, indices, _, _, pending) in enumerate(calls):
+        _assign(values, variable, indices, pending)
+        if not indices and variable in targets.values():
+            roots.append(slot)
+    cells = {}
+    done = bytearray(len(calls))
+    for root in order or roots:
+        if done[root]:
+            continue
+        stack = [root]
+        active = {root}
+        while stack:
+            address, variable, indices, function, refs, _ = calls[stack[-1]]
+            try:
+                result = function(values, refs, *indices)
+            except runtime.FormulaRequired as wait:
+                slot = wait.args[0]
+                if slot in active:
+                    raise runtime.CalculationBlocked(f"Active cycle: {address} -> {calls[slot][0]}") from None
+                stack.append(slot)
+                active.add(slot)
+                continue
+            except runtime.CalculationBlocked as exc:
+                raise runtime.CalculationBlocked(f"{address}: {exc}") from exc
+            if isinstance(result, float) and not math.isfinite(result):
+                raise runtime.CalculationBlocked(f"Nonfinite formula result at {address}")
+            _assign(values, variable, indices, result)
+            encoded = _json_value(result)
+            if include_cells:
+                cells[address] = encoded
+            done[stack[-1]] = 1
+            active.remove(stack.pop())
+    outputs = {name: runtime.at(values, variable, []) for name, variable in targets.items()}
+    for name, result in outputs.items():
+        if isinstance(result, runtime.ExcelError):
+            raise runtime.CalculationBlocked(f"{name} returned {result.code}")
+    return outputs, cells, sum(done)
+
+
+def run_model(inputs, external_data):
+    return _run(_layout(), inputs, external_data, include_cells=True)
+
+
+def _run(layout, inputs, external_data, *, include_cells):
+    raw, rates = _inputs(layout, inputs, external_data)
+    values = build_values(layout=layout, source_values=layout["raw"], metadata_payload=layout["metadata"],
+                          scenario_guard_sha256=_canonical_hash(layout["scenario_guard"]["source_values"]),
+                          metadata_seed_bindings_sha256=_canonical_hash(layout["metadata_seed_bindings"]),
+                          raw_overrides=raw, external_overrides=rates)
+    # A resolved table can reference the current request's rates and formula slots.
+    values["__lookup_cache__"] = {}
+    values["__invariants__"] = {}
+    values["__shared__"] = layout["shared"]
+    if include_cells and "branch_catalog" in layout:
+        values["__branches__"] = {}
+    try:
+        targets, cells, count = _evaluate(values, layout["calls"], layout["target_bindings"],
+                                          layout.get("required_order"), include_cells)
+    finally:
+        values.pop("__lookup_cache__")
+    result = {"status": "pass", "scope": "exploratory", "source_sha256": layout["source_sha256"],
+              "input_sha256": _canonical_hash(inputs), "dependency_sha256": _canonical_hash(external_data),
+              "targets": targets, "formula_count": count}
+    if include_cells:
+        result.update(cells=cells, raw_inputs=raw, external_inputs=rates)
+        if "__branches__" in values:
+            result["branch_hits"] = values["__branches__"]
+    return result
+
+
+def calculate(parameters=None, rates=None):
+    layout = _layout()
+    return _run(layout, **_request(layout, parameters, rates), include_cells=False)["targets"]
+
+
+def _changes(layout, changes):
+    if (not isinstance(changes, dict) or set(changes) - {"parameters", "rates"}
+            or not all(isinstance(value, dict) for value in changes.values())):
+        raise runtime.CalculationBlocked("Expected parameters and/or rates")
+    return _request(layout, **changes)
+
+
+def run_batch(requests, *, include_cells=False, workers=1):
+    """Run ordered, uniquely named requests. Each change starts from the saved defaults."""
+    if not isinstance(requests, list) or not requests:
+        raise runtime.CalculationBlocked("Expected a nonempty list of cases")
+    if type(workers) is not int or workers < 1:
+        raise runtime.CalculationBlocked("workers must be a positive integer")
+    seen = set()
+    for index, row in enumerate(requests, 1):
+        case_id = row.get("case_id") if isinstance(row, dict) else None
+        if not isinstance(case_id, str) or not case_id.strip() or case_id in seen:
+            raise runtime.CalculationBlocked(f"Missing or duplicate case_id at row {index}: {case_id!r}")
+        seen.add(case_id)
+    if workers == 1 or len(requests) == 1:
+        return _batch_chunk(requests, include_cells)
+
+    from concurrent.futures import ProcessPoolExecutor
+
+    count = min(workers, len(requests))
+    size = min(16, (len(requests) + count - 1) // count)
+    with ProcessPoolExecutor(max_workers=count) as pool:
+        jobs = [pool.submit(_batch_chunk, requests[i:i+size], include_cells, worker=True)
+                for i in range(0, len(requests), size)]
+        return [result for job in jobs for result in job.result()]
+
+
+@cache
+def _worker_layout():
+    # One verified snapshot per child process. The pool belongs to a single batch.
+    return _layout()
+
+
+def _batch_chunk(rows, include_cells, worker=False):
+    layout = _worker_layout() if worker else _layout()
+    results = []
+    for row in rows:
+        request = dict(row)
+        case_id = request.pop("case_id")
+        try:
+            if set(request) != {"inputs", "external_data"}:
+                request = _changes(layout, request)
+            result = _run(layout, **request, include_cells=include_cells)
+        except (runtime.CalculationBlocked, ValueError, ArithmeticError) as exc:
+            raise runtime.CalculationBlocked(f"Case {case_id}: {exc}") from exc
+        results.append({"case_id": case_id, **result})
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--inputs", type=Path, help="Complete request with bound vectors")
+    group.add_argument("--changes", type=Path, help="Changes to packaged defaults: parameters and/or rates")
+    group.add_argument("--batch", type=Path, help="List of named changes or full requests")
+    parser.add_argument("--workers", type=int, default=1, help="Processes for --batch (default 1)")
+    parser.add_argument("--include-cells", action="store_true", help="Include full evidence in batch results")
+    parser.add_argument("--out", type=Path, help="Write JSON results")
+    args = parser.parse_args()
+    try:
+        if (args.include_cells or args.workers != 1) and not args.batch:
+            raise ValueError("--include-cells and --workers require --batch")
+        if args.batch:
+            result = run_batch(json.loads(args.batch.read_bytes()), include_cells=args.include_cells,
+                               workers=args.workers)
+        elif args.inputs:
+            request = json.loads(args.inputs.read_bytes())
+            if not isinstance(request, dict) or set(request) != {"inputs", "external_data"}:
+                raise ValueError("Expected inputs and external_data")
+            result = run_model(**request)
+        else:
+            changes = json.loads(args.changes.read_bytes()) if args.changes else {}
+            layout = _layout()
+            result = _run(layout, **_changes(layout, changes), include_cells=True)
+        if args.out:
+            args.out.write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
+        if args.batch:
+            print(json.dumps({"case_count": len(result)} if args.out else result, allow_nan=False))
+        else:
+            print(json.dumps(result["targets"], allow_nan=False))
+    except (RuntimeError, ValueError, ArithmeticError, OSError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()

@@ -9,7 +9,11 @@ from threading import Barrier
 import pytest
 
 from openpyxl import Workbook
+from typer.testing import CliRunner
 
+from excel_to_act.interfaces.cli import app
+from excel_to_act.steps import seven_stage
+from excel_to_act.steps.step3.calculation import FormulaEvaluator
 from excel_to_act.steps.conversion_workflow import (
     _write_manifest,
     append_stage_artifact,
@@ -18,6 +22,7 @@ from excel_to_act.steps.conversion_workflow import (
     load_workflow,
     record_decision,
 )
+from excel_to_act.steps.conversion_workflow import create_workflow as create_native_workflow
 from excel_to_act.steps.step5.workflow import (
     _active_formula_addresses,
     _active_formula_details,
@@ -38,6 +43,47 @@ from excel_to_act.steps.step5.workflow import (
 from excel_to_act.steps.step5 import workflow as step5_workflow
 
 
+@pytest.mark.parametrize(("record", "reason"), [
+    (None, "missing native value"),
+    ({"has_formula": False}, "missing native value"),
+    ({"value": 3}, "native input is not a verified literal"),
+    ({"value": 3, "has_formula": True}, "native input is not a verified literal"),
+    ({"value": 3, "formula": "=1+2"}, "native input is not a verified literal"),
+    ({"value": 3, "formula": "=1+2", "has_formula": False}, "native input is not a verified literal"),
+    ({"value": 4, "has_formula": False}, "value differs"),
+    ({"value": 3, "has_formula": False, "excel_error": "#VALUE!"}, "native input contains an Excel error"),
+])
+def test_saved_primary_input_comparison_requires_typed_literal_evidence(record, reason: str) -> None:
+    records = {"'OTHER TAB'!$C$3": {"value": True, "has_formula": False},
+               "C3": {"value": 2, "formula": "2"},
+               "Inputs!A3": {"value": 45329, "has_formula": False},
+               "Inputs!A4": {"value": "#N/A", "has_formula": False, "formula": "#N/A"},
+               "Inputs!A5": {"value": "=literal", "has_formula": False, "formula": "=literal"}}
+    if record is not None:
+        records["INPUTS!$a$1"] = record
+    mismatches = step5_workflow._compare_saved_primary_inputs(
+        {"primary_inputs": records, "engine_settings": {"date_1904": False}},
+        {"inputs!A1": 3, "other tab!C3": True, "main!C3": 2,
+         "inputs!A3": {"excel_datetime": "2024-02-07T00:00:00", "date_only": False},
+         "inputs!A4": "#N/A", "inputs!A5": "=literal"}, legacy=False)
+    assert [item["address"] for item in mismatches] == ["inputs!A1"]
+    assert mismatches[0]["reason"] == reason
+
+
+@pytest.mark.parametrize("record", [
+    {"value": None, "has_formula": False, "excel_error": "#N/A", "formula": "2042"},
+    {"value": {"excel_error": "#N/A"}, "has_formula": False},
+])
+def test_saved_primary_input_does_not_match_identical_excel_errors(record: dict) -> None:
+    error = {"excel_error": "#N/A"}
+
+    mismatches = step5_workflow._compare_saved_primary_inputs(
+        {"primary_inputs": {"Input!A1": record}}, {"input!A1": error}, legacy=False)
+
+    assert mismatches == [{"address": "input!A1", "model_source": error, "excel": error,
+                           "reason": "native input contains an Excel error"}]
+
+
 def test_exact_case_formula_trace_replaces_saved_scenario_members(tmp_path: Path) -> None:
     trace = tmp_path / "case-trace.json"
     trace.write_text(json.dumps({"source_sha256": "source", "cells": [
@@ -55,7 +101,8 @@ def test_exact_case_formula_trace_replaces_saved_scenario_members(tmp_path: Path
         _active_formula_details(report, manifest, case_trace={**ref, "sha256": "stale"})
 
 
-def _synthetic_receipt_set(tmp_path: Path, monkeypatch) -> tuple[dict, list[Path]]:
+def _synthetic_receipt_set(tmp_path: Path, monkeypatch, *, count: int = 32,
+                           source_sha: str = "source") -> tuple[dict, list[Path]]:
     """Small synthetic receipt set; no workbook or real acceptance evidence."""
     root = tmp_path / "workflow"
     cases, variants, reports = [], [], []
@@ -66,14 +113,23 @@ def _synthetic_receipt_set(tmp_path: Path, monkeypatch) -> tuple[dict, list[Path
         path.write_text(json.dumps(value), encoding="utf-8")
         return path
 
-    for index in range(32):
+    for index in range(count):
         case_id = f"case-{index:02d}"
-        input_sha = f"{index + 1:064x}"
-        dependency_sha = f"{index + 101:064x}"
+        raw = {"main!C3": index}
+        overrides = [{"qualified_address": "Main!C3", "value": index}]
+        request_data = {"inputs": {"X": {"axes": [], "values": index}}, "external_data": {}}
+        input_sha = _canonical_hash(request_data["inputs"])
+        dependency_sha = _canonical_hash(request_data["external_data"])
+        formula_address = f"Premium!A{index + 1}"
+        trace = {"case_id": case_id, "cells": [
+            {"address": formula_address, "role": "calculated_formula", "formula": "=1+1"},
+            {"address": "Main!C3", "role": "source_value"},
+        ]}
         case_root = tmp_path / "source-cases" / case_id
         refs = {}
         for label in ("trace", "raw_request", "public_request", "producer", "profile", "plan"):
-            value = {"case_identity": {"case_id": case_id}} if label == "plan" else {"case_id": case_id}
+            value = {"trace": trace, "raw_request": {"input_overrides": overrides},
+                     "public_request": request_data}.get(label, {"case_id": case_id})
             path = put(case_root / f"{label}.json", value)
             refs[label] = {"path": str(path), "sha256": hash_file(path)}
         nested_refs = {}
@@ -89,27 +145,30 @@ def _synthetic_receipt_set(tmp_path: Path, monkeypatch) -> tuple[dict, list[Path
         put(profile_path, {"case_id": case_id, "inventory": nested_refs["inventory"]})
         refs["profile"]["sha256"] = hash_file(profile_path)
         cases.append(refs)
-        variant = {"input_sha256": input_sha, "dependency_sha256": dependency_sha}
+        variant = {"input_sha256": input_sha, "dependency_sha256": dependency_sha,
+                   "trace_sha256": refs["trace"]["sha256"]}
         variants.append(variant)
-        formula_address = f"Premium!A{index + 1}"
-        trace = {"cells": [{"address": formula_address, "role": "calculated_formula", "formula": "=1+1"}]}
         by_input[input_sha] = (case_id, refs, variant, trace)
         execution = root / "stage5" / "execution" / case_id
-        request = put(execution / "input_request.json", {"case_id": case_id})
-        refs["public_request"]["sha256"] = hash_file(request)
+        request = put(execution / "input_request.json", request_data)
         model = put(execution / "model_result.json", {"status": "pass", "input_sha256": input_sha,
                                                       "dependency_sha256": dependency_sha,
-                                                      "cells": {formula_address: 2}, "targets": {"GP": 7}})
+                                                      "cells": {formula_address: 2}, "targets": {"GP": 7},
+                                                      "raw_inputs": raw})
         validation = put(execution / "execution_validation.json", {
             "schema_version": "step5.execution_validation.v1", "status": "pass",
-            "compile_pass": True, "standalone_run_pass": True, "source_sha256": "source",
+            "compile_pass": True, "standalone_run_pass": True, "source_sha256": source_sha,
             "stage4_artifact_sha256": "stage4", "input_sha256": input_sha,
             "dependency_sha256": dependency_sha, "request_sha256": hash_file(request),
             "bundle_files": {"model.py": "synthetic-hash"},
             "result_path": str(model), "result_sha256": hash_file(model),
         })
         oracle = put(root / "stage5" / "oracle" / case_id / "excel_oracle.json", {
-            "engine": "Microsoft Excel", "source_copy_sha256": "source",
+            "schema_version": "gp.excel_oracle.v1", "tool": "step5.oracle", "status": "pass",
+            "engine": "Microsoft Excel", "source_copy_sha256": source_sha, "source_sha256": source_sha,
+            "stage4_artifact_sha256": "stage4", "calculation_state": 0,
+            "input_sha256": input_sha, "scenario_id": input_sha, "input_overrides": overrides,
+            "applied_inputs": {"Main!C3": {"value": index, "excel_error": None}},
             "macros_executed": False, "validation_sha256": hash_file(validation),
             "named_targets": {"GP": {"value": 7}},
             "ranges": {formula_address: {"qualified_address": formula_address,
@@ -119,7 +178,7 @@ def _synthetic_receipt_set(tmp_path: Path, monkeypatch) -> tuple[dict, list[Path
         report = put(root / "stage5" / "cases" / case_id / "case_report.json", {
             "schema_version": "step5.validation_report.v1", "execution_mode": "variable_input",
             "status": "ready_for_review", "native_verified_exact_input": True,
-            "mismatch_count": 0, "source_sha256": "source",
+            "mismatch_count": 0, "source_sha256": source_sha,
             "stage4_artifact_sha256": "stage4", "stage4_bundle_manifest_sha256": "manifest",
             "stage3_design_sha256": "design", "input_sha256": input_sha,
             "dependency_sha256": dependency_sha, "tolerances": {"absolute": 1e-12, "relative": 1e-12},
@@ -127,6 +186,7 @@ def _synthetic_receipt_set(tmp_path: Path, monkeypatch) -> tuple[dict, list[Path
             "exact_case": {"case_id": case_id, "references": refs, "variant": variant,
                            "formula_member_count": 1},
             "compared": {"comparison_addresses": [formula_address], "active_formula_members": 1,
+                         "primary_inputs": 1, "required_primary_inputs": 1,
                          "active_formula_identity_matches": 1, "named_targets": 1, "required_targets": 1},
             "target_results": {"GP": {"model": 7, "excel": 7, "matched": True}},
             "standalone_validation": {"path": str(validation), "sha256": hash_file(validation),
@@ -136,8 +196,6 @@ def _synthetic_receipt_set(tmp_path: Path, monkeypatch) -> tuple[dict, list[Path
         reports.append(report)
     monkeypatch.setattr(step5_workflow, "_current_exact_case",
                         lambda _contract, validation, _source: by_input[validation["input_sha256"]])
-    monkeypatch.setattr(step5_workflow, "_preflight_oracle",
-                        lambda oracle, _source, _stage4, _input: oracle)
     contract = {"design": {"artifact": {"json_sha256": "design"}},
                 "support_domain": {"cases": cases, "status": "exact_cases",
                                    "tolerances": {"absolute": 1e-12, "relative": 1e-12}},
@@ -193,6 +251,195 @@ def test_exact_case_finalization_rejects_changed_package_file_ledger(tmp_path: P
     with pytest.raises(ValueError, match="package result or exact request"):
         step5_workflow._verify_case_receipts(root, reports, contract, "source", "stage4", "manifest", ["GP"],
                                              {"model.py": "different-package-hash"})
+
+
+def test_exact_case_receipts_recheck_actual_input_readback(tmp_path: Path, monkeypatch) -> None:
+    contract, reports = _synthetic_receipt_set(tmp_path, monkeypatch, count=3)
+    root = tmp_path / "workflow"
+    verified, _ = step5_workflow._verify_case_receipts(
+        root, reports, contract, "source", "stage4", "manifest", ["GP"], {"model.py": "synthetic-hash"})
+    assert len(verified) == 3
+    receipt = json.loads(reports[0].read_text())
+    oracle_path = Path(receipt["oracle"]["path"])
+    oracle = json.loads(oracle_path.read_text())
+    oracle["applied_inputs"]["Main!C3"]["value"] = 8
+    oracle_path.write_text(json.dumps(oracle), encoding="utf-8")
+    receipt["oracle"]["sha256"] = hash_file(oracle_path)
+    reports[0].write_text(json.dumps(receipt), encoding="utf-8")
+    with pytest.raises(ValueError, match="case-00: required inputs did not reconcile"):
+        step5_workflow._verify_case_receipts(
+            root, reports, contract, "source", "stage4", "manifest", ["GP"], {"model.py": "synthetic-hash"})
+
+
+@pytest.mark.parametrize("failure", [None, "validate", "oracle", "reconcile"])
+def test_run_variations_uses_approved_cases_and_tolerances(tmp_path: Path, monkeypatch, failure) -> None:
+    contract, reports = _synthetic_receipt_set(tmp_path, monkeypatch, count=3)
+    root = tmp_path / "workflow"
+    create_native_workflow(root, {"workbook_sha256": "source", "workbook_path": str(tmp_path / "source.xlsx")})
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    domain = contract["support_domain"]
+    domain["tolerances"] = {"absolute": 1e-9, "relative": 1e-8}
+    (bundle / "input_layout.json").write_text(json.dumps({"variable_contract": contract,
+        "branch_catalog": {"sites": {}, "exclusions": {}}}), encoding="utf-8")
+    monkeypatch.setattr(step5_workflow, "_stage4", lambda _root: ({}, {}, {}, bundle))
+    events = []
+    request_paths = [Path(case["public_request"]["path"]) for case in domain["cases"]]
+
+    def validate(workflow, *, request_path):
+        assert workflow == root and request_path in request_paths
+        case = request_path.parent.name
+        events.append((case, "validate"))
+        if failure == "validate" and case == "case-01":
+            return {"status": "blocked", "reason": "isolated run failed"}
+        return {"status": "pass", "validation": str(tmp_path / case / "validation.json")}
+
+    def oracle(workflow, *, validation_path):
+        assert workflow == root and validation_path.name == "validation.json"
+        case = validation_path.parent.name
+        events.append((case, "oracle"))
+        if failure == "oracle" and case == "case-01":
+            return {"status": "blocked", "reason": "native capture failed"}
+        return {"status": "pass", "artifact": str(tmp_path / case / "oracle.json")}
+
+    def reconcile_case(workflow, validation, oracle_path, *, abs_tol, rel_tol):
+        assert workflow == root and validation.parent == oracle_path.parent
+        assert (abs_tol, rel_tol) == (1e-9, 1e-8)
+        case = validation.parent.name
+        events.append((case, "reconcile"))
+        report = str(next(path for path in reports if path.parent.name == case))
+        if failure == "reconcile" and case == "case-01":
+            return {"status": "fail", "artifact": report, "mismatch_count": 1}
+        return {"status": "pass", "artifact": report}
+
+    def finalize(workflow, case_reports):
+        assert workflow == root and case_reports == reports
+        events.append((None, "finalize"))
+        return {"status": "pass", "case_count": len(case_reports)}
+
+    monkeypatch.setattr(step5_workflow, "validate_generated", validate)
+    monkeypatch.setattr(step5_workflow, "capture_oracle", oracle)
+    monkeypatch.setattr(step5_workflow, "reconcile", reconcile_case)
+    monkeypatch.setattr(step5_workflow, "finalize_cases", finalize)
+
+    invocation = CliRunner().invoke(app, ["step5", "run-variations", "--workflow", str(root)])
+    assert invocation.exit_code == int(failure is not None), invocation.exception
+    result = json.loads(invocation.stdout)
+    stages = ("validate", "oracle", "reconcile")
+    assert result["tool"] == "step5.run-variations"
+    if failure:
+        assert result["case_id"] == "case-01" and result["stage"] == failure
+        assert result["completed_case_count"] == 1 and result["reason"]
+        assert result["evidence"]["request"] == str(request_paths[1])
+        assert events == [("case-00", stage) for stage in stages] + [
+            ("case-01", stage) for stage in stages[:stages.index(failure) + 1]]
+        if failure == "reconcile":
+            assert result["evidence"]["case_report"] == str(reports[1])
+    else:
+        assert result["case_count"] == 3
+        assert events == [(path.parent.name, stage) for path in request_paths for stage in stages] + [
+            (None, "finalize")]
+        (bundle / "input_layout.json").write_text("{}", encoding="utf-8")
+        blocked = step5_workflow.run_variations(root)
+        assert blocked["status"] == "blocked" and blocked["stage"] == "preflight"
+        assert "Return to Step 3" in blocked["reason"]
+        assert events.count((None, "finalize")) == 1
+
+
+def test_formal_report_and_step6_recheck_variation_coverage(tmp_path: Path, monkeypatch) -> None:
+    source = tmp_path / "source.xlsx"
+    source.write_bytes(b"synthetic workbook identity")
+    source_sha = hash_file(source)
+    contract, reports = _synthetic_receipt_set(tmp_path, monkeypatch, count=3, source_sha=source_sha)
+    contract["external_source_mode"] = "rate_file"
+    root = tmp_path / "workflow"
+    create_native_workflow(root, {"workbook_sha256": source_sha, "workbook_path": str(source)})
+    bundle = root / "stage4" / "bundles" / "revision-0001" / "bundle"
+    bundle.mkdir(parents=True)
+    layout = bundle / "input_layout.json"
+    catalog = {"sites": {"x:1:if": {"arms": ["true", "false"]}}, "exclusions": {}}
+    layout.write_text(json.dumps({"variable_contract": contract, "branch_catalog": catalog}), encoding="utf-8")
+    model = bundle / "model_manifest.json"
+    files = {"input_layout.json": hash_file(layout)}
+    model.write_text(json.dumps({"files": files, "target_names": ["GP"],
+                                 "support_certificate_sha256": "support",
+                                 "variable_input_contract_sha256": "contract"}), encoding="utf-8")
+    files["model_manifest.json"] = hash_file(model)
+    monkeypatch.setattr(step5_workflow, "_stage4", lambda _root: (
+        {}, {"artifact": {"json_sha256": "stage4"}}, {"target_names": ["GP"], "bundle": {"files": files}}, bundle))
+    records = [{"case_id": f"case-{index:02d}", "report": {"path": str(path)}, "formula_member_count": 1}
+               for index, path in enumerate(reports)]
+    for i, record in enumerate(records):
+        evidence = tmp_path / f"branches-{i}.json"
+        evidence.write_text(json.dumps({"branch_hits": {"x:1:if": 1}}), encoding="utf-8")
+        record["model_result"] = {"path": str(evidence), "sha256": hash_file(evidence)}
+
+    def verify(actual_root, paths, approved, *_args):
+        assert actual_root == root and paths == reports and approved == contract
+        return records, {}
+
+    def append(_root, _stage, _name, payload, markdown, **_kwargs):
+        assert "2 formula positions" in markdown
+        assert "| `case-02` | single | X |" in markdown
+        assert "Single-input comparisons across the matrix" in markdown
+        report_path.write_text(json.dumps(payload), encoding="utf-8")
+        return {"revision": 1, "artifact": {"json": str(report_path)}}
+
+    report_path = root / "stage5" / "formal.json"
+    monkeypatch.setattr(step5_workflow, "_verify_case_receipts", verify)
+    monkeypatch.setattr(seven_stage, "_verify_case_receipts", verify)
+    monkeypatch.setattr(step5_workflow, "append_stage_artifact", append)
+    blocked = step5_workflow.finalize_cases(root, reports)
+    assert blocked["status"] == "blocked" and "x:1:if/false" in blocked["reason"]
+    assert not report_path.exists()
+    evidence.write_text(json.dumps({"branch_hits": {"x:1:if": 2}}), encoding="utf-8")
+    records[-1]["model_result"]["sha256"] = hash_file(evidence)
+    result = step5_workflow.finalize_cases(root, reports)
+    assert result["status"] == "pass", result
+    report = json.loads(report_path.read_text())
+    assert report["case_count"] == 3 and report["variation_coverage"]["single_count"] == 2
+    seven_stage._require_stage5(report, source_sha, "stage4")
+    assert report["branch_coverage"]["covered"] == 2
+    report["branch_coverage"]["covered"] = 1
+    with pytest.raises(ValueError, match="branch coverage differs"):
+        seven_stage._require_stage5(report, source_sha, "stage4")
+    report["branch_coverage"]["covered"] = 2
+    pairs = report["variation_coverage"]["single_input_pairs"]
+    pairs["X"] = ["case-01", "case-01"]
+    with pytest.raises(ValueError, match="variation coverage differs"):
+        seven_stage._require_stage5(report, source_sha, "stage4")
+    del report["variation_coverage"]["single_input_pairs"]
+    seven_stage._require_stage5(report, source_sha, "stage4")
+    report["variation_coverage"]["single_count"] = 1
+    with pytest.raises(ValueError, match="variation coverage differs"):
+        seven_stage._require_stage5(report, source_sha, "stage4")
+
+
+def test_saved_reconciliation_cannot_replace_the_formal_variation_report(tmp_path: Path, monkeypatch) -> None:
+    _, workflow = create_native_workflow(tmp_path, {"workbook_sha256": "source"})
+    bundle = tmp_path / "stage4" / "bundle"
+    bundle.mkdir(parents=True)
+    (bundle / "input_layout.json").write_text(json.dumps({
+        "variable_contract": {"support_domain": {"status": "exact_cases"}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(step5_workflow, "_stage4", lambda _root: (
+        workflow, {"artifact": {"json_sha256": "stage4"}}, {}, bundle))
+    revision_dir = tmp_path / "stage5" / "revision-0001"
+    revision_dir.mkdir(parents=True)
+    formal = revision_dir / "validation_report.json"
+    formal.write_text('{"execution_mode":"exact_cases","stage4_artifact_sha256":"stage4"}', encoding="utf-8")
+    manifest = workflow["stages"]["5"]
+    manifest["current_revision"] = 1
+    manifest["revisions"].append({"revision": 1, "artifact": {"json": str(formal.relative_to(tmp_path))}})
+    _write_manifest(tmp_path, workflow)
+    validation = tmp_path / "stage5" / "execution_validation.json"
+    validation.write_text(json.dumps({"schema_version": "step5.execution_validation.v1", "status": "pass",
+                                      "stage4_artifact_sha256": "stage4", "source_sha256": "source",
+                                      "execution_mode": "saved_scenario"}), encoding="utf-8")
+    before = (tmp_path / "workflow.json").read_bytes()
+    result = reconcile(tmp_path, validation, tmp_path / "stage5" / "oracle.json")
+    assert result["status"] == "blocked" and "step5 run-variations" in result["reason"]
+    assert (tmp_path / "workflow.json").read_bytes() == before
 
 
 def test_step5_evidence_directories_are_reserved_exclusively(tmp_path: Path) -> None:
@@ -550,13 +797,58 @@ def test_stage5_compares_producer_shaped_external_cuts_and_literal_native_axis(t
                        "external_formula_cut_members": 2}
     assert mismatches == []
 
+    rate_manifest = {**manifest, "external_source_mode": "rate_file"}
+    layout_path = bundle / "input_layout.json"
+    layout_record = json.loads(layout_path.read_text(encoding="utf-8"))
+    rate_layout = {**layout_record, "external_capture": {
+        **layout_record["external_capture"], "source_mode": "rate_file"}}
+    layout_path.write_text(json.dumps(rate_layout), encoding="utf-8")
+    substitutions = step5_workflow._bound_rate_overrides(bundle, rate_manifest)
+    assert substitutions == [
+        {"address": f"Rates!B{row}", "source_formula": formula, "value": supplied}
+        for row, formula, supplied in zip((1, 2), formulas, values["external.rate"])
+    ]
+    replaced_native = {**native, "rates!B1": {**native["rates!B1"], "formula": "0.1"},
+                       "rates!B2": {**native["rates!B2"], "formula": "0.2"}}
+    readback = {f"rates!B{row}": {"original_formula": formula}
+                for row, formula in zip((1, 2), formulas)}
+    metrics, mismatches = _compare_external_boundary(
+        rate_manifest, bundle, model, replaced_native, 1e-12, 1e-12, source_path, rate_readback=readback)
+    assert metrics == {"external_input_coordinates": 2, "external_age_axis_keys": 2,
+                       "external_formula_cut_members": 2}
+    assert mismatches == []
+    replaced_native["rates!B2"]["formula"] = formulas[1]
+    _metrics, mismatches = _compare_external_boundary(
+        rate_manifest, bundle, model, replaced_native, 1e-12, 1e-12, source_path, rate_readback=readback)
+    assert any(item["kind"] == "external_rate_readback" for item in mismatches)
+    layout_path.write_text(json.dumps({**rate_layout, "variable_contract": {"external_source_mode": "rate_file"}}),
+                           encoding="utf-8")
+    varied = {"external.rate": [0.11, 0.22]}
+    substitutions = step5_workflow._bound_rate_overrides(bundle, rate_manifest, varied)
+    assert [item["value"] for item in substitutions] == varied["external.rate"]
+    varied_native = dict(native)
+    varied_model = {**model, "external_inputs": varied}
+    oracle = {"rate_overrides": [], "rate_readback": {}}
+    for item in substitutions:
+        address = item["address"]
+        oracle["rate_overrides"].append({**item, "qualified_address": address})
+        oracle["rate_readback"][address] = {"value": item["value"], "has_formula": False,
+                                             "original_formula": item["source_formula"]}
+        varied_native[address.replace("Rates!", "rates!")] = {
+            "address": address, "formula": str(item["value"]), "value": item["value"]}
+    varied_check = step5_workflow._check_direct_rates(bundle, rate_manifest, oracle, varied_model, True)
+    _, mismatches = _compare_external_boundary(rate_manifest, bundle, varied_model, varied_native,
+                                                1e-12, 1e-12, source_path, True, rate_readback=varied_check)
+    assert not mismatches
+    with pytest.raises(ValueError, match="native rate override or readback mismatch"):
+        step5_workflow._check_direct_rates(bundle, rate_manifest, oracle, model, True)
+    layout_path.write_text(json.dumps(layout_record), encoding="utf-8")
+
     wrong_source_manifest = {**manifest, "source_sha256": "b" * 64}
     _metrics, mismatches = _compare_external_boundary(
         wrong_source_manifest, bundle, model, native, 1e-12, 1e-12, source_path)
     assert any(item["kind"] == "external_boundary_binding" for item in mismatches)
 
-    layout_path = bundle / "input_layout.json"
-    layout_record = json.loads(layout_path.read_text(encoding="utf-8"))
     wrong_layout = json.loads(json.dumps(layout_record))
     wrong_layout["external_capture"]["age_axis"]["metadata_group"] = "axis.wrong"
     layout_path.write_text(json.dumps(wrong_layout), encoding="utf-8")
@@ -726,7 +1018,7 @@ def test_step5_reader_shows_declared_shapes_ordered_array_values_and_unknowns_wi
     assert "position [0, 0] = 1" in front and "position [1, 1] = 4" in front
     assert "position [1, 0] = 3" in front and "position [1, 1] = 0" in front
     assert "Mismatch count: Not recorded" in front
-    assert "Primary inputs matched: 0 / 7" in front and "absolute=Not recorded, relative=0" in front
+    assert "Primary inputs matched: 0 / Not recorded" in front and "absolute=Not recorded, relative=0" in front
     assert "Recorded answer: Capture is recorded in the current run." in front
     assert "execution prerequisite" in front and "**Q_MEANING**" in front
     assert "status: Not recorded; disposition: Not recorded" in front
@@ -798,14 +1090,196 @@ def test_step5_validates_separate_external_ledger_and_disallows_overlap(tmp_path
     assert any("external_values.json is stale" in failure for failure in _verify_python(bundle, stale))
 
 
-def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(tmp_path: Path, monkeypatch) -> None:
+def test_first_divergence_uses_active_range_and_all_mismatches() -> None:
+    cells = [
+        {"address": "Rates!Z9", "formula": "=1+1"},
+        {"address": "Rates!Z10", "formula": None},
+        {"address": "Summary!A1", "formula": "=SUM(Rates!Z9:Z10)"},
+        {"address": "Summary!A2", "formula": "=A1*2"},
+    ]
+    trace = {"cells": cells, "edges": [
+        {"consumer": "Summary!A1", "prerequisite": "Rates!Z9:Z10", "relationship": "range_read"},
+        {"consumer": "Summary!A2", "prerequisite": "Summary!A1", "relationship": "cell_reference"},
+    ]}
+    mismatches = [{"kind": "target_value", "target": f"Result{i}"} for i in range(51)]
+    mismatches += [
+        {"kind": "formula_value", "address": "Summary!A2", "model": 7, "excel": 9},
+        {"kind": "formula_value", "address": "Summary!A1", "model": 3, "excel": 4},
+        {"kind": "formula_value", "address": "Rates!Z9", "model": 2, "excel": 3},
+    ]
+    paths = [{"path_id": "result", **cells[-1], "source_formula": cells[-1]["formula"]}]
+    native = {"rates!Z9": {"value": 3, "formula": "=1+1"}}
+    diagnostic = step5_workflow._first_divergence(mismatches, trace, paths, {}, native)
+    assert diagnostic["status"] == "located"
+    assert diagnostic["address"] == "Rates!Z9"
+    assert (diagnostic["model"], diagnostic["excel"]) == (2, 3)
+    assert diagnostic["source_formula"] == diagnostic["excel_formula"] == "=1+1"
+    assert diagnostic["affected_path_ids"] == ["result"]
+
+    without_edges = step5_workflow._first_divergence(mismatches, {"cells": cells}, paths, {}, native)
+    assert without_edges["status"] == "unresolved"
+    assert without_edges["affected_path_ids"] == []
+    target_only = step5_workflow._first_divergence(mismatches[:1], trace, paths, {}, native)
+    assert target_only == {"status": "unresolved", "reason": "No mismatch has a source cell coordinate.",
+                           "mismatch": mismatches[0]}
+
+
+@pytest.mark.parametrize(("mode", "row", "expected"), [
+    ("exact", 1, {"rates!A1", "rates!B1"}),
+    ("exact", 2, {"rates!A1", "rates!A2", "rates!B2"}),
+    ("exact", None, {"rates!A1", "rates!A2"}),
+    ("approximate", 1, {"rates!A1", "rates!A2", "rates!B1"}),
+    ("approximate", None, {"rates!A1", "rates!A2"}),
+])
+def test_lookup_is_linked_to_keys_and_the_selected_return_cell(
+    mode: str, row: int | None, expected: set[str],
+) -> None:
+    cells = {f"rates!{address}": {} for address in ("A1", "A2", "B1", "B2")}
+    cells["summary!A1"] = {}
+    trace = {
+        "edges": [{"consumer": "Summary!A1", "prerequisite": "Rates!A1:B2", "relationship": "lookup_table"}],
+        "lookups": [{"formula_cell": "Summary!A1", "table_range": "Rates!A1:B2", "function": "VLOOKUP",
+                     "return_column": 2, "match_mode": mode, "matched_row": row}],
+    }
+    graph = step5_workflow._active_dependency_graph(trace, cells)
+    assert graph["summary!A1"] == expected
+
+
+@pytest.mark.parametrize(("record", "expected_formula"), [
+    ({"value": 2, "has_formula": True, "formula": "=1+1"}, "=1+1"),
+    ({"value": "=literal", "has_formula": False, "formula": "=literal"}, None),
+])
+def test_first_divergence_uses_explicit_primary_input_formula_evidence(
+    record: dict, expected_formula: str | None,
+) -> None:
+    key = "inputs!A1"
+    oracle = {"primary_inputs": {key: record}}
+    differences = [{"kind": "primary_input", **difference} for difference in
+                   step5_workflow._compare_saved_primary_inputs(oracle, {key: 1}, legacy=False)]
+    diagnostic = step5_workflow._first_divergence(differences, {}, [], {}, {key: record})
+    assert diagnostic["excel_formula"] == expected_formula
+
+
+@pytest.mark.parametrize(("formula", "key", "expected", "first", "dependencies"), [
+    ("=VLOOKUP(1,rates!A1:B2,2,FALSE)", 1, 2, "Rates!B1", {"rates!A1", "rates!B1"}),
+    ("=VLOOKUP(1,Rates!A1:B2,2,TRUE)", "=1/0", {"excel_error": "#DIV/0!"}, "Rates!A1",
+     {"rates!A1", "rates!A2"}),
+])
+def test_first_divergence_uses_only_looked_up_cells(
+    tmp_path: Path, formula: str, key: int | str, expected: int | dict[str, str], first: str,
+    dependencies: set[str],
+) -> None:
+    workbook = Workbook()
+    workbook.active.title = "Main"
+    workbook["Main"]["A1"] = formula
+    rates = workbook.create_sheet("Rates")
+    for address, value in {"A1": key, "A2": 2, "B1": "=1+1", "B2": "=2+2"}.items():
+        rates[address] = value
+    source = tmp_path / "lookup.xlsx"
+    workbook.save(source)
+    workbook.close()
+    evaluator = FormulaEvaluator(source)
+    try:
+        evaluator.evaluate_cell("Main", 1, 1)
+        trace = {"cells": list(evaluator.cells.values()), "edges": list(evaluator.edges.values()),
+                 "lookups": evaluator.lookups}
+        assert evaluator.cells["Main!A1"]["value"] == expected
+        assert evaluator.cells[first]["value"] == expected
+    finally:
+        evaluator.close()
+
+    cells = {step5_workflow._address_key(cell["address"]): cell for cell in trace["cells"]}
+    graph = step5_workflow._active_dependency_graph(trace, cells)
+    assert graph["main!A1"] == dependencies
+    differences = [{"kind": "formula_value", "address": address, "model": 0, "excel": expected}
+                   for address in ("Main!A1", first)]
+    diagnostic = step5_workflow._first_divergence(differences, trace, [], {}, {})
+    assert diagnostic["status"] == "located"
+    assert diagnostic["address"] == first
+
+    if trace["lookups"] and trace["lookups"][0]["match_mode"] == "exact":
+        assert "rates!A2" in cells
+        paths = [{"path_id": "lookup_result", "address": "Main!A1", "source_formula": formula}]
+        assert step5_workflow._first_divergence(differences, trace, paths, {}, {})["affected_path_ids"] == [
+            "lookup_result",
+        ]
+        later_key = [{"kind": "primary_input", "address": "Rates!A2", "model_source": 2, "excel": 3}]
+        diagnostic = step5_workflow._first_divergence(later_key, trace, paths, {}, {})
+        assert diagnostic["address"] == "Rates!A2"
+        assert diagnostic["affected_path_ids"] == []
+
+
+@pytest.mark.parametrize("formula", [
+    "=SUM(C1:D2)+VLOOKUP(1,C1:D2,2,FALSE)",
+    "=VLOOKUP(1,C1:D2,2,FALSE)+SUM(C1:D2)",
+])
+def test_first_divergence_keeps_full_range_read_when_same_range_is_used_for_lookup(
+    tmp_path: Path, formula: str,
+) -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Main"
+    for address, value in {"A1": formula, "C1": 1, "C2": 2, "D1": 10, "D2": "=Z1+1", "Z1": 5}.items():
+        sheet[address] = value
+    source = tmp_path / "mixed-reads.xlsx"
+    workbook.save(source)
+    workbook.close()
+
+    evaluator = FormulaEvaluator(source)
+    try:
+        assert evaluator.evaluate_cell("Main", 1, 1) == 29
+        trace = {"cells": list(evaluator.cells.values()), "edges": list(evaluator.edges.values()),
+                 "lookups": evaluator.lookups}
+    finally:
+        evaluator.close()
+    differences = [
+        {"kind": "formula_value", "address": "Main!A1", "model": 28, "excel": 29},
+        {"kind": "formula_value", "address": "Main!D2", "model": 5, "excel": 6},
+    ]
+    diagnostic = step5_workflow._first_divergence(differences, trace, [], {}, {})
+    assert diagnostic["status"] == "located"
+    assert diagnostic["address"] == "Main!D2"
+    assert diagnostic["source_formula"] == "=Z1+1"
+
+
+def test_first_divergence_prefers_a_mismatch_linked_to_the_result(tmp_path: Path) -> None:
+    workbook = Workbook()
+    workbook.active.title = "Main"
+    formula = "=VLOOKUP(1,Rates!A1:B2,2,FALSE)"
+    workbook["Main"]["C3"] = formula
+    rates = workbook.create_sheet("Rates")
+    for address, value in {"A1": 1, "A2": "=2+0", "B1": "=Z1+1", "Z1": 1}.items():
+        rates[address] = value
+    source = tmp_path / "lookup-result.xlsx"
+    workbook.save(source)
+    workbook.close()
+    evaluator = FormulaEvaluator(source)
+    try:
+        assert evaluator.evaluate_cell("Main", 3, 3) == 2
+        trace = {"cells": list(evaluator.cells.values()), "edges": list(evaluator.edges.values()),
+                 "lookups": evaluator.lookups}
+    finally:
+        evaluator.close()
+
+    differences = [{"kind": "formula_value", "address": address, "model": 3, "excel": 2}
+                   for address in ("Main!C3", "Rates!A2", "Rates!B1")]
+    paths = [{"path_id": "lookup_result", "address": "Main!C3", "source_formula": formula}]
+    diagnostic = step5_workflow._first_divergence(differences, trace, paths, {}, {})
+    assert diagnostic["address"] == "Rates!B1"
+    assert diagnostic["affected_path_ids"] == ["lookup_result"]
+    assert len(differences) == 3
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(tmp_path: Path, monkeypatch, native) -> None:
     root = tmp_path / "workflow"
     source = root / "source" / "fixture.xlsm"
     source.parent.mkdir(parents=True)
     source.write_bytes(b"synthetic source identity; not loaded by standalone validation")
     source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
-    create_workflow(root, {"workbook_sha256": source_hash, "workbook_path": str(source),
-                           "run_id": "synthetic-run", "source_id": "synthetic-source"})
+    create = create_native_workflow if native else create_workflow
+    create(root, {"workbook_sha256": source_hash, "workbook_path": str(source),
+                  "run_id": "synthetic-run", "source_id": "synthetic-source"})
     _, workflow = load_workflow(root)
     workflow["mode"] = "synthetic_fixture"
     _write_manifest(root, workflow)
@@ -843,7 +1317,7 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(tmp_p
             "    effective = request['inputs'] if request else None\n"
             "    digest = hashlib.sha256((json.dumps(effective,sort_keys=True,separators=(',',':'))+'\\n').encode()).hexdigest() if request else None\n"
             "    args.out.write_text(json.dumps({'status':'pass','targets':{'GP':value},"
-            "'cells':{'Main!A1':2},'cell_count':1,'formula_count':1,"
+            "'cells':{'Main!A1':value+1},'cell_count':1,'formula_count':1,"
             "'execution_mode':'variable_input' if request else 'saved_scenario',"
             "'input_sha256':digest,'raw_inputs':{'main!C3':value} if request else {},"
             "'external_inputs':{},'target_axes':{'GP':[]},"
@@ -872,13 +1346,17 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(tmp_p
     trace_path = root / "stage4" / "active_trace.json"
     trace_path.parent.mkdir(parents=True, exist_ok=True)
     trace_path.write_text(json.dumps({"source_sha256": source_hash, "cells": [
-        {"address": "Main!A1", "role": "calculated_formula", "formula": "=1+1"},
-    ]}), encoding="utf-8")
+        {"address": "Main!A1", "role": "calculated_formula", "formula": "=C3+1"},
+        {"address": "Main!C3", "role": "source_value"},
+    ], "edges": [{"consumer": "Main!A1", "prerequisite": "Main!C3", "relationship": "cell_reference"}]}),
+        encoding="utf-8")
     append_stage_artifact(
         root, 4, "generation_report.json",
         {"schema_version": "step4.generation_report.v1", "status": "ready_for_review",
          "source_sha256": source_hash, "target_names": ["GP"], "oracle_ranges": ["Main!A1"],
          "active_trace": {"path": str(trace_path), "sha256": hash_file(trace_path)},
+         "path_coverage": {"implementation_evidence": [
+             {"path_id": "premium", "address": "Main!A1", "source_formula": "=C3+1"}]},
          "bundle": {"path": str(bundle), "files": report_files}},
         "Synthetic modular generation.", input_stages={3: previous["artifact"]["json_sha256"]})
     for reviewer in ("agent", "human"):
@@ -914,7 +1392,7 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(tmp_p
         assert ranges == ["Main!A1", "Main!B1"]
         assert target_shapes == {"GP": []}
         range_records = {}
-        for selector, value, formula in (("Main!A1", 2, "=1+1"), ("Main!B1", 42, "=40+2")):
+        for selector, value, formula in (("Main!A1", 2, "=C3+1"), ("Main!B1", 42, "=40+2")):
             range_records[selector] = {
                 "qualified_address": selector, "values": [[value]], "formulas": [[formula]],
                 "excel_errors": [[None]],
@@ -944,6 +1422,10 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(tmp_p
     report_path = root / reconciled["artifact"]["json"]
     report = json.loads(report_path.read_text(encoding="utf-8"))
     assert report["status"] == "ready_for_review"
+    expected_scope = "baseline_only" if native else None
+    assert reconciled.get("acceptance_scope") == expected_scope
+    assert report.get("acceptance_scope") == expected_scope
+    assert report["first_divergence"] is None
     assert report["compared"]["named_targets"] == 1
     assert report["compared"]["active_formula_members"] == 1
     assert report["compared"]["comparison_addresses"] == ["Main!A1"]
@@ -955,10 +1437,36 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(tmp_p
     assert coverage["Main!B1"]["status"] == "captured_only_for_active_formula_comparison"
     assert coverage["Main!B1"]["compared_active_formula_address_count"] == 0
     markdown = (root / reconciled["artifact"]["md"]).read_text(encoding="utf-8")
+    assert ("Baseline evidence only" in markdown) is native
+    assert ("step5 run-variations --workflow DIR" in markdown) is native
     assert "Exact active formula addresses compared: 1 / 1" in markdown
     assert "Captured selector `Main!B1`: captured-only for active-formula comparison; no active formula address from this selector was compared." in markdown
     assert "The report lists named targets, primary inputs, external values, formula cuts, and age keys separately." in markdown
     assert "ExtraTarget" not in report["target_results"]
+
+    fault_path = stage5_root / "oracle-with-input-divergence.json"
+    fault_oracle = json.loads(Path(captured["artifact"]).read_bytes())
+    fault_oracle["primary_inputs"]["C3"]["value"] = 2
+    fault_oracle["ranges"]["Main!A1"]["values"] = [[3]]
+    fault_oracle["ranges"]["Main!C3"] = {
+        "qualified_address": "Main!C3", "values": [[2]], "formulas": [["2"]], "excel_errors": [[None]],
+    }
+    fault_oracle["named_targets"]["GP"]["value"] = 2
+    fault_path.write_text(json.dumps(fault_oracle), encoding="utf-8")
+    fault = reconcile(root, Path(result["validation"]), fault_path)
+    assert fault["status"] == "fail", fault
+    fault_report = json.loads((root / fault["artifact"]["json"]).read_bytes())
+    assert fault["mismatch_count"] == 3
+    assert fault_report["mismatch_examples"][0]["kind"] == "target_value"
+    assert fault_report["first_divergence"] == fault["first_divergence"]
+    assert fault["first_divergence"]["status"] == "located"
+    assert fault["first_divergence"]["address"] == "Main!C3"
+    assert (fault["first_divergence"]["model"], fault["first_divergence"]["excel"]) == (1, 2)
+    assert fault["first_divergence"]["excel_formula"] is None
+    assert fault["first_divergence"]["affected_path_ids"] == ["premium"]
+    fault_markdown = (root / fault["artifact"]["md"]).read_text(encoding="utf-8")
+    assert "Earliest mismatched cell in the active dependency order **Main!C3**." in fault_markdown
+    assert "Excel formula" not in fault_markdown
 
     request_a = root / "request-a.json"
     request_a.write_text(json.dumps({"inputs": {"X": {"values": 7, "axes": []}},
@@ -979,8 +1487,8 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(tmp_p
             "input_sha256": input_sha256, "scenario_id": scenario_id,
             "applied_inputs": {"Main!C3": {"value": 7, "excel_error": None}},
             "named_targets": {"GP": {"value": 7}},
-            "ranges": {"Main!A1": {"qualified_address": "Main!A1", "values": [[2]],
-                                    "formulas": [["=1+1"]], "excel_errors": [[None]]}},
+                "ranges": {"Main!A1": {"qualified_address": "Main!A1", "values": [[8]],
+                                        "formulas": [["=C3+1"]], "excel_errors": [[None]]}},
         }), encoding="utf-8")
         return {"status": "pass", "tool": "step5.oracle"}
 

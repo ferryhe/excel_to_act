@@ -160,11 +160,11 @@ def test_step4_catalog_describes_catalog_derived_external_vectors_and_current_li
     assert result.exit_code == 0, result.stdout
     catalog = json.loads(result.stdout)
     limits = "\n".join(catalog["limits"])
-    assert "five external 106-value rate vectors" in limits
-    assert "530 captured coordinates" in limits
+    assert "no external inputs, start with step4 discover" in limits
+    assert "binding.external_capture_sha256 to null" in limits
     assert "confirmed catalog" in limits and "callers cannot override ranges" in limits
-    assert "seven approved Main cells" in limits
-    assert "upstream CI producer formulas remain excluded" in limits
+    assert "run step4 capture-external before discovery" in limits
+    assert "seven approved Main cells" not in limits
 
 
 def test_step5_catalog_and_agent_distinguish_capture_from_compared_scope() -> None:
@@ -176,6 +176,7 @@ def test_step5_catalog_and_agent_distinguish_capture_from_compared_scope() -> No
     assert "exploratory evidence outside the plan" in limits
     assert "does not expand the approved comparison scope" in limits
     assert "exact compared active formula addresses" in limits
+    assert "every primary input in the generated scenario guard" in limits
 
     source_root = Path(__file__).resolve().parents[1] / "src" / "excel_to_act" / "steps"
     agent = (source_root / "step5" / "agent.md").read_text(encoding="utf-8")

@@ -3,12 +3,42 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 import math
+import operator as op
 from typing import Any, Callable, Iterable
 
 
 class CalculationBlocked(RuntimeError):
     """A source-bound model reached an input or feature it cannot represent."""
+
+
+def validate_rate_inputs(data: Any, source_sha256: str, scenario_sha256: str,
+                         age_keys: list[Any], vector_lengths: dict[str, int]) -> dict[str, Any]:
+    """Check the argument against the source-bound external rate layout."""
+    if (not isinstance(data, dict)
+            or set(data) != {"schema_version", "source_sha256", "scenario_sha256", "age_keys", "values"}
+            or data["schema_version"] != "step4.rate_inputs.v1"
+            or data["source_sha256"] != source_sha256 or data["scenario_sha256"] != scenario_sha256):
+        raise CalculationBlocked("rate file does not match the current workbook and saved scenario")
+    keys = data["age_keys"]
+    if (not isinstance(keys, list) or keys != age_keys
+            or any(type(key) not in (int, float) for key in keys)):
+        raise CalculationBlocked("rate file age keys differ from the workbook axis")
+    values = data["values"]
+    if not isinstance(values, dict) or set(values) != set(vector_lengths):
+        raise CalculationBlocked("rate file vector IDs differ from the external input boundary")
+    for name, length in vector_lengths.items():
+        vector = values[name]
+        if not isinstance(vector, list) or len(vector) != length:
+            raise CalculationBlocked(f"rate file vector has the wrong length: {name}")
+        try:
+            finite = all(type(item) in (int, float) and math.isfinite(item) for item in vector)
+        except OverflowError:
+            finite = False
+        if not finite:
+            raise CalculationBlocked(f"rate file vector must contain finite numbers: {name}")
+    return values
 
 
 @dataclass(frozen=True)
@@ -24,6 +54,39 @@ class MissingSourceValue:
     """A declared source/model slot that was not populated by the active plan."""
 
     address: str
+
+
+@dataclass(frozen=True)
+class PendingFormula:
+    """An unevaluated logical output in a demand-driven model."""
+
+    slot: int
+
+
+class FormulaRequired(Exception):
+    """Suspend a calculation until the indicated slot has been filled."""
+
+
+class _IndexedKeys(list):
+    """First occurrence of each simple key, preserving Excel's text and numeric equality."""
+
+    @staticmethod
+    def normalize(key):
+        if isinstance(key, str):
+            return key.casefold()
+        return float(key) if type(key) is int else key
+
+    @classmethod
+    def prepare(cls, keys):
+        if any(type(k) not in (int, float, str, type(None))
+               or type(k) is int and abs(k) > 2**53
+               or type(k) is float and not math.isfinite(k) for k in keys):
+            return keys
+        result = cls(keys)
+        result.first = {}
+        for row, key in enumerate(keys):
+            result.first.setdefault(cls.normalize(key), row)
+        return result
 
 
 @dataclass(frozen=True)
@@ -43,13 +106,22 @@ class ColumnOverlayTable:
     row_count: int
     column_count: int
     columns: dict[int, Any]
+    resolve_item: Callable[[Any], Any] | None = None
+    index_keys: bool = False
+
+    @cached_property
+    def indexed_keys(self):
+        return _IndexedKeys.prepare(self.column(1))
 
     def column(self, index: int) -> list[Any]:
         if not isinstance(index, int) or isinstance(index, bool) or not 1 <= index <= self.column_count:
             raise ExcelError("#REF!")
         if index not in self.columns:
             raise CalculationBlocked(f"table column {index} is unavailable in the approved saved-case scope")
-        values = _vector(force(self.columns[index]))
+        column = force(self.columns[index])
+        if self.resolve_item is not None:
+            column = [self.resolve_item(item) for item in column]
+        values = _vector(column)
         if len(values) != self.row_count:
             raise CalculationBlocked(
                 f"table column {index} has {len(values)} values; expected {self.row_count}")
@@ -69,7 +141,8 @@ class ColumnOverlayTable:
             if len(column) != self.row_count:
                 raise CalculationBlocked(
                     f"table column {index} has {len(column)} values; expected {self.row_count}")
-            return literal(force(column[row]))
+            item = column[row]
+            return literal(self.resolve_item(item) if self.resolve_item is not None else force(item))
         # Keep support for existing whole-column providers. Source adapters use
         # per-cell providers below so unselected header/missing cells stay lazy.
         return self.column(index)[row]
@@ -92,6 +165,10 @@ def force(value: Any) -> Any:
 
 
 def literal(value: Any) -> Any:
+    if type(value) is float or type(value) is int:
+        return value
+    if isinstance(value, PendingFormula):
+        raise FormulaRequired(value.slot)
     if isinstance(value, MissingSourceValue):
         raise CalculationBlocked(f"active source or formula value is missing: {value.address}")
     if isinstance(value, dict) and "excel_error" in value:
@@ -131,10 +208,13 @@ def _reference_values(reference: LogicalReference) -> list[Any]:
 
 
 def reference_value(value: Any) -> Any:
+    if type(value) is float or type(value) is int:
+        return value
     if not isinstance(value, LogicalReference):
         return literal(value)
-    values = _reference_values(value)
-    return values[0] if not value.shape else values
+    if not value.shape:
+        return literal(_nested_at(value.data, value.start))
+    return _reference_values(value)
 
 
 def range_values(values: Iterable[Any]) -> list[Any]:
@@ -156,6 +236,21 @@ def range_between(start: Callable[[], Any], end: Callable[[], Any]) -> Any:
     shape = (high_row - low_row + 1, high_col - low_col + 1)
     return LogicalReference(left.data, (low_row, low_col),
                             shape, shape)
+
+
+def range_to_row_offset(column: Callable[[], list[Any]], rows: Callable[[], Any]) -> Any:
+    """Return the source column from its first cell through a dynamic row offset."""
+    try:
+        end = int(_number(force(rows)))
+    except ExcelError as exc:
+        return exc
+    except (ValueError, OverflowError):
+        return ExcelError("#VALUE!")
+    data = force(column)
+    if not 0 <= end < len(data):
+        return ExcelError("#REF!")
+    size = end + 1
+    return logical_reference(data, (0,), (size,), (size, 1))
 
 
 def offset(reference: Callable[[], Any], rows: Callable[[], Any], columns: Callable[[], Any],
@@ -193,7 +288,11 @@ def lookup_name(values: dict[str, Any], name: str) -> Any:
     names = values.get("__names__", {})
     if not isinstance(name, str) or not isinstance(names, dict):
         raise CalculationBlocked(f"dynamic source name is not mapped: {name!r}")
-    binding = names.get(name.casefold())
+    key = name.casefold()
+    cache = values.get("__lookup_cache__")
+    if cache is not None and key in cache:
+        return cache[key]
+    binding = names.get(key)
     if not isinstance(binding, dict):
         raise CalculationBlocked(f"dynamic source name is not mapped: {name!r}")
     kind = binding.get("kind")
@@ -214,19 +313,25 @@ def lookup_name(values: dict[str, Any], name: str) -> Any:
         source_values = values.get("__source_values__", {})
         return literal(source_values.get(address, MissingSourceValue(address)))
     if kind == "vector":
-        return [_binding_item(values, item) for item in binding.get("items", [])]
-    if kind == "table":
+        result = [_binding_item(values, item) for item in binding.get("items", [])]
+        if cache is not None:
+            result = _IndexedKeys.prepare(result)
+    elif kind == "table":
         columns = binding.get("columns", {})
         if not isinstance(columns, dict):
             raise CalculationBlocked(f"dynamic source table has invalid columns: {name!r}")
-        return ColumnOverlayTable(
+        result = ColumnOverlayTable(
             row_count=binding.get("row_count", 0),
             column_count=binding.get("column_count", 0),
-            columns={int(column): [
-                (lambda item=item: _binding_item(values, item)) for item in items]
-                     for column, items in columns.items()},
+            columns={int(column): items for column, items in columns.items()},
+            resolve_item=lambda item: _binding_item(values, item),
+            index_keys=cache is not None,
         )
-    raise CalculationBlocked(f"dynamic source name is unsupported in the saved scope: {name!r}")
+    else:
+        raise CalculationBlocked(f"dynamic source name is unsupported in the saved scope: {name!r}")
+    if cache is not None:
+        cache[key] = result
+    return result
 
 
 def source_literal(values: dict[str, Any], address: str) -> Any:
@@ -301,8 +406,10 @@ def _error(value: Any) -> bool:
 
 
 def _number(value: Any) -> float:
+    if type(value) is float:
+        return value
     value = reference_value(value)
-    if _error(value):
+    if isinstance(value, ExcelError):
         raise value
     if value is None or value == "":
         return 0.0
@@ -315,7 +422,7 @@ def _number(value: Any) -> float:
 
 def _truth(value: Any) -> bool:
     value = reference_value(value)
-    if _error(value):
+    if isinstance(value, ExcelError):
         raise value
     if value is None or value == "":
         return False
@@ -342,17 +449,23 @@ def _flatten(value: Any) -> list[Any]:
     return [literal(value)]
 
 
+_COMPARISONS = {"=": op.eq, "<>": op.ne, "<": op.lt, ">": op.gt, "<=": op.le, ">=": op.ge}
+
+
 def binary(operator: str, left: Callable[[], Any], right: Callable[[], Any]) -> Any:
-    a = reference_value(force(left))
-    if _error(a):
+    # Both operands are precedents, even when IFERROR will handle the left error.
+    return binary_values(operator, reference_value(force(left)), reference_value(force(right)))
+
+
+def binary_values(operator: str, a: Any, b: Any) -> Any:
+    if isinstance(a, ExcelError):
         return a
-    b = reference_value(force(right))
-    if _error(b):
+    if isinstance(b, ExcelError):
         return b
     if operator == "&":
         return ("" if a is None else str(a)) + ("" if b is None else str(b))
     try:
-        if operator in {"=", "<>", "<", ">", "<=", ">="}:
+        if operator in _COMPARISONS:
             # A referenced blank cell compares as zero in numeric formulas.
             if a is None and b is None:
                 a, b = 0, 0
@@ -362,9 +475,9 @@ def binary(operator: str, left: Callable[[], Any], right: Callable[[], Any]) -> 
                 b = 0
             if isinstance(a, (int, float, bool)) and isinstance(b, (int, float, bool)):
                 a, b = float(a), float(b)
-            return {"=": lambda: a == b, "<>": lambda: a != b,
-                    "<": lambda: a < b, ">": lambda: a > b,
-                    "<=": lambda: a <= b, ">=": lambda: a >= b}[operator]()
+            elif isinstance(a, str) and isinstance(b, str):
+                a, b = a.casefold(), b.casefold()
+            return _COMPARISONS[operator](a, b)
         x, y = _number(a), _number(b)
         if operator == "+":
             return x + y
@@ -384,6 +497,16 @@ def binary(operator: str, left: Callable[[], Any], right: Callable[[], Any]) -> 
     return ExcelError("#VALUE!")
 
 
+def once(cache, key, compute):
+    if key not in cache:
+        value = compute()
+        # A selected name can still be pending until its caller forces it.
+        if not isinstance(value, (float, int, str, type(None))):
+            return value
+        cache[key] = value
+    return cache[key]
+
+
 def unary(operator: str, value: Callable[[], Any]) -> Any:
     value = reference_value(force(value))
     if _error(value):
@@ -401,27 +524,51 @@ def unary(operator: str, value: Callable[[], Any]) -> Any:
     return ExcelError("#VALUE!")
 
 
-def excel_if(test: Callable[[], Any], yes: Callable[[], Any], no: Callable[[], Any]) -> Any:
+def pv(rate, periods, payment):
+    """Present value of level payments in arrears with zero terminal balance."""
     try:
-        return force(yes) if _truth(force(test)) else force(no)
+        r, n, p = (_number(force(arg)) for arg in (rate, periods, payment))
+        if r <= -1:
+            return ExcelError("#NUM!")
+        return -p * n if not r else p * math.expm1(-n * math.log1p(r)) / r
+    except ExcelError as exc:
+        return exc
+    except (OverflowError, ValueError):
+        return ExcelError("#NUM!")
+
+
+def excel_if(test: Callable[[], Any], yes: Callable[[], Any], no: Callable[[], Any],
+             *, hits=None, site=None) -> Any:
+    try:
+        selected = _truth(force(test))
+        if hits is not None:
+            hits[site] = hits.get(site, 0) | (1 if selected else 2)
+        return force(yes) if selected else force(no)
     except ExcelError as exc:
         return exc
 
 
-def excel_iferror(value: Callable[[], Any], fallback: Callable[[], Any]) -> Any:
+def excel_iferror(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=None, site=None) -> Any:
     try:
         result = force(value)
-        return force(fallback) if _error(result) else result
+        failed = _error(result)
     except ExcelError:
-        return force(fallback)
+        failed = True
+    if hits is not None:
+        hits[site] = hits.get(site, 0) | (2 if failed else 1)
+    return force(fallback) if failed else result
 
 
-def excel_ifna(value: Callable[[], Any], fallback: Callable[[], Any]) -> Any:
+def excel_ifna(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=None, site=None) -> Any:
     try:
         result = force(value)
-        return force(fallback) if _error(result) and result.code == "#N/A" else result
+        tested = reference_value(result)
     except ExcelError as exc:
-        return force(fallback) if exc.code == "#N/A" else exc
+        result = tested = exc
+    failed = isinstance(tested, ExcelError) and tested.code == "#N/A"
+    if hits is not None:
+        hits[site] = hits.get(site, 0) | (2 if failed else 1)
+    return force(fallback) if failed else result
 
 
 def minimum(*values: Callable[[], Any]) -> Any:
@@ -454,6 +601,8 @@ def excel_sum(*values: Callable[[], Any]) -> Any:
 
 
 def _vector(value: Any) -> list[Any]:
+    if isinstance(value, _IndexedKeys):
+        return value
     return _flatten(value)
 
 
@@ -513,6 +662,9 @@ def match(lookup: Callable[[], Any], values: Callable[[], Any], mode: Callable[[
         match_mode = int(_number(force(mode))) if mode is not None else 1
     except ExcelError as exc:
         return exc
+    if match_mode == 0 and isinstance(source, _IndexedKeys) and type(key) in (int, float, str, type(None)):
+        index = source.first.get(source.normalize(key))
+        return index + 1 if index is not None else ExcelError("#N/A")
     error = _first_error([key, *source])
     if error:
         return error
@@ -545,6 +697,14 @@ def _table_rows(table: Any) -> tuple[tuple[Any, ...], ...]:
 def _lookup_row(keys: list[Any], key: Any, approximate: bool) -> int | ExcelError:
     if not keys:
         return ExcelError("#N/A")
+    if isinstance(keys, _IndexedKeys) and type(key) in (int, float, str, type(None)):
+        if approximate and type(key) not in (int, float):
+            return ExcelError("#N/A")
+        index = keys.first.get(keys.normalize(key))
+        if index is not None and (not approximate or keys[index] == key):
+            return index
+        if not approximate:
+            return ExcelError("#N/A")
     if not approximate:
         selected = next((index for index, candidate in enumerate(keys) if _equal(candidate, key)), -1)
         return selected if selected >= 0 else ExcelError("#N/A")
@@ -556,7 +716,6 @@ def _lookup_row(keys: list[Any], key: Any, approximate: bool) -> int | ExcelErro
             return ExcelError("#N/A")
         return max(choices, key=lambda pair: pair[1])[0]
     return ExcelError("#N/A")
-    raise ExcelError("#VALUE!")
 
 
 def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callable[[], Any],
@@ -568,12 +727,25 @@ def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callabl
         approx = _truth(force(approximate)) if approximate is not None else True
     except ExcelError as exc:
         return exc
+    if isinstance(table_value, LogicalReference) and len(table_value.shape) == 2:
+        if isinstance(key, ExcelError):
+            return key
+        start, left = table_value.start
+        height, width = table_value.shape
+        if col < 1 or col > width:
+            return ExcelError("#VALUE!" if col < 1 else "#REF!")
+        keys = [literal(table_value.data[row][left]) for row in range(start, start + height)]
+        selected = _lookup_row(keys, key, approx)
+        if isinstance(selected, ExcelError):
+            return selected
+        result = reference_value(table_value.data[start + selected][left + col - 1])
+        return 0 if result is None or result == "" else result
     error = _first_error([key, table_value])
     if error:
         return error
     if isinstance(table_value, ColumnOverlayTable):
         try:
-            keys = table_value.column(1)
+            keys = table_value.indexed_keys if table_value.index_keys else table_value.column(1)
             selected = _lookup_row(keys, key, approx)
             if isinstance(selected, ExcelError):
                 return selected
@@ -626,7 +798,8 @@ def transpose(value: Callable[[], Any]) -> Any:
     elif isinstance(rows, tuple):
         normalized = [list(row) if isinstance(row, (tuple, list)) else [row] for row in rows]
     elif not isinstance(rows, list):
-        normalized = [[rows]]
+        # A scalar metadata reference arrives as its value, including None for a blank.
+        normalized = [[0 if rows is None else rows]]
     else:
         normalized = [list(row) if isinstance(row, (list, tuple)) else [row] for row in rows]
     if not normalized:
@@ -644,7 +817,7 @@ def indirect(value: Callable[[], Any], resolve: Callable[[str], Any]) -> Any:
         return ExcelError("#REF!")
     try:
         return resolve(name)
-    except CalculationBlocked:
+    except (CalculationBlocked, FormulaRequired):
         raise
     except Exception:
         return ExcelError("#REF!")

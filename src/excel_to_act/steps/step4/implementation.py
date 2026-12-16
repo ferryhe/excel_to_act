@@ -7,10 +7,12 @@ import json
 from pathlib import Path
 from typing import Any
 
+from excel_to_act.schemas.step3_ontology import ModelOntology
 from excel_to_act.steps import conversion_workflow as conversion
 from excel_to_act.steps.conversion_workflow import hash_file, load_workflow, read_json, require_stage_approved
 from excel_to_act.steps.step3.calculation import CalculationBlocked, _parse_reference
-from excel_to_act.steps.step4.external_inputs import load_current_external_bundle
+from excel_to_act.steps.step3.operators import branch_catalog
+from excel_to_act.steps.step4.external_inputs import _evidence_binding, load_current_external_bundle
 from excel_to_act.steps.step4.modular_bundle import (
     _raw_bindings,
     _source_index,
@@ -18,6 +20,7 @@ from excel_to_act.steps.step4.modular_bundle import (
     _named_bindings,
 )
 from excel_to_act.steps.step4.modular_compiler import (
+    bind_ontology,
     build_source_cell_index,
     compile_mapped_families,
     render_grouped_driver,
@@ -369,7 +372,7 @@ def _validate_reference_resolution(
         key = (item.get("variable_id"), _canonical_reference(item.get("source_ref", "")), item.get("role"))
         supplied_extents[key] = item.get("coordinate_mapping")
     if supplied_extents != declared_extents:
-        raise CalculationBlocked("implementation source-cell extents differ from the approved 88-variable plan")
+        raise CalculationBlocked("implementation source-cell extents differ from the approved semantic plan")
 
     trace_names = {}
     for item in trace.get("names", []):
@@ -423,7 +426,7 @@ def _validate_reference_resolution(
 def _preflight_context(workflow_dir: Path, implementation_path: Path) -> dict[str, Any]:
     root, workflow = load_workflow(workflow_dir)
     _manifest, stage3_revision = require_stage_approved(root, 3)
-    context, capture, capture_path, capture_file_sha = load_current_external_bundle(root)
+    context, capture, capture_path, capture_file_sha = load_current_external_bundle(root, allow_no_capture=True)
     stage3_json = root / stage3_revision["artifact"]["json"]
     stage3 = read_json(stage3_json)
     source_sha256 = context["source_sha256"]
@@ -431,14 +434,16 @@ def _preflight_context(workflow_dir: Path, implementation_path: Path) -> dict[st
 
     trace_path = _latest_discovery_trace(root, stage3_revision, source_sha256)
     trace = read_json(trace_path)
+    if trace.get("external_capture_sha256") != capture_file_sha:
+        raise CalculationBlocked("active discovery trace was produced with a different external capture")
     trace["active_trace_sha256"] = hash_file(trace_path)
     semantic_plan = context["semantic_plan"]
     plan_path = context["semantic_plan_path"]
     check_path = context["semantic_check_path"]
     profile_path = context["evidence_paths"]["candidate_profile"][0]
     profile = context["candidate_profile"]
-    scope_path = context["evidence_paths"]["model_scope"][0]
-    model_scope = read_json(scope_path)
+    scope = context["evidence_paths"].get("model_scope")
+    model_scope = read_json(scope[0]) if scope is not None else {}
     input_path = implementation_path.expanduser().resolve()
     if not input_path.is_file():
         raise CalculationBlocked("Step 4 implementation input file is missing")
@@ -464,7 +469,7 @@ def _preflight_context(workflow_dir: Path, implementation_path: Path) -> dict[st
             "trace_path": trace_path, "trace": trace, "semantic_plan": semantic_plan,
             "semantic_plan_path": plan_path, "semantic_check_path": check_path,
             "source_profile": profile, "source_profile_path": profile_path,
-            "scope_path": scope_path, "model_scope": model_scope,
+            "model_scope": model_scope,
             "implementation": implementation, "implementation_path": input_path,
             "implementation_sha256": hash_file(input_path), "catalog": context["catalog"],
             "catalog_path": context["catalog_path"], "context": context}
@@ -487,7 +492,14 @@ def validate_implementation(workflow_dir: Path, implementation_path: Path) -> di
             raise CalculationBlocked(f"current source name is not mapped: {name}")
         return f"runtime.lookup_name(values, {name.casefold()!r})"
 
-    compiled = compile_mapped_families(plan, context["trace"], resolve_name)
+    definition = context["stage3"].get("ontology")
+    programs = None
+    catalog = None
+    if definition is not None and definition.get("schema_version") != "step3.ontology.v1":
+        model = ModelOntology.model_validate(definition)
+        programs = bind_ontology(model, context["semantic_plan"], hash_file(context["semantic_plan_path"]))
+        catalog = branch_catalog(model, context["stage3"]["design"].get("object_model", {}).get("branch_exclusions"))
+    compiled = compile_mapped_families(plan, context["trace"], resolve_name, programs)
     generated_source = render_grouped_driver(plan, compiled)
     compile(generated_source, "pricing.py", "exec")
     if compiled["compiled_member_count"] != counts["ordinary_formula_count"]:
@@ -495,7 +507,18 @@ def validate_implementation(workflow_dir: Path, implementation_path: Path) -> di
     if compiled.get("unsupported_references") or compiled.get("unsupported_names"):
         raise CalculationBlocked("preflight compiler left active source references or names unresolved")
     return {**context, "projected_plan": plan, "projected_profile": profile,
-            "coverage": counts, "compiled": compiled, "driver_source": generated_source}
+            "coverage": counts, "compiled": compiled, "driver_source": generated_source,
+            "programs": programs, "branch_catalog": catalog}
+
+
+def _capture_binding(validated: dict[str, Any]) -> dict[str, Any] | None:
+    capture = validated["capture"]
+    if capture is None:
+        return None
+    return {"path": str(validated["capture_path"]),
+            "artifact_sha256": validated["capture_file_sha256"],
+            "capture_sha256": capture.get("external_capture_sha256"),
+            "values_sha256": capture.get("external_values_sha256")}
 
 
 def create_implementation_plan(workflow_dir: Path, implementation_path: Path) -> dict[str, Any]:
@@ -535,12 +558,8 @@ def create_implementation_plan(workflow_dir: Path, implementation_path: Path) ->
                                 "sha256": evidence["candidate_trace"][1]},
             "candidate_profile": {"path": str(evidence["candidate_profile"][0]),
                                   "sha256": evidence["candidate_profile"][1]},
-            "model_scope": {"path": str(evidence["model_scope"][0]),
-                            "sha256": evidence["model_scope"][1]},
-            "external_capture": {"path": str(validated["capture_path"]),
-                                 "artifact_sha256": validated["capture_file_sha256"],
-                                 "capture_sha256": validated["capture"].get("external_capture_sha256"),
-                                 "values_sha256": validated["capture"].get("external_values_sha256")},
+            "model_scope": _evidence_binding(evidence, "model_scope"),
+            "external_capture": _capture_binding(validated),
             "active_trace": {"path": str(validated["trace_path"]),
                              "sha256": hash_file(validated["trace_path"])},
             "reference_resolution": validated["implementation"]["reference_resolution"],
@@ -574,7 +593,7 @@ def create_implementation_plan(workflow_dir: Path, implementation_path: Path) ->
                  f"Business inputs: {payload['business_input_count']} ({payload['raw_business_input_count']} raw and {payload['external_business_input_count']} formula-derived external); model variables: {payload['model_variable_count']} ({payload['derived_variable_count']} derived).",
                  f"Raw source coordinates: {payload['coverage']['raw_source_coordinate_count']}; catalog metadata coordinates: {payload['coverage']['source_metadata_coordinate_count']} across {len(payload['adapter_metadata_groups'])} groups; metadata-initialized derived variables: {payload['coverage']['metadata_seed_binding_count']}.",
                  f"Trace-proved same-index schedule refinements: {len(payload['execution_refinements'])}.",
-                 "The reviewed 88-variable plan is projected to the fresh active trace. Source names, table bindings, and execution passes compiled in memory.",
+                 "The reviewed model plan is projected to the fresh active trace. Source names, table bindings, and execution passes compiled in memory.",
                  "This preflight calls no native Excel and reads no formula caches. It does not append or approve a Stage 4 generation report.", ""]
         md_path = revision_dir / "implementation_plan.md"
         md_path.write_text("\n".join(lines), encoding="utf-8")
@@ -644,12 +663,8 @@ def load_current_implementation_plan(
                              "sha256": evidence["candidate_trace"][1]},
         "candidate_profile": {"path": str(evidence["candidate_profile"][0]),
                                "sha256": evidence["candidate_profile"][1]},
-        "model_scope": {"path": str(evidence["model_scope"][0]),
-                        "sha256": evidence["model_scope"][1]},
-        "external_capture": {"path": str(validated["capture_path"]),
-                             "artifact_sha256": validated["capture_file_sha256"],
-                             "capture_sha256": validated["capture"].get("external_capture_sha256"),
-                             "values_sha256": validated["capture"].get("external_values_sha256")},
+        "model_scope": _evidence_binding(evidence, "model_scope"),
+        "external_capture": _capture_binding(validated),
         "active_trace": {"path": str(validated["trace_path"]),
                          "sha256": hash_file(validated["trace_path"])},
         "execution_plan": validated["implementation"]["execution_plan"],

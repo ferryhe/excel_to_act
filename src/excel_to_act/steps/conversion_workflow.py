@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import cache
 import hashlib
 import json
 import math
@@ -420,7 +421,9 @@ def append_stage_artifact(
         raise ValueError("stage revision output already exists; use a new workflow root")
     json_content = json_bytes(payload)
     md_content = markdown.encode("utf-8")
-    files = {key: {"path": str(path.expanduser().resolve()), "sha256": hash_file(path)}
+    # Case profiles often share one large inventory. Keep every binding and read each file once per check.
+    digest = cache(hash_file)
+    files = {key: {"path": str(path.expanduser().resolve()), "sha256": digest(path)}
              for key, path in (input_files or {}).items()}
     stage_hashes: dict[str, dict[str, Any]] = {}
     for key, supplied in (input_stages or {}).items():
@@ -472,9 +475,10 @@ def append_stage_artifact(
 
 def _revision_staleness(root: Path, manifest: dict[str, Any], stage: int, revision: dict[str, Any]) -> list[str]:
     reasons: list[str] = []
+    digest = cache(hash_file)
     for key, item in revision.get("input_files", {}).items():
         path = Path(item["path"])
-        if not path.is_file() or hash_file(path) != item.get("sha256"):
+        if not path.is_file() or digest(path) != item.get("sha256"):
             reasons.append(f"input file changed or missing: {key}")
     for key, expected in revision.get("input_stages", {}).items():
         try:
@@ -890,6 +894,21 @@ def _evidence_file(evidence_path: Path, record: dict[str, Any], label: str) -> P
     return path
 
 
+def _variation_gap(manifest: dict[str, Any], report: dict[str, Any]) -> str | None:
+    if workflow_origin(manifest) != "native":
+        return None
+    if (manifest.get("mode") == "synthetic_fixture"
+            and report.get("schema_version") != "step5.validation_report.v1"):
+        return None
+    coverage = report.get("variation_coverage")
+    if (report.get("execution_mode") != "exact_cases" or not isinstance(coverage, dict)
+            or coverage.get("status") != "pass" or coverage.get("case_count") != report.get("case_count")):
+        return ("Step 5 requires the full approved variation matrix. A baseline alone cannot be approved. "
+                "Run step5 run-variations or return to Step 3 to expand the input and vector boundary "
+                "and regenerate Step 4.")
+    return None
+
+
 def stage_status(
     root: Path, manifest: dict[str, Any], stage: int,
     *, revision_override: dict[str, Any] | None = None,
@@ -1013,6 +1032,13 @@ def stage_status(
                 "return_to": rejected.get("return_to"), "reasons": [rejected.get("message", "rejected")]}
     approved = all(decisions.get(role, {}).get("decision") == "approve" for role in reviewer_pair)
     status = "approved" if approved else "awaiting_confirmation"
+    reasons = []
+    if stage == 5 and origin == "native" and not approved:
+        report = read_json(root / revision["artifact"]["json"])
+        gap = _variation_gap(manifest, report)
+        if gap and report.get("status") == "ready_for_review":
+            status = "variation_required"
+            reasons.append(gap)
     if manifest.get("mode") == "synthetic_fixture" and approved:
         status = "simulated_approved"
     if stage == 3:
@@ -1032,7 +1058,7 @@ def stage_status(
             "agent": _receipt_summary(decisions.get("agent")),
             "human": _receipt_summary(decisions.get("human")),
             "typesafe": advisory_typesafe_summary if is_input_boundary else _receipt_summary(decisions.get("typesafe")),
-            "reasons": []}
+            "reasons": reasons}
 
 
 def require_stage_approved(root: Path, stage: int) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1180,6 +1206,15 @@ def record_decision(
         artifact_payload = read_json(root / revision["artifact"]["json"])
         if isinstance(artifact_payload, dict) and artifact_payload.get("status") in {"blocked", "fail", "failed", "not_ready"}:
             raise ValueError("cannot approve a stage artifact whose status is blocked, failed, or not ready")
+        if stage == 5 and v2:
+            gap = _variation_gap(manifest, artifact_payload)
+            if gap:
+                raise ValueError(gap)
+            if artifact_payload.get("schema_version") == "step5.validation_report.v1":
+                from excel_to_act.steps.seven_stage import _require_stage5
+
+                _require_stage5(artifact_payload, manifest["source"]["workbook_sha256"],
+                                revision["input_stages"]["4"]["json_sha256"])
         if any(item.get("decision") == "reject" for item in revision.get("decisions", [])):
             raise ValueError("cannot approve an artifact revision that already has a rejection; create a replacement revision")
         if reviewer in {"human", "typesafe"} and not any(

@@ -1,0 +1,324 @@
+{
+  "fields": {
+    "AnnuityIndicator": {
+      "type": "string",
+      "range": {
+        "status": "enum",
+        "values": [
+          "No",
+          "Yes"
+        ]
+      }
+    },
+    "BirthdayPaymentIndicator": {
+      "type": "string",
+      "range": {
+        "status": "enum",
+        "values": [
+          "No",
+          "Yes"
+        ]
+      }
+    },
+    "MaturityPaymentIndicator": {
+      "type": "string",
+      "range": {
+        "status": "enum",
+        "values": [
+          "No",
+          "Yes"
+        ]
+      }
+    },
+    "TotallyDisabledOption": {
+      "type": "string",
+      "range": {
+        "status": "enum",
+        "values": [
+          "No",
+          "Yes"
+        ]
+      }
+    },
+    "AnnuityPaymentFix": {
+      "type": "number",
+      "range": {
+        "status": "declared",
+        "minimum": 0
+      }
+    },
+    "AnnuityPaymentMult": {
+      "type": "number",
+      "range": {
+        "status": "declared",
+        "minimum": 0
+      }
+    },
+    "AnnuityPaymentTab": {
+      "type": "string",
+      "range": {
+        "status": "enum",
+        "values": [
+          "Level100",
+          "None",
+          "AnnuityTable"
+        ]
+      }
+    },
+    "BirthdayPaymentFix": {
+      "type": "number",
+      "range": {
+        "status": "declared",
+        "minimum": 0
+      }
+    },
+    "BirthdayPaymentMult": {
+      "type": "number",
+      "range": {
+        "status": "declared",
+        "minimum": 0
+      }
+    },
+    "BirthdayPaymentTab": {
+      "type": "string",
+      "range": {
+        "status": "enum",
+        "values": [
+          "Level100",
+          "None",
+          "AnnuityTable"
+        ]
+      }
+    },
+    "MaturityPaymentFix": {
+      "type": "number",
+      "range": {
+        "status": "declared",
+        "minimum": 0
+      }
+    },
+    "MaturityPaymentMult": {
+      "type": "number",
+      "range": {
+        "status": "declared",
+        "minimum": 0
+      }
+    },
+    "MaturityPaymentTab": {
+      "type": "string",
+      "range": {
+        "status": "enum",
+        "values": [
+          "Level100",
+          "None",
+          "AnnuityTable"
+        ]
+      }
+    },
+    "BirthdayPaymentAge": {
+      "type": "integer",
+      "range": {
+        "status": "declared",
+        "minimum": 0,
+        "maximum": 105
+      }
+    },
+    "TotallyDisabledRate": {
+      "type": "number",
+      "range": {
+        "status": "declared",
+        "minimum": 0
+      }
+    },
+    "PaymentTime": {
+      "type": "string",
+      "range": {
+        "status": "enum",
+        "values": [
+          "BOP",
+          "EOP"
+        ]
+      }
+    },
+    "AVG_SA": {
+      "type": "number",
+      "range": {
+        "status": "declared",
+        "minimum": 1
+      }
+    },
+    "AnnuityStartingTimeType": {
+      "type": "string",
+      "range": {
+        "status": "enum",
+        "values": [
+          "Starting Age",
+          "Starting Pol Y"
+        ]
+      }
+    },
+    "AnnuityStartingTime": {
+      "type": "integer",
+      "range": {
+        "status": "enum",
+        "values": [
+          40,
+          45,
+          50,
+          55,
+          60,
+          65
+        ]
+      }
+    },
+    "AnnuityPaymentTerm": {
+      "type": "integer",
+      "range": {
+        "status": "declared",
+        "minimum": 1,
+        "maximum": 105
+      }
+    },
+    "Payment": {
+      "type": "string",
+      "range": {
+        "status": "enum",
+        "values": [
+          "Annually",
+          "Monthly"
+        ]
+      }
+    },
+    "Amount": {
+      "type": "number",
+      "range": {
+        "status": "declared",
+        "minimum": 0
+      }
+    },
+    "AnnuityRate": {
+      "type": "number",
+      "range": {
+        "status": "declared",
+        "minimum": 0
+      }
+    }
+  },
+  "ranges": {
+    "annuity_years": {
+      "ref": "Annuity_Table!A11:A116",
+      "role": "literal"
+    },
+    "annuity_factors": {
+      "ref": "Annuity_Table!G11:H22",
+      "role": "literal"
+    },
+    "annual_amount": {
+      "ref": "Main!F57",
+      "role": "formula",
+      "module": "annuity",
+      "name": "AmountPerYear"
+    },
+    "annuity_age": {
+      "ref": "Annuity_Table!B12:B116",
+      "role": "formula",
+      "module": "annuity"
+    },
+    "by_policy_year": {
+      "ref": "Annuity_Table!C12:C116",
+      "role": "formula",
+      "module": "annuity"
+    },
+    "by_age": {
+      "ref": "Annuity_Table!D12:D116",
+      "role": "formula",
+      "module": "annuity"
+    },
+    "annuity_amount": {
+      "ref": "Annuity_Table!E12:E116",
+      "role": "formula",
+      "module": "annuity"
+    },
+    "annuity_benefit": {
+      "ref": "Benefit_Table!L5:L110",
+      "role": "formula",
+      "module": "annuity"
+    }
+  },
+  "tables": {
+    "AnnuityTable": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "Benefit_Table": [
+      10
+    ]
+  },
+  "dependencies": {
+    "annual_amount": [
+      "param_Payment",
+      "param_Amount",
+      "param_AnnuityRate"
+    ],
+    "annuity_age": [
+      "param_IssueAge",
+      "annuity_years"
+    ],
+    "by_policy_year": [
+      "param_AnnuityStartingTimeType",
+      "param_PaymentTime",
+      "param_AnnuityStartingTime",
+      "param_AnnuityPaymentTerm",
+      "annuity_years"
+    ],
+    "by_age": [
+      "param_AnnuityStartingTimeType",
+      "param_AnnuityStartingTime",
+      "param_AnnuityPaymentTerm",
+      "annuity_age"
+    ],
+    "annuity_amount": [
+      "param_AnnuityStartingTimeType",
+      "param_Payment",
+      "param_Amount",
+      "annual_amount",
+      "by_age",
+      "by_policy_year",
+      "param_AnnuityStartingTime",
+      "param_Sex",
+      "annuity_factors"
+    ],
+    "annuity_benefit": [
+      "annuity_years",
+      "annuity_amount"
+    ],
+    "premium_X_10": [
+      "param_TotallyDisabledRate"
+    ],
+    "premium_Z_10": [
+      "param_TotallyDisabledRate"
+    ],
+    "premium_BQ_10": [
+      "annuity_benefit",
+      "param_AnnuityPaymentFix",
+      "param_AnnuityPaymentMult",
+      "param_AnnuityPaymentTab"
+    ],
+    "premium_BR_10": [
+      "annuity_benefit",
+      "param_BirthdayPaymentFix",
+      "param_BirthdayPaymentMult",
+      "param_BirthdayPaymentTab",
+      "param_BirthdayPaymentAge"
+    ],
+    "premium_BS_10": [
+      "annuity_benefit",
+      "param_MaturityPaymentFix",
+      "param_MaturityPaymentMult",
+      "param_MaturityPaymentTab"
+    ]
+  }
+}

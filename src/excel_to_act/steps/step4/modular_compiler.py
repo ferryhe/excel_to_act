@@ -15,25 +15,15 @@ from openpyxl.utils.cell import (
     range_boundaries,
 )
 
+from excel_to_act.schemas.step3_ontology import ARITY, ModelOntology
 from excel_to_act.steps.step3.calculation import CalculationBlocked, CellRange, ExcelError, _Parser, _parse_reference
+from excel_to_act.steps.step3.operators import CALLS, decision_sites, lower_program
 
 
-_CALLS = {
-    "IF": ("excel_if", 2, 3),
-    "IFERROR": ("excel_iferror", 2, 2),
-    "IFNA": ("excel_ifna", 2, 2),
-    "AND": ("excel_and", 1, 255),
-    "OR": ("excel_or", 1, 255),
-    "MIN": ("minimum", 1, 255),
-    "MAX": ("maximum", 1, 255),
-    "SUM": ("excel_sum", 1, 255),
-    "SUMPRODUCT": ("sumproduct", 1, 255),
-    "MATCH": ("match", 2, 3),
-    "VLOOKUP": ("vlookup", 3, 4),
-    "TRANSPOSE": ("transpose", 1, 1),
-    "OFFSET": ("offset", 3, 5),
-    "INDIRECT": ("indirect", 1, 1),
-}
+_HELPERS = {"if": "excel_if", "iferror": "excel_iferror", "ifna": "excel_ifna",
+            "and": "excel_and", "or": "excel_or", "sum": "excel_sum",
+            "min": "minimum", "max": "maximum", "lookup": "vlookup"}
+_CALLS = {name: (_HELPERS.get(op, op), *ARITY[op]) for op, name in CALLS.items()}
 _FUNCTION_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -413,12 +403,51 @@ def _ast_skeleton(node: Any) -> Any:
     return (kind,)
 
 
+_ReferenceAlignment = dict[tuple[str, int, int, int, str, int], dict[tuple[tuple[int, ...], int], int]]
+
+
+def bind_ontology(model: ModelOntology, plan: dict, plan_sha256: str) -> dict[str, tuple]:
+    """Check the complete design once, before projecting any active case subset."""
+    if (model.source_sha256 != plan["source"]["source_sha256"]
+            or model.semantic_plan_sha256 != plan_sha256):
+        raise CalculationBlocked("Ontology belongs to a different workbook or semantic plan")
+    if model.inputs.keys() | model.calculations.keys() != plan["variables"].keys():
+        raise CalculationBlocked("Ontology object IDs differ from the plan")
+    for key, variable in plan["variables"].items():
+        if (key in model.calculations) != (variable["role"] == "derived"):
+            raise CalculationBlocked(f"Ontology role differs for {key}")
+        value = model.inputs[key].value if key in model.inputs else model.calculations[key].output
+        if value.shape != variable["shape"]:
+            raise CalculationBlocked(f"Ontology shape differs for {key}")
+    expected = {_address_key(addr): (item["variable_id"], item["equation_family_id"])
+                for item in plan["source_mappings"] for addr in item["source_members"]}
+    programs = {}
+    for key, calc in model.calculations.items():
+        for formula, sites in decision_sites(key, calc):
+            fill = _parse_reference(formula.fill, "")
+            if (not fill or not fill.sheet or fill.min_col != fill.max_col or fill.min_row > fill.max_row
+                    or _address_key(formula.origin) != _address_key(fill.address.split(":")[0])):
+                raise CalculationBlocked(f"Invalid ontology fill at {formula.origin}")
+            column = get_column_letter(fill.min_col)
+            for row in range(fill.min_row, fill.max_row + 1):
+                address = f"{fill.sheet.casefold()}!{column}{row}"
+                if expected.pop(address, None) != (key, formula.family_id):
+                    raise CalculationBlocked(f"Unexpected or duplicate ontology binding at {address}")
+                try:
+                    programs[address] = lower_program(formula.program, row, iter(sites))
+                except CalculationBlocked as exc:
+                    raise CalculationBlocked(f"{address}: {exc}") from exc
+    if expected:
+        raise CalculationBlocked(f"Missing ontology program at {next(iter(expected))}")
+    return programs
+
+
 def _infer_group_axis_alignments(
     semantic_plan: dict[str, Any],
-    formula_by_address: dict[str, str],
+    formula_by_address: dict[str, tuple],
     source_index: dict[tuple[str, int, int], list[SourceCell]],
     source_literals: set[str] | None = None,
-) -> dict[tuple[str, int, int, int, str, int], int]:
+) -> _ReferenceAlignment:
     """Infer index coupling only when translated formulas demonstrate a constant offset."""
     mappings = semantic_plan.get("source_mappings", [])
     groups: dict[tuple[str, Any], list[dict[str, Any]]] = {}
@@ -431,19 +460,18 @@ def _infer_group_axis_alignments(
         for address in mapping.get("source_members", []):
             formula = formula_by_address.get(_address_key(address))
             target = _parse_reference(address, "Main")
-            if not isinstance(formula, str) or target is None:
+            if formula is None or target is None:
                 continue
-            try:
-                skeleton = _ast_skeleton(_Parser(formula, target.sheet).parse())
-            except CalculationBlocked:
-                continue
+            skeleton = _ast_skeleton(formula)
             groups.setdefault((str(equation_id), skeleton), []).append({
                 "address": address, "formula": formula, "target": target,
                 "variable_id": variable_id,
             })
 
     observations: dict[tuple[str, int, int, int, str, int], list[tuple[tuple[int, ...], int]]] = {}
+    alignments: _ReferenceAlignment = {}
     for members in groups.values():
+        metadata_tracks: dict[tuple[Any, ...], list[tuple[int, int, int]]] = {}
         for member in members:
             target = member["target"]
             variable_id = member["variable_id"]
@@ -454,8 +482,7 @@ def _infer_group_axis_alignments(
             if len(output_unique) != 1:
                 continue
             output = next(iter(output_unique.values()))
-            parsed = _Parser(member["formula"], target.sheet).parse()
-            for occurrence, reference in enumerate(_reference_nodes(parsed)):
+            for occurrence, reference in enumerate(_reference_nodes(member["formula"])):
                 try:
                     referenced_rows = _resolved_source_cells(reference, variable_id, semantic_plan,
                                                              source_index, source_literals)
@@ -469,8 +496,22 @@ def _infer_group_axis_alignments(
                             marker = (variable_id, occurrence, row_offset, col_offset,
                                       cell.variable_id, source_dimension)
                             observations.setdefault(marker, []).append((output.indices, source_index_value))
+                            if cell.role == "adapter_metadata" and len(output.indices) == 1:
+                                track = (marker, target.sheet.casefold(), target.min_col,
+                                         reference.sheet.casefold(), reference.min_col + col_offset,
+                                         reference.min_row + row_offset - target.min_row)
+                                metadata_tracks.setdefault(track, []).append(
+                                    (target.min_row, output.indices[0], source_index_value))
 
-    alignments: dict[tuple[str, int, int, int, str, int], int] = {}
+        for (marker, *_source_coordinates), points in metadata_tracks.items():
+            ordered = sorted(set(points))
+            for first, second in zip(ordered, ordered[1:]):
+                # Both the physical cells and the logical coordinates must advance together.
+                if second == tuple(coordinate + 1 for coordinate in first):
+                    proved = alignments.setdefault(marker, {})
+                    for _row, owner_index, source_index_value in (first, second):
+                        proved[((owner_index,), source_index_value)] = 0
+
     for marker, pairs in observations.items():
         owner_dimension_count = len(pairs[0][0])
         choices = []
@@ -481,7 +522,7 @@ def _infer_group_axis_alignments(
             if len(set(owner_values)) > 1 and len(offsets) == 1:
                 choices.append(owner_dimension)
         if len(choices) == 1:
-            alignments[marker] = choices[0]
+            alignments[marker] = dict.fromkeys(pairs, choices[0])
     return alignments
 
 
@@ -494,7 +535,7 @@ def lower_mapped_reference(
     semantic_plan: dict[str, Any],
     source_index: dict[tuple[str, int, int], list[SourceCell]],
     reference_occurrence: int | None = None,
-    axis_alignments: dict[tuple[str, int, int, int, str, int], int] | None = None,
+    axis_alignments: _ReferenceAlignment | None = None,
     source_literals: set[str] | None = None,
 ) -> str:
     """Lower a concrete source reference to declared named variables and logical indices."""
@@ -504,11 +545,13 @@ def lower_mapped_reference(
     def explicit_alignment(row_index: int, col_index: int, cell: SourceCell) -> dict[int, int]:
         if axis_alignments is None or reference_occurrence is None:
             return {}
-        return {dimension: owner_dimension
-                for (owner_id, occurrence, mapped_row, mapped_col, variable_id, dimension), owner_dimension
-                in axis_alignments.items()
-                if (owner_id, occurrence, mapped_row, mapped_col, variable_id) ==
-                (owner_variable_id, reference_occurrence, row_index, col_index, cell.variable_id)}
+        result = {}
+        for dimension, index in enumerate(cell.indices):
+            key = (owner_variable_id, reference_occurrence, row_index, col_index, cell.variable_id, dimension)
+            owner_dimension = axis_alignments.get(key, {}).get((owner_indices, index))
+            if owner_dimension is not None:
+                result[dimension] = owner_dimension
+        return result
 
     if len(rows) == 1 and len(rows[0]) == 1:
         cell = rows[0][0]
@@ -560,10 +603,36 @@ def lower_mapped_reference(
     return "runtime.table_view([" + ", ".join("[" + ", ".join(row) + "]" for row in matrix) + "])"
 
 
+def _row_offset_column(
+    reference: CellRange, variables: dict[str, Any],
+    source_index: dict[tuple[str, int, int], list[SourceCell]],
+) -> str | None:
+    sheet, row, col = reference.sheet.casefold(), reference.min_row, reference.min_col
+    anchor = source_index.get((sheet, row, col), [])
+    # An exact case can reduce A1:OFFSET(A1,0,0) to one mapped scalar.
+    if (len(anchor) == 1 and anchor[0].role == "formula_output" and not anchor[0].indices
+            and variables[anchor[0].variable_id]["shape"] == []):
+        return f"[values[{anchor[0].variable_id!r}]]"
+    below = source_index.get((sheet, row + 1, col), [])
+    if (len(anchor) != 1 or anchor[0].role != "adapter_metadata"
+            or len(below) != 1 or below[0].role != "formula_output" or len(below[0].indices) != 1):
+        return None
+    metadata, series = anchor[0], below[0]
+    start = series.indices[0]
+    stop = variables[series.variable_id]["shape"][0]
+    for index in range(start, stop):
+        expected = SourceCell(series.variable_id, (index,), series.axes, series.role)
+        if source_index.get((sheet, row + 1 + index - start, col)) != [expected]:
+            return None
+    return (f"[runtime.adapter_metadata(values, {metadata.metadata_group!r}, {metadata.indices!r}), "
+            f"*values[{series.variable_id!r}][{start}:{stop}]]")
+
+
 def compile_mapped_families(
     semantic_plan: dict[str, Any],
-    trace: dict[str, Any],
+    trace: dict[str, Any] | None,
     resolve_name: Callable[[str, str, str], str],
+    programs: dict[str, tuple] | None = None,
 ) -> dict[str, Any]:
     """Compile each reviewed source family once, deduplicating equal semantic bodies."""
     variables = semantic_plan.get("variables", {})
@@ -576,15 +645,32 @@ def compile_mapped_families(
         raise CalculationBlocked("semantic plan has invalid variable or equation-family declarations")
 
     source_index = build_source_cell_index(semantic_plan)
+    portable = trace is None and programs is not None
+    if trace is None:
+        if programs is None:
+            raise CalculationBlocked("A trace or bound ontology programs are required")
+        trace = {"cells": []}
     trace_cells = trace.get("cells")
     if not isinstance(trace_cells, list):
         raise CalculationBlocked("active trace has no formula records")
-    formula_by_address = {
+    source_formulas = {
         _address_key(item.get("address")): item.get("formula")
         for item in trace_cells
         if isinstance(item, dict) and item.get("role") == "calculated_formula"
         and isinstance(item.get("formula"), str)
     }
+    formula_by_address = {}
+    for mapping in semantic_plan.get("source_mappings", []):
+        for address in mapping.get("source_members", []):
+            key = _address_key(address)
+            if not portable and key not in source_formulas:
+                raise CalculationBlocked(f"active trace formula is missing for semantic member: {address}")
+            if programs is None:
+                formula_by_address[key] = _Parser(source_formulas[key], address.rsplit("!", 1)[0]).parse()
+            elif key in programs:
+                formula_by_address[key] = programs[key]
+            else:
+                raise CalculationBlocked(f"Missing ontology program at {address}")
     source_literals = {_address_key(address) for address in semantic_plan.get("adapter_source_literals", [])
                        if isinstance(address, str)}
     axis_alignments = _infer_group_axis_alignments(semantic_plan, formula_by_address, source_index,
@@ -615,9 +701,7 @@ def compile_mapped_families(
         member_implementations: list[tuple[str, str, str, tuple[str, ...]]] = []
         for address in member_addresses:
             key = _address_key(address)
-            formula = formula_by_address.get(key)
-            if not isinstance(formula, str):
-                raise CalculationBlocked(f"active trace formula is missing for semantic member: {address}")
+            formula = formula_by_address[key]
             parsed = _parse_reference(address, "Main")
             if parsed is None:
                 raise CalculationBlocked(f"semantic formula member is not a qualified cell: {address}")
@@ -630,8 +714,7 @@ def compile_mapped_families(
             output = next(iter(unique.values()))
             index_parameters = tuple(f"i{dimension}" for dimension in range(len(output.indices)))
             reference_counter = 0
-            parsed_formula = _Parser(formula, parsed.sheet).parse()
-            for node_kind, token in _unsupported_nodes(parsed_formula):
+            for node_kind, token in _unsupported_nodes(formula):
                 if node_kind == "unsupported_reference":
                     unsupported_references.append({"source_family_id": family_id,
                                                    "formula_cell": key,
@@ -668,6 +751,7 @@ def compile_mapped_families(
             source = compile_formula_function(
                 "compiled_formula", formula, parsed.sheet, address,
                 reference_resolver, family_name_resolver, index_parameters=index_parameters,
+                resolve_metadata_column=lambda ref: _row_offset_column(ref, variables, source_index),
             )
             header, original_body = source.split("\n", 1)
             original_parameters = header[len("def compiled_formula("):-2].split(", ")[1:]
@@ -743,7 +827,7 @@ def _build_execution_schedule(
         raise CalculationBlocked("semantic plan lacks variables, mappings, or execution passes")
     if not passes:
         return {"family_contexts": {}, "family_pass": {}, "family_rank": {},
-                "family_dependencies": {}, "same_index_dependencies": {},
+                "family_dependencies": {}, "same_index_dependencies": {}, "lagged_family_dependencies": {},
                 "lagged_edges": [], "same_pass_edge_count": 0,
                 "cross_pass_edge_count": 0, "future_edge_count": 0,
                 "lagged_edge_count": 0}
@@ -922,6 +1006,7 @@ def _build_execution_schedule(
 
     family_dependencies: dict[str, set[str]] = {family_id: set() for family_id in family_contexts}
     same_index_dependencies: dict[str, set[str]] = {family_id: set() for family_id in family_contexts}
+    lagged_family_dependencies: dict[str, set[str]] = {}
     lagged_edges: list[dict[str, Any]] = []
     same_pass_edges = 0
     cross_pass_edges = 0
@@ -1025,6 +1110,7 @@ def _build_execution_schedule(
                 same_index_dependencies[consumer_family].add(prerequisite_family)
                 family_dependencies[consumer_family].add(prerequisite_family)
             elif prerequisite_index < consumer_index:
+                lagged_family_dependencies.setdefault(consumer_family, set()).add(prerequisite_family)
                 lagged_edges.append({"consumer": consumer_address,
                                      "prerequisite": prerequisite_address,
                                      "lag": consumer_index - prerequisite_index,
@@ -1068,6 +1154,7 @@ def _build_execution_schedule(
         "physical_row_clusters": physical_row_clusters,
         "family_dependencies": {key: sorted(value) for key, value in family_dependencies.items()},
         "same_index_dependencies": {key: sorted(value) for key, value in same_index_dependencies.items()},
+        "lagged_family_dependencies": {key: sorted(value) for key, value in lagged_family_dependencies.items()},
         "lagged_edges": lagged_edges,
         "same_pass_edge_count": same_pass_edges,
         "cross_pass_edge_count": cross_pass_edges,
@@ -1096,9 +1183,10 @@ def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, 
     dependencies = schedule.get("family_dependencies", {})
     ranks = schedule.get("family_rank", {})
     same_index_dependencies = schedule.get("same_index_dependencies", {})
+    lagged_dependencies = schedule.get("lagged_family_dependencies", {})
     physical_row_clusters = schedule.get("physical_row_clusters", {})
     if not all(isinstance(value, dict) for value in
-               (contexts, dependencies, ranks, same_index_dependencies)):
+               (contexts, dependencies, ranks, same_index_dependencies, lagged_dependencies)):
         raise CalculationBlocked("trace-derived family execution schedule is incomplete")
 
     source_index = build_source_cell_index(semantic_plan)
@@ -1141,6 +1229,12 @@ def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, 
                                          physical_row_clusters)
             for family_id in pass_families
         }
+        prerequisites = {
+            family_id: (set(dependencies.get(family_id, [])) | set(lagged_dependencies.get(family_id, [])))
+            & cluster_by_family.keys()
+            for family_id in pass_families
+        }
+        cluster_by_family = _split_scalar_bridges(cluster_by_family, contexts, prerequisites, array_instances)
         clusters: dict[tuple[Any, ...], list[str]] = {}
         for family_id in pass_families:
             clusters.setdefault(cluster_by_family[family_id], []).append(family_id)
@@ -1151,9 +1245,7 @@ def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, 
         }
         for family_id in pass_families:
             consumer_cluster = cluster_by_family[family_id]
-            for prerequisite_family in dependencies.get(family_id, []):
-                if prerequisite_family not in cluster_by_family:
-                    continue
+            for prerequisite_family in prerequisites[family_id]:
                 prerequisite_cluster = cluster_by_family[prerequisite_family]
                 if prerequisite_cluster != consumer_cluster:
                     cluster_dependencies[consumer_cluster].add(prerequisite_cluster)
@@ -1206,6 +1298,56 @@ def _schedule_cluster(family_id: str, context: dict[str, Any],
         return ("axis", context["axis"], context["dimension"],
                 context.get("source_sheet") or family_id)
     return ("axis", context["axis"], context["dimension"])
+
+
+def _split_scalar_bridges(
+    clusters: dict[str, tuple[Any, ...]], contexts: dict[str, dict[str, Any]],
+    prerequisites: dict[str, set[str]], arrays: dict[str, dict[str, Any]],
+) -> dict[str, tuple[Any, ...]]:
+    scalars = [family_id for family_id, cluster in clusters.items()
+               if cluster[0] == "single" and contexts[family_id]["axis"] is None
+               and contexts[family_id]["execution"] == "scalar" and family_id not in arrays
+               and contexts[family_id]["source_sheet"] is not None
+               and prerequisites[family_id]]
+    if not scalars:
+        return clusters
+
+    dependents: dict[str, set[str]] = {family_id: set() for family_id in clusters}
+    for consumer, family_prerequisites in prerequisites.items():
+        for prerequisite in family_prerequisites:
+            dependents[prerequisite].add(consumer)
+
+    # A partition must move all members of an atomic recurrence together.
+    recurrence_members: dict[tuple[Any, ...], set[str]] = {}
+    for family_id, cluster in clusters.items():
+        context = contexts[family_id]
+        if cluster[0] == "axis" and context["execution"] == "ascending_recurrence":
+            recurrence_members.setdefault((cluster, context["recurrence_group"]), set()).add(family_id)
+    peers = {family_id: members for members in recurrence_members.values() for family_id in members}
+
+    def reachable(start: str, edges: dict[str, set[str]]) -> set[str]:
+        seen: set[str] = set()
+        pending = list(edges[start])
+        while pending:
+            family_id = pending.pop()
+            if family_id not in seen:
+                seen.add(family_id)
+                pending.extend(edges[family_id] | peers.get(family_id, set()))
+        return seen
+
+    after_scalars: dict[str, list[str]] = {}
+    for scalar in sorted(scalars):
+        sheet = contexts[scalar]["source_sheet"]
+        upstream_loops = {
+            clusters[family_id] for family_id in reachable(scalar, prerequisites)
+            if clusters[family_id][0] == "axis" and contexts[family_id]["source_coordinate"] == "row"
+            and contexts[family_id]["source_sheet"] == sheet
+        }
+        for family_id in reachable(scalar, dependents):
+            if clusters[family_id] in upstream_loops:
+                after_scalars.setdefault(family_id, []).append(scalar)
+    return {family_id: cluster[:3] + ((cluster[3:], tuple(after_scalars[family_id])),)
+            if family_id in after_scalars else cluster for family_id, cluster in clusters.items()}
 
 
 def _topological_order(nodes: list[Any], dependencies: dict[Any, set[Any]],
@@ -1650,33 +1792,28 @@ def _validate_emitted_schedule(emitted: dict[str, Any], schedule: dict[str, Any]
                                passes: list[dict[str, Any]]) -> None:
     family_pass = schedule["family_pass"]
     dependencies = schedule["family_dependencies"]
-    positions: dict[str, tuple[str, int]] = {}
-    clusters_by_family: dict[str, tuple[Any, ...]] = {}
+    lagged_dependencies = schedule["lagged_family_dependencies"]
+    positions: dict[str, tuple[int, int]] = {}
     for pass_record in passes:
         pass_id = pass_record.get("pass_id")
         for cluster_index, cluster_report in enumerate(emitted.get(pass_id, [])):
             family_ids = cluster_report.get("family_order", cluster_report.get("families", []))
-            cluster_key = None
-            if cluster_report.get("loop_axis") is not None:
-                cluster_key = ("axis", cluster_report["loop_axis"], cluster_report["loop_dimension"])
-                if cluster_report.get("loop_cluster_id") is not None:
-                    cluster_key += (cluster_report["loop_cluster_id"],)
             for position, family_id in enumerate(family_ids):
-                positions[family_id] = (pass_id, cluster_index, position)
-                clusters_by_family[family_id] = cluster_key or ("single", family_id)
-    for consumer_family, prerequisites in dependencies.items():
-        for prerequisite_family in prerequisites:
+                positions[family_id] = (cluster_index, position)
+    for consumer_family in family_pass:
+        immediate = set(dependencies.get(consumer_family, []))
+        for prerequisite_family in immediate | set(lagged_dependencies.get(consumer_family, [])):
             if family_pass.get(consumer_family) != family_pass.get(prerequisite_family):
                 continue
             if consumer_family not in positions or prerequisite_family not in positions:
                 raise CalculationBlocked("emitted driver omitted a formula family with a prerequisite")
-            consumer_cluster = clusters_by_family[consumer_family]
-            prerequisite_cluster = clusters_by_family[prerequisite_family]
+            consumer_cluster, consumer_position = positions[consumer_family]
+            prerequisite_cluster, prerequisite_position = positions[prerequisite_family]
             if consumer_cluster == prerequisite_cluster:
-                if positions[prerequisite_family][2] >= positions[consumer_family][2]:
+                if prerequisite_family in immediate and prerequisite_position >= consumer_position:
                     raise CalculationBlocked(
                         f"emitted family order violates a source prerequisite: {consumer_family} needs {prerequisite_family}")
-            elif positions[prerequisite_family][1] >= positions[consumer_family][1]:
+            elif prerequisite_cluster > consumer_cluster:
                 raise CalculationBlocked(
                     f"emitted pass-cluster order violates a source prerequisite: {consumer_family} needs {prerequisite_family}")
 
@@ -1956,6 +2093,7 @@ def _emit_node(
     owner: str,
     resolve_reference: Callable[[CellRange, str, str], str],
     resolve_name: Callable[[str, str, str], str],
+    resolve_metadata_column: Callable[[CellRange], str | None] | None = None,
 ) -> str:
     kind = node[0]
     if kind == "literal":
@@ -1973,20 +2111,37 @@ def _emit_node(
     if kind == "unsupported_reference":
         return f"runtime.unsupported_reference({str(node[1])!r})"
     if kind == "range":
+        start, end = node[1], node[2]
+        if (resolve_metadata_column is not None and start[0] == "reference" and start[1].single
+                and end[0] == "call" and str(end[1]).upper() == "OFFSET" and len(end[2]) == 3
+                and end[2][0] == start and end[2][2] == ("literal", 0)):
+            column = resolve_metadata_column(start[1])
+            if column is not None:
+                # Keep the reference positions used by index alignment for the row argument.
+                resolve_reference(start[1], sheet, owner)
+                resolve_reference(start[1], sheet, owner)
+                rows = _emit_node(end[2][1], sheet=sheet, owner=owner, resolve_reference=resolve_reference,
+                                  resolve_name=resolve_name, resolve_metadata_column=resolve_metadata_column)
+                return f"runtime.range_to_row_offset(lambda: {column}, lambda: {rows})"
         left = _emit_node(node[1], sheet=sheet, owner=owner,
-                          resolve_reference=resolve_reference, resolve_name=resolve_name)
+                          resolve_reference=resolve_reference, resolve_name=resolve_name,
+                          resolve_metadata_column=resolve_metadata_column)
         right = _emit_node(node[2], sheet=sheet, owner=owner,
-                           resolve_reference=resolve_reference, resolve_name=resolve_name)
+                           resolve_reference=resolve_reference, resolve_name=resolve_name,
+                           resolve_metadata_column=resolve_metadata_column)
         return f"runtime.range_between(lambda: {left}, lambda: {right})"
     if kind == "unary":
         expression = _emit_node(node[2], sheet=sheet, owner=owner,
-                                 resolve_reference=resolve_reference, resolve_name=resolve_name)
+                                 resolve_reference=resolve_reference, resolve_name=resolve_name,
+                                 resolve_metadata_column=resolve_metadata_column)
         return f"runtime.unary({node[1]!r}, lambda: {expression})"
     if kind == "binary":
         left = _emit_node(node[2], sheet=sheet, owner=owner,
-                          resolve_reference=resolve_reference, resolve_name=resolve_name)
+                          resolve_reference=resolve_reference, resolve_name=resolve_name,
+                          resolve_metadata_column=resolve_metadata_column)
         right = _emit_node(node[3], sheet=sheet, owner=owner,
-                           resolve_reference=resolve_reference, resolve_name=resolve_name)
+                           resolve_reference=resolve_reference, resolve_name=resolve_name,
+                           resolve_metadata_column=resolve_metadata_column)
         return f"runtime.binary({node[1]!r}, lambda: {left}, lambda: {right})"
     if kind == "call":
         name = str(node[1]).upper()
@@ -2001,7 +2156,8 @@ def _emit_node(
             raise CalculationBlocked(f"invalid active {name} argument count at {owner}")
         emitted = [
             _emit_node(arg, sheet=sheet, owner=owner,
-                       resolve_reference=resolve_reference, resolve_name=resolve_name)
+                       resolve_reference=resolve_reference, resolve_name=resolve_name,
+                       resolve_metadata_column=resolve_metadata_column)
             for arg in args
         ]
         if name == "IF" and len(emitted) == 2:
@@ -2013,18 +2169,22 @@ def _emit_node(
             call_args = ", ".join(f"lambda: {arg}" for arg in emitted)
             return f"runtime.offset({call_args})"
         call_args = ", ".join(f"lambda: {arg}" for arg in emitted)
+        if len(node) == 4:
+            call_args += f", hits=values.get('__branches__'), site={node[3]!r}"
         return f"runtime.{helper}({call_args})"
     raise CalculationBlocked(f"formula node is not supported at {owner}: {kind}")
 
 
 def compile_formula_function(
     function_name: str,
-    formula: str,
+    formula: str | tuple,
     sheet: str,
     owner: str,
     resolve_reference: Callable[[CellRange, str, str], str],
     resolve_name: Callable[[str, str, str], str],
     index_parameters: tuple[str, ...] = (),
+    *,
+    resolve_metadata_column: Callable[[CellRange], str | None] | None = None,
 ) -> str:
     """Return Python source for a direct formula expression over named variables.
 
@@ -2036,8 +2196,10 @@ def compile_formula_function(
         raise ValueError(f"invalid generated function name: {function_name!r}")
     if any(not _FUNCTION_NAME.fullmatch(name) for name in index_parameters):
         raise ValueError("generated index parameter is not a Python identifier")
-    expression = _emit_node(_Parser(formula, sheet).parse(), sheet=sheet, owner=owner,
-                            resolve_reference=resolve_reference, resolve_name=resolve_name)
+    node = _Parser(formula, sheet).parse() if isinstance(formula, str) else formula
+    expression = _emit_node(node, sheet=sheet, owner=owner,
+                            resolve_reference=resolve_reference, resolve_name=resolve_name,
+                            resolve_metadata_column=resolve_metadata_column)
     parameters = ", ".join(("values", *index_parameters))
     # A worksheet formula returns values, even when its selected branch is a
     # single-cell reference. Keep range references intact as lists for the

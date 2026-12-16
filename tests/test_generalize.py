@@ -1,0 +1,266 @@
+"""Exercise a standalone branch outside the source model's single accepted request."""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from openpyxl import Workbook
+
+from excel_to_act.steps.conversion_workflow import hash_file
+from excel_to_act.steps.step4 import generalize, modular_runtime as runtime
+
+
+@pytest.fixture
+def fixture_model(tmp_path, monkeypatch):
+    root = tmp_path / "workflow"
+    root.mkdir()
+    book = root / "source.xlsx"
+    wb = Workbook()
+    wb.active.title = "S"
+    wb.active.append([1, 2, "=IF(A1=3,E1,IF(A1=1,B1,B2)*D1)", "=A1*2", "=E1+1"])
+    wb.active["B2"] = 3
+    wb.save(book)
+    sha = hash_file(book)
+
+    def save(filename, data):
+        path = root / filename
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return {"path": str(path), "sha256": hash_file(path)}
+
+    def variable(role, ref, extent, shape=None, axes=None):
+        return {"shape": shape or [], "role": role, "source_extents": [
+            {"ref": "S!" + ref, "role": extent, "coordinate_mapping": {"axes": axes or []}}]}
+
+    variables = {
+        "amount": variable("raw", "A1", "raw_source"),
+        "rate": variable("external", "B1:B2", "external_boundary_input", [2],
+                         [{"dimension": 0, "axis": "age", "source_coordinate": "row", "origin": 1}]),
+    }
+    mappings, equations, cells = [], {}, []
+    for key, address in (("result", "C1"), ("factor", "D1"), ("cycle", "E1")):
+        variables[key] = variable("derived", address, "formula_output")
+        mappings.append({"source_family_id": key, "equation_family_id": key,
+                         "variable_id": key, "source_members": ["S!" + address]})
+        equations[key] = {"function_name": "compute_" + key}
+        cells.append({"address": "S!" + address, "formula": wb.active[address].value,
+                      "role": "calculated_formula"})
+    trace = save("trace.json", {"source_sha256": sha, "formula_cache_used": False, "cells": cells})
+    plan = save("plan.json", {"status": "pass", "source": {"source_sha256": sha},
+                             "evidence": {"source_candidate_trace": trace}, "array_mappings": [],
+                             "variables": variables, "source_mappings": mappings, "equation_families": equations})
+    design = save("design.json", {"analysis": {"artifacts": {"semantic_plan": plan}}})
+    case = save("case.json", {"reference_resolution": {"named_references": []}})
+    raw = [{"address": "s!A1", "variable_id": "amount", "indices": []}]
+    contract = {
+        "external_source_mode": "rate_file", "design": {"artifact": {"json": "design.json"}},
+        "support_domain": {"status": "exact_cases", "cases": [{"plan": case, "public_request": {"sha256": "b"*64}}],
+                           "external_policy": {"rate": {"mode": "same_request", "source_sha256": sha, "version": "v"}}},
+        "mutable": {"Amount": {"variable_id": "amount", "value_type": "integer", "shape": [], "axes": [], "required": True,
+                               "bindings": raw, "allowed_range": {"status": "enum", "values": [1]}}},
+        "external_specs": {"rate": {"value_type": "number", "shape": [2], "axes": [{"keys": [0, 1]}],
+                                    "allowed_range": {"status": "unbounded"}}},
+    }
+    save("input_layout.json", {
+        "source_sha256": sha, "variable_contract": contract, "raw_bindings": raw,
+        "scenario_guard": {"source_values": {"s!A1": 1}}, "metadata_seed_bindings": [],
+        "adapter_metadata_groups": {}, "target_bindings": {"Result": "result"},
+        "external_bindings": [{"variable_id": "rate", "shape": [2], "indices": [[0], [1]],
+                               "addresses": ["s!B1", "s!B2"]}]})
+    save("source_values.json", {"s!A1": 1})
+    external = save("external_values.json", {"values": {"rate": [2, 3]}})
+    ledger = {"source": {"workbook_path": str(book), "workbook_sha256": sha}}
+    revision = {"input_stages": {"3": {"json_sha256": design["sha256"]}}, "artifact": {"json_sha256": "a"*64}}
+    report = {"bundle": {"files": {"external_values.json": external["sha256"]}}}
+    monkeypatch.setattr(generalize, "_stage4", lambda _: (ledger, revision, report, root))
+    domain = save("domain.json", {"source_sha256": sha, "fields": {"Amount": {"minimum": 1, "maximum": 3}}})
+    return root, Path(domain["path"]), tmp_path / "standalone"
+
+
+def test_standalone_selects_dependencies_and_validates_requests(fixture_model):
+    root, domain, out = fixture_model
+    report = generalize.build_parametric_model(root, domain, out)
+    assert report["scope"] == "exploratory" and report["formula_count"] == 3
+    root.rename(root.with_name("offline"))
+    python = [sys.executable, "-B", "-E", "-s", "-S"]
+    subprocess.run(python + ["-c", """
+from model import calculate, make_request, run_model
+from modular_runtime import CalculationBlocked
+
+def blocked(fn, message):
+    try:
+        fn()
+    except CalculationBlocked as exc:
+        assert message in str(exc), str(exc)
+    else:
+        raise AssertionError(message)
+
+assert calculate() == {"Result": 4}
+q = make_request({"Amount": 2}, {"rate": [5, 7]})
+r = run_model(**q)
+assert r["targets"] == {"Result": 28} and r["cells"] == {"s!D1": 4, "s!C1": 28}
+assert calculate() == {"Result": 4}
+blocked(lambda: calculate({"Amount": 3}), "Active cycle")
+blocked(lambda: calculate({"Amount": 0}), "outside")
+blocked(lambda: calculate({"Other": 2}), "Unknown")
+blocked(lambda: calculate(rates={"rate": [1]}), "shape")
+q["external_data"]["rate"]["axes"][0]["keys"].reverse()
+blocked(lambda: run_model(**q), "axes")
+q["inputs"]["Amount"]["values"] = 1
+blocked(lambda: run_model(**q), "Stale")
+"""], cwd=out, check=True)
+    changes = out / "changes.json"
+    changes.write_text('{"parameters":{"Amount":2}}', encoding="utf-8")
+    cmd = python + ["model.py", "--changes", str(changes)]
+    assert json.loads(subprocess.check_output(cmd, cwd=out)) == {"Result": 12}
+    changes.write_text('{"parameters":null}', encoding="utf-8")
+    assert subprocess.run(cmd, cwd=out, capture_output=True).returncode != 0
+    (out / "external_values.json").write_text("{}", encoding="utf-8")
+    assert b"asset changed" in subprocess.run(python + ["model.py"], cwd=out, capture_output=True).stderr
+
+
+def test_generalize_compiles_operator_program_and_checks_bindings(fixture_model, monkeypatch):
+    from excel_to_act.steps.step3.ontology import build_ontology
+    from excel_to_act.steps.step3.portable import export_portable
+
+    root, domain, out = fixture_model
+    plan = json.loads((root / "plan.json").read_bytes())
+    trace = json.loads((root / "trace.json").read_bytes())
+    plan["selection_basis"] = "exact_cases"
+    objects = {
+        key: dict(name=key, source_role=v["role"], kind="scalar" if not v["shape"] else "vector",
+                  shape=v["shape"], sources=[v["source_extents"][0]["ref"]], axes=[], unit=None,
+                  module="test", issues=[], coverage=None, dependencies=[], time_origin=None, index_axis=None,
+                  execution="scalar", error_policy="preserve", variation_axes={}, initial_condition=None,
+                  targets=["Result"] if key == "result" else [])
+        for key, v in plan["variables"].items()}
+    report = json.loads((root / "design.json").read_bytes())
+    contract = json.loads((root / "input_layout.json").read_bytes())["variable_contract"]
+    report.update(object_analysis={"objects": objects, "basis": "observed_union"},
+                  case_semantics=[{"case_id": "saved"}],
+                  design={"targets": [dict(target_id="Result", result_order=0, shape=[], selector="Result")],
+                          "tool_interface": {"objects": [dict(variable_id="amount", mutability="mutable"),
+                                                         dict(variable_id="rate", mutability="external")],
+                                             "support_domain": contract["support_domain"]}})
+    definition = build_ontology(plan, trace, report)
+    path = root.parent / "proposal.json"
+    # A new program changes the exploratory result even with the old Excel annotation.
+    definition["calculations"]["factor"]["formulas"][0]["program"]["args"][1]["value"] = 5
+    path.write_text(json.dumps({"ontology": definition}), encoding="utf8")
+    monkeypatch.setattr("excel_to_act.steps.step4.modular_compiler._Parser", None)
+    result = generalize.build_parametric_model(root, domain, out, path)
+    assert result["formula_language"] == "act.operators.v1"
+    assert json.loads(subprocess.check_output([sys.executable, "-B", "model.py"], cwd=out)) == {"Result": 10}
+    portable = root.parent / "standalone.json"
+    export_portable(root, domain, path, portable)
+    assert str(root) not in portable.read_text(encoding="utf8")
+    definition["outputs"]["Result"]["refs"] = ["factor"]
+    path.write_text(json.dumps(definition), encoding="utf8")
+    with pytest.raises(ValueError, match="bindings differ"):
+        generalize.build_parametric_model(root, domain, out.parent / "bad", path)
+    root.rename(root.with_name("inaccessible"))
+    rebuilt = root.parent / "rebuilt"
+    generalize.compile_portable(portable, rebuilt)
+    assert (rebuilt / "formula_families.py").read_bytes() == (out / "formula_families.py").read_bytes()
+    report = subprocess.check_output([sys.executable, "-B", "-c",
+        "import json,model; print(json.dumps(model.run_model(**model.make_request())))"], cwd=rebuilt)
+    assert json.loads(report)["branch_hits"] == {"result:1:if": 2, "result:2:if": 1}
+    broken = json.loads(portable.read_bytes())
+    broken["raw"]["s!A1"] = 99
+    portable.write_text(json.dumps(broken), encoding="utf8")
+    with pytest.raises(ValueError, match="content digest"):
+        generalize.compile_portable(portable, root.parent / "broken")
+
+
+def test_generalize_rejects_overwrites_and_stale_evidence(fixture_model):
+    root, domain, out = fixture_model
+    for destination in (root / "model", root.parent):
+        with pytest.raises(ValueError, match="new directory"):
+            generalize.build_parametric_model(root, domain, destination)
+    (root / "case.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="Changed source evidence"):
+        generalize.build_parametric_model(root, domain, out)
+    assert not out.exists()
+
+
+def test_batch_runs_named_cases_in_order_without_carryover(fixture_model):
+    root, domain, out = fixture_model
+    generalize.build_parametric_model(root, domain, out)
+    python = [sys.executable, "-B", "-E", "-s", "-S"]
+    full = json.loads(subprocess.check_output(
+        python + ["-c", "import model,json; print(json.dumps(model.make_request({'Amount':2})))"], cwd=out))
+    rows = [{"case_id": "b", "rates": {"rate": [6, 7]}, "parameters": {"Amount": 2}},
+            {"case_id": "a"}, {"case_id": "c", **full}, {"case_id": "again", "parameters": {}}]
+    path, result = out / "cases.json", out / "result.json"
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    cmd = python + ["model.py", "--batch", str(path)]
+    compact = json.loads(subprocess.check_output(cmd, cwd=out))
+    assert [r["case_id"] for r in compact] == ["b", "a", "c", "again"]
+    assert [r["targets"]["Result"] for r in compact] == [28, 4, 12, 4]
+    assert all("cells" not in r and r["formula_count"] == 2 for r in compact)
+    assert compact[0]["dependency_sha256"] != compact[2]["dependency_sha256"]
+    audit_cmd = cmd + ["--include-cells", "--workers", "2", "--out", str(result)]
+    assert json.loads(subprocess.check_output(audit_cmd, cwd=out)) == {"case_count": 4}
+    audit = json.loads(result.read_bytes())
+    for short, actual in zip(compact, audit, strict=True):
+        assert {key: actual[key] for key in short} == short
+        assert actual["cells"]["s!C1"] == short["targets"]["Result"]
+    assert audit[1]["external_inputs"] == audit[3]["external_inputs"] == {"rate": [2, 3]}
+    for invalid, message in [([], "nonempty"), ([rows[0], rows[0]], "duplicate"),
+                             ([{"case_id": "x", "parameters": None}], "Case x"),
+                             ([{"case_id": "x", **full, "rates": {}}], "Case x"),
+                             ([{"case_id": "x", "inputs": {}}], "Case x")]:
+        path.write_text(json.dumps(invalid), encoding="utf-8")
+        proc = subprocess.run(cmd, cwd=out, capture_output=True)
+        assert proc.returncode and message.encode() in proc.stderr
+    path.write_text(json.dumps([rows[1], {"case_id": "bad", "parameters": {"Amount": 3}}]), encoding="utf-8")
+    proc = subprocess.run(audit_cmd, cwd=out, capture_output=True)
+    assert proc.returncode and b"Case bad" in proc.stderr
+    assert json.loads(result.read_bytes()) == audit
+
+
+def test_lookup_indexes_preserve_first_match_and_lazy_cells():
+    names = {"header": {"kind": "vector", "items": [{"address": x} for x in "abc"]},
+             "t": {"kind": "table", "row_count": 4, "column_count": 2,
+                   "columns": {"1": [{"address": x} for x in "defg"],
+                               "2": [{"address": x} for x in "hijk"]}}}
+    values = {"__names__": names, "__lookup_cache__": {},
+              "__source_values__": dict(a="A", b="a", c="B", d="header", e=1, f=1, g=5, i=17, k=25)}
+    assert runtime.match(lambda: "a", lambda: runtime.lookup_name(values, "Header"), lambda: 0) == 1
+    table = runtime.lookup_name(values, "T")
+    assert runtime.lookup_name(values, "t") is table
+    assert runtime.vlookup(lambda: 1.0, lambda: table, lambda: 2, lambda: False) == 17
+    assert runtime.vlookup(lambda: 4, lambda: table, lambda: 2) == 17
+    assert runtime.vlookup(lambda: 5, lambda: table, lambda: 2) == 25
+    assert runtime.vlookup(lambda: 0, lambda: table, lambda: 2).code == "#N/A"
+    assert runtime.vlookup(lambda: 4, lambda: table, lambda: 2, lambda: False).code == "#N/A"
+    with pytest.raises(runtime.CalculationBlocked, match="missing"):
+        runtime.vlookup(lambda: "header", lambda: table, lambda: 2, lambda: False)
+
+
+def test_pending_lookup_is_retried_before_caching():
+    values = {"__lookup_cache__": {}, "v": runtime.PendingFormula(5),
+              "__names__": {"rows": {"kind": "vector", "items": [{"variable_id": "v"}]}}}
+    with pytest.raises(runtime.FormulaRequired):
+        runtime.indirect(lambda: "rows", lambda name: runtime.lookup_name(values, name))
+    assert not values["__lookup_cache__"]
+    values["v"] = 1
+    assert runtime.lookup_name(values, "rows") == [1]
+
+
+def test_only_unmapped_numeric_lookup_literals(fixture_model):
+    root, _, _ = fixture_model
+    book = root / "source.xlsx"
+    names = {"t": {"kind": "table", "columns": {"1": [
+        {"missing_address": f"s!{addr}"} for addr in ("B1", "B2", "C1", "C2")]}}}
+    assert generalize._extra_literals(book, ["S!B1:B2"], names) == {"s!B1": 2, "s!B2": 3}
+    for address in ("S!A1", "S!C1", "S!C2"):
+        with pytest.raises(ValueError, match="unmapped numeric"):
+            generalize._extra_literals(book, [address], names)
+
+
+def test_binary_resolves_both_precedents_before_propagating_error():
+    with pytest.raises(runtime.FormulaRequired):
+        runtime.binary("+", lambda: runtime.ExcelError("#REF!"),
+                       lambda: runtime.literal(runtime.PendingFormula(1)))

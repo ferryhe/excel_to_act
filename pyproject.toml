@@ -48,7 +48,7 @@ where = ["src"]
 "excel_to_act.steps.step1" = ["agent.md"]
 "excel_to_act.steps.step2" = ["agent.md"]
 "excel_to_act.steps.step3" = ["agent.md"]
-"excel_to_act.steps.step4" = ["agent.md"]
+"excel_to_act.steps.step4" = ["agent.md", "parametric_model.py.tmpl"]
 "excel_to_act.steps.step5" = ["agent.md", "native_excel_oracle.ps1"]
 "excel_to_act.steps.step6" = [
   "agent.md",

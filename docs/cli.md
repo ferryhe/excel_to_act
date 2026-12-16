@@ -33,7 +33,16 @@ excel-to-act workflow confirm --workflow WORKFLOW_DIR --stage 1 --reviewer human
 
 ## 2. Review the saved index checkpoint
 
-After Stage 1 is approved, validate and checkpoint the existing saved Step 2 index:
+After Stage 1 is approved, use the promoted source handoff to build the index. `STEP1_ROOT` is the output directory passed to `step1 convert`. `FINAL_RUN_DIR` is the promoted directory under that root. If a current index already exists, start with validation.
+
+```powershell
+excel-to-act step2 index --handoff "FINAL_RUN_DIR/handoff.json" --step1-root STEP1_ROOT --out INDEX_DIR
+$index = Get-Content -Raw -Encoding UTF8 "INDEX_DIR/index.json" | ConvertFrom-Json
+$index.entries | Select-Object source_id, run_id, source_path, ready_for_next_step
+excel-to-act step2 validate --index "INDEX_DIR/index.json" --step1-root STEP1_ROOT
+```
+
+Use `INDEX_DIR/index.json` for `INDEX_JSON` below. Select the `SOURCE_ID` whose run matches the reviewed source. For a single eligible source, you can omit `--source-id`.
 
 ```powershell
 excel-to-act step2 report --index INDEX_JSON --step1-root STEP1_ROOT --workflow WORKFLOW_DIR --source-id SOURCE_ID
@@ -48,14 +57,16 @@ After Stage 2 is approved, prepare a source-bound analysis and run the static wo
 ```powershell
 $analysis = "output/conversion/analysis"
 excel-to-act step3 tools
-excel-to-act step3 prepare --index INDEX_JSON --step1-root STEP1_ROOT --out $analysis --source-id SOURCE_ID
+excel-to-act step3 prepare --index INDEX_JSON --step1-root STEP1_ROOT --out $analysis --source-id SOURCE_ID --workflow WORKFLOW_DIR
 excel-to-act step3 fields --analysis $analysis
 excel-to-act step3 dependencies --analysis $analysis
 excel-to-act step3 plan --analysis $analysis
 excel-to-act step3 check --analysis $analysis
 ```
 
-Use bounded queries and traces to record source facts and paths. These selectors are syntax examples only; replace them with the selected source's actual cells, fields, names or module identifiers:
+Keep `--workflow` on both `prepare` calls. A standalone analysis cannot submit a catalog or a design to a reviewed workflow. For a first saved-scenario model, choose a workbook-defined scalar formula name and record its formula cell in `start_cells`. An address or region can be explored here, but the current generator needs named logical outputs.
+
+Use bounded queries and traces to record source facts and paths. Replace these selectors with the selected source's actual cells, fields, names or module identifiers.
 
 ```powershell
 excel-to-act step3 query --analysis $analysis --target "Sheet1!A1" --out "output/conversion/packets/source-cell"
@@ -66,6 +77,14 @@ excel-to-act step3 trace --analysis $analysis --target "RESULT_NAME" --direction
 ```
 
 Before final semantic design, prepare an ordered target file and an Agent-authored `step3.input_boundary.input.v1` catalog. The catalog groups source scalars, vectors, and sparse tables, and separately accounts for axis metadata, source labels, constants, and unresolved retained coordinates. Use exact source ranges and coordinates; a sparse table must carry an explicit coordinate map. Do not infer that physical rows are business records or that adjacent columns share semantics. This phase describes the selected saved source only: `scenario.overrides` must be `{}`, and selectors are text metadata, not numeric values. Source, scenario, target, and catalog objects use closed documented field sets. Catalog `value_source_policy` keeps formula caches prohibited, names only the formula-mode source, and cannot claim formula-derived values are available now; future-source and binding declarations are non-empty text lists using the declared policy values. Object-form open questions require non-empty text `question_id` and `question`; any supplied source-record question reference must cite a declared question. Axis provenance descriptions and source header labels are text metadata. Unknown fields or wrong-typed payloads such as `sample_rates`, structured availability flags, `rates`, and numeric selector arrays are rejected before an artifact is appended. Source header labels remain verbatim in their documented metadata field. Formula-derived external values require a later, separately approved value-capture design; formula caches are never inputs.
+
+To draft the catalog, supply the ordered target file for this analysis. The [runnable example](../tests/test_saved_scenario_cli.py) shows how to bind that file to the source, run and saved scenario.
+
+```powershell
+excel-to-act step3 draft-catalog --analysis $analysis --targets TARGETS.json --out "output/conversion/input-draft"
+```
+
+Inspect `input-draft/input_catalog.json` alongside `input-draft/draft_review.json`. Separate true inputs from labels, constants, axis keys and calculated external data. Check dynamic references and any unresolved items against the source. Correct the draft in a separate file and use that reviewed file for `INPUT_CATALOG.json`. Drafting leaves the workflow unchanged.
 
 ```powershell
 excel-to-act step3 input-catalog --analysis $analysis --workflow WORKFLOW_DIR --targets TARGETS.json --catalog INPUT_CATALOG.json
@@ -114,11 +133,26 @@ Supply exactly one of `--trace`, `--source-trace`, or `--case-manifest` with `--
 
 The optional `step3.model_spec.input.v1` draft has seven sections: `field_roles`, `logical_axes`, `calculation_groups`, `outputs`, `macro_workflow`, `open_questions`, and `validation_plan`. Use `fact`, `inferred`, and `pending` statuses. `details` can preserve structured targets, paths, axes, shapes, options, and implementation notes. `step3 check --spec INPUT.json` replays evidence selectors and validates exact source facts and references; it does not validate business meaning or numerical semantics.
 
-Create an Agent-authored `step3.analysis_design.input.v1` file using the Step 3 agent contract. It must state targets and result ordering, source/scenario binding, conditions and paths, scope, known-only coverage, unresolved branches, implementation options, and a validation plan. Then write the Stage 3 report:
+For the first-use route, continue in `$continuation`. Once you have the confirmed input catalog, source trace and candidate profile, generate an editable `step3.semantic_map.input.v1` draft.
 
 ```powershell
-excel-to-act step3 report --analysis $analysis --design DESIGN_INPUT_JSON --workflow WORKFLOW_DIR
+excel-to-act step3 draft-semantic-map --analysis $continuation --source-trace "output/conversion/candidate-trace/source_candidate_trace.json" --profile "output/conversion/source-profile/source_candidate_family_profile.json" --out "output/conversion/map-draft"
 ```
+
+Inspect `map-draft/semantic_map.json` and `map-draft/draft_review.json`. Review the logical names, axes, dependencies, arrays and execution order. Resolve open items and supply the reviewed copy as `SEMANTIC_MAP.json`. A successful draft command only records that the draft was written. Run both semantic checks before preparing the final design.
+
+```powershell
+excel-to-act step3 plan --analysis $continuation --semantic-map SEMANTIC_MAP.json
+excel-to-act step3 check --analysis $continuation --semantic-plan "$continuation/semantic_plan.json"
+```
+
+Create an Agent-authored `step3.analysis_design.input.v1` file using the Step 3 agent contract. State targets and result ordering, source/scenario binding, conditions and paths, scope, known coverage, unresolved branches, implementation options and a validation plan. Set `semantic_mapping_required` to `true`. Bind the continuation's current `analysis`, `fields`, `dependencies`, `plan` and `validation` hashes in `analysis.artifacts`. Include `semantic_plan` and `semantic_check` with their JSON and Markdown paths and hashes. Use the confirmed scenario ID and digest, an empty `input_overrides` list and the exact primary input coordinates.
+
+```powershell
+excel-to-act step3 report --analysis $continuation --design DESIGN_INPUT_JSON --workflow WORKFLOW_DIR
+```
+
+For designs with a checked semantic plan, this command also writes the model ontology and P/S/T dependency analysis in the existing JSON and Markdown pair. The `ontology` section defines inputs, calculation arguments, exact formula templates and public outputs. Supply `object_model.profiles` and `object_model.objects` as described in the [object analysis contract](design/model_objects_and_execution.md). Use `--preview-out NEW_DIR` on the same command to check a proposal while keeping the current workflow and approvals unchanged. Only a regular workflow revision can be reviewed and approved.
 
 Read the resulting `analysis_design.json/.md`, record Agent review, and wait for the human's explicit decision. For each `scenario.primary_inputs` entry that explicitly supplies both `source_cell` and `source_literal`, `step3 report` checks the qualified physical cell in the hash-bound Step 1 workbook copy with formulas visible. The cell must exist, contain no formula, and exactly match the declared literal. Partial assertions, missing cells, formula cells, and mismatches block the report before it appends a revision; diagnostics identify the scenario, selector, address, expected value, and actual value. The report records matched assertions under `scenario_source_validation`; it does not infer values or add undeclared guards. These static analysis and report commands do not calculate formulas, invoke native Excel, or read formula caches as runtime results. The separate `produce-exact-cases` route below calculates source traces from previously captured native evidence.
 
@@ -134,7 +168,11 @@ Optional per-input declarations belong in the accepted design's `tool_interface.
 
 ### Finite-case preparation
 
-For an `exact_cases` design, prepare the complete request set after the input boundary is confirmed and before submitting the final design. The implemented validation route requires all 32 approved requests. Each case needs its own raw request, public request (`inputs` and same-request `external_data`), and previously captured native Excel oracle. Use the current source's approved files and SHA-256 values; neither another request's capture nor a saved-scenario result can stand in for them.
+For an `exact_cases` design, prepare the complete request set after the input boundary is confirmed and before submitting the final design. The validation route requires every approved request. Each case needs its own raw request, public request (`inputs` and same-request `external_data`), and previously captured native Excel oracle. Use the current source's approved files and SHA-256 values; neither another request's capture nor a saved-scenario result can stand in for them.
+
+In `sample_boundary`, the default `case_selection` is `cartesian`. Choose `listed` to require the exact hashed requests instead of expanding a Cartesian product. Every declared axis choice must appear. This allows several direct vector changes at the same scalar settings. Record the full union of source values, tables, vector positions and axes used by the requests. An input boundary that misses a selected column must be expanded and reviewed before regeneration.
+
+Use `external_source_mode: rate_file` in the sample for direct inputs. The Step 3 native evidence must include both the raw overrides and the supplied rates, with the original formulas and post-rebuild literal readbacks. Supply the matching Step 4 rate file. During Step 5 the standalone runner and native Excel receive each request's own vectors. The default `native_excel` mode retains native formula-derived evidence.
 
 Supply a `step3.exact_cases.manifest.v1` JSON with a `cases` array. Each entry has exactly `case_id`, `raw_request`, `public_request`, and `native_oracle`; each file reference has `path` and `sha256`. The complete set must match the confirmed boundary's request hashes and case axes. Then seal and trace it:
 
@@ -154,17 +192,43 @@ excel-to-act step3 check --analysis ANALYSIS_DIR --case-plan NEW_PLAN_DIR/semant
 
 The semantic map must declare `selection_basis: exact_case` and bind this case's ID, manifest, trace, and profile by path and SHA-256. Add each case's checked profile and plan references alongside its request, producer, and trace references in the final design's `tool_interface.support_domain.cases`, then submit `step3 report` and obtain the normal final-design reviews. A profile or plan from the saved scenario cannot cover another request. After the current design is approved and its interface is exported, continue through Step 4 and the exact-case Step 5 route below.
 
+Bind each requested scalar workbook name to its source cell and logical variable in every case’s `reference_resolution.named_references`. A trace that starts at the result cell may never read the result name. Check the workbook definition for that mapping.
+
+### Portable operator definitions
+
+Use this migration path for an existing, checked exact-case base with scalar fields and directly supplied vectors. Export checks the workbook, reviewed mappings and case identities. It reads source literals in formula mode. The optional [Pricing extension](../examples/pricing-extension.json) explicitly selects extra names, lookup columns, source ranges and their dependencies.
+
+```powershell
+excel-to-act step3 export-ontology --workflow WORKFLOW_DIR --domain examples/pricing-domain.json --ontology PREVIEW_DIR/analysis_design.json --extension examples/pricing-extension.json --out Pricing.json
+excel-to-act step4 compile-ontology --ontology Pricing.json --out new-model
+python new-model/model.py
+```
+
+Only the first command needs the original evidence and workbook. The second needs the installed compiler and one portable JSON. The generated model runs with standard Python. Both commands use new destinations and preserve workflow revisions. The portable document contains the actual input data, including the direct vectors. Treat it as model data. A changed document must be regenerated with a matching content digest. The original request digests describe the base. Extended scenarios need their own comparison.
+
+For operator-based models, inspect `manifest.json` under `execution_plan` for the mandatory slot count, resolved labels and expression cache sizes. In `input_layout.json`, `required_order` indexes the calls that are always needed. Conditional cells and selected lookup rows are evaluated on demand. See [the portable Python plan](design/model_objects_and_execution.md#current-portable-python-plan).
+
 ## 4. Generate standalone Python
 
 For each workflow, use its current confirmed input boundary and accepted semantic design. Approvals bind the exact design and bundle; changed evidence requires fresh reviews. Read source-specific parameters and manual checks from the current workflow's bound evidence, not from reusable defaults.
 
-After the Stage 3 report has both current approvals, capture external inputs if required by that design, discover a fresh active trace, and pass implementation preflight before generation:
+After the Stage 3 report has both current approvals, check the confirmed catalog, static candidate trace and semantic plan. All three must agree on the external inputs. **Skip capture when there are none.** A model-scope file is optional for a full candidate trace. If a scope was used, keep its exact file and digest.
+
+For declared external vectors, use the source approved in the design. All vectors must share one declared key axis. If the design uses a native calculation, run the following command on Windows with Excel.
 
 ```powershell
 excel-to-act step4 capture-external --workflow WORKFLOW_DIR
 ```
 
-After the required capture, or directly when no capture is required:
+If the design takes rates directly from a supplied file, run this command instead. Set the design's `external_value_capture_plan.permitted_origins` to `["user_rate_file"]` when this is the only accepted source.
+
+```powershell
+excel-to-act step4 capture-external --workflow WORKFLOW_DIR --rate-file rates.json
+```
+
+Use `schema_version` `step4.rate_inputs.v1`. Copy `source_sha256` from the workbook identity and `scenario_sha256` from the approved scenario. Set `age_keys` to the ordered key vector. In `values`, use each confirmed external variable ID once and supply its complete vector of finite numbers in key order. Do not include formula text, cached formulas or derived totals. Import checks the file and preserves the reference values without starting Excel.
+
+After importing or capturing the vectors, or directly for a model without external vectors, run the following commands.
 
 ```powershell
 excel-to-act step4 tools
@@ -173,7 +237,82 @@ excel-to-act step4 plan --workflow WORKFLOW_DIR --implementation IMPLEMENTATION_
 excel-to-act step4 generate --workflow WORKFLOW_DIR
 ```
 
-Step 4 generates modular bundles only. Follow the accepted capture and implementation design: run `step4 capture-external`, then `discover`, `plan --implementation INPUT.json`, and `generate` for the current catalog-bound modular path. Inspect `step4 tools` for supported boundaries and prerequisites. A design without its current semantic plan/check and implementation preflight is blocked; return to Step 3 to finish the modular design, then run the Step 4 plan. Normally omit `--trace` so generation uses the active trace already bound by the current implementation preflight. If supplied, it must be the exact latest passing Stage 4 discovery trace bound by that preflight; Stage 3 traces and older discovery revisions are rejected. Discovery evaluates the bound source formulas and raw values, never native Excel or cached formulas. Review `generation_report.json/.md` and its manifest-listed files: the entry point, logical equations/projection driver, modular runtime, raw/external/metadata ledgers and source map where required, together with the bounded isolated smoke evidence. Generation compiles and runs the bundle in a temporary directory without the workbook or project package; this proves execution, not equivalence with Excel. The bundle uses the Python standard library and reviewed source inputs, with no formula-cache outputs or project package import. Unsupported active formulas, cycles, external references, or unbound inputs block generation. Stage 5 becomes available after both confirmations under the active review policy.
+Prepare `IMPLEMENTATION_INPUT.json` after discovery. Use `schema_version` `step4.active_implementation.v1` and these three sections.
+
+| Section | What to supply |
+| --- | --- |
+| `binding` | `source_sha256`, `stage3_revision`, `stage3_artifact_sha256`, `semantic_plan_sha256`, `semantic_check_sha256`, `candidate_trace_sha256`, `source_profile_sha256`, `active_trace_sha256` and `external_capture_sha256`. Use the capture JSON file's SHA-256 when required and JSON `null` otherwise. |
+| `reference_resolution` | Copy the approved variable extents into `cell_ranges` with variable ID, source reference, role and coordinate mapping. Bind `named_references` to the actual names and destinations in the active trace. |
+| `execution_plan` | Order `passes` by the reviewed modules. Assign each reviewed source family exactly once and include its output variable in that pass. |
+
+Step 4 generates modular bundles only. Discovery uses the source formulas and raw literals without calling Excel or reading formula caches. Unsupported active formulas, cycles, unresolved references and unbound inputs block generation. Return to Step 3 for scope or mapping changes. After a new discovery, refresh the implementation binding and repeat preflight. Normally omit `--trace` so generation uses the latest passing discovery bound by that preflight.
+
+Review `generation_report.json/.md`, the manifest-listed bundle files and the isolated smoke result. The generated entry point runs with the Python standard library and bundled files, without the workbook or project package. Step 5 starts after the two Stage 4 decisions and independently checks numerical agreement.
+
+### Exploring new input combinations
+
+Use `generalize` after approval of a modular Step 4 exact-case model with required scalar inputs, directly supplied rate vectors and ordinary mapped formulas. The command checks the workflow, source and linked plans, then runs the saved defaults before publishing to a **new directory outside the workflow**. It does not change the formal bundle or advance any review. Existing Step 5 approvals apply only to their recorded model and cases.
+
+```powershell
+excel-to-act generalize --workflow WORKFLOW_DIR --domain examples/pricing-domain.json --out output/pricing-explore
+python output/pricing-explore/model.py --changes examples/pricing-changes.json --out output/result.json
+```
+
+For an engineering comparison with a new operator definition on the same checked plan, supply a Step 3 report or its standalone ontology JSON.
+
+```powershell
+excel-to-act generalize --workflow WORKFLOW_DIR --ontology PREVIEW_DIR/analysis_design.json --domain examples/pricing-domain.json --out output/pricing-operators
+```
+
+The compiler uses the v2 operator programs directly. It checks the input, target and case bindings against the approved base bundle and records a canonical ontology digest in the exploratory manifest. Changes to a valid program affect the exploratory model. Review the original formulas and compare results before relying on it. Check `deferred_bindings` for names and references that would stop a request if selected. Regular `step4 plan` and `step4 generate` automatically use the approved v2 design without an override.
+
+The [example domain](../examples/pricing-domain.json) is bound to one workbook SHA-256. It expands specified numeric fields and preserves the selectors from the input contract. The five added ranges provide 43 numeric literals in the loading table for payment periods 4, 6, 19, 25 and 35. Extra cells must be unmapped entries in a known table. Formulas and blanks are rejected. The compiler merges the name mappings and compiles the static formula set once. Each request resolves only the branches and table cells reached by the requested outputs. A missing mapping or active cycle stops the calculation.
+
+For this Pricing model, issue age is 0–105 and coverage is 1–105 years. Their sum must be at most 106. The payment period must fit within coverage and be one of 1–10, 15, 19, 20, 25, 30, 35 or 40 years. The sum assured is a positive integer. Supply interest as a decimal greater than −1. These limits describe the calculation interface. Product eligibility requires a separate review.
+
+The generated directory runs offline with Python 3.11 and its standard library. From inside that directory, use the Python entry point for repeated calls.
+
+```python
+from model import calculate, make_request, run_model
+
+parameters = {"IssueAge": 37, "BenefitTerm": 27, "PremPayPeriod": 4,
+              "Sex": "Female", "CIIncTabF": "CI_2017_F"}
+print(calculate(parameters))
+rates = make_request()["external_data"]["female_ci"]["values"]
+rates[37] *= 1.10
+request = make_request(parameters, {"female_ci": rates})
+result = run_model(**request)
+print(result["targets"], result["formula_count"])
+```
+
+* With no arguments, `model.py` runs the saved defaults. `--changes` accepts a JSON object with optional `parameters` and `rates` dictionaries. Omitted values come from the package on each call. Each replacement vector contains 106 numbers ordered by age 0–105. The model uses them directly. The selected tables determine which rates affect a result.
+* `--inputs` accepts the complete JSON returned by `make_request`, including the scalar digest, rate versions and ordered axes. Regenerate the request after a scalar change. `--out` writes all four targets, active cells and actual inputs. A successful calculation carries the scope `exploratory`.
+* `input_layout.json` lists the available scalar choices and rate keys under `variable_contract`. The example is specific to this workbook. Array formulas, metadata seeds, missing lookups and previously unmapped product options require additional source analysis.
+
+### Batch calculations
+
+Rebuild the exploratory directory with the current generator for batch support. The [example batch](../examples/pricing-batch.json) is a nonempty JSON list. Each row has a unique, nonempty string `case_id` and either optional `parameters` and `rates` changes, or the complete `inputs` and `external_data` from `make_request`. A row with just an ID uses the saved defaults. Every row starts from the same verified snapshot with fresh formula slots and lookup indexes. A validation or calculation error stops the batch before writing results.
+
+```powershell
+python output/pricing-explore/model.py --batch examples/pricing-batch.json --out output/summary.json
+python output/pricing-explore/model.py --batch examples/pricing-batch.json --workers 2 --include-cells --out output/details.json
+```
+
+The default uses one process. Multiple processes split the cases into contiguous groups and return results in input order. Each process loads the model assets once. Starting processes and transferring full results has a cost, especially for small batches. Benchmark representative inputs before choosing a worker count. On Windows, use a main guard in scripts calling `run_batch` with multiple workers.
+
+```python
+import json
+from pathlib import Path
+from model import run_batch
+
+if __name__ == "__main__":
+    rows = json.loads(Path("cases.json").read_bytes())
+    results = run_batch(rows, workers=4, include_cells=True)
+    for row in results:
+        print(row["case_id"], row["targets"]["GP"], row["formula_count"])
+```
+
+Summary results retain the case ID, status, scope, source and input hashes, targets and active formula count. Full results also include `cells`, `raw_inputs` and `external_inputs`. Use full results for reconciliation. See the [performance skill](../.agents/skills/excel-model-performance/SKILL.md) for the measurement and comparison scripts.
 
 ## 5. Validate the generated code and reconcile with Excel
 
@@ -181,19 +320,47 @@ Run the generated code without the workbook or project package, then capture a n
 
 ### Saved-scenario validation
 
-The commands below validate the bundle's saved scenario. The target/range arguments are placeholders. Select all ranges and targets required by the current accepted design and manifest, and check the adapter's declared compatibility for the current source:
+For a saved model generated with a direct rate file, the default run uses the imported rates. To test a different parameter set, keep the same source, scenario, keys and identifiers. Change only the numbers under `values` in a separate copy.
+
+```powershell
+python "$BUNDLE/model.py" --rates changed-rates.json --out changed-result.json
+```
+
+Python callers can also pass the decoded file to `run_model(rates=...)`. The baseline comparison covers the original rates. A different rate vector is a separate run and needs its own evidence before claiming Excel agreement. Use the dedicated `--inputs` route only for models with a variable-input contract.
+
+Use the approved bundle's planned targets and comparison ranges by default. Pass the `validation` path returned by `validate` and the `artifact` path returned by `oracle` to `reconcile`. If you override `--target` or `--range`, include every required selector of that kind. A partial capture can leave the comparison incomplete.
 
 ```powershell
 excel-to-act step5 validate --workflow WORKFLOW_DIR
-excel-to-act step5 oracle --workflow WORKFLOW_DIR --target RESULT_NAME --range "SHEET!A1:B10"
+excel-to-act step5 oracle --workflow WORKFLOW_DIR
 excel-to-act step5 reconcile --workflow WORKFLOW_DIR --validation VALIDATION_JSON --oracle EXCEL_ORACLE_JSON --abs-tol 1e-12 --rel-tol 1e-12
 ```
 
-`step5 validate` compiles and runs the standalone generated bundle in an isolated temporary directory. It does not compare against Excel. `step5 oracle` requires Windows with Microsoft Excel, disables macros and events, recalculates a private read-only copy, captures requested defined names and finite ranges, then closes without saving. It records evidence only and does not advance Stage 5. `step5 reconcile` separately verifies the source, inputs, targets, active formula values, error codes, and tolerances. Both generated-code validation and reconciliation must pass before the Stage 5 report is reviewable. Review `validation_report.json/.md`, then record Agent and human decisions.
+`step5 validate` compiles and runs the standalone bundle in an isolated temporary directory. `step5 oracle` requires Windows with Microsoft Excel. It disables macros and events, reads the saved primary inputs from a private copy, performs a full rebuild, captures names and ranges, then closes without saving. The current modular bundle lists its primary inputs by worksheet and cell in `input_layout.json` under `scenario_guard.source_values`.
+
+Check `compared.primary_inputs` against `required_primary_inputs`, then compare the required and matched targets, active formula identities, values, errors and any external vectors and keys. A saved comparison in a native workflow covers only the baseline. The ledger reports `variation_required` until the formal variation matrix is complete. Do not approve an earlier single-run report.
+
+When the results differ, inspect `first_divergence` in the JSON and the corresponding section of the Markdown report. The diagnostic considers the full mismatch set before limiting the displayed examples. It uses the recorded dependencies to look upstream of a differing output. A located difference is a starting point for debugging. Other independent differences can remain. An `unresolved` result means the evidence does not establish a first differing calculation. A clean comparison has `first_divergence: null`. The diagnostic does not change tolerances or acceptance.
 
 ### Exact-case validation
 
-For the current `exact_cases` contract, use the same sealed `exact_cases.json` that the approved Stage 3 design binds. Each public request must match its own trace, source, external data, and approved support domain. Run isolated validation with `--inputs`, then capture Excel with `--validation` pointing to that exact validation file, then reconcile those two outputs. The example uses `1e-12` absolute and relative tolerances; use the exact tolerances recorded in the approved support domain.
+For new acceptance, generate a bundle containing the Step 3 conditional catalog. Step 5 counts observed IF true/false, IFERROR normal/fallback and IFNA normal/fallback outcomes from the verified result of each approved request. Multiple periods of one case can select both outcomes. Missing evidence blocks acceptance. Add cases where possible. For an unreachable outcome, the design may declare `object_model.branch_exclusions` as a map from an exact site and arm, such as `annual_amount:1:if/true`, to a nonempty explanation. Review these individually. Finalization rejects an exception once a case exercises it. A previously accepted legacy report remains readable.
+
+With a complete bound plan the conditional report includes `reachability`. Its `guard_conflicts` identify opposing caller predicates, `unobserved_error_handlers` list remaining fallback arms and `unknown` lists other missing outcomes. The denominator after removing conflicts still includes untested error paths. No diagnostic is a waiver. A recorded hit contradicting a proof stops verification.
+
+The first entry in the approved `tool_interface.support_domain.cases` is the reference request. Include at least one single-input change and, when several independent inputs vary, a simultaneous change. A vector is one logical input. Repeated values or changed metadata alone do not establish a new test. A change in a same-request calculated vector does not turn a single primary change into a combined test.
+
+For boundary and random samples, include the specific requests in the approved set. Record their IDs under `support_domain.variation_groups`, for example `{"boundary":["max_term"],"random":["random_01"],"seed":20261215}`. These groups describe the approved sample design. The runner uses the sealed requests without resampling. Each grouped case must be a distinct non-baseline request.
+
+```powershell
+excel-to-act step5 run-variations --workflow WORKFLOW_DIR
+```
+
+This runs the whole approved matrix with the approved tolerances. A failure reports the stage, current case when known, and available evidence. The aggregate lists changed inputs, inputs tested only in combinations, active formula counts and additional source and vector positions. Investigate incomplete inputs in Step 3 and missing formula implementations in Step 4. Preserve earlier decisions. Only review the passing aggregate.
+
+Step 6 verifies the coverage against the approved requests and receipts. If a historical native `exact_cases` report lacks `variation_coverage`, regenerate and review the Step 5 aggregate before delivery. Keep the original report and its decisions unchanged.
+
+For manual case diagnosis or resuming from individual receipts, use the following commands. For the current `exact_cases` contract, use the same sealed `exact_cases.json` that the approved Stage 3 design binds. Each public request must match its own trace, source, external data, and approved support domain. Run isolated validation with `--inputs`, then capture Excel with `--validation` pointing to that exact validation file, then reconcile those two outputs. The example uses `1e-12` absolute and relative tolerances; use the exact tolerances recorded in the approved support domain.
 
 ```powershell
 $cases = (Get-Content -LiteralPath "EXACT_CASES.json" -Raw | ConvertFrom-Json).cases
@@ -210,19 +377,23 @@ foreach ($case in $cases) {
 excel-to-act step5 finalize-cases --workflow WORKFLOW_DIR @caseReports
 ```
 
-The returned `validation` from `validate` names the execution evidence file; `oracle.artifact` names the matching Excel capture; `reconcile.artifact` names that case's `case_report.json`. Each case receipt records only that request and does not advance Stage 5. `finalize-cases` requires 32 distinct current passing receipts and rechecks their source, request, trace, package, native result, and tolerance bindings. It writes one formal `validation_report.json/.md` pair for Agent review and actual-human acceptance. Saved-scenario evidence, fewer cases, or a successful report command cannot replace those decisions. Only after the formal checkpoint is approved should the workflow bind its comparison and proceed to Step 6.
+The returned `validation` from `validate` names the execution evidence file; `oracle.artifact` names the matching Excel capture; `reconcile.artifact` names that case's `case_report.json`. Each case receipt records only that request and does not advance Stage 5. `finalize-cases` requires one distinct current passing receipt per approved case and rechecks their source, request, trace, package, native result, and tolerance bindings. It writes one formal `validation_report.json/.md` pair for Agent review and actual-human acceptance. Saved-scenario evidence, fewer cases, or a successful report command cannot replace those decisions. After the formal checkpoint is approved, a native `exact_cases` workflow passes that report directly to Step 6.
 
 Each reconciliation covers only its declared scenario, targets, formulas, and ranges. The workflow is not a general Excel compiler or an all-configuration model; a pass must not be described as broader than the evidence actually compared. Feedback solving or GPU execution requires separate implementation and evidence.
 
 ## 6. Package and internally deliver the approved tool
 
-After native Stages 1–5 are current and approved, bind the independently verified comparison. Attached workflows already pin that comparison when they are created. `APPROVED_SHA256` must come from the separate verification record described at the start of this guide:
+A bundle that only runs the saved scenario reaches standalone Python and numerical verification in Steps 4–5. The current internal delivery path additionally needs a variable-input contract and an exact request covered by the comparison. Do not submit a single saved-scenario report as a delivery comparison.
+
+- **Native `exact_cases` workflow.** After approval, use the current Step 5 `validation_report.json` from `finalize-cases` as `COMPARISON.json` for `step6 candidate`. Skip `bind-comparison`.
+- **Attached workflow.** Use the comparison pinned at attachment.
+- **Previously approved native workflows with a separate comparison.** Bind the separately verified 32-case `issue45.public_matrix_comparison.v2` file after Step 5 approval. Obtain `APPROVED_SHA256` from the independent verification record described at the start of this guide. Only this route uses the following command.
 
 ```powershell
 excel-to-act workflow bind-comparison --workflow WORKFLOW_DIR --comparison COMPARISON.json --comparison-sha256 APPROVED_SHA256
 ```
 
-Then create a candidate for an exact request and matching native comparison:
+Then create a candidate for a request covered by that comparison. Use the same workflow directory throughout.
 
 ```powershell
 excel-to-act step6 tools

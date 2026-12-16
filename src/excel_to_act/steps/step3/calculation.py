@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 from datetime import date, datetime
@@ -80,13 +81,19 @@ class _Parser:
     _PRECEDENCE = {"=": 10, "<>": 10, "<": 10, ">": 10, "<=": 10, ">=": 10,
                    "&": 20, "+": 30, "-": 30, "*": 40, "/": 40, "^": 50}
 
-    def __init__(self, formula: str, sheet: str):
+    def __init__(self, formula: str, sheet: str, *, keep_anchors: bool = False):
         try:
             self.tokens = [token for token in Tokenizer(formula).items if token.type not in {"WSPACE", "WHITE-SPACE"}]
         except (TokenizerError, IndexError) as exc:
             raise CalculationBlocked(f"unsupported formula tokenization: {exc}") from exc
         self.position = 0
         self.sheet = sheet
+        self.keep_anchors = keep_anchors
+
+    def _reference_node(self, reference: CellRange, token: str) -> tuple:
+        if self.keep_anchors:
+            return ("reference", reference, token.rsplit("!", 1)[-1])
+        return ("reference", reference)
 
     def parse(self) -> Any:
         if not self.tokens:
@@ -120,7 +127,7 @@ class _Parser:
                 if reference is None and any(character in left for character in "[]!:"):
                     left_node = ("unsupported_reference", left)
                 else:
-                    left_node = ("reference", reference) if reference else ("name", left)
+                    left_node = self._reference_node(reference, left) if reference else ("name", left)
         elif token.type == "OPERAND" and token.subtype == "NUMBER":
             left_node = ("literal", float(token.value))
         elif token.type == "OPERAND" and token.subtype == "TEXT":
@@ -168,7 +175,7 @@ class _Parser:
                 reference = _parse_reference(range_left, self.sheet)
                 if reference is None or not reference.single:
                     raise CalculationBlocked(f"unsupported range endpoint {range_left!r}")
-                left_node = ("range", ("reference", reference), left_node)
+                left_node = ("range", self._reference_node(reference, range_left), left_node)
         else:
             raise CalculationBlocked(f"unsupported formula token {token.value!r}")
 
@@ -263,7 +270,8 @@ class FormulaEvaluator:
             prerequisite = f"{canonical_sheet}!{prerequisite_match.group(3)}"
         key = (source, prerequisite)
         edge = self.edges.setdefault(key, {"consumer": source, "prerequisite": prerequisite, "relationship": relationship})
-        if relationship != "cell_reference":
+        # A full range read already includes the keys and selected value of any lookup on that range.
+        if relationship != "cell_reference" and edge["relationship"] != "range_read":
             edge["relationship"] = relationship
 
     def evaluate_cell(self, sheet: str, row: int, col: int, *, dependency: bool = True) -> Any:
@@ -454,6 +462,18 @@ class FormulaEvaluator:
         return [self._evaluate(arg, sheet, owner) for arg in args]
 
     def _call(self, name: str, args: list[Any], sheet: str, owner: str) -> Any:
+        if name == "PV" and len(args) == 3:
+            values = [self._scalar(self._evaluate(a, sheet, owner)) for a in args]
+            for value in values:
+                if isinstance(value, ExcelError):
+                    return value
+            r, n, p = map(_number, values)
+            if r <= -1:
+                return ExcelError("#NUM!")
+            try:
+                return -p * n if not r else p * math.expm1(-n * math.log1p(r)) / r
+            except (OverflowError, ValueError):
+                return ExcelError("#NUM!")
         if name == "IF":
             if len(args) not in {2, 3}:
                 raise CalculationBlocked(f"IF requires two or three arguments at {owner}")
@@ -479,12 +499,13 @@ class FormulaEvaluator:
             if len(args) != 2:
                 raise CalculationBlocked(f"IFNA requires two arguments at {owner}")
             value = self._evaluate(args[0], sheet, owner)
-            if isinstance(value, ExcelError) and value.code == "#N/A":
-                self.branches.append({"formula_cell": owner, "function": "IFNA", "caught_error": value.code,
+            tested = self._scalar(value) if isinstance(value, CellRange) and value.single else value
+            if isinstance(tested, ExcelError) and tested.code == "#N/A":
+                self.branches.append({"formula_cell": owner, "function": "IFNA", "caught_error": tested.code,
                                       "selected_argument": 2})
                 return self._evaluate(args[1], sheet, owner)
             self.branches.append({"formula_cell": owner, "function": "IFNA",
-                                  "caught_error": value.code if isinstance(value, ExcelError) else None,
+                                  "caught_error": tested.code if isinstance(tested, ExcelError) else None,
                                   "selected_argument": 1})
             return value
         if name in {"AND", "OR"}:
@@ -532,7 +553,10 @@ class FormulaEvaluator:
         if name == "TRANSPOSE":
             if len(args) != 1:
                 raise CalculationBlocked(f"TRANSPOSE requires one argument at {owner}")
-            matrix = self._matrix(self._evaluate(args[0], sheet, owner))
+            value = self._evaluate(args[0], sheet, owner)
+            matrix = self._matrix(value)
+            if isinstance(value, CellRange):
+                matrix = [[0 if item is None else item for item in row] for row in matrix]
             return [list(row) for row in zip(*matrix)]
         if name == "MATCH":
             return self._match(args, sheet, owner)
@@ -615,8 +639,11 @@ class FormulaEvaluator:
                     and len(keys) > 1 and all(isinstance(key, (int, float)) for key in keys[1:])):
                 # Native approximate VLOOKUP ignores a leading text header for numeric keys.
                 candidate_start = 1
-            if any(isinstance(key, ExcelError) for key in keys):
-                return next(key for key in keys if isinstance(key, ExcelError))
+            key_error = next((key for key in keys if isinstance(key, ExcelError)), None)
+            if key_error is not None:
+                key_column = CellRange(table.sheet, table.min_row, table.min_col, table.max_row, table.min_col)
+                self._record_edge(key_column.address, "range_read")
+                return key_error
             sorted_keys = keys[candidate_start:]
             if any(_excel_compare(sorted_keys[i], sorted_keys[i + 1]) > 0 for i in range(len(sorted_keys) - 1)):
                 raise CalculationBlocked(f"VLOOKUP approximate lookup range is not ascending at {owner}: {table.address}")
@@ -852,8 +879,12 @@ def _formula_signature(formula: Any) -> tuple[tuple[str, str, str], ...] | None:
     if not isinstance(formula, str) or not formula.startswith("="):
         return None
     try:
-        return tuple((token.type, token.subtype, token.value) for token in Tokenizer(formula).items
-                     if token.type not in {"WSPACE", "WHITE-SPACE"})
+        return tuple(
+            (token.type, token.subtype,
+             "IFNA(" if (token.type == "FUNC" and token.subtype == "OPEN"
+                         and token.value.upper() in {"IFNA(", "_XLFN.IFNA("}) else token.value)
+            for token in Tokenizer(formula).items if token.type not in {"WSPACE", "WHITE-SPACE"}
+        )
     except (TokenizerError, IndexError):
         return None
 
@@ -1170,12 +1201,53 @@ def _oracle_markdown(result: dict[str, Any]) -> str:
         lines.append(f"- `{address}`: {rows} rows by {columns} columns, with values and formulas in JSON.")
     lines.extend(["", f"Macros executed: `false`; input overrides: `{len(result.get('input_overrides', []))}`; "
                   "workbook saved: `false`."])
+    if result.get("rate_overrides"):
+        lines.append(f"Excel received {len(result['rate_overrides'])} literal rate inputs before recalculation. "
+                     "The JSON records the original formulas and the values read back after the rebuild.")
     return "\n".join(lines) + "\n"
+
+
+def _rate_from_wire(record: Any) -> float:
+    bits = record.get("binary64") if isinstance(record, dict) else None
+    if not isinstance(bits, str) or not re.fullmatch(r"[0-9a-fA-F]{16}", bits):
+        raise CalculationBlocked("native rate evidence is missing its exact numeric representation")
+    value, = struct.unpack(">d", bytes.fromhex(bits))
+    if not math.isfinite(value):
+        raise CalculationBlocked("native rate readback must be finite")
+    return value
+
+
+def _verify_oracle_rate_readback(payload: dict[str, Any], expected: list[dict[str, Any]]) -> None:
+    requested = payload.get("rate_overrides")
+    readback = payload.get("rate_readback")
+    expected_by_address = {item.get("qualified_address", item["address"]).casefold(): item for item in expected}
+    if (not isinstance(requested, list) or len(requested) != len(expected)
+            or not isinstance(readback, dict) or len(readback) != len(expected)
+            or {key.casefold() for key in readback} != set(expected_by_address)):
+        raise CalculationBlocked("native rate readback is missing or incomplete")
+    readback_by_address = {key.casefold(): item for key, item in readback.items()}
+    seen = set()
+    for item in requested:
+        address = item.get("qualified_address") if isinstance(item, dict) else None
+        key = address.casefold() if isinstance(address, str) else None
+        bound = expected_by_address.get(key)
+        actual = readback_by_address.get(key)
+        expected_formula = _formula_signature(bound["source_formula"]) if bound else None
+        if (bound is None or key in seen or item.get("source_formula") != bound["source_formula"]
+                or not _matches_value(item.get("value"), bound["value"], abs_tol=0, rel_tol=0)
+                or not isinstance(actual, dict) or actual.get("has_formula") is not False
+                or actual.get("excel_error") or expected_formula is None
+                or _formula_signature(actual.get("original_formula")) != expected_formula
+                or not _matches_value(actual.get("value"), bound["value"], abs_tol=0, rel_tol=0)):
+            raise CalculationBlocked(f"native rate override or readback mismatch: {address}")
+        seen.add(key)
 
 
 def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[str],
                          ranges: list[str], target_shapes: dict[str, list[int]] | None = None,
+                         primary_input_addresses: list[str] | None = None,
                          input_overrides: list[dict[str, Any]] | None = None,
+                         rate_overrides: list[dict[str, Any]] | None = None,
                          input_sha256: str | None = None,
                          scenario_id: str | None = None) -> dict[str, Any]:
     """Capture requested cells from a private read-only copy using native Excel on Windows."""
@@ -1217,12 +1289,34 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
         return {"schema_version": "gp.excel_oracle.v1", "tool": "step5.oracle", "status": "blocked",
                 "reason": str(exc)}
     canonical_ranges: list[dict[str, Any]] = []
+    canonical_primary: list[dict[str, str]] = []
     canonical_overrides: list[dict[str, Any]] = []
+    canonical_rates: list[dict[str, Any]] = []
     total_cells = 0
     try:
-        workbook = load_workbook(source, data_only=False, read_only=True, keep_vba=False)
+        # A streaming sheet reparses all preceding rows for every rate coordinate.
+        workbook = load_workbook(source, data_only=False, read_only=not rate_overrides, keep_vba=False)
         try:
             sheet_titles = {title.casefold(): title for title in workbook.sheetnames}
+            if primary_input_addresses is None:
+                if not input_overrides and "GP" in canonical_targets:
+                    canonical_primary = [{"sheet": "Main", "address": cell, "key": cell}
+                                         for cell in ("C3", "C4", "C6", "C7", "C8", "J48", "O26")]
+            else:
+                seen_primary: set[str] = set()
+                for requested in primary_input_addresses:
+                    reference = _parse_reference(requested, "") if isinstance(requested, str) else None
+                    if reference is None or not reference.single or not reference.sheet:
+                        raise ValueError(f"primary input must be a qualified single cell: {requested}")
+                    sheet_title = sheet_titles.get(reference.sheet.casefold())
+                    if sheet_title is None:
+                        raise ValueError(f"worksheet does not exist: {reference.sheet}")
+                    address = f"{get_column_letter(reference.min_col)}{reference.min_row}"
+                    key = f"{sheet_title}!{address}"
+                    if key in seen_primary:
+                        raise ValueError(f"oracle repeats a primary input coordinate: {requested}")
+                    seen_primary.add(key)
+                    canonical_primary.append({"sheet": sheet_title, "address": address, "key": key})
             for requested in list(dict.fromkeys(ranges)):
                 reference = _parse_reference(requested, "")
                 if reference is None or "!" not in requested:
@@ -1246,6 +1340,30 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
                 raise ValueError(f"unknown defined name(s): {', '.join(unknown)}")
             if input_overrides is not None and not isinstance(input_overrides, list):
                 raise ValueError("oracle input overrides must be a list")
+            if rate_overrides is not None and not isinstance(rate_overrides, list):
+                raise ValueError("oracle rate overrides must be a list")
+            if rate_overrides:
+                seen_rates = set()
+                for item in rate_overrides:
+                    if not isinstance(item, dict) or set(item) != {"address", "source_formula", "value"}:
+                        raise ValueError("oracle rate override needs an address, original formula and numeric value")
+                    address, formula, value = item["address"], item["source_formula"], item["value"]
+                    reference = _parse_reference(address, "") if isinstance(address, str) else None
+                    title = sheet_titles.get(reference.sheet.casefold()) if reference is not None else None
+                    if (not title or not reference.single or not isinstance(formula, str)
+                            or not formula.startswith("=") or type(value) not in {int, float}
+                            or not math.isfinite(value)):
+                        raise ValueError(f"invalid oracle rate override: {address}")
+                    local = f"{get_column_letter(reference.min_col)}{reference.min_row}"
+                    qualified = f"{title}!{local}"
+                    if qualified in seen_rates:
+                        raise ValueError(f"oracle rate override repeats a source cell: {address}")
+                    seen_rates.add(qualified)
+                    cell = workbook[title][local]
+                    if cell.data_type != "f" or cell.value != formula:
+                        raise ValueError(f"oracle rate override formula differs from the original workbook: {address}")
+                    canonical_rates.append({"sheet": title, "address": local, "qualified_address": qualified,
+                                            "value": value, "source_formula": formula})
             if input_overrides:
                 if (not isinstance(input_sha256, str) or len(input_sha256) != 64
                         or not isinstance(scenario_id, str) or not scenario_id):
@@ -1283,7 +1401,6 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
                 "reason": str(exc)}
 
     resource = Path(str(files("excel_to_act.steps.step5").joinpath("native_excel_oracle.ps1")))
-    primary_addresses = [] if canonical_overrides else ["C3", "C4", "C6", "C7", "C8", "J48", "O26"]
     try:
         with tempfile.TemporaryDirectory(prefix="step3-excel-oracle-") as temp_name:
             temp_dir = Path(temp_name)
@@ -1294,9 +1411,15 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
             copy_hash = _hash_file(copy_path)
             request = {"source_path": str(source), "source_sha256": source_hash, "copy_path": str(copy_path),
                        "targets": canonical_targets, "target_shapes": canonical_shapes, "ranges": canonical_ranges,
-                       "primary_input_addresses": primary_addresses,
+                       "primary_input_addresses": canonical_primary,
                        "input_overrides": canonical_overrides,
                        "input_sha256": input_sha256, "scenario_id": scenario_id}
+            if canonical_rates:
+                # Windows PowerShell 5.1 can round decimal JSON values at parse time.
+                request["rate_overrides"] = [
+                    {**item, "value": {"binary64": struct.pack(">d", item["value"]).hex()}}
+                    for item in canonical_rates
+                ]
             request_path.write_bytes(_json_bytes(request))
             completed = subprocess.run(
                 [powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
@@ -1306,6 +1429,21 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
                 detail = (completed.stderr or completed.stdout).strip()
                 raise CalculationBlocked(f"native Excel oracle failed: {detail[-2000:]}")
             payload = json.loads(output_path.read_text(encoding="utf-8"))
+            if canonical_rates:
+                requested_rates = payload.get("rate_overrides", [])
+                readback_rates = payload.get("rate_readback", {})
+                if not isinstance(requested_rates, list) or not isinstance(readback_rates, dict):
+                    raise CalculationBlocked("native rate readback is missing or incomplete")
+                for item in [*requested_rates, *readback_rates.values()]:
+                    if not isinstance(item, dict):
+                        raise CalculationBlocked("native rate readback record is invalid")
+                    item["value"] = _rate_from_wire(item.get("value"))
+                for record in payload.get("ranges", {}).values():
+                    for row in record["values"]:
+                        for index, value in enumerate(row):
+                            if isinstance(value, dict) and "binary64" in value:
+                                row[index] = _rate_from_wire(value)
+                _verify_oracle_rate_readback(payload, canonical_rates)
             if canonical_overrides:
                 applied = payload.get("applied_inputs")
                 if not isinstance(applied, dict) or set(applied) != {
@@ -1360,5 +1498,6 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
             "engine": payload["engine"], "engine_settings": payload["engine_settings"],
             "full_rebuild_seconds": payload["full_rebuild_seconds"],
             "macros_executed": payload["macros_executed"], "input_overrides": payload["input_overrides"],
+            **({"rate_override_count": len(canonical_rates)} if canonical_rates else {}),
             "named_targets": payload.get("named_targets", {}), "ranges": range_summaries,
             "artifacts": [str(result_path), str(out / "excel_oracle.md")]}

@@ -208,6 +208,54 @@ def test_external_cut_override_rejects_array_overlap_and_stale_formula(tmp_path:
         evaluator.close()
 
 
+def test_transpose_materializes_only_blank_references_as_zero(tmp_path: Path) -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Main"
+    sheet["A2"] = '=""'
+    sheet["A3"] = "=1/0"
+    sheet["B1"] = ArrayFormula(ref="B1:D1", text="=TRANSPOSE(A1:A3)")
+    source = tmp_path / "transpose.xlsx"
+    workbook.save(source)
+    workbook.close()
+    evaluator = FormulaEvaluator(source)
+    try:
+        assert [evaluator.evaluate_cell("Main", 1, column) for column in (2, 3, 4)] == [
+            0, "", ExcelError("#DIV/0!"),
+        ]
+        assert evaluator.cells["Main!A1"]["value"] is None
+    finally:
+        evaluator.close()
+
+
+def test_formula_signature_normalizes_only_the_ifna_function_alias() -> None:
+    signature = calculation._formula_signature
+    assert signature('=_xlfn.IFNA(A1,"_xlfn.IFNA(")') == signature('=IFNA(A1,"_xlfn.IFNA(")')
+    assert signature("=ifna(B1,0)") == signature("=_xlfn.IFNA(B1,0)")
+    assert signature('=_xlfn.IFNA(A1,"_xlfn.IFNA(")') != signature('=IFNA(A1,"IFNA(")')
+    assert signature("=IFNA(A1,1)") != signature("=IFNA(A2,1)")
+    assert signature("=_xlfn.SUM(A1)") != signature("=SUM(A1)")
+    assert signature("=SUM(_xlfn.IFNA)") != signature("=SUM(IFNA)")
+
+
+def test_ifna_checks_the_error_in_a_scalar_reference(tmp_path: Path) -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Main"
+    sheet["A1"], sheet["A2"] = "#N/A", "#DIV/0!"
+    sheet["B1"], sheet["B2"] = "=_xlfn.IFNA(A1,4)", "=_xlfn.IFNA(A2,4)"
+    source = tmp_path / "ifna.xlsx"
+    workbook.save(source)
+    workbook.close()
+    evaluator = FormulaEvaluator(source)
+    try:
+        assert evaluator.evaluate_cell("Main", 1, 2) == 4
+        assert evaluator.evaluate_cell("Main", 2, 2) == ExcelError("#DIV/0!")
+        assert [record["selected_argument"] for record in evaluator.branches] == [2, 1]
+    finally:
+        evaluator.close()
+
+
 def test_gp_baseline_binding_reconciliation_and_cli_artifacts(tmp_path: Path) -> None:
     source_dir = tmp_path / "source"
     source_dir.mkdir()
@@ -345,6 +393,33 @@ def test_native_oracle_writes_mixed_literal_types(tmp_path: Path) -> None:
     assert captured["named_targets"]["Answer"]["value"] == pytest.approx(2.123456)
 
 
+@pytest.mark.skipif(os.name != "nt" or not shutil.which("powershell.exe"),
+                    reason="requires Windows Excel automation")
+def test_native_rate_blocks_preserve_gaps_formulas_and_errors(tmp_path: Path) -> None:
+    source = tmp_path / "blocks.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Rates"
+    sheet["A1"], sheet["A2"], sheet["A3"], sheet["A4"] = "=1", "=2", "=A1+A2", "=4"
+    sheet["B1"], sheet["B2"] = "=1/0", "label"
+    workbook.save(source)
+    workbook.close()
+    replacements = [{"address": f"Rates!A{n}", "source_formula": f"={n}", "value": n / 7}
+                    for n in (1, 2, 4)]
+    result = calculation.capture_excel_oracle(
+        source, tmp_path.parent / f"{tmp_path.name}-oracle", targets=[],
+        ranges=["Rates!A1:B4", "Rates!A3"], rate_overrides=replacements)
+    assert result["status"] == "pass", result
+    data = json.loads(Path(result["artifacts"][0]).read_text(encoding="utf-8"))
+    block = data["ranges"]["Rates!A1:B4"]
+    assert [block["values"][i][0] for i in (0, 1, 3)] == [1 / 7, 2 / 7, 4 / 7]
+    assert block["formulas"][2][0] == "=A1+A2"
+    assert data["ranges"]["Rates!A3"]["values"][0][0] == pytest.approx(3 / 7)
+    assert block["excel_errors"][0][1] == "#DIV/0!"
+    assert block["values"][1][1] == "label"
+    assert block["values"][3][1] is None
+
+
 def test_native_oracle_resolves_requested_sheet_names_case_insensitively(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -353,6 +428,7 @@ def test_native_oracle_resolves_requested_sheet_names_case_insensitively(
     workbook.active.title = "AMR_Table"
     workbook.create_sheet("Premium")
     workbook.create_sheet("Qtable")
+    workbook.create_sheet("输入参数")
     for name, reference in {
         "RowVector": "'AMR_Table'!$A$1:$B$1",
         "ColumnVector": "'AMR_Table'!$D$1:$D$2",
@@ -413,6 +489,7 @@ def test_native_oracle_resolves_requested_sheet_names_case_insensitively(
         source, oracle_dir,
         ranges=["amr_table!A1:B2", "premium!C3", "qtable!D5:D6"],
         targets=list(target_shapes), target_shapes=target_shapes,
+        primary_input_addresses=["'amr_table'!$a$3", "QTABLE!d6", "'输入参数'!$B$2"],
     )
 
     assert result["status"] == "pass", result
@@ -420,6 +497,11 @@ def test_native_oracle_resolves_requested_sheet_names_case_insensitively(
     assert saved["requested_ranges"] == ["AMR_Table!A1:B2", "Premium!C3", "Qtable!D5:D6"]
     assert set(saved["ranges"]) == set(saved["requested_ranges"])
     assert requests[0]["target_shapes"] == target_shapes
+    assert requests[0]["primary_input_addresses"] == [
+        {"sheet": "AMR_Table", "address": "A3", "key": "AMR_Table!A3"},
+        {"sheet": "Qtable", "address": "D6", "key": "Qtable!D6"},
+        {"sheet": "输入参数", "address": "B2", "key": "输入参数!B2"},
+    ]
     assert len(calls) == 1
     missing_sheet = calculation.capture_excel_oracle(
         source, tmp_path.parent / f"{tmp_path.name}-missing-sheet", targets=[], ranges=["not_a_sheet!A1"],
@@ -427,6 +509,66 @@ def test_native_oracle_resolves_requested_sheet_names_case_insensitively(
     assert missing_sheet["status"] == "blocked"
     assert missing_sheet["reason"] == "worksheet does not exist: not_a_sheet"
     assert len(calls) == 1
+
+
+def test_native_oracle_rate_replacement_requires_source_formula_and_literal_readback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source.xlsx"
+    workbook = Workbook()
+    workbook.active.title = "Rates"
+    workbook.active["A1"] = "=1/10"
+    workbook.save(source)
+    workbook.close()
+    monkeypatch.setattr(calculation, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(calculation.shutil, "which", lambda _name: "powershell.exe")
+    requests = []
+    rate = 1.267605296480565e-05
+    wire_value = {"binary64": "3eea95677421a7a0"}
+    readback = {"original_formula": "=1/10", "value": wire_value, "has_formula": False, "excel_error": None}
+
+    def fake_run(args, **_kwargs):
+        request = json.loads(Path(args[args.index("-RequestPath") + 1]).read_bytes())
+        requests.append(request)
+        Path(args[args.index("-OutputPath") + 1]).write_text(json.dumps({
+            "engine": "Microsoft Excel", "engine_settings": {"version": "16"},
+            "full_rebuild_seconds": 0.1, "calculation_state": 0,
+            "rate_overrides": request["rate_overrides"],
+            "rate_readback": {"Rates!A1": readback},
+            "ranges": {"Rates!A1": {"values": [[readback["value"]]], "formulas": [["0.00001267605296480565"]],
+                                    "excel_errors": [[None]]}},
+        }), encoding="utf-8")
+        return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setattr(calculation.subprocess, "run", fake_run)
+    override = {"address": "rates!A1", "value": rate, "source_formula": "=1/10"}
+
+    def capture(suffix, item):
+        return calculation.capture_excel_oracle(
+            source, tmp_path.parent / f"{tmp_path.name}-{suffix}",
+            targets=[], ranges=["Rates!A1"], rate_overrides=[item])
+
+    passed = capture("passed", override)
+    assert passed["status"] == "pass"
+    assert requests[0]["input_overrides"] == []
+    assert requests[0]["rate_overrides"] == [{"address": "A1", "sheet": "Rates", "qualified_address": "Rates!A1",
+                                            "value": wire_value, "source_formula": "=1/10"}]
+    artifact = json.loads(Path(passed["artifacts"][0]).read_bytes())
+    assert artifact["rate_overrides"][0]["value"] == rate
+    assert artifact["rate_readback"]["Rates!A1"]["value"] == rate
+    assert artifact["ranges"]["Rates!A1"]["values"] == [[rate]]
+    readback["has_formula"] = True
+    stale = capture("unreplaced", override)
+    assert stale["status"] == "blocked" and "readback mismatch" in stale["reason"]
+    readback.update(has_formula=False, original_formula="=1/20")
+    wrong_original = capture("wrong-original", override)
+    assert wrong_original["status"] == "blocked" and "readback mismatch" in wrong_original["reason"]
+    readback.update(original_formula="=1/10", value={"binary64": "3eea95677421a7a1"})
+    wrong_value = capture("wrong-value", override)
+    assert wrong_value["status"] == "blocked" and "readback mismatch" in wrong_value["reason"]
+    stale = capture("stale", {**override, "source_formula": "=1/3"})
+    assert stale["status"] == "blocked" and "original workbook" in stale["reason"]
+    assert len(requests) == 4
 
 
 def test_varied_native_oracle_rejects_formula_and_readback_mismatch(

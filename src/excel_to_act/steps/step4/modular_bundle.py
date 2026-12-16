@@ -17,6 +17,7 @@ from excel_to_act.steps.step3.calculation import (
     CalculationBlocked, FormulaEvaluator, _excel_compare, _parse_reference,
 )
 from excel_to_act.steps.step3.exact_cases import verify_case_semantic_pair, verify_native_case_producer
+from excel_to_act.steps.step4.execution_plan import execution_plan
 from excel_to_act.steps.step4.modular_compiler import (
     SourceCell,
     build_source_cell_index,
@@ -357,6 +358,7 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                           source_values: dict[str, Any], variant_sources: list[dict[str, Any]], *,
                           boundary_artifact_sha256: str | None = None,
                           external_specs: dict[str, dict[str, Any]] | None = None,
+                          programs: dict[str, tuple] | None = None,
                           implementation: dict[str, Any] | None = None,
                           execution_refiner: Callable[[dict[str, Any], dict[str, Any], dict[str, Any]],
                                                       list[dict[str, Any]]] | None = None) -> list[dict[str, str]]:
@@ -620,7 +622,7 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                 case_plan, implementation,
                 {**trace, "active_trace_sha256": case["trace"]["sha256"]},
             )
-        compiled = compile_mapped_families(case_plan, trace, case_resolve_name)
+        compiled = compile_mapped_families(case_plan, trace, case_resolve_name, programs)
         try:
             driver = render_grouped_driver(case_plan, compiled)
         except CalculationBlocked as exc:
@@ -689,6 +691,7 @@ def _variable_contract_layout(definition: dict[str, Any], raw_bindings: list[dic
                               capture_artifact_sha256: str | None = None,
                               external_age_axis: dict[str, Any] | None = None,
                               private_fixed_literals: list[dict[str, Any]] | None = None,
+                              programs: dict[str, tuple] | None = None,
                               implementation: dict[str, Any] | None = None,
                               execution_refiner: Callable[[dict[str, Any], dict[str, Any], dict[str, Any]],
                                                           list[dict[str, Any]]] | None = None) -> dict[str, Any]:
@@ -870,6 +873,7 @@ def _variable_contract_layout(definition: dict[str, Any], raw_bindings: list[dic
             boundary_artifact_sha256=definition.get("bindings", {}).get(
                 "input_boundary", {}).get("artifact", {}).get("json_sha256"),
             external_specs=external_specs,
+            programs=programs,
             implementation=implementation, execution_refiner=execution_refiner,
         )
         if certificate is not None:
@@ -1193,7 +1197,7 @@ def _unique_binding(index: dict[tuple[str, int, int], list[SourceCell]], address
     return next(iter(unique.values()))
 
 
-def _formula_cell_bindings(plan: dict[str, Any], trace: dict[str, Any],
+def _formula_cell_bindings(plan: dict[str, Any], trace: dict[str, Any] | None,
                            index: dict[tuple[str, int, int], list[SourceCell]]) -> list[dict[str, Any]]:
     records: dict[str, dict[str, Any]] = {}
     for mapping in plan.get("source_mappings", []):
@@ -1204,6 +1208,8 @@ def _formula_cell_bindings(plan: dict[str, Any], trace: dict[str, Any],
             records[key] = {"address": key, "variable_id": cell.variable_id,
                             "indices": list(cell.indices), "role": "ordinary_formula"}
 
+    if trace is None and not plan.get("array_mappings"):
+        return list(records.values())
     trace_roles = {_address_key(item["address"]): item.get("role") for item in trace.get("cells", [])
                    if isinstance(item, dict) and isinstance(item.get("address"), str)}
     for array_family in plan.get("array_mappings", []):
@@ -1416,11 +1422,11 @@ def _canonical_hash(value):
 def _allocate(shape, missing):
     if not shape:
         return missing
+    placeholder = runtime.MissingSourceValue(missing)
     if len(shape) == 1:
-        return [runtime.MissingSourceValue(missing) for _ in range(shape[0])]
+        return [placeholder] * shape[0]
     if len(shape) == 2:
-        return [[runtime.MissingSourceValue(missing) for _ in range(shape[1])]
-                for _ in range(shape[0])]
+        return [[placeholder] * shape[1] for _ in range(shape[0])]
     raise runtime.CalculationBlocked("standalone adapter supports at most two logical axes")
 
 def _assign(values, variable_id, indices, value):
@@ -1433,11 +1439,13 @@ def _assign(values, variable_id, indices, value):
     target[indices[-1]] = value
 
 def build_values(source_values=None, scenario_guard_sha256=None, scenario_ids=None,
-                 metadata_seed_bindings_sha256=None, raw_overrides=None, external_overrides=None):
+                 metadata_seed_bindings_sha256=None, raw_overrides=None, external_overrides=None,
+                 layout=None, metadata_payload=None):
     base = Path(__file__).resolve().parent
     if source_values is None:
         source_values = json.loads((base / "source_values.json").read_text(encoding="utf-8"))
-    layout = json.loads((base / "input_layout.json").read_text(encoding="utf-8"))
+    if layout is None:
+        layout = json.loads((base / "input_layout.json").read_text(encoding="utf-8"))
     guard = layout.get("scenario_guard", {})
     if scenario_ids is not None and scenario_ids != guard.get("scenario_ids"):
         raise runtime.CalculationBlocked("bundle scenario identity differs from its generated guard")
@@ -1460,7 +1468,8 @@ def build_values(source_values=None, scenario_guard_sha256=None, scenario_ids=No
     metadata_groups = layout.get("adapter_metadata_groups", {})
     metadata_values = {}
     if metadata_groups:
-        metadata_payload = json.loads((base / "adapter_metadata.json").read_text(encoding="utf-8"))
+        if metadata_payload is None:
+            metadata_payload = json.loads((base / "adapter_metadata.json").read_text(encoding="utf-8"))
         groups = metadata_payload.get("groups", {})
         if (metadata_payload.get("schema_version") != "step4.adapter_metadata.v1"
                 or metadata_payload.get("source_sha256") != layout["source_sha256"]
@@ -1565,28 +1574,8 @@ def build_values(source_values=None, scenario_guard_sha256=None, scenario_ids=No
 '''
 
 
-def _model_source(scenario_ids: list[str], scenario_guard_sha256: str,
-                  metadata_seed_bindings_sha256: str, variable_contract_sha256: str | None = None) -> str:
-    template = '''"""Run the standalone named-variable model through approved input adapters."""
-from __future__ import annotations
-
-import argparse
-import hashlib
-import importlib
-import json
-import math
-from pathlib import Path
-import modular_runtime as runtime
-from input_adapter import build_values, _allocate, _assign, _canonical_hash
-from pricing import run_pricing
-from formula_families import FAMILY_FUNCTIONS
-
-SCENARIO_IDS = __SCENARIO_IDS__
-SCENARIO_GUARD_SHA256 = __SCENARIO_GUARD_SHA256__
-METADATA_SEED_BINDINGS_SHA256 = __METADATA_SEED_BINDINGS_SHA256__
-VARIABLE_CONTRACT_SHA256 = __VARIABLE_CONTRACT_SHA256__
-
-def _json_value(value):
+def _value_checks_source() -> str:
+    return '''def _json_value(value):
     if isinstance(value, runtime.ExcelError):
         return {"excel_error": value.code}
     if isinstance(value, runtime.MissingSourceValue):
@@ -1667,7 +1656,31 @@ def _checked_axes(actual, spec, label):
             raise runtime.CalculationBlocked(f"{label} axis has duplicate or missing keys")
     if _canonical_hash(actual) != _canonical_hash(spec["axes"]):
         raise runtime.CalculationBlocked(f"{label} axes or key order differ from the approved contract")
+'''
 
+
+def _model_source(scenario_ids: list[str], scenario_guard_sha256: str,
+                  metadata_seed_bindings_sha256: str, variable_contract_sha256: str | None = None) -> str:
+    template = '''"""Run the standalone named-variable model through approved input adapters."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib
+import json
+import math
+from pathlib import Path
+import modular_runtime as runtime
+from input_adapter import build_values, _allocate, _assign, _canonical_hash
+from pricing import run_pricing
+from formula_families import FAMILY_FUNCTIONS
+
+SCENARIO_IDS = __SCENARIO_IDS__
+SCENARIO_GUARD_SHA256 = __SCENARIO_GUARD_SHA256__
+METADATA_SEED_BINDINGS_SHA256 = __METADATA_SEED_BINDINGS_SHA256__
+VARIABLE_CONTRACT_SHA256 = __VARIABLE_CONTRACT_SHA256__
+
+''' + _value_checks_source() + '''
 def _variable_inputs(layout, inputs, external_data):
     contract = layout.get("variable_contract")
     if (not isinstance(contract, dict) or _canonical_hash(contract) != VARIABLE_CONTRACT_SHA256
@@ -1770,9 +1783,10 @@ def _variable_inputs(layout, inputs, external_data):
             contract = {**contract, "selected_variant": selected}
     return overrides, external_values, input_digest, dependency_digest, contract
 
-def run_model(inputs=None, external_data=None):
+def run_model(inputs=None, external_data=None, *, rates=None):
     base = Path(__file__).resolve().parent
     layout = json.loads((base / "input_layout.json").read_text(encoding="utf-8"))
+    rate_digest = None
     if inputs is None:
         if external_data is not None:
             raise runtime.CalculationBlocked("external data requires a variable-input request")
@@ -1780,10 +1794,21 @@ def run_model(inputs=None, external_data=None):
     else:
         overrides, external_values, input_digest, dependency_digest, contract = _variable_inputs(
             layout, inputs, external_data if external_data is not None else {})
+    if rates is not None:
+        capture = layout.get("external_capture") or {}
+        if (inputs is not None or VARIABLE_CONTRACT_SHA256 is not None
+                or capture.get("source_mode") != "rate_file"):
+            raise runtime.CalculationBlocked("this bundle does not support a direct rate file for this request")
+        external_values = runtime.validate_rate_inputs(
+            rates, layout["source_sha256"], capture["scenario_sha256"], capture["age_keys"],
+            {item["variable_id"]: item["shape"][0] for item in layout["external_bindings"]})
+        rate_digest = _canonical_hash(rates)
     values = build_values(scenario_guard_sha256=SCENARIO_GUARD_SHA256, scenario_ids=SCENARIO_IDS,
                           metadata_seed_bindings_sha256=METADATA_SEED_BINDINGS_SHA256,
                           raw_overrides=overrides, external_overrides=external_values)
     selected = contract.get("selected_variant") if contract is not None else None
+    if "branch_catalog" in layout:
+        values["__branches__"] = {}
     if selected is None:
         values = run_pricing(values, FAMILY_FUNCTIONS)
     else:
@@ -1843,8 +1868,11 @@ def run_model(inputs=None, external_data=None):
     if isinstance(age_record, dict) and age_record.get("metadata_group"):
         age_axis = _json_value(values["__adapter_metadata__"][age_record["metadata_group"]])
     return {"schema_version": "step4.modular_model_result.v1", "status": "pass",
+            **({"branch_hits": values["__branches__"]} if "branch_catalog" in layout else {}),
             "source_sha256": layout["source_sha256"], "targets": targets,
-            "execution_mode": "variable_input" if contract is not None else "saved_scenario",
+            "execution_mode": ("rate_input" if rate_digest else
+                               "variable_input" if contract is not None else "saved_scenario"),
+            **({"rate_input_sha256": rate_digest} if rate_digest else {}),
             "raw_inputs": overrides if contract is not None else {},
             "input_sha256": input_digest, "dependency_sha256": dependency_digest,
             "interface_sha256": contract["interface_sha256"] if contract is not None else None,
@@ -1862,12 +1890,22 @@ def run_model(inputs=None, external_data=None):
 def main():
     parser = argparse.ArgumentParser(description="Run the standalone logical-variable model")
     parser.add_argument("--out", type=Path, default=Path("model_result.json"))
-    parser.add_argument("--inputs", type=Path, help="JSON request with inputs and same-request external_data")
+    request_options = parser.add_mutually_exclusive_group()
+    request_options.add_argument("--inputs", type=Path, help="JSON request with inputs and same-request external_data")
+    request_options.add_argument("--rates", type=Path, help="Replace the directly bound rate vectors from JSON")
     args = parser.parse_args()
     request = json.loads(args.inputs.read_text(encoding="utf-8")) if args.inputs is not None else None
     if args.inputs is not None and (not isinstance(request, dict) or set(request) != {"inputs", "external_data"}):
         raise runtime.CalculationBlocked("variable request must contain inputs and external_data")
-    result = run_model(request["inputs"], request["external_data"]) if args.inputs is not None else run_model()
+    if args.inputs is not None:
+        result = run_model(request["inputs"], request["external_data"])
+    elif args.rates is not None:
+        rates = json.loads(args.rates.read_bytes())
+        if not isinstance(rates, dict):
+            raise runtime.CalculationBlocked("rate file must be a JSON object")
+        result = run_model(rates=rates)
+    else:
+        result = run_model()
     args.out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
 
 if __name__ == "__main__":
@@ -1907,6 +1945,8 @@ def build_modular_bundle_files(
     implementation_plan_path: Path | None = None,
     implementation_plan_sha256: str | None = None,
     variable_interface: dict[str, Any] | None = None,
+    programs: dict[str, tuple] | None = None,
+    branch_catalog: dict[str, Any] | None = None,
     execution_refiner: Callable[[dict[str, Any], dict[str, Any], dict[str, Any]],
                                 list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
@@ -1990,6 +2030,7 @@ def build_modular_bundle_files(
                                                     external_age_axis=(external_capture.get("age_axis")
                                                                        if external_capture else None),
                                                     private_fixed_literals=private_fixed_literals,
+                                                    programs=programs,
                                                     implementation=implementation_plan_record,
                                                     execution_refiner=execution_refiner)
                          if variable_interface is not None else None)
@@ -1998,6 +2039,9 @@ def build_modular_bundle_files(
     external_values = external_capture.get("external_values", {}) if external_capture else {}
     external_value_hash = external_capture.get("external_values_sha256") if external_capture else None
     external_capture_hash = external_capture.get("external_capture_sha256") if external_capture else None
+    external_source_mode = external_capture.get("source_mode", "native_excel") if external_capture else None
+    if variable_contract is not None and external_source_mode == "rate_file":
+        variable_contract["external_source_mode"] = "rate_file"
     external_age_axis = None
     if external_capture is not None:
         age_axis = external_capture.get("age_axis")
@@ -2029,8 +2073,12 @@ def build_modular_bundle_files(
             raise CalculationBlocked(f"named reference is not mapped: {name}")
         return f"runtime.lookup_name(values, {name.casefold()!r})"
 
-    compiled = compile_mapped_families(semantic_plan, trace, resolve_name)
+    compiled = compile_mapped_families(semantic_plan, trace, resolve_name, programs)
     driver = render_grouped_driver(semantic_plan, compiled)
+    if programs and branch_catalog and {item["address"] for item in formula_cells} == programs.keys():
+        calls = [(item["address"], item["variable_id"]) for item in formula_cells]
+        _, conflicts = execution_plan(programs, calls, names, targets)
+        branch_catalog = {**branch_catalog, "guard_conflicts": conflicts}
     if compiled["compiled_member_count"] != coverage["ordinary_formula_count"]:
         raise CalculationBlocked("compiled ordinary formula count differs from source coverage")
     metadata_group_hashes = {
@@ -2040,6 +2088,7 @@ def build_modular_bundle_files(
     }
     layout = {
         "source_sha256": source_sha256,
+        **({"branch_catalog": branch_catalog} if branch_catalog is not None else {}),
         "variable_shapes": {key: value.get("shape", []) for key, value in sorted(variables.items())},
         "raw_bindings": raw_bindings,
         "metadata_seed_bindings": metadata_seed_bindings,
@@ -2048,7 +2097,11 @@ def build_modular_bundle_files(
         "external_capture": ({"artifact_sha256": external_capture_artifact_sha256,
                                "capture_sha256": external_capture_hash,
                                "values_sha256": external_value_hash,
-                               "age_axis": external_age_axis}
+                               "age_axis": external_age_axis,
+                               **({"source_mode": "rate_file",
+                                   "age_keys": external_capture["age_axis"]["values"],
+                                   "scenario_sha256": external_capture["scenario"]["scenario_sha256"]}
+                                  if external_source_mode == "rate_file" else {})}
                               if external_capture is not None else None),
         "implementation_plan": implementation_binding,
         "scenario_guard": {"scenario_ids": scenario_ids, "source_values": scenario_guard},
@@ -2188,6 +2241,7 @@ def build_modular_bundle_files(
         "raw_input_count": len(raw_binding_addresses),
         "external_capture_sha256": external_capture_hash,
         "external_capture_artifact_sha256": external_capture_artifact_sha256,
+        "external_source_mode": external_source_mode,
         "external_values_sha256": external_value_hash,
         "external_input_ranges": ([item["source_range"] for item in external_capture.get("boundaries", [])]
                                   if external_capture else []),

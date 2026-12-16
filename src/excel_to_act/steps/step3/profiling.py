@@ -232,8 +232,15 @@ def build_source_candidate_trace(
     analysis_dir: Path, workflow_dir: Path, out_dir: Path, model_scope_path: Path | None = None,
 ) -> dict[str, Any]:
     """Trace static formula-reference candidates without values or Step 4 history."""
+    return _build_source_candidate_trace(analysis_dir, workflow_dir, out_dir, model_scope_path)
+
+
+def _build_source_candidate_trace(
+    analysis_dir: Path, workflow_dir: Path, out_dir: Path | None, model_scope_path: Path | None = None,
+    *, draft_targets: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     try:
-        from excel_to_act.steps.conversion_workflow import load_workflow
+        from excel_to_act.steps.conversion_workflow import load_workflow, require_stage_approved
         from excel_to_act.steps.step3.input_boundary import (
             _require_bound_workflow,
             _validate_catalog_identity,
@@ -244,20 +251,30 @@ def build_source_candidate_trace(
         analysis_dir, manifest, binding, step1_root, inventory_path = workflow._load_context(analysis_dir)
         workflow_root, workflow_manifest = load_workflow(workflow_dir)
         _require_bound_workflow(analysis_dir, binding, workflow_root, workflow_manifest)
-        boundary_reference, boundary_path, _boundary_md = confirmed_boundary_reference(workflow_root, workflow_manifest)
         fields, fields_sha = workflow._read_stage(analysis_dir, manifest, "fields")
         _dependencies, dependencies_sha = workflow._read_stage(analysis_dir, manifest, "dependencies")
         _plan, plan_sha = workflow._read_stage(analysis_dir, manifest, "plan")
         inventory = workflow._load_inventory(inventory_path)
-        boundary = workflow._read_json(boundary_path)
-        target_selection, targets_sha, catalog_sha, targets_path, catalog_path = _read_confirmed_selection(
-            boundary, boundary_path, binding, manifest, inventory, boundary_reference,
-            _validate_targets, _validate_catalog_identity,
-        )
-        out_dir = out_dir.expanduser().resolve()
+        protected = [analysis_dir, step1_root, workflow_root]
+        if draft_targets is None:
+            boundary_reference, boundary_path, _boundary_md = confirmed_boundary_reference(workflow_root, workflow_manifest)
+            boundary = workflow._read_json(boundary_path)
+            target_selection, targets_sha, catalog_sha, targets_path, catalog_path = _read_confirmed_selection(
+                boundary, boundary_path, binding, manifest, inventory, boundary_reference,
+                _validate_targets, _validate_catalog_identity,
+            )
+            boundary_reference_with_inputs = {**boundary_reference, "catalog_input_sha256": catalog_sha,
+                                              "targets_input_sha256": targets_sha}
+            protected.extend([boundary_path, targets_path, catalog_path])
+            out_dir = out_dir.expanduser().resolve()
+        else:
+            if out_dir is not None or model_scope_path is not None:
+                raise ValueError("unconfirmed target drafts are for in-memory exploration only")
+            require_stage_approved(workflow_root, 2)
+            target_selection = _validate_targets(draft_targets, binding, manifest["binding_sha256"])
+            boundary = {"variables": [], "upstream_exclusions": []}
+            boundary_reference_with_inputs = {}
         model_scope_path = model_scope_path.expanduser().resolve() if model_scope_path is not None else None
-        protected = [analysis_dir, step1_root, workflow_root, boundary_path,
-                     targets_path, catalog_path]
         source_path_value = binding["source"].get("source_path")
         if isinstance(source_path_value, str) and source_path_value:
             source_path = Path(source_path_value).expanduser()
@@ -267,7 +284,7 @@ def build_source_candidate_trace(
             if source_path.is_file():
                 protected.append(source_path)
         for item in protected:
-            if (out_dir == item or out_dir.is_relative_to(item)
+            if out_dir is not None and (out_dir == item or out_dir.is_relative_to(item)
                     or item.is_relative_to(out_dir)):
                 raise ValueError("source-trace output must be outside bound analysis, workflow, source, and Step 1 roots")
 
@@ -297,9 +314,6 @@ def build_source_candidate_trace(
             "structural_plan_sha256": plan_sha, "inventory_path": str(inventory_path),
             "inventory_sha256": workflow._hash_file(inventory_path),
         }
-        boundary_reference_with_inputs = {**boundary_reference,
-                                          "catalog_input_sha256": catalog_sha,
-                                          "targets_input_sha256": targets_sha}
         model_scope = None
         scope_regions: dict[str, list[tuple[int, int, int, int]]] = {}
         if model_scope_path is not None:
@@ -386,12 +400,13 @@ def build_source_candidate_trace(
             if address_key in exclusion_coordinates:
                 unknown(from_formula, "unapproved_upstream_exclusion", reference)
                 return
+            sheet_key, local = address_key.rsplit("!", 1)
+            if sheet_key in ignored:
+                unknown(from_formula, "ignored_sheet_boundary", f"{sheet_names[sheet_key]}!{local}")
+                return
             member = formulas.get(address_key)
             if member is not None:
-                if member[0].casefold() in ignored:
-                    unknown(from_formula, "ignored_sheet_boundary", f"{member[0]}!{member[1]}")
-                else:
-                    pending.append(address_key)
+                pending.append(address_key)
                 return
             if address_key in array_followers:
                 anchor = array_followers[address_key]
@@ -563,6 +578,12 @@ def build_source_candidate_trace(
                                                 bool(unknown_by_key) or bool(cut_coordinates))
         cut_records = [cut_extents[key] for key in sorted(cut_extents)]
         unknowns = [unknown_by_key[key] for key in sorted(unknown_by_key)]
+        if draft_targets is not None:
+            return {
+                "status": "pass", "selection": target_selection,
+                "raw_candidates": sorted(other_sources), "formula_count": len(candidate_cells),
+                "unknowns": unknowns, "truncated": truncated,
+            }
         scope_frontiers = sorted(scope_frontiers_by_key.values(),
                                  key=lambda item: (item["referring_formula"].casefold(),
                                                    item["reference"].casefold(),

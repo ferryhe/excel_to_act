@@ -305,7 +305,7 @@ def test_empty_interface_registry_never_silently_drops_exact_cases(
     monkeypatch.setattr("excel_to_act.steps.step4.generator.load_current_implementation_plan",
                         lambda *_: ({"implementation_input": {"path": str(implementation_input_path)}},
                                    implementation_path, implementation_hash,
-                                   {"trace_path": trace_path, "projected_plan": {},
+                                   {"trace_path": trace_path, "projected_plan": {}, "programs": None,
                                     "projected_profile": {}, "capture": {}, "capture_path": capture_path,
                                     "capture_file_sha256": capture_hash}))
     monkeypatch.setattr("excel_to_act.steps.step4.generator._saved_scenario_guard",

@@ -87,12 +87,22 @@ def build_case_semantic_plan(analysis_dir: Path, semantic_map_path: Path,
 def validate_case_semantic_plan(analysis_dir: Path, plan_path: Path) -> dict[str, Any]:
     """Rebuild a case plan from its hashed map and current source evidence."""
     try:
-        analysis_dir, manifest, binding, root, inventory_path = workflow._load_context(analysis_dir)
-        from excel_to_act.steps.step3.input_boundary import require_confirmed_boundary_for_analysis
+        return case_plan_checker(analysis_dir)(plan_path)
+    except Exception as exc:
+        return {"tool": "step3.check", "status": "blocked", "reason": str(exc)}
 
-        require_confirmed_boundary_for_analysis(analysis_dir, manifest, binding)
-        fields, fields_sha = workflow._read_stage(analysis_dir, manifest, "fields")
-        dependencies, dependencies_sha = workflow._read_stage(analysis_dir, manifest, "dependencies")
+
+def case_plan_checker(analysis_dir: Path):
+    """Read shared source artifacts once per report. Rebuild every plan from its own evidence."""
+    from excel_to_act.steps.step3.input_boundary import require_confirmed_boundary_for_analysis
+
+    analysis_dir, manifest, binding, root, inventory_path = workflow._load_context(analysis_dir)
+    require_confirmed_boundary_for_analysis(analysis_dir, manifest, binding)
+    fields, fields_sha = workflow._read_stage(analysis_dir, manifest, "fields")
+    dependencies, dependencies_sha = workflow._read_stage(analysis_dir, manifest, "dependencies")
+    inventory = workflow._read_json(inventory_path)
+
+    def check(plan_path: Path) -> dict[str, Any]:
         plan_path = plan_path.expanduser().resolve()
         plan = workflow._read_json(plan_path)
         if plan.get("selection_basis") != "exact_case":
@@ -106,14 +116,14 @@ def validate_case_semantic_plan(analysis_dir: Path, plan_path: Path) -> dict[str
             raise ValueError("case semantic map is missing or stale")
         expected = _build_plan(workflow._read_json(map_path), map_path, analysis_dir,
                                manifest, binding, fields, dependencies, fields_sha,
-                               dependencies_sha, workflow._read_json(inventory_path), root)
+                               dependencies_sha, inventory, root)
         if expected.get("plan_fingerprint") != plan.get("plan_fingerprint"):
             raise ValueError("case semantic plan differs from its current map or source evidence")
         return {"tool": "step3.check", "status": "pass", "case_id": plan["case_identity"]["case_id"],
                 "semantic_plan": str(plan_path), "sha256": workflow._hash_file(plan_path),
                 "coverage": plan["coverage"]}
-    except Exception as exc:
-        return {"tool": "step3.check", "status": "blocked", "reason": str(exc)}
+
+    return check
 
 
 def validate_semantic_plan(analysis_dir: Path, semantic_plan_path: Path | None = None) -> dict[str, Any]:

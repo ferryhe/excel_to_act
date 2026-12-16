@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+from collections import defaultdict
+from graphlib import CycleError, TopologicalSorter
 import hashlib
 import json
 import math
@@ -16,6 +18,7 @@ from typing import Any
 
 from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter
+from openpyxl.utils.datetime import MAC_EPOCH, WINDOWS_EPOCH, from_excel
 
 from excel_to_act.steps import conversion_workflow as conversion
 from excel_to_act.steps.conversion_workflow import (
@@ -27,12 +30,20 @@ from excel_to_act.steps.conversion_workflow import (
     read_json,
     require_stage_approved,
 )
-from excel_to_act.steps.step3.calculation import _formula_signature, _parse_reference, capture_excel_oracle
+from excel_to_act.steps.step3.calculation import (
+    _formula_signature,
+    _parse_reference,
+    _verify_oracle_rate_readback,
+    capture_excel_oracle,
+)
 from excel_to_act.steps.step3.exact_cases import verify_case_semantic_pair
 from excel_to_act.steps.step4.external_inputs import validate_same_request_external_data
+from excel_to_act.steps.step4.modular_bundle import _canonical_hash
+from excel_to_act.steps.step5.variations import variation_coverage
+from excel_to_act.steps.step5.branches import verified_branch_coverage
 
 
-_PRIMARY_ADDRESSES = {"C3", "C4", "C6", "C7", "C8", "J48", "O26"}
+_LEGACY_GP_PRIMARY = {"C3", "C4", "C6", "C7", "C8", "J48", "O26"}
 _STDLIB = {"__future__", "argparse", "collections", "copy", "dataclasses", "datetime", "functools",
            "hashlib", "importlib", "itertools", "json", "math", "operator", "pathlib", "re",
            "statistics", "sys", "typing"}
@@ -142,6 +153,62 @@ def _target_shapes(design: dict[str, Any]) -> dict[str, list[int]]:
             and isinstance(item.get("shape"), list)}
 
 
+def _bound_rate_overrides(bundle: Path, manifest: dict[str, Any],
+                          request_values: dict | None = None) -> list[dict[str, Any]]:
+    layout = read_json(bundle / "input_layout.json")
+    if (layout.get("external_capture", {}).get("source_mode") != "rate_file"
+            or (layout.get("variable_contract") is None) != (request_values is None)):
+        raise ValueError("direct rate inputs require a rate file and the matching request mode")
+    payload = read_json(bundle / "external_values.json")
+    values = payload["values"]
+    if (payload.get("schema_version") != "step4.external_values.v1"
+            or payload.get("source_sha256") != manifest.get("source_sha256")
+            or not isinstance(values, dict)
+            or _canonical_hash(values) != payload.get("values_sha256")
+            or payload["values_sha256"] != manifest.get("external_values_sha256")):
+        raise ValueError("direct rate values differ from the approved bundle")
+    if request_values is not None:
+        if not isinstance(request_values, dict) or request_values.keys() != values.keys():
+            raise ValueError("direct rate vectors differ from the approved request boundary")
+        values = request_values
+    cuts = {_address_key(item["address"]): item for item in payload["formula_cut_members"]}
+    result = []
+    seen = set()
+    for boundary in payload["boundaries"]:
+        variable = boundary["boundary_variable_id"]
+        reference = _parse_reference(boundary["source_range"], "")
+        vector = values[variable]
+        if (reference is None or not reference.sheet or reference.min_col != reference.max_col
+                or not isinstance(vector, list) or len(vector) != reference.max_row - reference.min_row + 1
+                or boundary["shape"] != [len(vector)]):
+            raise ValueError(f"invalid direct rate extent or vector length: {variable}")
+        for row, value in enumerate(vector, reference.min_row):
+            address = f"{reference.sheet}!{get_column_letter(reference.min_col)}{row}"
+            key = _address_key(address)
+            cut = cuts.get(key)
+            if (key in seen or cut is None or cut.get("boundary_variable_id") != variable
+                    or type(value) not in {int, float} or not math.isfinite(value)):
+                raise ValueError(f"invalid direct rate coordinate: {address}")
+            result.append({"address": address, "source_formula": cut["formula"], "value": value})
+            seen.add(key)
+    if (not result or len(result) != manifest.get("external_input_count")
+            or len(result) != len(payload["formula_cut_members"])
+            or seen != {_address_key(address) for address in manifest["external_input_addresses"]}):
+        raise ValueError("direct rate coordinates do not match the approved bundle")
+    return result
+
+
+def _check_direct_rates(bundle: Path, manifest: dict, oracle: dict,
+                        model_result: dict, variable_mode: bool) -> dict | None:
+    if manifest.get("external_source_mode") == "rate_file":
+        values = model_result.get("external_inputs") if variable_mode else None
+        _verify_oracle_rate_readback(oracle, _bound_rate_overrides(bundle, manifest, values))
+        return {_address_key(address): record for address, record in oracle["rate_readback"].items()}
+    if oracle.get("rate_overrides") or oracle.get("rate_readback"):
+        raise ValueError("oracle substituted rates for a bundle without approved rate inputs")
+    return None
+
+
 def capture_oracle(workflow_dir: Path, targets: list[str] | None = None,
                    ranges: list[str] | None = None,
                    validation_path: Path | None = None) -> dict[str, Any]:
@@ -201,6 +268,15 @@ def capture_oracle(workflow_dir: Path, targets: list[str] | None = None,
         declared_shapes = _target_shapes(design)
         oracle_options = ({"input_overrides": overrides, "input_sha256": input_sha256,
                            "scenario_id": input_sha256} if overrides is not None else {})
+        if (bundle / "model_manifest.json").is_file():
+            manifest = read_json(bundle / "model_manifest.json")
+            if overrides is None:
+                primary = _saved_primary_inputs(bundle, manifest, report)
+                if primary is not None:
+                    oracle_options["primary_input_addresses"] = sorted(primary)
+            if manifest.get("external_source_mode") == "rate_file":
+                oracle_options["rate_overrides"] = _bound_rate_overrides(
+                    bundle, manifest, external_values if overrides is not None else None)
         result = capture_excel_oracle(
             source, output_dir, targets=requested_targets, ranges=requested_ranges,
             target_shapes={name: declared_shapes[name] for name in requested_targets if name in declared_shapes},
@@ -554,11 +630,6 @@ def _preflight_oracle(oracle: Any, source_hash: str, stage4_hash: str,
         return oracle
     if oracle.get("input_overrides") != []:
         raise ValueError("saved-scenario oracle must use no input overrides")
-    primary = oracle.get("primary_inputs")
-    if not isinstance(primary, dict) or set(primary) != _PRIMARY_ADDRESSES:
-        raise ValueError("oracle must include all seven saved primary input addresses")
-    if any(not isinstance(record, dict) or "value" not in record for record in primary.values()):
-        raise ValueError("each oracle primary input must be an object containing a value")
     return oracle
 
 
@@ -567,6 +638,101 @@ def _address_key(address: str) -> str:
     if (reference is None or not reference.single or not reference.sheet):
         raise ValueError(f"formula address must be a qualified single cell: {address}")
     return f"{reference.sheet.casefold()}!{get_column_letter(reference.min_col)}{reference.min_row}"
+
+
+def _varied_input_values(records: list[dict[str, Any]]) -> dict[str, Any]:
+    values = {_address_key(item["qualified_address"]): item["value"] for item in records}
+    if not values or len(values) != len(records):
+        raise ValueError("varied input coordinates are empty or duplicated")
+    return values
+
+
+def _require_approved_raw_inputs(case: dict[str, Any], raw: Any) -> None:
+    approved = _varied_input_values(read_json(Path(case["raw_request"]["path"]))["input_overrides"])
+    if _canonical_hash(raw) != _canonical_hash(approved):
+        raise ValueError("standalone raw inputs differ from the approved exact request")
+
+
+def _compare_varied_primary_inputs(oracle: dict[str, Any], raw: Any) -> list[dict[str, Any]]:
+    requested = _varied_input_values(oracle["input_overrides"])
+    applied = oracle["applied_inputs"]
+    applied_records = {_address_key(address): record for address, record in applied.items()
+                       if isinstance(record, dict) and "value" in record}
+    if (not isinstance(raw, dict) or set(raw) != set(requested)
+            or set(raw) != set(applied_records) or len(applied_records) != len(applied)):
+        raise ValueError("varied oracle input coordinates differ from the standalone request")
+    return [{"address": address, "model_source": value, "excel": applied_records[address]["value"]}
+            for address, value in raw.items()
+            if (not _matches(value, requested[address], 0, 0)
+                or not _matches(value, applied_records[address]["value"], 0, 0)
+                or applied_records[address].get("excel_error")
+                or applied_records[address].get("has_formula") is True
+                or (applied_records[address].get("has_formula") is not False
+                    and str(applied_records[address].get("formula", "")).startswith("=")))]
+
+
+def _saved_primary_inputs(bundle: Path, manifest: dict[str, Any], report: dict[str, Any]) -> dict[str, Any] | None:
+    layout_path = bundle / "input_layout.json"
+    layout = read_json(layout_path) if layout_path.is_file() else {}
+    if "scenario_guard" not in layout and "scenario_guard_sha256" not in manifest:
+        return None
+    guard = layout.get("scenario_guard")
+    values = guard.get("source_values") if isinstance(guard, dict) else None
+    if (not isinstance(values, dict) or guard.get("scenario_ids") != report.get("scenario_ids")
+            or _canonical_hash(values) != manifest.get("scenario_guard_sha256")
+            or len(values) != manifest.get("scenario_guard_coordinate_count")):
+        raise ValueError("approved model's saved scenario guard is missing or inconsistent")
+    primary = {_address_key(address): value for address, value in values.items()}
+    if len(primary) != len(values):
+        raise ValueError("approved saved scenario guard repeats a primary input coordinate")
+    return primary
+
+
+def _compare_saved_primary_inputs(oracle: dict[str, Any], expected: dict[str, Any], *,
+                                  legacy: bool) -> list[dict[str, Any]]:
+    native = oracle.get("primary_inputs", {})
+    if not isinstance(native, dict):
+        raise ValueError("oracle primary inputs must be a coordinate-to-record object")
+    records: dict[str, Any] = {}
+    for address, record in native.items():
+        key = f"main!{address.upper()}" if address.upper() in _LEGACY_GP_PRIMARY else _address_key(address)
+        if key in records:
+            raise ValueError(f"native oracle repeats a primary input coordinate: {address}")
+        records[key] = record
+    mismatches = []
+    for address, value in expected.items():
+        record = records.get(address)
+        if not isinstance(record, dict) or "value" not in record:
+            mismatches.append({"address": address, "model_source": value, "excel": None,
+                               "reason": "missing native value"})
+            continue
+        formula = record.get("formula")
+        looks_like_formula = isinstance(formula, str) and formula.startswith("=")
+        if "has_formula" in record:
+            literal = record["has_formula"] is False and (not looks_like_formula or formula == record["value"])
+        else:
+            literal = (legacy or "formula" in record) and not looks_like_formula
+        native_value = _with_native_errors(record["value"], record.get("excel_error"))
+        if isinstance(native_value, dict) and "excel_error" in native_value:
+            mismatches.append({"address": address, "model_source": value, "excel": native_value,
+                               "reason": "native input contains an Excel error"})
+            continue
+        if (literal and isinstance(value, dict) and "excel_datetime" in value
+                and type(native_value) in (int, float) and math.isfinite(native_value)):
+            date_1904 = oracle.get("engine_settings", {}).get("date_1904")
+            if type(date_1904) is bool:
+                actual_date = from_excel(native_value, MAC_EPOCH if date_1904 else WINDOWS_EPOCH)
+                if value.get("date_only") and hasattr(actual_date, "date"):
+                    actual_date = actual_date.date()
+                if hasattr(actual_date, "isoformat"):
+                    native_value = {"excel_datetime": actual_date.isoformat(), "date_only": value.get("date_only")}
+        matches = (native_value == value if isinstance(value, dict) and "excel_datetime" in value
+                   else _matches(native_value, value, 0, 0))
+        if not literal or not matches:
+            mismatches.append({"address": address, "model_source": value, "excel": native_value,
+                               "reason": "native input is not a verified literal" if not literal else "value differs",
+                               **({"excel_formula": formula} if not literal and looks_like_formula else {})})
+    return mismatches
 
 
 def _oracle_range_cells(oracle: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], list[str]]:
@@ -648,21 +814,29 @@ def _active_formula_range_coverage(oracle: dict[str, Any], compared_addresses: l
     return coverage
 
 
+def _read_active_trace(report: dict[str, Any], trace_ref: dict[str, Any]) -> dict[str, Any]:
+    trace_path_value = trace_ref.get("path") if isinstance(trace_ref, dict) else None
+    if not isinstance(trace_path_value, str):
+        return {}
+    trace_path = Path(trace_path_value).expanduser().resolve()
+    if not trace_path.is_file() or hash_file(trace_path) != trace_ref.get("sha256"):
+        raise ValueError("approved Step 4 active trace is missing or changed")
+    trace = read_json(trace_path)
+    if (not isinstance(trace, dict) or trace.get("source_sha256") != report.get("source_sha256")
+            or not isinstance(trace.get("cells"), list)):
+        raise ValueError("approved Step 4 active trace has the wrong source or cell list")
+    return trace
+
+
 def _active_formula_details(report: dict[str, Any], manifest: dict[str, Any],
                             source_path: Path | None = None,
                             source_hash: str | None = None,
-                            case_trace: dict[str, str] | None = None) -> tuple[list[str], dict[str, str]]:
-    trace_ref = case_trace if case_trace is not None else report.get("active_trace", {})
-    trace_path_value = trace_ref.get("path") if isinstance(trace_ref, dict) else None
+                            case_trace: dict[str, str] | None = None,
+                            *, trace: dict[str, Any] | None = None) -> tuple[list[str], dict[str, str]]:
+    if trace is None:
+        trace = _read_active_trace(report, case_trace if case_trace is not None else report.get("active_trace", {}))
     formula_texts: dict[str, str] = {}
-    if isinstance(trace_path_value, str):
-        trace_path = Path(trace_path_value).expanduser().resolve()
-        if not trace_path.is_file() or hash_file(trace_path) != trace_ref.get("sha256"):
-            raise ValueError("approved Step 4 active trace is missing or changed")
-        trace = read_json(trace_path)
-        if (not isinstance(trace, dict) or trace.get("source_sha256") != report.get("source_sha256")
-                or not isinstance(trace.get("cells"), list)):
-            raise ValueError("approved Step 4 active trace has the wrong source or cell list")
+    if trace:
         formula_cells = [cell for cell in trace["cells"]
                          if isinstance(cell, dict)
                          and cell.get("role") in {"calculated_formula", "calculated_array_formula"}]
@@ -713,24 +887,42 @@ def _active_formula_details(report: dict[str, Any], manifest: dict[str, Any],
     return addresses, formula_texts
 
 
+def _exact_case_matrix(contract: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    domain = contract.get("support_domain", {})
+    cases, variants = domain.get("cases"), contract.get("verified_cases")
+    if (domain.get("status") != "exact_cases" or not isinstance(cases, list) or not cases
+            or not isinstance(variants, list) or len(cases) != len(variants)):
+        raise ValueError("Step 5 needs the exact-case matrix from approved Steps 3 and 4. "
+                         "Return to Step 3 to define the inputs and variation cases, then regenerate "
+                         "and approve Step 4.")
+    return cases, variants
+
+
+def _exact_case_contract(bundle: Path) -> dict[str, Any]:
+    layout = bundle / "input_layout.json"
+    data = read_json(layout) if layout.is_file() else {}
+    contract = data.get("variable_contract")
+    contract = contract if isinstance(contract, dict) else {}
+    _exact_case_matrix(contract)
+    if not isinstance(data.get("branch_catalog"), dict):
+        raise ValueError("Return to Step 3 and regenerate Step 4 with conditional coverage before new acceptance")
+    return contract
+
+
 def _current_exact_case(contract: dict[str, Any], validation: dict[str, Any],
                         source_sha: str) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Resolve a variable execution to its one approved, source-bound case trace."""
-    domain = contract.get("support_domain", {})
-    cases, verified = domain.get("cases"), contract.get("verified_cases")
-    if (domain.get("status") != "exact_cases" or not isinstance(cases, list)
-            or not isinstance(verified, list) or len(cases) != 32 or len(verified) != 32):
-        raise ValueError("current variable reconciliation requires the approved exact 32-case contract")
+    cases, verified = _exact_case_matrix(contract)
     matching = [index for index, item in enumerate(verified)
-                if item.get("input_sha256") == validation.get("input_sha256")]
+                if item.get("input_sha256") == validation.get("input_sha256")
+                and item.get("dependency_sha256") == validation.get("dependency_sha256")]
     if len(matching) != 1:
         raise ValueError("variable input has no unique approved exact case")
     index = matching[0]
     case, variant = cases[index], verified[index]
     if (not isinstance(case, dict) or not isinstance(variant, dict)
-            or validation.get("request_sha256") != case.get("public_request", {}).get("sha256")
-            or validation.get("dependency_sha256") != variant.get("dependency_sha256")):
-        raise ValueError("variable execution request or dependency belongs to another exact case")
+            or validation.get("request_sha256") != case.get("public_request", {}).get("sha256")):
+        raise ValueError("variable execution request belongs to another exact case")
     for name in ("trace", "raw_request", "public_request", "producer", "profile", "plan"):
         ref = case.get(name)
         if not isinstance(ref, dict) or not isinstance(ref.get("path"), str):
@@ -792,15 +984,17 @@ def _compare_active_formula_members(addresses: list[str], native_cells: dict[str
     for address in addresses:
         key = _address_key(address)
         native = native_cells.get(key)
+        expected_formula = expected_formulas.get(key)
         if native is None:
-            mismatches.append({"kind": "active_formula_missing_from_oracle", "address": address})
+            mismatches.append({"kind": "active_formula_missing_from_oracle", "address": address,
+                               "source_formula": expected_formula})
             continue
         if key not in model_cells:
-            mismatches.append({"kind": "active_formula_missing_from_model", "address": address})
+            mismatches.append({"kind": "active_formula_missing_from_model", "address": address,
+                               "source_formula": expected_formula})
             continue
         compared_addresses.add(key)
         compared += 1
-        expected_formula = expected_formulas.get(key)
         actual_formula = native.get("formula")
         expected_signature = _formula_signature(expected_formula)
         actual_signature = _formula_signature(actual_formula)
@@ -811,7 +1005,8 @@ def _compare_active_formula_members(addresses: list[str], native_cells: dict[str
             formula_identity_matches += 1
         if not _matches(model_cells[key], native["value"], abs_tol, rel_tol):
             mismatches.append({"kind": "formula_value", "address": address,
-                               "formula": native.get("formula"), "model": model_cells[key],
+                               "source_formula": expected_formula, "formula": native.get("formula"),
+                               "model": model_cells[key],
                                "excel": native["value"]})
         model_value = model_cells[key]
         excel_value = native["value"]
@@ -821,6 +1016,152 @@ def _compare_active_formula_members(addresses: list[str], native_cells: dict[str
             difference = abs(float(model_value) - float(excel_value))
             max_abs_difference = difference if max_abs_difference is None else max(max_abs_difference, difference)
     return compared, formula_identity_matches, max_abs_difference, compared_addresses, mismatches
+
+
+def _active_dependency_graph(
+    trace: dict[str, Any], cells: dict[str, dict[str, Any]],
+) -> dict[str, set[str]]:
+    """Resolve the active consumer-to-cell dependencies, including range and lookup reads."""
+    edges = trace.get("edges")
+    if not isinstance(edges, list) or trace.get("unresolved_frontier_count", 0):
+        raise ValueError("current trace has no complete active dependency ledger")
+    lookups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for item in trace.get("lookups", []):
+        if isinstance(item, dict) and item.get("function") == "VLOOKUP":
+            lookups[item["formula_cell"].casefold(), item["table_range"].casefold()].append(item)
+    graph: dict[str, set[str]] = {address: set() for address in cells}
+    spans: dict[tuple[str, int, int, int, int], set[str]] = {}
+
+    def rectangle(sheet: str, first_row: int, last_row: int, first_col: int, last_col: int) -> set[str]:
+        key = (sheet, first_row, last_row, first_col, last_col)
+        if key not in spans:
+            size = (last_row - first_row + 1) * (last_col - first_col + 1)
+            if size > len(cells):
+                raise ValueError("dependency range exceeds the active cell ledger")
+            spans[key] = {f"{sheet}!{get_column_letter(col)}{row}"
+                          for col in range(first_col, last_col + 1) for row in range(first_row, last_row + 1)}
+        return spans[key]
+
+    for edge in edges:
+        owner = edge["consumer"]
+        prerequisite = edge["prerequisite"]
+        relationship = edge["relationship"]
+        consumers = graph[_address_key(owner)]
+        if relationship in {"cell_reference", "array_formula_anchor"}:
+            consumers.add(_address_key(prerequisite))
+            continue
+        ref = _parse_reference(prerequisite, "")
+        if ref is None or not ref.sheet:
+            raise ValueError("dependency range is not a qualified source reference")
+        sheet = ref.sheet.casefold()
+        if relationship == "range_read":
+            consumers.update(rectangle(sheet, ref.min_row, ref.max_row, ref.min_col, ref.max_col))
+        elif relationship == "lookup_table":
+            selections = lookups.get((owner.casefold(), prerequisite.casefold()))
+            if not selections:
+                raise ValueError("lookup dependency has no selection evidence")
+            for lookup in selections:
+                column = ref.min_col + lookup["return_column"] - 1
+                row = lookup["matched_row"]
+                if (not ref.min_col <= column <= ref.max_col
+                        or (row is not None and not ref.min_row <= row <= ref.max_row)):
+                    raise ValueError("lookup selection is outside its dependency range")
+                # The first successful exact match makes later keys irrelevant to this result.
+                last_key_row = row if row is not None and lookup.get("match_mode") == "exact" else ref.max_row
+                consumers.update(rectangle(sheet, ref.min_row, last_key_row, ref.min_col, ref.min_col))
+                if row is not None:
+                    consumers.add(f"{sheet}!{get_column_letter(column)}{row}")
+        else:
+            raise ValueError("unsupported active dependency relationship")
+    if any(inputs - cells.keys() for inputs in graph.values()):
+        raise ValueError("active dependency is missing from the cell ledger")
+    return graph
+
+
+def _first_divergence(
+    mismatches: list[dict[str, Any]], trace: dict[str, Any], implementation: list[dict[str, Any]],
+    model_cells: dict[str, Any], native_cells: dict[str, dict[str, Any]],
+) -> dict[str, Any] | None:
+    if not mismatches:
+        return None
+    by_address: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for difference in mismatches:
+        address = difference.get("address")
+        if isinstance(address, str):
+            by_address[_address_key(address)].append(difference)
+
+    def priority(key: str) -> tuple[int, str]:
+        kind = by_address[key][0]["kind"]
+        return (0 if kind == "primary_input" else 1 if kind.startswith("external_") else 2, key)
+
+    cells = {_address_key(cell["address"]): cell for cell in trace.get("cells", [])
+             if isinstance(cell, dict) and isinstance(cell.get("address"), str)}
+    address = min(by_address, key=priority) if by_address else None
+    reason = "No mismatch has a source cell coordinate."
+    affected_paths: set[str] = set()
+    if address is not None:
+        try:
+            graph = _active_dependency_graph(trace, cells)
+            order = list(TopologicalSorter(graph).static_order())
+        except (CycleError, KeyError, TypeError, ValueError):
+            reason = "The active dependency order could not be established from the current trace."
+        else:
+            depths: dict[str, int] = {}
+            for key in order:
+                depths[key] = max((depths[dependency] + 1 for dependency in graph[key]), default=0)
+            traced_candidates = by_address.keys() & depths.keys()
+            if traced_candidates:
+                paths_by_address: dict[str, set[str]] = defaultdict(set)
+                for evidence in implementation:
+                    path_id, cell_address = evidence.get("path_id"), evidence.get("address")
+                    formula = evidence.get("source_formula")
+                    if isinstance(path_id, str) and isinstance(cell_address, str) and isinstance(formula, str):
+                        key = _address_key(cell_address)
+                        if key in graph and cells[key].get("formula") == formula:
+                            paths_by_address[key].add(path_id)
+                # Prefer cells with evidence that connects them to a result or a downstream mismatch.
+                preferred = set(paths_by_address)
+                for key in reversed(order):
+                    if key in preferred or key in traced_candidates:
+                        preferred.update(graph[key])
+                address = min(traced_candidates, key=lambda key: (key not in preferred, depths[key], priority(key)))
+                reached = {address}
+                for key in order:
+                    if graph[key] & reached:
+                        reached.add(key)
+                affected_paths = {path for key in reached for path in paths_by_address.get(key, ())}
+                reason = ""
+            else:
+                reason = "No mismatched source cell is in the current active dependency trace."
+
+    if address is None:
+        return {"status": "unresolved", "reason": reason, "mismatch": mismatches[0]}
+    records = by_address[address]
+    source = cells.get(address, {})
+    native = native_cells.get(address, {})
+    model = next((item[field] for item in records for field in ("model", "model_source") if field in item),
+                 model_cells.get(address))
+    excel = next((item["excel"] for item in records if "excel" in item), native.get("value"))
+    difference = records[0]
+    excel_formula = difference.get("excel_formula")
+    if difference["kind"] != "primary_input":
+        excel_formula = difference.get("excel_formula", native.get("formula"))
+    if not isinstance(excel_formula, str) or not excel_formula.startswith("="):
+        excel_formula = None
+    if not reason and (all(item["kind"].endswith(("_missing_from_oracle", "_missing_from_model"))
+                           or item.get("reason") == "missing native value" for item in records)):
+        reason = "The first affected cell has incomplete comparison evidence."
+    return {
+        "status": "unresolved" if reason else "located",
+        "reason": reason or None,
+        "address": source.get("address", records[0]["address"]),
+        "model": model,
+        "excel": excel,
+        "source_formula": source.get("formula") or records[0].get("source_formula", records[0].get("captured_formula")),
+        "excel_formula": excel_formula,
+        "mismatches": records,
+        "affected_path_ids": sorted(affected_paths),
+    }
 
 
 def _read_literal_source_axis(source_path: Path, expected_source_sha256: Any,
@@ -875,8 +1216,10 @@ def _read_literal_source_axis(source_path: Path, expected_source_sha256: Any,
 def _compare_external_boundary(manifest: dict[str, Any], bundle: Path,
                                model_result: dict[str, Any], native_cells: dict[str, dict[str, Any]],
                                abs_tol: float, rel_tol: float,
-                               source_path: Path, variable_mode: bool = False) -> tuple[dict[str, int], list[dict[str, Any]]]:
-    """Compare separately captured external vectors and their source formula cuts."""
+                               source_path: Path, variable_mode: bool = False, *,
+                               rate_readback: dict[str, dict[str, Any]] | None = None,
+                               ) -> tuple[dict[str, int], list[dict[str, Any]]]:
+    """Compare external rate values, source formula cuts and the age axis."""
     layout_path = bundle / "input_layout.json"
     if not layout_path.is_file():
         return ({"external_input_coordinates": 0, "external_age_axis_keys": 0,
@@ -970,19 +1313,29 @@ def _compare_external_boundary(manifest: dict[str, Any], bundle: Path,
                 mismatches.append({"kind": "external_input_missing_from_oracle", "address": address})
                 continue
             cut = cut_by_address.get(key)
-            formula = native.get("formula")
+            formula = (rate_readback[key]["original_formula"] if rate_readback is not None
+                       else native.get("formula"))
             expected_formula = cut.get("formula") if isinstance(cut, dict) else None
             expected_formula_sha = (hashlib.sha256(expected_formula.encode("utf-8")).hexdigest()
                                     if isinstance(expected_formula, str) else None)
-            if (not isinstance(expected_formula, str) or formula != expected_formula
+            same_formula = (formula == expected_formula if rate_readback is None else
+                            _formula_signature(formula) == _formula_signature(expected_formula))
+            if (not isinstance(expected_formula, str) or not same_formula
                     or cut.get("boundary_variable_id") != variable_id
                     or cut.get("formula_sha256") != expected_formula_sha):
                 mismatches.append({"kind": "external_formula_cut_changed", "address": address,
-                                   "captured_formula": expected_formula, "excel_formula": formula})
+                                   "captured_formula": expected_formula, "excel_formula": formula,
+                                   "model": result_vector[index], "excel": native.get("value")})
                 continue
             metrics["external_formula_cut_members"] += 1
             metrics["external_input_coordinates"] += 1
             captured, generated, excel_value = captured_vector[index], result_vector[index], native.get("value")
+            expected_rate = generated if variable_mode else captured
+            if rate_readback is not None and (str(native.get("formula")).startswith("=")
+                                              or not _matches(expected_rate, excel_value, 0, 0)):
+                mismatches.append({"kind": "external_rate_readback", "address": address,
+                                   "model": expected_rate, "excel": excel_value,
+                                   "excel_formula": native.get("formula")})
             if not variable_mode and not _matches(generated, captured, 0, 0):
                 mismatches.append({"kind": "external_input_bundle_value", "variable_id": variable_id,
                                    "index": index, "address": address,
@@ -1085,11 +1438,18 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
                 or validation.get("stage4_artifact_sha256") != stage4_revision["artifact"]["json_sha256"]
                 or validation.get("source_sha256") != workflow["source"].get("workbook_sha256")):
             raise ValueError("execution validation is incomplete or bound to another source/Step 4 artifact")
+        variable_mode = validation.get("execution_mode") == "variable_input"
+        baseline_only = not variable_mode and conversion.workflow_origin(workflow_manifest) == "native"
+        layout_path = bundle / "input_layout.json"
+        contract = read_json(layout_path).get("variable_contract") if layout_path.is_file() else None
+        if (baseline_only and isinstance(contract, dict)
+                and contract.get("support_domain", {}).get("status") == "exact_cases"):
+            raise ValueError("this approved package uses exact cases; run step5 run-variations "
+                             "to reconcile its approved baseline and variations")
         result_path = Path(validation["result_path"]).resolve()
         if not _inside(result_path, stage5_root) or not result_path.is_file() or hash_file(result_path) != validation.get("result_sha256"):
             raise ValueError("standalone model result is missing or changed")
         model_result = read_json(result_path)
-        variable_mode = validation.get("execution_mode") == "variable_input"
         input_sha256 = model_result.get("input_sha256") if variable_mode else None
         if variable_mode and (not isinstance(input_sha256, str) or input_sha256 != validation.get("input_sha256")):
             raise ValueError("variable execution input digest differs from validation")
@@ -1115,55 +1475,43 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
                     mismatches.append({"kind": "target_axis", "target": name,
                                        "declared": declared, "model": axes.get(name) if isinstance(axes, dict) else None})
         primary_mismatches = []
+        generated_manifest = read_json(bundle / "model_manifest.json")
+        rate_readback = _check_direct_rates(bundle, generated_manifest, oracle, model_result, variable_mode)
         if variable_mode:
             raw = model_result.get("raw_inputs")
-            applied = oracle.get("applied_inputs", {})
-            requested = oracle.get("input_overrides", [])
-            requested_values = {_address_key(item["qualified_address"]): item["value"]
-                                for item in requested if isinstance(item, dict)
-                                and isinstance(item.get("qualified_address"), str)}
-            applied_records = {_address_key(address): record
-                               for address, record in applied.items() if isinstance(record, dict)}
-            applied_values = {address: record.get("value") for address, record in applied_records.items()}
-            if (not isinstance(raw, dict) or set(raw) != set(requested_values)
-                    or set(raw) != set(applied_values) or len(requested_values) != len(requested)):
-                raise ValueError("varied oracle input coordinates differ from the standalone request")
-            for key, value in raw.items():
-                if (not _matches(value, requested_values[key], 0, 0)
-                        or not _matches(value, applied_values[key], 0, 0)
-                        or applied_records[key].get("excel_error")):
-                    primary_mismatches.append({"address": key, "model_source": value,
-                                               "excel": applied_values[key]})
+            primary_mismatches = _compare_varied_primary_inputs(oracle, raw)
+            required_primary_count = len(raw)
         else:
-            raw = read_json(bundle / "source_values.json")
-            for address in sorted(_PRIMARY_ADDRESSES):
-                key = f"main!{address}"
-                native_value = oracle["primary_inputs"][address]["value"]
-                if key not in raw or not _matches(raw.get(key), native_value, 0, 0):
-                    primary_mismatches.append({"address": f"Main!{address}", "model_source": raw.get(key), "excel": native_value})
+            primary = _saved_primary_inputs(bundle, generated_manifest, report)
+            legacy = primary is None
+            if legacy:
+                raw = read_json(bundle / "source_values.json")
+                primary = {f"main!{address}": raw[f"main!{address}"] for address in sorted(_LEGACY_GP_PRIMARY)}
+            required_primary_count = len(primary)
+            primary_mismatches = _compare_saved_primary_inputs(oracle, primary, legacy=legacy)
         if primary_mismatches:
             mismatches.extend({"kind": "primary_input", **item} for item in primary_mismatches)
 
-        generated_manifest = read_json(bundle / "model_manifest.json")
         native_formula_values, captured_ranges = _oracle_range_cells(oracle)
         source_workbook = Path(workflow["source"]["workbook_path"]).resolve()
-        contract = read_json(bundle / "input_layout.json").get("variable_contract") if variable_mode else None
         case_id = None
         case_refs = None
         case_variant = None
-        case_trace = None
         if variable_mode:
             if not isinstance(contract, dict):
                 raise ValueError("approved exact-case variable contract is missing")
             if contract.get("support_domain", {}).get("status") == "exact_cases":
-                case_id, case_refs, case_variant, case_trace = _current_exact_case(
+                case_id, case_refs, case_variant, _case_trace = _current_exact_case(
                     contract, validation, workflow["source"]["workbook_sha256"])
+                _require_approved_raw_inputs(case_refs, raw)
+        case_trace_ref = case_refs["trace"] if case_refs is not None else None
+        active_trace = _read_active_trace(report, case_trace_ref or report.get("active_trace", {}))
         active_formula_addresses, expected_formula_texts = _active_formula_details(
             report, generated_manifest, source_workbook, workflow["source"]["workbook_sha256"],
-            case_refs["trace"] if case_refs is not None else None)
+            case_trace_ref, trace=active_trace)
         external_metrics, external_mismatches = _compare_external_boundary(
             generated_manifest, bundle, model_result, native_formula_values, abs_tol, rel_tol,
-            source_workbook, variable_mode)
+            source_workbook, variable_mode, rate_readback=rate_readback)
         mismatches.extend(external_mismatches)
         formula_values = model_result.get("cells", {})
         if not isinstance(formula_values, dict):
@@ -1188,10 +1536,11 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
         )
         active_formula_range_coverage = _active_formula_range_coverage(oracle, comparison_addresses)
         status = "ready_for_review" if not mismatches and compared_targets == len(expected_targets) else "not_ready"
-        trace_path = Path(report.get("active_trace", {}).get("path", ""))
-        active_trace = case_trace if case_trace is not None else (read_json(trace_path) if trace_path.is_file() else {})
         stage4_paths = report.get("path_coverage", {})
         implementation_evidence = stage4_paths.get("implementation_evidence", [])
+        first_divergence = _first_divergence(
+            mismatches, active_trace if not variable_mode or case_trace_ref is not None else {},
+            implementation_evidence, model_formula_values, native_formula_values)
         runtime_evidence: list[dict[str, Any]] = []
         for item in implementation_evidence:
             path_id, address, source_formula = item.get("path_id"), item.get("address"), item.get("source_formula")
@@ -1230,7 +1579,7 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
                 if isinstance(path, dict) and path.get("path_id") in condition_ids:
                     condition_evidence.append({"path_id": path["path_id"],
                                                "status": "inactive_condition_checked_no_solver",
-                                               "evidence": "fresh active trace completed and the approved GP targets reconciled; no feedback solver was generated"})
+                                               "evidence": "fresh active trace completed and the approved targets reconciled; no feedback solver was generated"})
         path_coverage = {"known_path_ids": stage4_paths.get("known_path_ids", []),
                          "planned_path_ids": stage4_paths.get("planned_path_ids", []),
                          "numerical_path_ids": stage4_paths.get("numerical_path_ids", []),
@@ -1265,16 +1614,17 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
                               "engine": oracle.get("engine"), "engine_settings": oracle.get("engine_settings"),
                               "source_copy_sha256": oracle.get("source_copy_sha256"),
                               "macros_executed": oracle.get("macros_executed"),
-                              "input_overrides": oracle.get("input_overrides")},
+                              "input_overrides": oracle.get("input_overrides"),
+                              **({"external_source_mode": "rate_file", "rate_override_count": len(rate_readback)}
+                                 if rate_readback is not None else {})},
                    "captured": {"range_selectors": captured_ranges,
                                 "active_formula_range_coverage": active_formula_range_coverage},
                    "tolerances": {"absolute": abs_tol, "relative": rel_tol},
                    "target_results": target_results,
                    "path_coverage": path_coverage,
                    "compared": {"named_targets": compared_targets, "required_targets": len(expected_targets),
-                                "primary_inputs": (len(raw) if variable_mode else len(_PRIMARY_ADDRESSES))
-                                                  - len(primary_mismatches),
-                                "required_primary_inputs": len(raw) if variable_mode else len(_PRIMARY_ADDRESSES),
+                                "primary_inputs": required_primary_count - len(primary_mismatches),
+                                "required_primary_inputs": required_primary_count,
                                 "active_formula_members": compared_formulas,
                                 "required_active_formula_members": len(active_formula_addresses),
                                 "active_formula_identity_matches": formula_identity_matches,
@@ -1291,6 +1641,7 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
                                     1 for item in active_formula_addresses if item.split("!", 1)[0].casefold() == "premium"),
                                 "comparison_addresses": comparison_addresses},
                    "mismatch_count": len(mismatches), "mismatch_examples": mismatches[:50],
+                   "first_divergence": first_divergence,
                    "formula_cache_inputs": False, "standalone_project_imports": False}
         if variable_mode:
             if contract["support_domain"]["tolerances"] != payload["tolerances"]:
@@ -1317,7 +1668,10 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
                     "status": "pass" if status == "ready_for_review" else "fail",
                     "artifact": str(case_path), "artifact_sha256": hash_file(case_path),
                     "input_sha256": input_sha256, "native_verified_exact_input": payload["native_verified_exact_input"],
-                    "compared": payload["compared"], "mismatch_count": payload["mismatch_count"]}
+                    "compared": payload["compared"], "mismatch_count": payload["mismatch_count"],
+                    "first_divergence": first_divergence}
+        if baseline_only:
+            payload["acceptance_scope"] = "baseline_only"
         next_revision = len(workflow["stages"]["5"]["revisions"]) + 1
         revision_dir = root / "stage5" / f"revision-{next_revision:04d}"
         if revision_dir.exists():
@@ -1333,7 +1687,9 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
         return {"schema_version": payload["schema_version"], "tool": payload["tool"],
                 "status": "pass" if status == "ready_for_review" else "fail",
                 "workflow": str(root), "revision": revision["revision"], "artifact": revision["artifact"],
-                "compared": payload["compared"], "mismatch_count": payload["mismatch_count"]}
+                **({"acceptance_scope": "baseline_only"} if baseline_only else {}),
+                "compared": payload["compared"], "mismatch_count": payload["mismatch_count"],
+                "first_divergence": first_divergence}
     except Exception as exc:
         return {"schema_version": "step5.validation_report.v1", "tool": "step5.reconcile",
                 "status": "blocked", "reason": str(exc)}
@@ -1344,21 +1700,24 @@ def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any
                           target_names: list[str], bundle_files: dict[str, str]
                           ) -> tuple[list[dict[str, Any]], dict[str, Path]]:
     """Recheck every exact-case receipt and its live native, package and source lineage."""
-    cases = contract.get("support_domain", {}).get("cases")
-    variants = contract.get("verified_cases")
-    if (not isinstance(cases, list) or not isinstance(variants, list)
-            or len(cases) != 32 or len(variants) != 32 or len(paths) != 32):
-        raise ValueError("formal Step 5 needs exactly 32 approved cases and 32 receipts")
-    if len({item.get("input_sha256") for item in variants}) != 32:
-        raise ValueError("approved Step 4 contract duplicates an exact input")
+    cases, variants = _exact_case_matrix(contract)
+    if len(paths) != len(cases):
+        raise ValueError(f"formal Step 5 needs one receipt for each of its {len(cases)} approved cases")
+    if len({(item["input_sha256"], item["dependency_sha256"]) for item in variants}) != len(cases):
+        raise ValueError("approved Step 4 contract duplicates an exact request")
     expected_ids: set[str] = set()
     for case in cases:
         plan_path = Path(case["plan"]["path"])
         if not plan_path.is_file() or hash_file(plan_path) != case["plan"]["sha256"]:
             raise ValueError("approved exact-case plan is missing or changed")
         expected_ids.add(read_json(plan_path)["case_identity"]["case_id"])
-    if len(expected_ids) != 32:
+    if len(expected_ids) != len(cases):
         raise ValueError("approved exact-case contract duplicates a case ID")
+    target_specs = {
+        provenance["selector"]: {"shape": spec["x-shape"], "axes": spec["x-axes"]}
+        for name, spec in contract.get("outputs", {}).get("properties", {}).items()
+        if "selector" in (provenance := contract.get("output_provenance", {}).get(name, {}))
+    }
     records: list[dict[str, Any]] = []
     inputs: dict[str, Path] = {}
     observed: set[str] = set()
@@ -1380,8 +1739,8 @@ def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any
         observed.add(case_id)
         exact = receipt.get("exact_case", {})
         comparison = receipt.get("compared", {})
-        formula_addresses = {_address_key(cell["address"]) for cell in trace["cells"]
-                             if cell.get("role") in {"calculated_formula", "calculated_array_formula"}}
+        addresses, formulas = _active_formula_details({}, {}, case_trace=case["trace"], trace=trace)
+        formula_addresses = {_address_key(address) for address in addresses}
         compared = comparison.get("comparison_addresses")
         if (receipt.get("schema_version") != "step5.validation_report.v1"
                 or receipt.get("execution_mode") != "variable_input"
@@ -1438,25 +1797,53 @@ def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any
                 or oracle.get("source_copy_sha256") != source_sha
                 or oracle.get("macros_executed") is not False):
             raise ValueError(f"{case_id}: native oracle does not bind this exact execution")
+        raw = model.get("raw_inputs")
+        try:
+            _require_approved_raw_inputs(case, raw)
+            if (_compare_varied_primary_inputs(oracle, raw)
+                    or comparison.get("primary_inputs") != len(raw)
+                    or comparison.get("required_primary_inputs") != len(raw)):
+                raise ValueError("incomplete or mismatched native readback")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"{case_id}: required inputs did not reconcile: {exc}") from exc
         native_cells, _selectors = _oracle_range_cells(oracle)
-        formulas = { _address_key(cell["address"]): cell["formula"] for cell in trace["cells"]
-                     if cell.get("role") in {"calculated_formula", "calculated_array_formula"}}
+        tolerances = contract["support_domain"]["tolerances"]
+        if contract.get("external_specs"):
+            external_data = read_json(request_path)["external_data"]
+            external_values = validate_same_request_external_data(external_data, contract, variant["input_sha256"])
+            if (_canonical_hash(external_data) != variant["dependency_sha256"]
+                    or _canonical_hash(model.get("external_inputs")) != _canonical_hash(external_values)):
+                raise ValueError(f"{case_id}: isolated model inputs differ from the approved vectors")
+            bundle = Path(validation.get("bundle_path", "")).resolve()
+            manifest_path = bundle / "model_manifest.json"
+            if not _inside(bundle, root / "stage4") or hash_file(manifest_path) != manifest_sha:
+                raise ValueError(f"{case_id}: generated bundle for the external input comparison changed")
+            manifest = read_json(manifest_path)
+            rate_readback = _check_direct_rates(bundle, manifest, oracle, model, True)
+            _metrics, external_mismatches = _compare_external_boundary(
+                manifest, bundle, model, native_cells, tolerances["absolute"], tolerances["relative"],
+                Path(oracle["source_path"]), True, rate_readback=rate_readback)
+            if external_mismatches:
+                raise ValueError(f"{case_id}: external inputs did not reconcile: {external_mismatches[0]}")
         model_cells = model.get("cells")
         if not isinstance(model_cells, dict):
             raise ValueError(f"{case_id}: isolated model has no formula-cell output")
-        tolerances = contract["support_domain"]["tolerances"]
+        model_cells_by_address = {_address_key(address): value for address, value in model_cells.items()}
+        if len(model_cells_by_address) != len(model_cells):
+            raise ValueError(f"{case_id}: isolated model has duplicate formula-cell addresses")
         formula_results = _compare_active_formula_members(
-            sorted(formula_addresses), native_cells,
-            {_address_key(address): value for address, value in model_cells.items()},
+            sorted(formula_addresses), native_cells, model_cells_by_address,
             formulas, tolerances["absolute"], tolerances["relative"])
         target_results, target_mismatches, target_count = _compare_named_targets(
-            set(target_names), model.get("targets"), oracle.get("named_targets"), {},
+            set(target_names), model.get("targets"), oracle.get("named_targets"), target_specs,
             tolerances["absolute"], tolerances["relative"])
         if (formula_results[0] != len(formula_addresses)
                 or formula_results[1] != len(formula_addresses)
                 or formula_results[4] or target_mismatches or target_count != len(target_names)
-                or receipt.get("target_results") != target_results):
-            raise ValueError(f"{case_id}: current native/model formula or GP values do not reconcile")
+                or receipt.get("target_results") != target_results
+                or any(model.get("target_axes", {}).get(name) != spec["axes"]
+                       for name, spec in target_specs.items() if name in target_names)):
+            raise ValueError(f"{case_id}: current native/model formula or target values do not reconcile")
         record = {"case_id": case_id, "input_sha256": variant["input_sha256"],
                   "request_sha256": case["public_request"]["sha256"],
                   "trace_sha256": case["trace"]["sha256"],
@@ -1496,9 +1883,8 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path]) -> dict[str, An
         conversion._require_upstream_writable(workflow)
         _manifest, stage4_revision, stage4, bundle = _stage4(root)
         model_manifest = read_json(bundle / "model_manifest.json")
-        contract = read_json(bundle / "input_layout.json").get("variable_contract")
-        if not isinstance(contract, dict) or contract.get("support_domain", {}).get("status") != "exact_cases":
-            raise ValueError("formal exact-case Stage 5 needs a current approved exact-case contract")
+        contract = _exact_case_contract(bundle)
+        coverage = variation_coverage(contract)
         source_sha = workflow["source"]["workbook_sha256"]
         stage4_sha = stage4_revision["artifact"]["json_sha256"]
         manifest_sha = hash_file(bundle / "model_manifest.json")
@@ -1506,6 +1892,7 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path]) -> dict[str, An
         records, input_files = _verify_case_receipts(
             root, case_reports, contract, source_sha, stage4_sha, manifest_sha,
             targets, stage4["bundle"]["files"])
+        branches = verified_branch_coverage(read_json(bundle / "input_layout.json"), records)
         input_files.update({"source_workbook": Path(workflow["source"]["workbook_path"]),
                             "bundle_manifest": bundle / "model_manifest.json",
                             **{f"generated:{name}": bundle / name for name in stage4["bundle"]["files"]}})
@@ -1520,7 +1907,8 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path]) -> dict[str, An
                    "support_certificate_sha256": model_manifest["support_certificate_sha256"],
                    "variable_input_contract_sha256": model_manifest["variable_input_contract_sha256"],
                    "tolerances": contract["support_domain"]["tolerances"],
-                   "case_count": len(records), "cases": records,
+                   "case_count": len(records), "cases": records, "variation_coverage": coverage,
+                   "branch_coverage": branches,
                    "compared": {"exact_cases": len(records),
                                 "active_formula_members": sum(item["formula_member_count"] for item in records),
                                 "required_active_formula_members": sum(item["formula_member_count"] for item in records),
@@ -1528,23 +1916,119 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path]) -> dict[str, An
                                 "required_targets": len(targets) * len(records)},
                    "mismatch_count": 0, "formula_cache_inputs": False,
                    "standalone_project_imports": False}
-        markdown = "\n".join(["# Stage 5 exact-case validation", "",
+        markdown = "\n".join(["# Stage 5 variation validation", "",
                               "Status: **Ready for independent review**", "",
                               f"Source SHA-256: `{source_sha}`",
                               f"Approved Stage 4 report: `{stage4_sha}`",
-                              f"Exact native and isolated cases: {len(records)} / 32",
-                              f"Formula members compared per case: {payload['compared']['active_formula_members']} total",
+                              f"Exact native and isolated cases: {len(records)} / {coverage['case_count']}",
+                              f"Formula members compared: {payload['compared']['active_formula_members']} across all cases",
                               f"Tolerances: {payload['tolerances']}", "",
+                              "## Branch coverage", "",
+                              f"Selected outcomes: {branches['covered']} / {branches['outcomes']}",
+                              f"Both outcomes: {branches['both']} / {branches['sites']} sites",
+                              "Approved exclusions are counted as unobserved.",
+                              *(f"- `{key}` — {reason}" for key, reason in branches["exclusions"].items()), "",
+                              "## Variation coverage", "",
+                              f"Baseline case: `{coverage['baseline_case_id']}`",
+                              f"Single-input variations: {coverage['single_count']}",
+                              f"Combined variations: {coverage['combined_count']}",
+                              f"Declared boundary and random samples: "
+                              f"`{json.dumps(coverage['variation_groups']) if coverage['variation_groups'] else 'not declared'}`",
+                              f"Changed inputs: {', '.join(coverage['changed_inputs'])}",
+                              f"Inputs changed only in combinations relative to the baseline: "
+                              f"{', '.join(coverage['combined_only_inputs']) or 'none'}", "",
+                              "Beyond baseline, the approved cases require "
+                              f"{len(coverage['additional_positions']['literals'])} additional literal positions, "
+                              f"{len(coverage['additional_positions']['vector_positions'])} vector positions, and "
+                              f"{len(coverage['additional_positions']['formulas'])} formula positions. "
+                              "See [validation_report.json](validation_report.json) for the addresses.", "",
+                              "| Case | Variation | Changed inputs | Added literals | Added vector positions | Added formulas |",
+                              "| --- | --- | --- | ---: | ---: | ---: |",
+                              *(f"| `{item['case_id']}` | {item['kind']} | {', '.join(item['changed_inputs'])} | "
+                                f"{item['additional_positions']['literals']} | "
+                                f"{item['additional_positions']['vector_positions']} | "
+                                f"{item['additional_positions']['formulas']} |"
+                                for item in coverage["cases"]), "",
                               "Each case has its own request, formula trace, package validation and Excel oracle.",
+                              *(["", "## Single-input comparisons across the matrix", "",
+                                 "Each pair differs in one scalar or supplied vector. "
+                                 "These comparisons use the same cases as the baseline counts above.", "",
+                                 "| Input | Reference case | Comparison case |",
+                                 "| --- | --- | --- |",
+                                 *(f"| `{name}` | `{a}` | `{b}` |"
+                                   for name, (a, b) in sorted(coverage["single_input_pairs"].items())),
+                                 "", "Varied inputs without an isolated pair: "
+                                 + (", ".join(sorted(set(coverage["changed_inputs"]) -
+                                                     coverage["single_input_pairs"].keys())) or "none"), ""]
+                                if "single_input_pairs" in coverage else []),
                               "No Agent or human decision is recorded by this report.", ""])
         revision = append_stage_artifact(root, 5, "validation_report.json", payload, markdown,
                                          input_files=input_files, input_stages={4: stage4_sha})
         return {"schema_version": payload["schema_version"], "tool": payload["tool"],
                 "status": "pass", "workflow": str(root), "revision": revision["revision"],
-                "artifact": revision["artifact"], "case_count": len(records), "mismatch_count": 0}
+                "artifact": revision["artifact"], "case_count": len(records), "mismatch_count": 0,
+                "variation_coverage": coverage, "branch_coverage": branches}
     except Exception as exc:
         return {"schema_version": "step5.validation_report.v1", "tool": "step5.finalize-cases",
                 "status": "blocked", "reason": str(exc)}
+
+
+def run_variations(workflow_dir: Path) -> dict[str, Any]:
+    """Run every currently approved Step 3/4 exact case through formal Step 5 validation."""
+    tool = "step5.run-variations"
+    stage = "preflight"
+    case_id = None
+    reports: list[Path] = []
+    evidence: dict[str, str] = {}
+    result: dict[str, Any] = {}
+    try:
+        root, workflow = load_workflow(workflow_dir)
+        conversion._require_upstream_writable(workflow)
+        _manifest, _revision, _report, bundle = _stage4(root)
+        contract = _exact_case_contract(bundle)
+        coverage = variation_coverage(contract)
+        domain = contract["support_domain"]
+        tolerances = domain["tolerances"]
+        for case, covered in zip(domain["cases"], coverage["cases"], strict=True):
+            case_id = covered["case_id"]
+            stage = "validate"
+            evidence = {}
+            result = {}
+            request = Path(case["public_request"]["path"])
+            if not request.is_file() or hash_file(request) != case["public_request"]["sha256"]:
+                raise ValueError("approved public request is missing or changed")
+            evidence["request"] = str(request)
+            result = validate_generated(root, request_path=request)
+            if result.get("status") != "pass":
+                break
+            evidence["validation"] = result["validation"]
+            stage = "oracle"
+            validation = Path(evidence["validation"])
+            result = capture_oracle(root, validation_path=validation)
+            if result.get("status") != "pass":
+                break
+            evidence["oracle"] = result["artifact"]
+            stage = "reconcile"
+            result = reconcile(root, validation, Path(evidence["oracle"]),
+                               abs_tol=tolerances["absolute"], rel_tol=tolerances["relative"])
+            if result.get("artifact"):
+                evidence["case_report"] = result["artifact"]
+            if result.get("status") != "pass":
+                break
+            reports.append(Path(result["artifact"]))
+        else:
+            stage, case_id, evidence = "finalize", None, {}
+            result = finalize_cases(root, reports)
+            if result.get("status") == "pass":
+                return {**result, "tool": tool}
+        reason = (result.get("reason") or (result.get("first_divergence") or {}).get("reason")
+                  or f"Step 5 {stage} reported {result.get('mismatch_count', 0)} mismatches")
+    except Exception as exc:
+        reason = str(exc)
+    return {"schema_version": "step5.validation_report.v1", "tool": tool,
+            "status": "fail" if result.get("status") == "fail" else "blocked",
+            "stage": stage, "case_id": case_id, "reason": reason,
+            "completed_case_count": len(reports), "evidence": evidence, "result": result}
 
 
 def _reconciliation_evidence_markdown(value: dict[str, Any], design: dict[str, Any] | None = None) -> str:
@@ -1558,15 +2042,19 @@ def _reconciliation_evidence_markdown(value: dict[str, Any], design: dict[str, A
              f"- Microsoft Excel engine: `{value['oracle']['engine']}`",
              f"- Private copy SHA-256: `{value['oracle']['source_copy_sha256']}`",
              f"- Macros executed: `{value['oracle']['macros_executed']}`; input overrides: `{value['oracle']['input_overrides']}`",
-             f"- Primary inputs matched: {compared['primary_inputs']} / {compared.get('required_primary_inputs', 7)}",
+             f"- Primary inputs matched: {compared['primary_inputs']} / {compared.get('required_primary_inputs')}",
              f"- Named targets matched: {compared['named_targets']} / {compared['required_targets']}",
              f"- Active source formula members compared: {compared['active_formula_members']} / {compared['required_active_formula_members']}",
              f"- Active source formula identities matched: {compared.get('active_formula_identity_matches', 'unknown')} / {compared.get('required_active_formula_identities', 'unknown')}",
              f"- Maximum absolute difference across numeric active formula values: {compared.get('active_formula_max_abs_difference') if compared.get('active_formula_max_abs_difference') is not None else 'unknown'}",
-             f"- External captured coordinates compared: {compared.get('external_input_coordinates', 0)} / {compared.get('required_external_input_coordinates', 0)}; source formula cuts checked: {compared.get('external_formula_cut_members', 0)} / {compared.get('required_external_formula_cut_members', 0)}; key-axis values checked: {compared.get('external_age_axis_keys', 0)} / {compared.get('required_external_age_axis_keys', 0)}.",
+             f"- External input coordinates compared: {compared.get('external_input_coordinates', 0)} / {compared.get('required_external_input_coordinates', 0)}; source formula cuts checked: {compared.get('external_formula_cut_members', 0)} / {compared.get('required_external_formula_cut_members', 0)}; key-axis values checked: {compared.get('external_age_axis_keys', 0)} / {compared.get('required_external_age_axis_keys', 0)}.",
              f"- Active Premium formula cells compared: {compared['active_premium_formula_cells']}",
              f"- Tolerances: abs={value['tolerances']['absolute']}, rel={value['tolerances']['relative']}",
              f"- Mismatches: {value['mismatch_count']}", ""]
+    if value["oracle"].get("external_source_mode") == "rate_file":
+        lines.extend(["Excel received the bundle's literal rates in a private workbook copy before rebuilding.",
+                      f"The oracle records the original formulas and the readback for "
+                      f"{value['oracle']['rate_override_count']} replaced rate cells.", ""])
     if value.get("target_results"):
         requested = {item.get("selector") for item in (design or {}).get("targets", []) if isinstance(item, dict)}
         diagnostics = {name for item in (design or {}).get("targets", []) if isinstance(item, dict)
@@ -1700,12 +2188,18 @@ def _reconciliation_markdown(
     condition_evidence = path_coverage.get("condition_evidence")
     status = value.get("status")
     is_ready = status == "ready_for_review"
+    baseline_only = value.get("acceptance_scope") == "baseline_only"
     readiness = "ready for review" if is_ready else "not ready" if isinstance(status, str) else "Not recorded"
     maximum_difference = compared.get("active_formula_max_abs_difference")
     review_policy = value.get("review_policy")
     review_policy = review_policy if isinstance(review_policy, dict) else {}
     required_reviewers = review_policy.get("required_reviewer_pair", ["agent", "human"])
-    if required_reviewers == ["agent", "typesafe"]:
+    if baseline_only:
+        next_review = (
+            "- For formal Step 5 acceptance, approve the variation matrix in Steps 3 and 4, then run "
+            "`step5 run-variations --workflow DIR`. This saved-scenario result covers the baseline only."
+        )
+    elif required_reviewers == ["agent", "typesafe"]:
         next_review = (
             "- Next: Agent PASS is followed by the explicitly authorized TypeSafe decision on this exact pair. "
             "TypeSafe is not a human receipt. Agent and delegated TypeSafe confirmation are pending."
@@ -1717,9 +2211,10 @@ def _reconciliation_markdown(
         )
     lines = [
         "# Step 5 Validation and Reconciliation", "",
-        "## What this report asks you to accept", "",
+        "## Baseline evidence only" if baseline_only else "## What this report asks you to accept", "",
         "The standalone model's comparison with the bound native Excel calculation for the declared source and scenario, including the reported input, formula and result checks.", "",
         "## Purpose and scope", "",
+        *(["Formal Step 5 acceptance requires passing variation coverage."] if baseline_only else []),
         f"Technical reconciliation: **{readiness}**. "
         f"Mismatch count: {cell(value.get('mismatch_count'))}.",
         "The Excel oracle used a private copy, disabled macros, and recorded its calculation settings and input overrides in the evidence appendix.", "",
@@ -1821,7 +2316,7 @@ def _reconciliation_markdown(
     required_identities = compared.get("required_active_formula_identities")
     lines.extend([
         f"- Primary inputs matched: {cell(compared.get('primary_inputs'))} / "
-        f"{cell(compared.get('required_primary_inputs', 7))}.",
+        f"{cell(compared.get('required_primary_inputs'))}.",
         f"- Active formula identities matched: {cell(formula_identities)} / {cell(required_identities)}.",
         f"- External coordinates and formula cuts checked: {cell(compared.get('external_input_coordinates'))} / "
         f"{cell(compared.get('required_external_input_coordinates'))} coordinates; "
@@ -1842,6 +2337,26 @@ def _reconciliation_markdown(
         examples = value.get("mismatch_examples")
         examples = examples if isinstance(examples, list) else []
         lines.append(f"- Mismatch examples: {', '.join(str(item.get('kind', 'unclassified')) for item in examples[:5] if isinstance(item, dict)) or 'Not recorded'}.")
+    first_divergence = value.get("first_divergence")
+    if isinstance(first_divergence, dict):
+        lines.extend(["", "### First calculation divergence", ""])
+        if first_divergence["status"] == "unresolved":
+            lines.append(f"- Location unresolved. {first_divergence['reason']}")
+        if "address" in first_divergence:
+            label = "Earliest mismatched cell in the active dependency order" if first_divergence["status"] == "located" else "Mismatch candidate"
+            lines.extend([
+                f"- {label} **{cell(first_divergence['address'])}**.",
+                f"- Python {cell(first_divergence['model'])} · Excel {cell(first_divergence['excel'])}.",
+            ])
+            for key, label in (("source_formula", "Source formula"), ("excel_formula", "Excel formula")):
+                if first_divergence[key] is not None:
+                    lines.append(f"- {label} `{cell(first_divergence[key])}`.")
+            if first_divergence["affected_path_ids"]:
+                paths = ", ".join(cell(path) for path in first_divergence["affected_path_ids"])
+                lines.append(f"- Affected numerical paths {paths}.")
+        elif first_divergence.get("mismatch"):
+            mismatch = first_divergence["mismatch"]
+            lines.append(f"- Reported check {cell(mismatch['kind'])} for {cell(mismatch.get('target', 'the comparison'))}.")
     lines.extend(["", "## Limits and unresolved items", "",
                   "This report describes one bound workbook and scenario. The Stage 4 generated-code smoke is not an Excel comparison; these native Excel checks are separate. Route and result coverage does not establish all-configuration behavior or an unimplemented solver."])
     lines.extend(design_question_lines(design.get("open_questions")))

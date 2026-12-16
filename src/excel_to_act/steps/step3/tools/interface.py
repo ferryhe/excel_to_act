@@ -537,7 +537,7 @@ def _support_domain(value: Any) -> dict[str, Any] | None:
         return None
     domain = value["support_domain"]
     _reject_fields(domain, {"status", "active_trace_sha256", "trace_binding", "external_policy",
-                            "tolerances", "cases"},
+                            "tolerances", "cases", "variation_groups"},
                    "design.tool_interface.support_domain")
     if domain.get("status") not in {"fixed_trace", "exact_cases"}:
         raise ValueError("variable support domain needs an approved active-trace SHA-256")
@@ -564,7 +564,18 @@ def _support_domain(value: Any) -> dict[str, Any] | None:
                         or len(reference["sha256"]) != 64 or not all(
                             char in "0123456789abcdef" for char in reference["sha256"])):
                     raise ValueError("exact-case artifact path or SHA-256 is malformed")
-    elif "cases" in domain:
+        if "variation_groups" in domain:
+            groups = domain["variation_groups"]
+            _reject_fields(groups, {"boundary", "random", "seed"}, "variation_groups")
+            if (not groups or ("random" in groups) != ("seed" in groups)
+                    or type(groups.get("seed", 0)) is not int):
+                raise ValueError("variation groups need case IDs and a seed for random cases")
+            for name in ("boundary", "random"):
+                ids = groups.get(name, [])
+                if (not isinstance(ids, list) or (name in groups and not ids)
+                        or not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids)):
+                    raise ValueError(f"{name} variations need distinct case IDs")
+    elif "cases" in domain or "variation_groups" in domain:
         raise ValueError("fixed-trace support cannot declare exact-case artifacts")
     policies = domain.get("external_policy", {})
     tolerances = domain.get("tolerances")

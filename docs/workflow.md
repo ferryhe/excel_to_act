@@ -23,7 +23,24 @@ Step 3 works backward from one value, several values, a column or a finite regio
 
 Step 4 emits modular logical-variable code only, using the accepted design and source-family mappings. It requires the current semantic plan/check and implementation preflight; an incomplete design returns to Step 3 before any generation report or bundle is written. Use compact functions, aligned vector/category operations, ordered recurrence loops and reductions. Keep physical coordinates in the source map and adapter. Formula caches, active-trace calculated values and saved calculation results must not become raw model constants. Explicitly accepted formula-derived external inputs have their own capture and provenance. Unsupported active formulas, unresolved dependencies, cycles or missing adapter support block generation.
 
-The standalone bundle runs without the workbook or project package. Review its manifest-listed files and source bindings rather than assuming a fixed file count or source layout. The isolated generation smoke proves execution only. Step 5 repeats isolated validation and independently compares against fresh native Excel results for the same source and declared scenario. The native tool uses a private read-only copy, disables macros/events, performs a full rebuild, and closes without saving. It requires Windows with Microsoft Excel. An oracle capture alone does not approve or advance Step 5. For the implemented `exact_cases` route, [validate and reconcile each of the 32 approved requests](cli.md#exact-case-validation), then run `step5 finalize-cases` with all 32 case receipts before reviewing the formal Stage 5 pair.
+The standalone bundle runs without the workbook or project package. Review its manifest-listed files and source bindings rather than assuming a fixed file count or source layout. The isolated generation smoke proves execution only. Step 5 repeats isolated validation and independently compares against fresh native Excel results for the same source and declared scenario. The native tool uses a private read-only copy, disables macros/events, performs a full rebuild, and closes without saving. It requires Windows with Microsoft Excel. An oracle capture alone does not approve or advance Step 5. In a native workflow the saved comparison is a diagnostic baseline. Run [the full approved variation matrix](cli.md#exact-case-validation) with `step5 run-variations --workflow DIR`. Step 5 requires all approved cases to pass, including single-input changes and simultaneous changes for multiple varied inputs. The final report lists additional source values, vector positions and formulas. Revisit Step 3 if these need to expand. Step 6 independently rechecks the same coverage before delivery.
+
+### Supplemental scenario comparisons
+
+The `excel_to_act.steps.step5.scenario_excel` Python helpers provide supplemental evidence for finite variable-input scenarios. Capture requires Windows, Microsoft Excel, and the optional `pywin32` package. Each request supplies a case ID, literal primary inputs and rates keyed by sheet-qualified cell address, and at least one target name mapped to its source address. Capture all independently traced active formula cells, including the target addresses, in the requested ranges.
+
+```python
+from json import loads
+
+from excel_to_act.steps.conversion_workflow import hash_file
+from excel_to_act.steps.step5.scenario_excel import capture_scenarios, compare_scenario
+
+capture_scenarios(workbook, [request], ranges, output=output)
+native = loads((output / f"{request['case_id']}.json").read_text(encoding="utf-8"))
+comparison = compare_scenario(request, native, model, active, source_sha256=hash_file(workbook))
+```
+
+Supply `model` with the same case ID, literal input and rate readbacks, targets by name, and cell values by address. Supply `active` with the source-derived formula addresses for that case. The comparison checks literal values exactly and formula values with absolute and relative tolerances of `1e-12`. Excel error values fail comparison.
 
 ## Reviews, revisions and return routes
 
@@ -36,6 +53,8 @@ Run `workflow status --workflow DIR` before entering a stage and before each tra
 Each primary report starts with what the person is being asked to accept, its purpose and scope, key verified results, limits and unresolved choices, links to the machine and human handoffs, and the next review action. Detailed source evidence, question records and hashes stay available in the same report's appendix and JSON. A `pass` or `ready_for_review` value describes technical report integrity; `workflow.json` is the current acceptance ledger.
 
 `workflow delegate` and `workflow typesafe` reject writes. Use the executable Agent-then-human review route; a recommendation or handwritten response cannot release a gate.
+
+A saved-only bundle can be checked in Step 5 but cannot receive new native Step 5 approval. The current [Step 6 delivery routes](cli.md#6-package-and-internally-deliver-the-approved-tool) require a variable-input contract and matching case evidence. Native `exact_cases` workflows use the approved Step 5 aggregate report directly. Other supported workflows require a separately pinned comparison.
 
 Step 6 stages the manifest-listed Step 4 bundle for internal permission and a version. Its review pair binds the exact package, current source and parent, interface, dependencies, fixed assets, accepted Step 5 report, and comparison for the exact smoke request. Agent review precedes a real human decision. `step6 deliver` then copies the same package, runs the delivered entry in isolation, compares readback, and records an effective internal delivery separately. A missing, rejected, stale, or altered approval/package/readback has no effective delivery. Retrying the same completed delivery is idempotent; package files and review records are retained. Runtime requests inside the approved domain do not require a new package approval; comparison proof must match the package's smoke request.
 

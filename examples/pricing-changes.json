@@ -1,0 +1,18 @@
+{
+  "parameters": {
+    "AcceleratedCITab": "Yes",
+    "BenefitTerm": 27,
+    "CIDecrement": "Yes",
+    "CIIncTabF": "CI_2017_F",
+    "CIIncTabM": "CI_2017_M",
+    "IssueAge": 37,
+    "MinorCITab": "Level100",
+    "ModerateCITab": "Level100",
+    "MultipleCITab": "Level100",
+    "PremPayPeriod": 4,
+    "PricingIntRate": 0.0175,
+    "Sex": "Female",
+    "SpecialCITab": "Level100",
+    "SumAssured": 3175
+  }
+}

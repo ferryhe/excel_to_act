@@ -22,6 +22,8 @@ from excel_to_act.steps.conversion_workflow import (
     workflow_origin,
 )
 from excel_to_act.steps.step5.workflow import _bundle_file_paths, _stage4, _verify_case_receipts
+from excel_to_act.steps.step5.variations import variation_coverage
+from excel_to_act.steps.step5.branches import verified_branch_coverage
 
 
 def _has_test_fixture(value: Any) -> bool:
@@ -325,8 +327,16 @@ def _require_stage5(stage5: dict[str, Any], source_sha: str, stage4_sha: str) ->
                 or stage5.get("tolerances") != contract.get("support_domain", {}).get("tolerances")):
             raise ValueError("formal exact-case Step 5 design, support or tolerance binding changed")
         cases = stage5.get("cases")
-        if not isinstance(cases, list) or len(cases) != 32 or stage5.get("case_count") != 32:
-            raise ValueError("formal exact-case Step 5 does not contain all 32 cases")
+        coverage = variation_coverage(contract)
+        # Earlier reports recorded only the changes against the first request.
+        recorded = stage5.get("variation_coverage")
+        if isinstance(recorded, dict) and "single_input_pairs" not in recorded:
+            coverage.pop("single_input_pairs", None)
+        if (not isinstance(cases, list) or len(cases) != coverage["case_count"]
+                or stage5.get("case_count") != coverage["case_count"]):
+            raise ValueError("formal exact-case Step 5 does not contain every currently approved case")
+        if recorded != coverage:
+            raise ValueError("formal Step 5 variation coverage differs from the currently approved cases")
         records, _inputs = _verify_case_receipts(
             root, [Path(item.get("report", {}).get("path", "")) for item in cases],
             contract, source_sha, stage4_sha, hash_file(bundle_manifest_path),
@@ -334,6 +344,8 @@ def _require_stage5(stage5: dict[str, Any], source_sha: str, stage4_sha: str) ->
             {**model_manifest["files"], "model_manifest.json": hash_file(bundle_manifest_path)})
         if records != cases:
             raise ValueError("formal exact-case Step 5 receipt ledger differs from current evidence")
+        if verified_branch_coverage(read_json(layout_path), records) != stage5.get("branch_coverage"):
+            raise ValueError("formal Step 5 branch coverage differs from current evidence")
         return
     oracle_record = stage5.get("oracle")
     standalone_record = stage5.get("standalone_validation")

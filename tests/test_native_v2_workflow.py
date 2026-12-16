@@ -154,6 +154,28 @@ def test_native_stage_review_return_and_comparison_gate(tmp_path: Path) -> None:
     assert workflow.workflow_status(root)["next_permitted_stage"] == 3
 
 
+def test_native_saved_report_cannot_approve_variation_scope(tmp_path: Path) -> None:
+    root = _native(tmp_path)
+    for stage in (1, 2, 3, 4):
+        _append(root, stage)
+        _approve(root, stage)
+    _, manifest = workflow.load_workflow(root)
+    workflow.append_stage_artifact(root, 5, "validation_report.json", {
+        "schema_version": "step5.validation_report.v1", "status": "ready_for_review",
+        "execution_mode": "saved_scenario", "mismatch_count": 0,
+    }, "Passed baseline", input_stages={4: workflow.current_revision(manifest, 4)["artifact"]})
+    before = (root / "workflow.json").read_bytes()
+    status = workflow.workflow_status(root)
+    assert status["stages"][4]["status"] == "variation_required"
+    assert status["next_permitted_stage"] == 5
+    for role in ["agent", "human"]:
+        with pytest.raises(ValueError, match="full approved variation matrix"):
+            workflow.record_decision(root, 5, role, "approve", "synthetic baseline")
+    assert (root / "workflow.json").read_bytes() == before
+    workflow.record_decision(root, 5, "agent", "reject", "synthetic missing vectors", return_to=3)
+    assert workflow.workflow_status(root)["next_permitted_stage"] == 3
+
+
 def test_native_input_boundary_requires_human_and_attached_upstream_is_read_only(tmp_path: Path) -> None:
     root = _native(tmp_path)
     for stage in (1, 2):
