@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from openpyxl import Workbook
+from openpyxl.workbook.defined_name import DefinedName
 
 from excel_to_act.steps.conversion_workflow import hash_file
 from excel_to_act.steps.step4 import generalize, modular_runtime as runtime
@@ -20,6 +21,13 @@ def fixture_model(tmp_path, monkeypatch, request):
     wb = Workbook()
     wb.active.title = "S"
     formula = getattr(request, "param", "=IF(A1=3,E1,IF(A1=1,B1,B2)*D1)")
+    references = []
+    if isinstance(formula, tuple):
+        formula, source_ref = formula
+        wb.defined_names.add(DefinedName("NamedRate", attr_text=source_ref))
+        binding = {"kind": "variable_coordinate", "variable_id": "rate", "indices": [0]}
+        references.append({"name": "NamedRate", "source_ref": source_ref,
+                           **({"kind": "table"} if ":" in source_ref else binding)})
     wb.active.append([1, 2, formula, "=A1*2", "=E1+1"])
     wb.active["B2"] = 3
     wb.save(book)
@@ -52,7 +60,7 @@ def fixture_model(tmp_path, monkeypatch, request):
                              "evidence": {"source_candidate_trace": trace}, "array_mappings": [],
                              "variables": variables, "source_mappings": mappings, "equation_families": equations})
     design = save("design.json", {"analysis": {"artifacts": {"semantic_plan": plan}}})
-    case = save("case.json", {"reference_resolution": {"named_references": []}})
+    case = save("case.json", {"reference_resolution": {"named_references": references}})
     raw = [{"address": "s!A1", "variable_id": "amount", "indices": []}]
     contract = {
         "external_source_mode": "rate_file", "design": {"artifact": {"json": "design.json"}},
@@ -190,8 +198,11 @@ def test_generalize_rejects_overwrites_and_stale_evidence(fixture_model):
     assert not out.exists()
 
 
-@pytest.mark.parametrize("fixture_model", ['=IFERROR(D1*B1,0)'], indirect=True)
-def test_step3_to_step6_portable_fault_evidence(fixture_model):
+@pytest.mark.parametrize(("fixture_model", "forced", "variable", "control", "fallback"), [
+    ("=IFERROR(D1*B1,0)", "S!D1", "factor", {"S!D1": 2, "S!C1": 4}, 0),
+    ("=IFERROR(B1,2)", "S!B1", "rate", {"S!B1": 2, "S!C1": 2}, 2),
+], indirect=["fixture_model"])
+def test_step3_to_step6_portable_fault_evidence(fixture_model, forced, variable, control, fallback):
     from excel_to_act.steps.seven_stage import recheck_branch_acceptance
     from excel_to_act.steps.step3.portable import export_portable
     from excel_to_act.steps.step5.branches import verify_branch_acceptance
@@ -199,8 +210,8 @@ def test_step3_to_step6_portable_fault_evidence(fixture_model):
     root, domain, out = fixture_model
     definition = _operator_definition(root)
     arm = "result:1:iferror/fallback"
-    rule = dict(reason="An upstream Excel error", forced_cell="S!D1", case_id="saved",
-                forced_value={"excel_error": "#N/A"}, expected=0)
+    rule = dict(reason="An upstream Excel error", forced_cell=forced, case_id="saved",
+                forced_value={"excel_error": "#N/A"}, expected=fallback)
     path = root.parent / "design.json"
     design = {"object_model": {"exception_tests": {arm: rule}}}
     path.write_text(json.dumps({"ontology": definition, "design": design}), encoding="utf8")
@@ -211,22 +222,26 @@ def test_step3_to_step6_portable_fault_evidence(fixture_model):
     assert layout["branch_catalog"]["exception_tests"] == {arm: rule}
     # Exercise the emitted operator on both the control and the injected path.
     subprocess.run([sys.executable, "-B", "-E", "-s", "-S", "-c", """
-import json,model
+import json,model,sys
 import modular_runtime as runtime
 from pathlib import Path
 normal=model.run_model(**model.make_request())
 Path('result.json').write_text(json.dumps(normal))
 addr,_,indices,fn,refs,_=next(x for x in model._layout()['calls'] if x[0]=='s!C1')
-values={'factor':runtime.ExcelError('#N/A'),'rate':[2,3],'__branches__':{}}
-answer=fn(values,refs,*indices)
+error=runtime.ExcelError('#N/A')
+values={'factor':2,'rate':[2,3],'__branches__':{}}
+variable=sys.argv[1]
+values[variable]=[error,3] if variable=='rate' else error
+answer=runtime.reference_value(fn(values,refs,*indices))
 Path('injected.json').write_text(json.dumps({'python':answer,'branch_hits':values['__branches__']}))
-"""], cwd=out, check=True)
+""", variable], cwd=out, check=True)
     source, manifest = hash_file(root / "source.xlsx"), hash_file(out / "manifest.json")
     records = [dict(case_id="saved", model_result=dict(path=str(out / "result.json"),
                                                      sha256=hash_file(out / "result.json")))]
     path = root.parent / "fault.json"
-    probe = dict(arm=arm, case_id="saved", cell="S!C1", forced_cell="S!D1", forced_value=rule["forced_value"],
-                 original_formula="=IFERROR(D1*B1,0)", control={"S!D1": 2, "S!C1": 4}, excel=0, match=True,
+    probe = dict(arm=arm, case_id="saved", cell="S!C1", forced_cell=forced, forced_value=rule["forced_value"],
+                 original_formula=layout["branch_catalog"]["sites"]["result:1:iferror"]["formula"],
+                 control=control, excel=fallback, match=True,
                  source_sha256=source, bundle_manifest_sha256=manifest, included_in_coverage=False,
                  **json.loads((out / "injected.json").read_bytes()))
     path.write_text(json.dumps(probe), encoding="utf8")
@@ -234,9 +249,130 @@ Path('injected.json').write_text(json.dumps({'python':answer,'branch_hits':value
     assert report["branch_coverage"]["exception_verified"] == [arm]
     assert report["branch_coverage"]["covered"] == 1
     recheck_branch_acceptance(report, layout, records, source, manifest)
+    wrong_control = {**control, forced: rule["forced_value"]}
+    path.write_text(json.dumps({**probe, "control": wrong_control}), encoding="utf8")
+    with pytest.raises(ValueError, match="control differs"):
+        verify_branch_acceptance(layout, records, [path], source, manifest)
     path.write_text(json.dumps(probe, indent=2), encoding="utf8")
     with pytest.raises(ValueError, match="exception evidence differs"):
         recheck_branch_acceptance(report, layout, records, source, manifest)
+
+
+@pytest.mark.parametrize(("fixture_model", "normal", "fallback"), [
+    ("=IFERROR(AND(FALSE,1/A1),2)", False, 2),
+    ("=IFERROR(OR(TRUE,1/A1),2)", True, 2),
+    ("=IFERROR(AND(FALSE,A1),2)", False, 2),
+    ("=IFERROR(OR(TRUE,A1),2)", True, 2),
+    ("=IFERROR(A1,0)", 1, 0),
+], indirect=["fixture_model"])
+def test_v2_error_handlers_match_source_evaluator(fixture_model, normal, fallback):
+    from excel_to_act.steps.step3.calculation import FormulaEvaluator
+
+    root, domain, out = fixture_model
+    path = root.parent / "design.json"
+    path.write_text(json.dumps(_operator_definition(root)), encoding="utf8")
+    generalize.build_parametric_model(root, domain, out, path)
+    receipt = subprocess.check_output([sys.executable, "-B", "-E", "-s", "-S", "-c", """
+import json, model, modular_runtime as runtime
+normal = model.run_model(**model.make_request())
+_, _, indices, fn, refs, _ = next(x for x in model._layout()['calls'] if x[0] == 's!C1')
+values = {'amount': runtime.ExcelError('#N/A'), '__branches__': {}}
+answer = runtime.reference_value(fn(values, refs, *indices))
+print(json.dumps([normal['targets']['Result'], normal['branch_hits'], answer, values['__branches__']]))
+"""], cwd=out)
+    assert json.loads(receipt) == [normal, {"result:1:iferror": 1}, fallback, {"result:1:iferror": 2}]
+    evaluator = FormulaEvaluator(root / "source.xlsx")
+    try:
+        evaluator.workbook["S"]["A1"] = "#N/A"
+        assert evaluator.evaluate_cell("S", 1, 3) == fallback
+        assert evaluator.branches == [dict(formula_cell="S!C1", function="IFERROR", caught_error="#N/A",
+                                           selected_argument=2)]
+    finally:
+        evaluator.close()
+
+
+@pytest.mark.parametrize(("fixture_model", "expected"), [
+    ("=IFERROR(AND(B1:B2),2)", [False, False, 2, 2, True, False]),
+    ("=IFERROR(OR(B1:B2),2)", [True, False, 2, 2, True, True]),
+], indirect=["fixture_model"])
+def test_v2_logical_range_handlers_match_source_evaluator(fixture_model, expected):
+    from excel_to_act.steps.step3.calculation import FormulaEvaluator
+
+    root, domain, out = fixture_model
+    definition = _operator_definition(root)
+    layout = root / "input_layout.json"
+    data = json.loads(layout.read_bytes())
+    data["variable_contract"]["external_specs"]["rate"]["allow_blank"] = True
+    layout.write_text(json.dumps(data), encoding="utf8")
+    path = root.parent / "design.json"
+    path.write_text(json.dumps(definition), encoding="utf8")
+    generalize.build_parametric_model(root, domain, out, path)
+    rates = [[0, 1], [0, 0], [0, "#N/A"], [None, None], ["a", 1], [False, True]]
+    receipt = subprocess.check_output([sys.executable, "-B", "-E", "-s", "-S", "-c", """
+import json, model, sys
+import modular_runtime as runtime
+_, _, indices, fn, refs, _ = next(x for x in model._layout()['calls'] if x[0] == 's!C1')
+results = []
+for i, rates in enumerate(json.loads(sys.argv[1])):
+    if i in (0, 1, 3):
+        normal = model.run_model(**model.make_request(rates={'rate': rates}))
+        results.append([normal['targets']['Result'], normal['branch_hits']])
+    else:
+        values = {'rate': [runtime.ExcelError(x) if x == '#N/A' else x for x in rates], '__branches__': {}}
+        results.append([fn(values, refs, *indices), values['__branches__']])
+print(json.dumps(results))
+""", json.dumps(rates)], cwd=out)
+    assert json.loads(receipt) == [[value, {"result:1:iferror": 2 if type(value) is int else 1}]
+                                   for value in expected]
+    for inputs, value in zip(rates, expected, strict=True):
+        evaluator = FormulaEvaluator(root / "source.xlsx")
+        try:
+            for row, item in enumerate(inputs, start=1):
+                evaluator.workbook["S"].cell(row, 2).value = item
+            assert evaluator.evaluate_cell("S", 1, 3) == value
+            assert evaluator.branches[0]["selected_argument"] == (2 if type(value) is int else 1)
+        finally:
+            evaluator.close()
+
+
+@pytest.mark.parametrize(("fixture_model", "rates", "expected"), [
+    (("=IFERROR(AND(NamedRate),2)", "S!B1"), [None, 0], 2),
+    (("=IFERROR(OR(NamedRate),2)", "S!B1:B2"), [0, 0], False),
+    ('=IFERROR(OR(A1&"",FALSE),2)', [0, 0], False),
+    ('=IFERROR(AND("false","TRUE"),2)', [0, 0], False),
+    ('=IFERROR(OR("TrUe","0"),2)', [0, 0], True),
+    ('=IFERROR(OR(" true "),2)', [0, 0], 2),
+], indirect=["fixture_model"])
+def test_v2_logical_named_references_and_text(fixture_model, rates, expected):
+    from excel_to_act.steps.step3.calculation import FormulaEvaluator
+
+    root, domain, out = fixture_model
+    path = root.parent / "design.json"
+    path.write_text(json.dumps(_operator_definition(root)), encoding="utf8")
+    layout = root / "input_layout.json"
+    data = json.loads(layout.read_bytes())
+    data["variable_contract"]["external_specs"]["rate"]["allow_blank"] = True
+    layout.write_text(json.dumps(data), encoding="utf8")
+    generalize.build_parametric_model(root, domain, out, path)
+    receipt = subprocess.check_output([sys.executable, "-B", "-E", "-s", "-S", "-c", """
+import json, model, sys
+result = model.run_model(**model.make_request(rates={'rate': json.loads(sys.argv[1])}))
+print(json.dumps([result['targets']['Result'], result['branch_hits']]))
+""", json.dumps(rates)], cwd=out)
+    arm = 2 if type(expected) is int else 1
+    actual, hits = json.loads(receipt)
+    assert (actual is expected if type(expected) is bool else actual == expected)
+    assert hits == {"result:1:iferror": arm}
+
+    evaluator = FormulaEvaluator(root / "source.xlsx")
+    try:
+        for row, item in enumerate(rates, start=1):
+            evaluator.workbook["S"].cell(row, 2).value = item
+        actual = evaluator.evaluate_cell("S", 1, 3)
+        assert (actual is expected if type(expected) is bool else actual == expected)
+        assert evaluator.branches[0]["selected_argument"] == arm
+    finally:
+        evaluator.close()
 
 
 def test_batch_runs_named_cases_in_order_without_carryover(fixture_model):

@@ -2094,8 +2094,14 @@ def _emit_node(
     resolve_reference: Callable[[CellRange, str, str], str],
     resolve_name: Callable[[str, str, str], str],
     resolve_metadata_column: Callable[[CellRange], str | None] | None = None,
+    logical_operand: bool = False,
 ) -> str:
     kind = node[0]
+    if logical_operand and (kind in {"name", "reference"} or node[:2] == ("call", "INDIRECT")):
+        expression = _emit_node(node, sheet=sheet, owner=owner,
+                                resolve_reference=resolve_reference, resolve_name=resolve_name,
+                                resolve_metadata_column=resolve_metadata_column)
+        return f"runtime.logical_reference_operand({expression})"
     if kind == "literal":
         return f"runtime.literal({_literal(node[1])!r})"
     if kind == "reference":
@@ -2157,8 +2163,9 @@ def _emit_node(
         emitted = [
             _emit_node(arg, sheet=sheet, owner=owner,
                        resolve_reference=resolve_reference, resolve_name=resolve_name,
-                       resolve_metadata_column=resolve_metadata_column)
-            for arg in args
+                       resolve_metadata_column=resolve_metadata_column,
+                       logical_operand=name in {"AND", "OR"} or (logical_operand and name == "IF" and i > 0))
+            for i, arg in enumerate(args)
         ]
         if name == "IF" and len(emitted) == 2:
             emitted.append("runtime.literal(False)")

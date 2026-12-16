@@ -85,6 +85,45 @@ def test_unrelated_or_incomplete_probe_fails(fault_case, change):
         verified_exception_tests(catalog, [path], **context)
 
 
+@pytest.mark.parametrize("address", ["Premium!$BQ$11", "'Premium'!BQ11"])
+def test_exception_control_resolves_declared_address_spelling(fault_case, address):
+    from excel_to_act.steps.conversion_workflow import hash_file
+
+    catalog, context, path, probe = fault_case
+    spec = catalog["exception_tests"][probe["arm"]]
+    spec["forced_cell"] = probe["forced_cell"] = address
+    model = context["records"][0]["model_result"]
+    result = path.with_name("result.json")
+    result.write_text(json.dumps({"raw_inputs": {"premium!BQ11": 2}, "cells": {"premium!BY11": 2},
+                                  "branch_hits": {"cost:1:iferror": 1}}), encoding="utf-8")
+    model["sha256"] = hash_file(result)
+    probe["control"] = {address: 2, "Premium!BY11": 2}
+    path.write_text(json.dumps(probe), encoding="utf-8")
+    assert verified_exception_tests(catalog, [path], **context)["verified_arms"] == [probe["arm"]]
+
+    for control in ({"Premium!BQ11": 2, "Premium!BY11": 2},
+                    {address: probe["forced_value"], "Premium!BY11": 2}):
+        path.write_text(json.dumps({**probe, "control": control}), encoding="utf-8")
+        with pytest.raises(ValueError, match="control differs"):
+            verified_exception_tests(catalog, [path], **context)
+
+
+@pytest.mark.parametrize(("evaluate", "decisive"), [(runtime.excel_and, False), (runtime.excel_or, True)])
+def test_logical_operators_read_every_argument_in_a_normal_case(evaluate, decisive):
+    hits = {}
+    assert evaluate(lambda: decisive, lambda: runtime.excel_if(
+        lambda: True, lambda: True, lambda: False, hits=hits, site="condition")) is decisive
+    assert hits == {"condition": 1}
+
+
+def test_logical_tables_ignore_reference_text_and_report_first_error_in_row_order():
+    table = runtime.ColumnOverlayTable(row_count=2, column_count=2, columns={
+        1: ["TRUE", runtime.ExcelError("#REF!")], 2: [runtime.ExcelError("#N/A"), False],
+    })
+    assert runtime.excel_or(lambda: table) == runtime.ExcelError("#N/A")
+    assert runtime.excel_or(lambda: runtime.logical_reference_operand("TRUE")) == runtime.ExcelError("#VALUE!")
+
+
 def test_branch_masks_are_local_lazy_and_include_fallback_outcomes():
     hits = {}
     for flag in [True, False]:

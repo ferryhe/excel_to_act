@@ -548,10 +548,16 @@ def excel_if(test: Callable[[], Any], yes: Callable[[], Any], no: Callable[[], A
         return exc
 
 
+def _error_handler_value(value: Any) -> Any:
+    if isinstance(value, LogicalReference) and value.shape and math.prod(value.shape) == 1:
+        return _reference_values(value)[0]
+    return reference_value(value)
+
+
 def excel_iferror(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=None, site=None) -> Any:
     try:
         result = force(value)
-        failed = _error(result)
+        failed = isinstance(_error_handler_value(result), ExcelError)
     except ExcelError:
         failed = True
     if hits is not None:
@@ -562,7 +568,7 @@ def excel_iferror(value: Callable[[], Any], fallback: Callable[[], Any], *, hits
 def excel_ifna(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=None, site=None) -> Any:
     try:
         result = force(value)
-        tested = reference_value(result)
+        tested = _error_handler_value(result)
     except ExcelError as exc:
         result = tested = exc
     failed = isinstance(tested, ExcelError) and tested.code == "#N/A"
@@ -625,25 +631,38 @@ def sumproduct(*values: Callable[[], Any]) -> Any:
     return total
 
 
-def excel_and(*values: Callable[[], Any]) -> Any:
-    for value in values:
+def logical_reference_operand(value: Any) -> Any:
+    if isinstance(value, (LogicalReference, TableView, ColumnOverlayTable, list, tuple)):
+        return value
+    return (value,)
+
+
+def _logical(aggregate, values: Iterable[Callable[[], Any]]) -> Any:
+    truth = []
+    saw_error: ExcelError | None = None
+    for expression in values:
         try:
-            if not _truth(force(value)):
-                return False
+            value = force(expression)
+            if isinstance(value, ColumnOverlayTable):
+                columns = [value.column(index) for index in range(1, value.column_count + 1)]
+                value = list(zip(*columns, strict=True))
+            if isinstance(value, str) and value.casefold() in {"true", "false"}:
+                value = value.casefold() == "true"
+            items = _flatten(value) if isinstance(value, (LogicalReference, TableView, list, tuple)) else (value,)
+            for item in items:
+                if isinstance(item, (int, float, ExcelError)) or isinstance(item, dict) and "excel_datetime" in item:
+                    truth.append(_truth(item))
         except ExcelError as exc:
-            return exc
-    return True
+            saw_error = saw_error or exc
+    return saw_error or (aggregate(truth) if truth else ExcelError("#VALUE!"))
+
+
+def excel_and(*values: Callable[[], Any]) -> Any:
+    return _logical(all, values)
 
 
 def excel_or(*values: Callable[[], Any]) -> Any:
-    saw_error: ExcelError | None = None
-    for value in values:
-        try:
-            if _truth(force(value)):
-                return True
-        except ExcelError as exc:
-            saw_error = saw_error or exc
-    return saw_error or False
+    return _logical(any, values)
 
 
 def _equal(left: Any, right: Any) -> bool:

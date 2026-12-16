@@ -488,8 +488,9 @@ class FormulaEvaluator:
             if len(args) != 2:
                 raise CalculationBlocked(f"IFERROR requires two arguments at {owner}")
             value = self._evaluate(args[0], sheet, owner)
-            if isinstance(value, ExcelError):
-                self.branches.append({"formula_cell": owner, "function": "IFERROR", "caught_error": value.code,
+            tested = self._scalar(value) if isinstance(value, CellRange) and value.single else value
+            if isinstance(tested, ExcelError):
+                self.branches.append({"formula_cell": owner, "function": "IFERROR", "caught_error": tested.code,
                                       "selected_argument": 2})
                 return self._evaluate(args[1], sheet, owner)
             self.branches.append({"formula_cell": owner, "function": "IFERROR", "caught_error": None,
@@ -509,10 +510,23 @@ class FormulaEvaluator:
                                   "selected_argument": 1})
             return value
         if name in {"AND", "OR"}:
-            values = self._arguments(args, sheet, owner)
+            values = []
+            logical_types = (int, float, date, ExcelError)
+            for arg in args:
+                value = self._evaluate(arg, sheet, owner)
+                if isinstance(value, (CellRange, list)):
+                    items = ([self._scalar(value)] if isinstance(value, CellRange) and value.single
+                             else self._flatten(value))
+                    values.extend(item for item in items if isinstance(item, logical_types))
+                elif isinstance(value, logical_types):
+                    values.append(value)
+                elif isinstance(value, str) and value.casefold() in {"true", "false"}:
+                    values.append(value.casefold() == "true")
             if error := next((value for value in values if isinstance(value, ExcelError)), None):
                 return error
-            truth = [_truthy(self._scalar(value)) for value in values]
+            if not values:
+                return ExcelError("#VALUE!")
+            truth = map(_truthy, values)
             return all(truth) if name == "AND" else any(truth)
         if name in {"SUM", "MIN", "MAX"}:
             values = self._arguments(args, sheet, owner)

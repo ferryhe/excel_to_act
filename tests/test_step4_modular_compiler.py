@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from datetime import date, datetime
+
 import pytest
+from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 
-from excel_to_act.steps.step3.calculation import CalculationBlocked, _parse_reference
+from excel_to_act.steps.step3.calculation import CalculationBlocked, FormulaEvaluator, _parse_reference
 from excel_to_act.steps.step4 import modular_runtime as runtime
+from excel_to_act.steps.step4.modular_bundle import _raw_literal
 from excel_to_act.steps.step4.modular_compiler import (
     SourceCell,
     _build_execution_schedule,
@@ -20,6 +24,8 @@ from excel_to_act.steps.step4.modular_compiler import (
 def _reference(address: str) -> str:
     if address == "Main!A1":
         return "runtime.logical_reference(values['policy.issue_age'], (), ())"
+    if address == "Main!B1":
+        return "runtime.logical_reference(values['policy.year_keys'], (0,), ())"
     if address == "Main!B1:B2":
         return "runtime.logical_reference(values['policy.year_keys'], (0,), (2,))"
     if address == "Main!C1":
@@ -31,7 +37,7 @@ def _name(name: str) -> str:
     raise CalculationBlocked(f"unmapped name: {name}")
 
 
-def _compile(formula: str, *, resolver=_reference, names=_name, indices=()) -> str:
+def _compile(formula: str | tuple, *, resolver=_reference, names=_name, indices=()) -> str:
     return compile_formula_function(
         "source_equation", formula, "Main", "Main!D1",
         lambda ref, sheet, owner: resolver(ref.address),
@@ -70,6 +76,52 @@ def test_false_and_blank_operands_emit_valid_python_and_if_is_lazy() -> None:
 
     ifna = _compile("=_xlfn.IFNA(1,2)")
     assert _execute(ifna, {}) == 1
+
+
+def test_logical_indirect_preserves_named_cell_reference() -> None:
+    indirect = ("call", "INDIRECT", [("literal", "NamedRate")])
+    comparison = ("binary", ">", ("reference", _parse_reference("Main!A1", "")), ("literal", 2))
+    source = _compile(("call", "OR", [indirect, comparison]))
+    values = {"policy.issue_age": 2, "rate": "TRUE",
+              "__names__": {"namedrate": {"kind": "variable", "variable_id": "rate"}}}
+    assert _execute(source, values) is False
+
+
+def test_logical_if_preserves_the_selected_reference_and_keeps_other_arm_lazy() -> None:
+    condition = ("binary", ">", ("reference", _parse_reference("Main!A1", "")), ("literal", 0))
+    selection = ("call", "IF", [condition, ("name", "NamedFlag"), ("literal", "TRUE")])
+    source = _compile(("call", "OR", [selection, ("literal", False)]), names=lambda _: "values['flag']")
+    assert _execute(source, {"policy.issue_age": 1, "flag": "TRUE"}) is False
+    assert _execute(source, {"policy.issue_age": 0}) is True
+
+
+@pytest.mark.parametrize("value", [date(2024, 2, 7), datetime(2024, 2, 7)])
+def test_logical_date_reference_matches_source_evaluator(tmp_path, value) -> None:
+    formula = "=IFERROR(OR(A1),2)"
+    book = Workbook()
+    book.active.title = "Main"
+    book.active.append([value, formula])
+    path = tmp_path / "dates.xlsx"
+    book.save(path)
+    evaluator = FormulaEvaluator(path)
+    try:
+        assert evaluator.evaluate_cell("Main", 1, 2) is True
+    finally:
+        evaluator.close()
+    assert _execute(_compile(formula), {"policy.issue_age": _raw_literal(value, "d")}) is True
+
+
+@pytest.mark.parametrize("handler", ["IFERROR", "IFNA"])
+def test_compiled_error_handler_checks_single_cell_offset(handler) -> None:
+    cell = ("reference", _parse_reference("Main!B1", ""))
+    offset = ("call", "OFFSET", [cell, ("literal", 0), ("literal", 0)])
+    handled = ("call", handler, [offset, ("literal", 2)], "site")
+    source = _compile(("call", "SUM", [handled]))
+    for first, result, mask in [(3, 3, 1), (runtime.ExcelError("#N/A"), 2, 2)]:
+        hits = {}
+        assert _execute(source, {"policy.year_keys": [first, 7], "__branches__": hits}) == result
+        assert hits == {"site": mask}
+    assert _execute(_compile(handled), {"policy.year_keys": [3, 7]}) == [3]
 
 
 def test_dynamic_reference_is_lazy_but_active_unmapped_name_blocks() -> None:

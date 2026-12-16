@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from excel_to_act.steps.conversion_workflow import hash_bytes, hash_file, read_json
+from excel_to_act.steps.step3.calculation import _parse_reference
 
 
 def branch_coverage(catalog, evidence, *, verified_exceptions=None):
@@ -73,7 +74,8 @@ def _same_value(actual, expected):
     return type(actual) is type(expected) and actual == expected
 
 
-def verified_exception_tests(catalog, reports, *, source_sha256, bundle_manifest_sha256, records):
+def verified_exception_tests(catalog, reports, *, source_sha256, bundle_manifest_sha256, records,
+                             external_bindings=()):
     """Bind one dedicated fault receipt to each reviewed handler and its normal control."""
     tests = catalog.get("exception_tests", {})
     cases = {record["case_id"]: record for record in records}
@@ -104,12 +106,19 @@ def verified_exception_tests(catalog, reports, *, source_sha256, bundle_manifest
             raise ValueError(f"{arm}: injected calculation did not select the fallback")
         normal = _model_result(cases[control_id])
         values = {k.casefold(): v for group in ("raw_inputs", "cells") for k, v in normal.get(group, {}).items()}
+        for binding in external_bindings:
+            vector = normal.get("external_inputs", {}).get(binding["variable_id"])
+            addresses = binding["addresses"]
+            if isinstance(vector, list) and len(vector) == len(addresses):
+                for address, value in zip(addresses, vector, strict=True):
+                    values.setdefault(address.casefold(), value)
         control = data.get("control")
         if normal.get("branch_hits", {}).get(site) != 1 or not isinstance(control, dict):
             raise ValueError(f"{arm}: missing normal control")
         for cell in (target["origin"], spec["forced_cell"]):
-            if (cell not in control or cell.casefold() not in values
-                    or not _same_value(control[cell], values[cell.casefold()])):
+            ref = _parse_reference(cell, "")
+            key = (ref.address if ref and ref.single and ref.sheet else cell).casefold()
+            if cell not in control or key not in values or not _same_value(control[cell], values[key]):
                 raise ValueError(f"{arm}: control differs from {control_id} at {cell}")
         probes[arm] = {"arm": arm, "path": str(path), "sha256": hash_bytes(raw), **expected}
     missing = tests.keys() - probes.keys()
@@ -133,6 +142,7 @@ def verified_branch_coverage(layout, records, verified_exceptions=None):
 
 def verify_branch_acceptance(layout, records, reports, source_sha256, manifest_sha256):
     exceptions = verified_exception_tests(layout.get("branch_catalog", {}), reports, records=records,
-                                          source_sha256=source_sha256, bundle_manifest_sha256=manifest_sha256)
+                                          source_sha256=source_sha256, bundle_manifest_sha256=manifest_sha256,
+                                          external_bindings=layout.get("external_bindings", ()))
     coverage = verified_branch_coverage(layout, records, exceptions["verified_arms"])
     return {"branch_coverage": coverage, "exception_branch_tests": exceptions}
