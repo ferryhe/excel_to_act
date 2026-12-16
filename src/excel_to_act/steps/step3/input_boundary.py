@@ -333,7 +333,12 @@ def _validate_sample_boundary(sample: Any, variables: list[dict[str, Any]],
     _reject_unlisted_fields(sample, {"schema_version", "source_workbook_sha256", "request_cases",
                                     "case_axes", "request_fields", "external_vectors",
                                     "fixed_source_fields", "fixed_source_literals",
-                                    "fixed_literal_contract"}, "sample_boundary")
+                                    "fixed_literal_contract", "case_selection", "external_source_mode"},
+                           "sample_boundary")
+    if sample.get("case_selection", "cartesian") not in ("cartesian", "listed"):
+        raise ValueError("sample case selection must be cartesian or listed")
+    if sample.get("external_source_mode", "native_excel") not in ("native_excel", "rate_file"):
+        raise ValueError("sample external source must be native_excel or rate_file")
     if sample.get("schema_version") != _SAMPLE_SCHEMA or sample.get("source_workbook_sha256") != source_sha256:
         raise ValueError("sample boundary schema or source workbook SHA-256 does not match")
     if not workbook_path.is_file() or conversion.hash_file(workbook_path) != source_sha256:
@@ -405,8 +410,8 @@ def _validate_sample_boundary(sample: Any, variables: list[dict[str, Any]],
     for name, values in axes.items():
         if not isinstance(values, list) or not values or len({json.dumps(v, sort_keys=True) for v in values}) != len(values):
             raise ValueError(f"sample case axis {name} has invalid or duplicate values")
-    expected_axes = set(product(*([json.dumps(v, sort_keys=True) for v in axes[name]] for name in axes)))
-    if len(cases) != len(expected_axes):
+    listed = sample.get("case_selection") == "listed"
+    if not listed and len(cases) != prod(len(options) for options in axes.values()):
         raise ValueError("sample requests do not cover the declared Cartesian case axes")
     seen_paths: set[str] = set()
     actual_axes: set[tuple[str, ...]] = set()
@@ -485,7 +490,12 @@ def _validate_sample_boundary(sample: Any, variables: list[dict[str, Any]],
                     or item.get("axes") != [{**axis, "keys": vector["age_keys"]}
                                             for axis in variable.get("axes", [])]):
                 raise ValueError(f"sample external vector {vector['name']} has wrong source or age keys")
-    if actual_axes != expected_axes:
+    if listed:
+        if (len({case["sha256"] for case in cases}) != len(cases)
+                or any({row[i] for row in actual_axes} != {json.dumps(v, sort_keys=True) for v in choices}
+                       for i, choices in enumerate(axes.values()))):
+            raise ValueError("listed cases must be distinct and cover the declared axis choices")
+    elif actual_axes != set(product(*([json.dumps(v, sort_keys=True) for v in axes[name]] for name in axes))):
         raise ValueError("sample requests do not exercise the declared Cartesian case axes")
     vector_names: set[str] = set()
     for vector in vectors:
@@ -1664,7 +1674,9 @@ def _boundary_markdown(
                       f"{sample['request_raw_cell_count']}; external vectors: "
                       f"{sample['external_vector_count']}; separately checked fixed source literals: "
                       f"{sample['fixed_source_literal_count']}.", "",
-                      "Request axes and complete Cartesian membership are recorded in the machine checkpoint. "
+                      f"Case selection: {sample.get('case_selection', 'cartesian')}. "
+                      f"External source: {sample.get('external_source_mode', 'native_excel')}. "
+                      "The machine checkpoint binds every request by SHA-256. "
                       "Fixed contract fields carried by requests are not extra mutable inputs. "
                       f"Separate fixed-literal source ledger: `{sample['fixed_literal_contract']['path']}` "
                       f"(SHA-256 `{sample['fixed_literal_contract']['sha256']}`).", "",

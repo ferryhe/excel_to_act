@@ -1,0 +1,163 @@
+"""Public Step 3 definition. IDs are shared by inputs, formulas and result bindings."""
+
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+
+
+class Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Value(Record):
+    name: str
+    kind: str
+    shape: list[int]
+    axes: list[dict[str, Any]]
+    unit: str | None
+    sources: list[str]
+    value_type: str | None
+
+
+class Input(Record):
+    module: str
+    boundary_id: str
+    binding: Literal["fixed_source", "request", "direct_external", "unclassified"]
+    value: Value
+    required: bool | None
+    allow_blank: bool | None
+    default_policy: dict[str, Any] | None
+    allowed_range: dict[str, Any] | None
+    external_policy: dict[str, Any] | None
+    variation_axes: dict[str, str]
+
+
+class Constant(Record):
+    op: Literal["literal"]
+    value: str | FiniteFloat | bool | None
+
+
+class Symbol(Record):
+    op: Literal["name", "error", "unsupported"]
+    value: str = Field(min_length=1)
+
+
+class Previous(Record):
+    op: Literal["previous"]
+    sheet: str = Field(min_length=1)
+    column: str = Field(pattern="^[A-Z]{1,3}$")
+
+
+class Cell(Record):
+    op: Literal["cell"]
+    sheet: str = Field(min_length=1)
+    column: str = Field(pattern="^[A-Z]{1,3}$")
+    row: int
+    relative: bool
+
+
+UNARY = {"positive": "+", "negative": "-", "percent": "%"}
+BINARY = {"add": "+", "subtract": "-", "multiply": "*", "divide": "/", "power": "^",
+          "concat": "&", "eq": "=", "ne": "<>", "lt": "<", "le": "<=", "gt": ">", "ge": ">="}
+ARITY = {
+    "if": (2, 3), "iferror": (2, 2), "ifna": (2, 2), "and": (1, 255), "or": (1, 255),
+    "min": (1, 255), "max": (1, 255), "sum": (1, 255), "sumproduct": (1, 255),
+    "match": (2, 3), "lookup": (3, 4), "transpose": (1, 1), "offset": (3, 5),
+    "indirect": (1, 1), "discount": (3, 3), "range": (2, 2), "area": (2, 2), "pv": (3, 3),
+}
+
+
+class Apply(Record):
+    op: Literal[
+        "positive", "negative", "percent", "add", "subtract", "multiply", "divide", "power",
+        "concat", "eq", "ne", "lt", "le", "gt", "ge", "area", "range", "discount",
+        "if", "iferror", "ifna", "and", "or", "min", "max", "sum", "sumproduct",
+        "match", "lookup", "transpose", "offset", "indirect", "pv",
+    ]
+    args: list["Operation"]
+
+    @model_validator(mode="after")
+    def check_arguments(self) -> "Apply":
+        width = 1 if self.op in UNARY else 2
+        low, high = ARITY.get(self.op, (width, width))
+        if not low <= len(self.args) <= high:
+            raise ValueError(f"invalid {self.op} argument count")
+        if self.op == "area" and not all(isinstance(x, Cell) for x in self.args):
+            raise ValueError("area requires two cell endpoints")
+        return self
+
+
+Operation = Annotated[Constant | Symbol | Cell | Previous | Apply, Field(discriminator="op")]
+
+
+class Formula(Record):
+    family_id: str
+    origin: str
+    fill: str
+    expression: str = Field(min_length=2, pattern="^=")
+    program: Operation
+
+
+class Argument(Record):
+    ref: str
+    offsets: list[int]
+
+
+class Calculation(Record):
+    module: str
+    coverage: str | None
+    inputs: list[Argument]
+    business_formula: str | None
+    formulas: list[Formula]
+    output: Value
+    time_origin: int | None
+    index_axis: str | None
+    initial_condition: Any
+    error_policy: str
+    execution: str
+    variation_axes: dict[str, str]
+    review: list[str]
+
+
+class Result(Record):
+    refs: list[str]
+    selector: str
+    result_order: int
+    shape: list[int]
+    axes: list[dict[str, Any]]
+    value_type: str | None
+    unit: str | None
+    start_cells: list[str]
+
+
+class ModelOntology(Record):
+    schema_version: Literal["step3.ontology.v2"]
+    source_sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    semantic_plan_sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    formula_language: Literal["act.operators.v1"]
+    scope: str
+    request_hashes: dict[str, str]
+    dependency_basis: Literal["static", "observed_union"]
+    case_ids: list[str]
+    inputs: dict[str, Input]
+    calculations: dict[str, Calculation]
+    outputs: dict[str, Result]
+    review: list[str]
+
+    @model_validator(mode="after")
+    def check_links(self) -> "ModelOntology":
+        if self.inputs.keys() & self.calculations.keys():
+            raise ValueError("input and calculation IDs overlap")
+        if set(self.case_ids) != self.request_hashes.keys() or len(set(self.case_ids)) != len(self.case_ids):
+            raise ValueError("case IDs and bound requests differ")
+        known = self.inputs.keys() | self.calculations.keys()
+        for name, calc in self.calculations.items():
+            if not calc.formulas and not calc.review:
+                raise ValueError(f"{name} needs a formula or explicit review")
+            for arg in calc.inputs:
+                if arg.ref not in known:
+                    raise ValueError(f"unknown input {arg.ref} of {name}")
+        for name, result in self.outputs.items():
+            if (not result.refs and f"Unmapped output {name}" not in self.review) or set(result.refs) - known:
+                raise ValueError(f"unbound output {name}")
+        return self

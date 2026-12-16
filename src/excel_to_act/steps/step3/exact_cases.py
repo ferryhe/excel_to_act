@@ -6,13 +6,14 @@ import hashlib
 import itertools
 import json
 import math
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from openpyxl import load_workbook
 
 from excel_to_act.steps.conversion_workflow import hash_file, load_workflow, read_json
-from excel_to_act.steps.step3.calculation import FormulaEvaluator, _parse_reference
+from excel_to_act.steps.step3.calculation import FormulaEvaluator, _parse_reference, _verify_oracle_rate_readback
 from excel_to_act.steps.step3.input_boundary import confirmed_boundary_reference
 
 
@@ -58,6 +59,15 @@ def _case_axes(boundary: dict[str, Any], public: dict[str, Any]) -> tuple[Any, .
             raise ValueError(f"case axis {name} is outside the approved request domain")
         result.append(item["values"])
     return tuple(result)
+
+
+def _check_case_axes(sample: dict, coordinates: list[tuple]) -> None:
+    # Listed samples already bind the complete set by request hash. Several rates
+    # can be tested against the same scalar coordinates.
+    if sample.get("case_selection") != "listed" and (
+            len(set(coordinates)) != len(coordinates)
+            or set(coordinates) != set(itertools.product(*sample["case_axes"].values()))):
+        raise ValueError("exact-case requests do not cover each declared scenario once")
 
 
 def _source_cells(boundary: dict[str, Any], public: dict[str, Any]) -> dict[str, Any]:
@@ -108,14 +118,40 @@ def _source_cells(boundary: dict[str, Any], public: dict[str, Any]) -> dict[str,
     return mapped
 
 
+@lru_cache(maxsize=1)
+def _source_columns(source: Path, source_hash: str, extents: tuple[str, ...]) -> dict:
+    """Reuse only the original formula text and age keys across requests for one verified workbook."""
+    workbook = load_workbook(source, data_only=False, read_only=False, keep_vba=False)
+    try:
+        columns = {}
+        for extent in extents:
+            ref = _parse_reference(extent, "")
+            if ref is None or not ref.sheet or ref.min_col != ref.max_col:
+                raise ValueError(f"external source extent is not a finite vector: {extent}")
+            sheet = workbook[ref.sheet]
+            columns[extent] = tuple((cell.data_type, cell.value, f"{ref.sheet}!{cell.coordinate}") for cell in (
+                sheet.cell(row, ref.min_col) for row in range(ref.min_row, ref.max_row + 1)))
+    finally:
+        workbook.close()
+    if hash_file(source) != source_hash:
+        raise ValueError("source workbook changed during native source checks")
+    return columns
+
+
 def _oracle_cuts(boundary: dict[str, Any], oracle: dict[str, Any], public: dict[str, Any],
-                 workbook: Any, source_hash: str) -> tuple[dict[str, Any], int]:
+                 source: Path, source_hash: str) -> tuple[dict[str, Any], int]:
     vectors = boundary["sample_boundary"]["external_vectors"]
     external = public.get("external_data")
     if not isinstance(external, dict) or set(external) != {item["variable_id"] for item in vectors}:
         raise ValueError("public external vectors differ from the confirmed boundary")
     cuts: dict[str, Any] = {}
     normalized = 0
+    direct = boundary["sample_boundary"].get("external_source_mode") == "rate_file"
+    expected_rates = []
+    extents = {item[key] for item in vectors for key in ("age_extent", "source_extent")}
+    columns = _source_columns(source, source_hash, tuple(sorted(extents)))
+    if not direct and (oracle.get("rate_overrides") or oracle.get("rate_readback")):
+        raise ValueError("unexpected direct rates for a native Excel sample")
     for spec in vectors:
         name, extent = spec["variable_id"], spec["source_extent"]
         data = external[name]
@@ -128,35 +164,35 @@ def _oracle_cuts(boundary: dict[str, Any], oracle: dict[str, Any], public: dict[
                 or data["input_sha256"] != _public_digest(public["inputs"])
                 or data["axes"] != expected_axes):
             raise ValueError(f"public external vector has wrong source, version, input, or axis: {name}")
-        ref = _parse_reference(extent, "")
-        if ref is None or not ref.sheet or ref.min_col != ref.max_col:
-            raise ValueError(f"external source extent is not a finite vector: {extent}")
-        age_ref = _parse_reference(spec["age_extent"], "")
-        if (age_ref is None or not age_ref.sheet or age_ref.min_col != age_ref.max_col
-                or [workbook[age_ref.sheet].cell(row, age_ref.min_col).value
-                    for row in range(age_ref.min_row, age_ref.max_row + 1)] != spec["age_keys"]):
+        ages = [v for _, v, _ in columns[spec["age_extent"]]]
+        if ages != spec["age_keys"]:
             raise ValueError(f"external age axis differs from the source workbook: {name}")
         native = oracle.get("ranges", {}).get(extent)
-        length = ref.max_row - ref.min_row + 1
+        length = len(columns[extent])
         if (not isinstance(native, dict) or native.get("address") != extent
                 or len(data["values"]) != length or length != len(spec["age_keys"])
                 or any(not isinstance(native.get(key), list) or len(native[key]) != length
                        for key in ("values", "formulas", "excel_errors"))):
             raise ValueError(f"native external vector is missing or has the wrong shape: {name}")
-        sheet = workbook[ref.sheet]
         for index, value in enumerate(data["values"]):
-            cell = sheet.cell(ref.min_row + index, ref.min_col)
+            data_type, original, coordinate = columns[extent][index]
             rows = [native[key][index] for key in ("values", "formulas", "excel_errors")]
             if any(not isinstance(row, list) or len(row) != 1 for row in rows):
                 raise ValueError(f"native cut has an incomplete row: {extent}")
             native_value, formula, error = (row[0] for row in rows)
-            if (cell.data_type != "f" or formula != cell.value or error is not None
+            if direct:
+                expected_rates.append({"address": coordinate,
+                                       "source_formula": original, "value": value})
+            formula_ok = not str(formula).startswith("=") if direct else formula == original
+            if (data_type != "f" or not formula_ok or error is not None
                     or not _numeric_equal(native_value, value)):
                 raise ValueError(f"native cut differs from source/public request: {name} row {index}")
             if type(native_value) is not type(value):
                 normalized += 1
         cuts[extent] = {"values": data["values"], "native_range_sha256": _digest(native),
                         "numeric_equivalence": "finite numeric equality; 0 and 0.0 compare equal"}
+    if direct:
+        _verify_oracle_rate_readback(oracle, expected_rates)
     return cuts, normalized
 
 
@@ -219,7 +255,8 @@ def verify_native_case_producer(producer: dict[str, Any], case: dict[str, Any],
             or oracle.get("tool") != "step5.oracle"
             or oracle.get("status") != "pass" or oracle.get("engine") != "Microsoft Excel"
             or oracle.get("engine_settings", {}).get("version") is None
-            or oracle.get("engine_settings", {}).get("calculation") != -4105
+            or oracle.get("engine_settings", {}).get("calculation") != (
+                -4135 if boundary["sample_boundary"].get("external_source_mode") == "rate_file" else -4105)
             or oracle.get("calculation_state") != 0 or oracle.get("macros_executed") is not False
             or type(oracle.get("full_rebuild_seconds")) not in {int, float}
             or not math.isfinite(oracle["full_rebuild_seconds"])
@@ -241,11 +278,7 @@ def verify_native_case_producer(producer: dict[str, Any], case: dict[str, Any],
                 or value.get("value") != item["value"]
                 or str(value.get("formula", "")).startswith("=")):
             raise ValueError(f"exact-case native readback differs: {item['qualified_address']}")
-    workbook = load_workbook(source, data_only=False, read_only=False, keep_vba=False)
-    try:
-        cuts, count = _oracle_cuts(boundary, oracle, public, workbook, source_hash)
-    finally:
-        workbook.close()
+    cuts, count = _oracle_cuts(boundary, oracle, public, source, source_hash)
     if (_digest(cuts) != _digest(producer.get("cuts"))
             or count != producer.get("numeric_equivalence", {}).get("representation_only_count")):
         raise ValueError("exact-case native cuts differ from sealed producer")
@@ -364,7 +397,8 @@ def _produce_case(case: dict[str, Any], boundary: dict[str, Any], source: Path,
             or oracle.get("status") != "pass" or oracle.get("engine") != "Microsoft Excel"
             or oracle.get("macros_executed") is not False
             or oracle.get("engine_settings", {}).get("version") is None
-            or oracle.get("engine_settings", {}).get("calculation") != -4105
+            or oracle.get("engine_settings", {}).get("calculation") != (
+                -4135 if boundary["sample_boundary"].get("external_source_mode") == "rate_file" else -4105)
             or oracle.get("calculation_state") != 0):
         raise ValueError(f"{case_id}: native FullRebuild provenance is incomplete or mismatched")
     applied = oracle.get("applied_inputs")
@@ -375,7 +409,7 @@ def _produce_case(case: dict[str, Any], boundary: dict[str, Any], source: Path,
         if (readback.get("excel_error") is not None or readback.get("value") != item["value"]
                 or readback.get("formula", "").startswith("=")):
             raise ValueError(f"{case_id}: native input readback differs at {item['qualified_address']}")
-    cuts, normalized = _oracle_cuts(boundary, oracle, public, workbook, source_hash)
+    cuts, normalized = _oracle_cuts(boundary, oracle, public, source, source_hash)
     case_out = out / case_id
     if case_out.exists():
         raise ValueError(f"case output already exists: {case_out}")
@@ -471,13 +505,10 @@ def produce_exact_cases(workflow_dir: Path, manifest_path: Path, out_dir: Path) 
         if len(set(ids)) != len(ids) or any(not isinstance(name, str) or not name
                                           or Path(name).name != name for name in ids):
             raise ValueError("exact-case IDs must be unique safe directory names")
-        # Validate the complete Cartesian set before producing any output.
+        # Validate the approved case set before producing any output.
         tuples = [_case_axes(boundary, read_json(_ref(case["public_request"],
                                                 "public request")[0])) for case in cases]
-        axes = sample["case_axes"]
-        expected = set(itertools.product(*axes.values()))
-        if len(set(tuples)) != len(tuples) or set(tuples) != expected:
-            raise ValueError("exact-case requests do not cover each declared scenario once")
+        _check_case_axes(sample, tuples)
         out = out_dir.expanduser().resolve()
         if out.exists():
             raise ValueError("exact-case output already exists")

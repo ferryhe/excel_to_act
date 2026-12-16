@@ -1,0 +1,9 @@
+[
+  {"case_id": "saved"},
+  {"case_id": "interest", "parameters": {"PricingIntRate": 0.02731}},
+  {"case_id": "amount", "parameters": {"SumAssured": 12345}},
+  {"case_id": "joint", "parameters": {
+    "Sex": "Female", "IssueAge": 37, "BenefitTerm": 27, "PremPayPeriod": 4,
+    "SumAssured": 3175, "PricingIntRate": 0.0175, "CIIncTabF": "CI_2017_F"
+  }}
+]

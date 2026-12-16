@@ -207,6 +207,30 @@ def _fixture(tmp_path: Path, monkeypatch):
     return source, case, manifest_path, boundary_ref
 
 
+def test_case_plan_needs_named_output_even_when_trace_started_at_its_cell():
+    targets = [{"selector": "Total", "shape": [], "start_cells": ["Results!J1"]}]
+    binding = {"name": "Total", "variable_id": "premium", "source_ref": "RESULTS!$J$1"}
+    plan = {"reference_resolution": {"named_references": [binding]}}
+    step3_design._check_case_targets(targets, plan, 1)
+    for names in ([], [{**binding, "source_ref": "Results!J2"}]):
+        plan["reference_resolution"]["named_references"] = names
+        with pytest.raises(ValueError, match="named scalar output Total"):
+            step3_design._check_case_targets(targets, plan, 1)
+
+
+def test_recheck_reads_new_formulas_after_source_replacement(tmp_path: Path, monkeypatch) -> None:
+    source, *_ = _fixture(tmp_path, monkeypatch)
+    extent = "Rates!B1:B2"
+    first = exact_cases._source_columns(source, exact_cases.hash_file(source), (extent,))
+    assert first[extent][0] == ("f", "=Main!A1+2", "Rates!B1")
+    workbook = exact_cases.load_workbook(source)
+    workbook["Rates"]["B1"] = "=Main!A1+4"
+    workbook.save(source)
+    workbook.close()
+    second = exact_cases._source_columns(source, exact_cases.hash_file(source), (extent,))
+    assert second[extent][0] == ("f", "=Main!A1+4", "Rates!B1")
+
+
 def test_synthetic_exact_case_produces_sealed_native_and_trace(tmp_path: Path, monkeypatch) -> None:
     source, case, manifest, boundary_ref = _fixture(tmp_path, monkeypatch)
     result = exact_cases.produce_exact_cases(tmp_path, manifest, tmp_path / "cases")
@@ -225,6 +249,35 @@ def test_synthetic_exact_case_produces_sealed_native_and_trace(tmp_path: Path, m
         _validate_exact_cases_for_design(refs, {"revision": 1}, Path(boundary_ref["path"]), source)
     with pytest.raises(ValueError, match="omits or repeats"):
         _validate_exact_cases_for_design([], {"revision": 1}, Path(boundary_ref["path"]), source)
+
+
+def test_direct_vector_uses_literally_read_rates_and_original_formulas(tmp_path, monkeypatch):
+    _, case, manifest, boundary_ref = _fixture(tmp_path, monkeypatch)
+    boundary_path = Path(boundary_ref["path"])
+    boundary = json.loads(boundary_path.read_bytes())
+    boundary["sample_boundary"]["external_source_mode"] = "rate_file"
+    _write(boundary_path, boundary)
+    native_path = Path(case["native_oracle"]["path"])
+    native = json.loads(native_path.read_bytes())
+    native["engine_settings"]["calculation"] = -4135
+    native["rate_overrides"], native["rate_readback"] = [], {}
+    record = native["ranges"]["Rates!B1:B2"]
+    for i, (formula, value) in enumerate(zip(record["formulas"], record["values"])):
+        address = f"Rates!B{i + 1}"
+        native["rate_overrides"].append({"qualified_address": address, "value": value[0],
+                                         "source_formula": formula[0]})
+        native["rate_readback"][address] = {"original_formula": formula[0], "has_formula": False,
+                                            "value": value[0]}
+        formula[0] = str(value[0])
+    for valid in (True, False):
+        if not valid:
+            native["rate_readback"]["Rates!B1"]["value"] += 1
+        case["native_oracle"] = _write(native_path, native)
+        _write(manifest, {"schema_version": "step3.exact_cases.manifest.v1", "cases": [case]})
+        result = exact_cases.produce_exact_cases(tmp_path, manifest, tmp_path / str(valid))
+        assert result["status"] == ("pass" if valid else "blocked"), result
+        if not valid:
+            assert "readback mismatch" in result["reason"]
 
 
 def test_synthetic_exact_case_rejects_bad_native_cut_and_request(tmp_path: Path, monkeypatch) -> None:

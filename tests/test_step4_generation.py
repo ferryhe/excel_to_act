@@ -171,6 +171,29 @@ def test_saved_scenario_guard_binds_current_shape_to_exact_trace_values() -> Non
     assert guard["main!D1"] == 99
 
 
+def test_listed_case_binds_only_missing_raw_inputs_from_the_approved_workbook() -> None:
+    design, trace = _source_cells_scenario()
+    design["tool_interface"] = {"support_domain": {"status": "exact_cases"}}
+    trace["cells"] = [item for item in trace["cells"] if item["address"] != "Main!A1"]
+    plan = {"variables": {"var_1": {"variable_id": "var_1", "role": "raw", "shape": [],
+                                    "source_extents": [{"ref": "Main!A1", "role": "raw_input",
+                                                        "coordinate_mapping": {"kind": "scalar", "axes": []}}]}},
+            "source_mappings": []}
+    book = Workbook()
+    book.active.title = "Main"
+    book.active["A1"] = 1
+    assert _saved_scenario_guard(design, trace, plan, book)[1]["main!A1"] == 1
+    book.active["A1"] = 2
+    with pytest.raises(ValueError, match="literal differs"):
+        _saved_scenario_guard(design, trace, plan, book)
+    book.active["A1"] = "=1"
+    with pytest.raises(ValueError, match="not a raw source cell"):
+        _saved_scenario_guard(design, trace, plan, book)
+    design["scenarios"][0]["primary_inputs"]["selector_1"]["boundary_variable_id"] = "other"
+    with pytest.raises(ValueError, match="absent"):
+        _saved_scenario_guard(design, trace, plan, book)
+
+
 @pytest.mark.parametrize("change", ["literal_mismatch", "literal_missing_trace"])
 def test_saved_scenario_guard_checks_listed_cell_even_with_literal(change: str) -> None:
     design, trace = _source_cells_scenario()
@@ -316,6 +339,9 @@ def test_generation_reader_shows_ordered_non_scalar_values_and_unknowns_without_
     }
     before = json.dumps(payload, sort_keys=True)
     report = _generation_markdown(payload, design=design, machine_link="machine.json")
+    listed = _generation_markdown({**payload, "variable_input_contract_sha256": "abc",
+                                   "verified_request_variant_count": 2}, design=design)
+    assert "supports 2 listed requests" in listed and "fixed-trace input route" not in listed
     front = report.split("## Detailed generation evidence", 1)[0]
 
     assert front.index("**Vector**") < front.index("**Matrix**") < front.index("**Scalar**")

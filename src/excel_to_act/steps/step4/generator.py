@@ -33,7 +33,12 @@ from excel_to_act.steps.step4.implementation import (
     _apply_family_execution_refinements,
     load_current_implementation_plan,
 )
-from excel_to_act.steps.step4.modular_bundle import build_modular_bundle_files
+from excel_to_act.steps.step4.modular_bundle import (
+    _raw_bindings,
+    _raw_literal,
+    _source_index,
+    build_modular_bundle_files,
+)
 
 
 def _key(address: str) -> str:
@@ -43,7 +48,7 @@ def _key(address: str) -> str:
 
 def _bind_current_support_domain(
     definition: dict[str, Any], *, interface_path: Path, design_sha256: str,
-    source_sha256: str, capture_path: Path, capture_sha256: str,
+    source_sha256: str, capture_path: Path | None, capture_sha256: str | None,
     discovery_path: Path | None, trace_path: Path,
 ) -> dict[str, Any] | None:
     """Bind approved exact cases to discovery only after the approved design exists."""
@@ -73,7 +78,7 @@ def _bind_current_support_domain(
                    for name in ("agent", "human"))):
         raise CalculationBlocked("post-discovery support lacks approved exact-case design evidence")
     if (discovery_path is None or not discovery_path.is_file() or not trace_path.is_file()
-            or not capture_path.is_file() or hash_file(capture_path) != capture_sha256):
+            or capture_path is None or not capture_path.is_file() or hash_file(capture_path) != capture_sha256):
         raise CalculationBlocked("post-discovery support has a missing or stale current capture or trace")
     trace_sha256 = hash_file(trace_path)
     try:
@@ -166,7 +171,8 @@ def _path_implementation_evidence(design: dict[str, Any], trace: dict[str, Any],
             "unproven_numerical_path_ids": sorted(numerical_ids - {item["path_id"] for item in evidence})}
 
 
-def _saved_scenario_guard(design: dict[str, Any], trace: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
+def _saved_scenario_guard(design: dict[str, Any], trace: dict[str, Any],
+                          plan: dict[str, Any] | None = None, workbook: Any = None) -> tuple[list[str], dict[str, Any]]:
     scenarios = design.get("scenarios", [])
     if (not isinstance(scenarios, list) or len(scenarios) != 1
             or not isinstance(scenarios[0], dict) or scenarios[0].get("input_overrides") != []):
@@ -192,6 +198,12 @@ def _saved_scenario_guard(design: dict[str, Any], trace: dict[str, Any]) -> tupl
             raise ValueError(f"approved scenario input has no qualified source cell: {name}")
         return _key(reference.address)
 
+    # A listed case may select a different raw column than the saved case.
+    inactive_bindings = set()
+    if (design.get("tool_interface", {}).get("support_domain", {}).get("status") == "exact_cases"
+            and plan is not None and workbook is not None):
+        inactive_bindings = {(_key(item["address"]), item["variable_id"])
+                             for item in _raw_bindings(plan, *_source_index(plan))}
     guard: dict[str, Any] = {}
     for name, record in primary.items():
         if not isinstance(name, str) or not isinstance(record, dict):
@@ -210,6 +222,15 @@ def _saved_scenario_guard(design: dict[str, Any], trace: dict[str, Any]) -> tupl
             if key in guard:
                 raise ValueError(f"approved scenario repeats a primary input source cell: {address}")
             matches = trace_cells.get(key, [])
+            if not matches and (key, record["boundary_variable_id"]) in inactive_bindings:
+                sheet, local = key.rsplit("!", 1)
+                title = next((s for s in workbook.sheetnames if s.casefold() == sheet), None)
+                if title is None or workbook[title][local].data_type == "f":
+                    raise ValueError(f"approved scenario input is not a raw source cell: {address}")
+                cell = workbook[title][local]
+                guard[key] = _raw_literal(cell.value, cell.data_type)
+                own_keys.add(key)
+                continue
             if (len(matches) != 1 or matches[0].get("role") != "source_value"
                     or matches[0].get("formula") is not None or "value" not in matches[0]):
                 raise ValueError(f"approved scenario input is absent from the current source trace: {address}")
@@ -373,11 +394,11 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
     external_capture = validated["capture"]
     external_capture_path = validated["capture_path"]
     external_capture_artifact_sha256 = validated["capture_file_sha256"]
-    scenario_ids, scenario_guard = _saved_scenario_guard(design, trace)
 
     before = hash_file(source_path)
     workbook = load_workbook(source_path, data_only=False, read_only=False, keep_vba=False)
     try:
+        scenario_ids, scenario_guard = _saved_scenario_guard(design, trace, semantic_plan, workbook)
         raw_values: dict[str, Any] = {}
         formulas: dict[str, str] = {}
         arrays: dict[str, tuple[int, int, int, int]] = {}
@@ -393,14 +414,7 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
                 cell = workbook[sheet][address.rsplit("!", 1)[1]]
                 if cell.data_type == "f":
                     raise ValueError(f"formula cell was labeled as raw source input: {address}")
-                value = cell.value
-                if cell.data_type == "e" and isinstance(value, str):
-                    value = {"excel_error": value.upper()}
-                elif hasattr(value, "isoformat"):
-                    value = {"excel_datetime": value.isoformat(), "date_only": type(value).__name__ == "date"}
-                elif not (isinstance(value, (str, int, float, bool)) or value is None):
-                    raise ValueError(f"unsupported raw source value at {address}: {type(value).__name__}")
-                raw_values[key] = value
+                raw_values[key] = _raw_literal(cell.value, cell.data_type)
                 continue
             if role == "external_boundary_input":
                 continue
@@ -457,8 +471,7 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
 
     if (semantic_plan is None or source_profile is None or semantic_plan_path is None
             or source_profile_path is None or semantic_map_path is None
-            or implementation_record is None or implementation_path is None
-            or external_capture is None or external_capture_path is None):
+            or implementation_record is None or implementation_path is None):
         raise ValueError("current modular generation inputs were not loaded")
     variable_interface = None
     variable_interface_path = None
@@ -496,6 +509,8 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
         implementation_plan_path=implementation_path,
         implementation_plan_sha256=implementation_sha256,
         variable_interface=variable_interface,
+        programs=validated["programs"],
+        branch_catalog=validated.get("branch_catalog"),
         execution_refiner=_apply_family_execution_refinements,
     )
     built.update({"discovery_path": discovery_path if discovery is not None else None,
@@ -503,8 +518,11 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
                                   "source_family_profile": source_profile_path,
                                   "semantic_map": semantic_map_path,
                                   "implementation_plan": implementation_path,
-                                  "implementation_input": Path(implementation_record["implementation_input"]["path"]),
-                                  "external_capture": external_capture_path}})
+                                  "implementation_input": Path(implementation_record["implementation_input"]["path"])}})
+    if external_capture_path is not None:
+        built["input_files"]["external_capture"] = external_capture_path
+    if external_capture and external_capture.get("source_mode") == "rate_file":
+        built["input_files"]["external_rate_file"] = Path(external_capture["rate_file"]["path"])
     if variable_interface_path is not None:
         built["input_files"]["tool_interface"] = variable_interface_path
     built["oracle_ranges"] = _modular_oracle_ranges(built["manifest"])
@@ -564,6 +582,7 @@ def generate_model(workflow_dir: Path, trace_path: Path | None = None) -> dict[s
                    "source_sha256": built["source_hash"], "design_sha256": stage3_revision["artifact"]["json_sha256"],
                    "scenario_ids": built["manifest"]["scenario_ids"],
                    "variable_input_contract_sha256": built["manifest"].get("variable_input_contract_sha256"),
+                   "verified_request_variant_count": built["manifest"].get("verified_request_variant_count", 0),
                    "trace_sha256": built["trace_hash"],
                    "active_trace": {"path": str(built["trace_path"]), "sha256": hash_file(built["trace_path"]),
                                     "source": built["trace_source"]},
@@ -584,6 +603,7 @@ def generate_model(workflow_dir: Path, trace_path: Path | None = None) -> dict[s
                    "external_input_coordinate_count": built["manifest"].get("external_input_count"),
                    "external_capture": ({"artifact_sha256": built["manifest"].get("external_capture_artifact_sha256"),
                                          "capture_sha256": built["manifest"].get("external_capture_sha256"),
+                                         "source_mode": built["manifest"].get("external_source_mode"),
                                          "formula_cut_member_count": built["manifest"].get(
                                              "external_formula_cut_member_count"),
                                          "formula_cut_formula_set_sha256": built["manifest"].get(
@@ -654,7 +674,8 @@ def _generation_evidence_markdown(payload: dict[str, Any]) -> str:
              (f"Derived-variable initial conditions sourced from accepted adapter metadata: "
               f"{payload.get('metadata_seed_binding_count')}."
               if payload.get("metadata_seed_binding_count") is not None else ""),
-             (f"External capture: {len(external.get('ranges', []))} declared vector ranges; "
+             (f"External source: {external.get('source_mode') or 'native_excel'}; "
+              f"{len(external.get('ranges', []))} declared vector ranges; "
               f"{external.get('formula_cut_member_count', 'Not recorded')} formula cut members; "
               f"age axis `{(external.get('age_axis') or {}).get('source_range', 'Not recorded')}`."
               if isinstance(external, dict) else "No external formula-derived inputs are declared."),
@@ -845,9 +866,17 @@ def _generation_markdown(
         f"- Generated entry point: [model.py](<{Path(entry_point).as_posix()}>); manifest: [model_manifest.json](<{Path(bundle_manifest).as_posix()}>).",
         "- Supported run command from the generated bundle directory: `python model.py --out RESULT.json`.",
     ])
-    if payload.get("variable_input_contract_sha256"):
+    if payload.get("verified_request_variant_count"):
+        lines.append(f"- The package supports {payload['verified_request_variant_count']} listed requests. "
+                     "The smoke counts describe the saved scenario. Formula positions and functions can vary by request.")
+        lines.append("- Run `python model.py --inputs REQUEST.json --out RESULT.json` with the approved "
+                     "`inputs` and `external_data` for the same request.")
+    elif payload.get("variable_input_contract_sha256"):
         lines.append("- Approved fixed-trace input route: `python model.py --inputs REQUEST.json --out RESULT.json`; "
                      "the request contains `inputs` and `external_data` objects.")
+    elif (payload.get("external_capture") or {}).get("source_mode") == "rate_file":
+        lines.append("- To supply replacement rates, run `python model.py --rates RATES.json --out RESULT.json`. "
+                     "The standalone smoke uses the bound defaults. Replacing the rates requires its own verification.")
     if design_link:
         lines.append(f"- Bound Step 3 design: [analysis_design.json](<{Path(design_link).as_posix()}>).")
     lines.extend([

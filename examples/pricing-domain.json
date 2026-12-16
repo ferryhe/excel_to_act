@@ -1,0 +1,13 @@
+{
+  "source_sha256": "dc1de98b5e27fa85e233e7ccfa56bc21f571b2bb1686ab13b86a43a9cdfe7c7c",
+  "fields": {
+    "IssueAge": {"minimum": 0, "maximum": 105},
+    "BenefitTerm": {"minimum": 1, "maximum": 105},
+    "PremPayPeriod": {"values": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 19, 20, 25, 30, 35, 40]},
+    "SumAssured": {"exclusive_minimum": 0},
+    "PricingIntRate": {"exclusive_minimum": -1}
+  },
+  "less_or_equal": [["PremPayPeriod", "BenefitTerm"]],
+  "sum_limits": [{"fields": ["IssueAge", "BenefitTerm"], "maximum": 106}],
+  "lookup_literals": ["Main!E71:E74", "Main!G71:G76", "Main!T71:T81", "Main!Z71:Z81", "Main!AJ71:AJ81"]
+}

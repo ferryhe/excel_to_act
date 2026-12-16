@@ -20,6 +20,7 @@ from excel_to_act.steps.conversion_workflow import (
     require_stage_approved,
 )
 from excel_to_act.steps.step3.calculation import _parse_reference, capture_excel_oracle
+from excel_to_act.steps.step4.modular_runtime import validate_rate_inputs
 
 
 def validate_same_request_external_data(data: Any, contract: dict[str, Any],
@@ -94,11 +95,11 @@ def _step3_context(workflow_dir: Path) -> dict[str, Any]:
         raise ValueError("approved Stage 3 design is bound to another source workbook")
     scenario_list = stage3.get("design", {}).get("scenarios", [])
     if len(scenario_list) != 1 or not isinstance(scenario_list[0], dict):
-        raise ValueError("external capture requires exactly one approved saved scenario")
+        raise ValueError("Step 4 requires exactly one approved saved scenario")
     scenario = scenario_list[0]
     if (scenario.get("input_overrides") != [] or not isinstance(scenario.get("scenario_id"), str)
             or not scenario["scenario_id"] or not isinstance(scenario.get("scenario_sha256"), str)):
-        raise ValueError("external capture requires a hash-bound approved scenario with no overrides")
+        raise ValueError("Step 4 requires a hash-bound approved scenario with no overrides")
 
     boundary_reference = stage3.get("input_boundary_reference")
     pointer = manifest.get("input_boundary")
@@ -159,6 +160,8 @@ def _step3_context(workflow_dir: Path) -> dict[str, Any]:
         "candidate_trace": evidence.get("source_candidate_trace"),
         "candidate_profile": evidence.get("source_family_profile"),
     }.items():
+        if name == "model_scope" and record is None:
+            continue
         if not isinstance(record, dict):
             raise ValueError(f"semantic plan is missing bound {name} evidence")
         path = Path(record.get("path", "")).expanduser().resolve()
@@ -168,23 +171,63 @@ def _step3_context(workflow_dir: Path) -> dict[str, Any]:
         evidence_paths[name] = (path, digest)
     candidate_trace = read_json(evidence_paths["candidate_trace"][0])
     candidate_profile = read_json(evidence_paths["candidate_profile"][0])
+    if (candidate_trace.get("source_sha256") != source_hash
+            or candidate_profile.get("source_sha256") != source_hash):
+        raise ValueError("approved static candidate trace/profile is bound to another source")
+    scope = candidate_trace.get("model_scope")
+    bound_scope = evidence_paths.get("model_scope")
+    if ((scope is None) != (bound_scope is None)
+            or (bound_scope is not None and (not isinstance(scope, dict)
+                or Path(scope.get("path", "")).expanduser().resolve() != bound_scope[0]
+                or scope.get("sha256") != bound_scope[1]))):
+        raise ValueError("approved semantic plan does not bind the candidate trace model scope")
 
-    catalog_variables = {item.get("variable_id"): item for item in catalog.get("variables", [])
-                         if isinstance(item, dict) and item.get("role") == "formula_derived_external"}
-    plan_variables = semantic_plan.get("variables", {})
+    plan_variables = semantic_plan.get("variables")
     if not isinstance(plan_variables, dict):
         raise ValueError("approved semantic plan has no logical-variable map")
-    plan_external = {item.get("variable_id"): item for item in semantic_plan.get("external_boundary_variables", [])
-                     if isinstance(item, dict)}
+    def external_declarations(records: Any) -> dict[str, dict[str, Any]]:
+        if not isinstance(records, list):
+            raise ValueError("external input declarations must be a list")
+        declarations = {}
+        for record in records:
+            variable_id = record.get("variable_id") if isinstance(record, dict) else None
+            if not isinstance(variable_id, str) or not variable_id or variable_id in declarations:
+                raise ValueError("external input declarations require distinct variable IDs")
+            declarations[variable_id] = record
+        return declarations
+
+    catalog_variables = catalog.get("variables")
+    if not isinstance(catalog_variables, list):
+        raise ValueError("confirmed input catalog is missing its variable declarations")
+    catalog_external = external_declarations([item for item in catalog_variables
+                                               if isinstance(item, dict) and item.get("role") == "formula_derived_external"])
+    plan_external = external_declarations(semantic_plan.get("external_boundary_variables"))
+    cuts = external_declarations(candidate_trace.get("external_formula_cuts"))
     boundaries: list[dict[str, Any]] = []
-    cuts = {item.get("variable_id"): item for item in candidate_trace.get("external_formula_cuts", [])
-            if isinstance(item, dict)}
-    external_ids = set(catalog_variables)
-    if not external_ids or set(plan_external) != external_ids or set(cuts) != external_ids:
+    external_ids = set(catalog_external)
+    logical_external = {key for key, variable in plan_variables.items()
+                        if isinstance(variable, dict) and variable.get("role") == "external"}
+    if not (set(plan_external) == set(cuts) == logical_external == external_ids):
         raise ValueError("confirmed catalog, approved design, and candidate trace must declare the same external inputs")
 
+    context = {
+        "root": root, "manifest": manifest, "stage3_revision": revision, "stage3": stage3,
+        "source_path": source_path, "source_sha256": source_hash, "scenario": scenario,
+        "catalog": catalog, "catalog_path": catalog_path, "catalog_md_path": catalog_md_path,
+        "catalog_artifact": catalog_artifact, "boundary_reference": boundary_reference,
+        "semantic_plan": semantic_plan, "semantic_plan_path": semantic_path,
+        "semantic_plan_artifact": semantic_record, "semantic_check_path": check_path,
+        "semantic_check_artifact": check_record, "candidate_trace": candidate_trace,
+        "candidate_profile": candidate_profile, "evidence_paths": evidence_paths,
+        "boundaries": boundaries, "external_ids": sorted(external_ids),
+    }
+    if not external_ids:
+        if semantic_plan.get("selection_basis") != "static_candidate":
+            raise ValueError("a saved scenario without external inputs requires an approved static candidate plan")
+        return context
+
     axis_ids: set[str] = set()
-    for item in catalog_variables.values():
+    for item in catalog_external.values():
         shape = item.get("shape")
         axes = item.get("axes")
         if (not isinstance(shape, list) or len(shape) != 1 or not isinstance(shape[0], int)
@@ -214,7 +257,7 @@ def _step3_context(workflow_dir: Path) -> dict[str, Any]:
         raise ValueError("external key axis must be a declared finite vertical vector")
 
     for variable_id in sorted(external_ids):
-        catalog_item = catalog_variables[variable_id]
+        catalog_item = catalog_external[variable_id]
         variable = plan_variables.get(variable_id)
         boundary = plan_external[variable_id]
         if not isinstance(variable, dict) or variable.get("role") != "external":
@@ -252,18 +295,14 @@ def _step3_context(workflow_dir: Path) -> dict[str, Any]:
                            "logical_name": catalog_item.get("logical_name"),
                            "source_range": extent, "shape": shape})
 
-    return {
-        "root": root, "manifest": manifest, "stage3_revision": revision, "stage3": stage3,
-        "source_path": source_path, "source_sha256": source_hash, "scenario": scenario,
-        "catalog": catalog, "catalog_path": catalog_path, "catalog_md_path": catalog_md_path,
-        "catalog_artifact": catalog_artifact, "boundary_reference": boundary_reference,
-        "semantic_plan": semantic_plan, "semantic_plan_path": semantic_path,
-        "semantic_plan_artifact": semantic_record, "semantic_check_path": check_path,
-        "semantic_check_artifact": check_record, "candidate_trace": candidate_trace,
-        "candidate_profile": candidate_profile, "evidence_paths": evidence_paths,
-        "boundaries": boundaries, "external_ids": sorted(external_ids),
-        "age_axis_id": axis_id, "age_axis_range": age_axis_range,
-    }
+    return {**context, "age_axis_id": axis_id, "age_axis_range": age_axis_range}
+
+
+def _evidence_binding(evidence_paths: dict[str, tuple[Path, str]], name: str) -> dict[str, str] | None:
+    evidence = evidence_paths.get(name)
+    if evidence is None:
+        return None
+    return {"path": str(evidence[0]), "sha256": evidence[1]}
 
 
 def _read_source_cut_facts(context: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], list[Any], str, str]:
@@ -363,13 +402,35 @@ def _validated_oracle_values(oracle: dict[str, Any], boundaries: list[dict[str, 
     return result
 
 
-def capture_external_inputs(workflow_dir: Path) -> dict[str, Any]:
-    """Capture only the formula-derived vectors fixed by the approved catalog."""
+def _rate_file_values(data: Any, context: dict[str, Any], age_values: list[Any]) -> dict[str, Any]:
+    return validate_rate_inputs(data, context["source_sha256"], context["scenario"]["scenario_sha256"],
+                                age_values, {item["boundary_variable_id"]: item["shape"][0]
+                                             for item in context["boundaries"]})
+
+
+def _require_capture_origin(context: dict[str, Any], origin: str) -> None:
+    sample = context.get("catalog", {}).get("sample_boundary")
+    if sample and (sample.get("external_source_mode") == "rate_file") != (origin == "user_rate_file"):
+        raise ValueError("external source differs from the approved Step 3 variation sample")
+    plan = context["stage3"]["design"].get("external_value_capture_plan", {})
+    permitted = plan.get("permitted_origins")
+    if permitted is None or origin in permitted:
+        return
+    if origin == "approved_excel_capture" and "user_rate_file" in permitted:
+        raise ValueError("approved design requires a supplied rate file. Use --rate-file FILE")
+    raise ValueError("external value source is not permitted by the approved design")
+
+
+def capture_external_inputs(workflow_dir: Path, rate_file: Path | None = None) -> dict[str, Any]:
+    """Bind separately supplied rates or capture the vectors from native Excel."""
     attempt_dir: Path | None = None
     created_attempt = False
     try:
         conversion._require_upstream_writable(load_workflow(workflow_dir)[1])
         context = _step3_context(workflow_dir)
+        if not context["external_ids"]:
+            raise ValueError("the approved saved scenario declares no external inputs")
+        _require_capture_origin(context, "user_rate_file" if rate_file is not None else "approved_excel_capture")
         root = context["root"]
         source_path = context["source_path"]
         source_hash = context["source_sha256"]
@@ -387,27 +448,46 @@ def capture_external_inputs(workflow_dir: Path) -> dict[str, Any]:
             raise ValueError("Step 4 external capture revision already exists; preserve it and retry in a clean workflow")
         attempt_dir.mkdir(parents=True)
         created_attempt = True
-        native_dir = attempt_dir / "native_capture"
-        native_result = capture_excel_oracle(source_path, native_dir, targets=[], ranges=ranges)
-        if native_result.get("status") != "pass":
-            raise ValueError(native_result.get("reason", "native Excel external capture failed"))
-        oracle_path = native_dir / "excel_oracle.json"
-        if not oracle_path.is_file():
-            raise ValueError("native capture did not write excel_oracle.json")
-        oracle = read_json(oracle_path)
-        if oracle.get("source_sha256") != source_hash or oracle.get("source_copy_sha256") != source_hash:
-            raise ValueError("native capture source/private-copy hashes differ from the approved source")
-        values = _validated_oracle_values(oracle, context["boundaries"], formula_records)
+        if rate_file is not None:
+            rate_bytes = rate_file.expanduser().resolve().read_bytes()
+            values = _rate_file_values(json.loads(rate_bytes), context, age_values)
+            sealed_rates = attempt_dir / "rate_inputs.json"
+            sealed_rates.write_bytes(rate_bytes)
+            provenance = {"source_mode": "rate_file",
+                          "rate_file": {"path": str(sealed_rates), "sha256": hash_file(sealed_rates)}}
+            source_description = f"Supplied rate file SHA-256: `{provenance['rate_file']['sha256']}`. No Excel calculation was run."
+        else:
+            native_dir = attempt_dir / "native_capture"
+            native_result = capture_excel_oracle(source_path, native_dir, targets=[], ranges=ranges,
+                                                 primary_input_addresses=[])
+            if native_result.get("status") != "pass":
+                raise ValueError(native_result.get("reason", "native Excel external capture failed"))
+            oracle_path = native_dir / "excel_oracle.json"
+            if not oracle_path.is_file():
+                raise ValueError("native capture did not write excel_oracle.json")
+            oracle = read_json(oracle_path)
+            if oracle.get("source_sha256") != source_hash or oracle.get("source_copy_sha256") != source_hash:
+                raise ValueError("native capture source/private-copy hashes differ from the approved source")
+            values = _validated_oracle_values(oracle, context["boundaries"], formula_records)
+            capture_script = Path(str(files("excel_to_act.steps.step5").joinpath("native_excel_oracle.ps1"))).resolve()
+            if not capture_script.is_file():
+                raise ValueError("native Excel capture script is missing")
+            provenance = {"native_capture": {
+                "path": str(oracle_path.resolve()), "sha256": hash_file(oracle_path),
+                "engine": oracle.get("engine"), "engine_settings": oracle.get("engine_settings"),
+                "full_rebuild_seconds": oracle.get("full_rebuild_seconds"),
+                "source_copy_sha256": oracle.get("source_copy_sha256"),
+                "capture_script_path": str(capture_script), "capture_script_sha256": hash_file(capture_script),
+                "macros_executed": False, "input_overrides": [], "formula_cache_inputs": False,
+                "upstream_python_translation": False}}
+            source_description = f"Native Excel: {oracle.get('engine')} FullRebuild; source copy `{oracle.get('source_copy_sha256')}`."
         if hash_file(source_path) != source_hash:
-            raise ValueError("source workbook changed during native external capture")
+            raise ValueError("source workbook changed while binding external inputs")
 
         evidence = context["evidence_paths"]
         stage3_revision = context["stage3_revision"]
         catalog_artifact = context["catalog_artifact"]
         receipts = context["boundary_reference"]["review_receipts"]
-        capture_script = Path(str(files("excel_to_act.steps.step5").joinpath("native_excel_oracle.ps1"))).resolve()
-        if not capture_script.is_file():
-            raise ValueError("native Excel capture script is missing")
         payload = {
             "schema_version": "step4.external_inputs.v1", "tool": "step4.capture_external",
             "status": "pass", "workflow": str(root), "source_path": str(source_path),
@@ -429,7 +509,7 @@ def capture_external_inputs(workflow_dir: Path) -> dict[str, Any]:
                                             for reviewer in ("agent", "human")}},
             "semantic_plan_sha256": context["semantic_plan_artifact"]["sha256"],
             "semantic_check_sha256": context["semantic_check_artifact"]["sha256"],
-            "model_scope": {"sha256": evidence["model_scope"][1], "path": str(evidence["model_scope"][0])},
+            "model_scope": _evidence_binding(evidence, "model_scope"),
             "candidate_trace": {"sha256": evidence["candidate_trace"][1], "path": str(evidence["candidate_trace"][0])},
             "candidate_profile": {"sha256": evidence["candidate_profile"][1], "path": str(evidence["candidate_profile"][0])},
             "boundaries": context["boundaries"],
@@ -441,14 +521,7 @@ def capture_external_inputs(workflow_dir: Path) -> dict[str, Any]:
                          "source_range": context["age_axis_range"], "role": "source_adapter_metadata",
                          "values": age_values, "value_sha256": age_key_hash,
                          "business_input_count_increment": 0},
-            "native_capture": {"path": str(oracle_path.resolve()), "sha256": hash_file(oracle_path),
-                               "engine": oracle.get("engine"), "engine_settings": oracle.get("engine_settings"),
-                               "full_rebuild_seconds": oracle.get("full_rebuild_seconds"),
-                               "source_copy_sha256": oracle.get("source_copy_sha256"),
-                               "capture_script_path": str(capture_script),
-                               "capture_script_sha256": hash_file(capture_script),
-                               "macros_executed": False, "input_overrides": [],
-                               "formula_cache_inputs": False, "upstream_python_translation": False},
+            **provenance,
         }
         payload["external_capture_sha256"] = _json_hash(payload)
         artifact_path = attempt_dir / "external_inputs.json"
@@ -457,7 +530,7 @@ def capture_external_inputs(workflow_dir: Path) -> dict[str, Any]:
                     f"Source SHA-256: `{source_hash}`",
                     f"Step 3 revision: {stage3_revision['revision']} / `{stage3_revision['artifact']['json_sha256']}`",
                     f"Catalog revision: {context['boundary_reference']['revision']} / `{context['boundary_reference']['boundary_sha256']}`",
-                    f"Native Excel: {oracle.get('engine')} FullRebuild; source copy `{oracle.get('source_copy_sha256')}`.",
+                    source_description,
                     "Macros were disabled; no input overrides, formula caches, or Python upstream producer were used.", "",
                     "| External variable | Source range | Values |", "|---|---|---:|"]
         markdown.extend(f"| `{item['boundary_variable_id']}` | `{item['source_range']}` | {len(values[item['boundary_variable_id']])} |"
@@ -472,7 +545,8 @@ def capture_external_inputs(workflow_dir: Path) -> dict[str, Any]:
                 "markdown": str(attempt_dir / "external_inputs.md"),
                 "external_capture_sha256": payload["external_capture_sha256"],
                 "external_coordinate_count": payload["external_coordinate_count"],
-                "formula_cut_member_count": len(formula_records), "stage_advanced": False}
+                "formula_cut_member_count": len(formula_records), "stage_advanced": False,
+                "source_mode": payload.get("source_mode", "native_excel")}
     except Exception as exc:
         if created_attempt and attempt_dir is not None and attempt_dir.exists():
             shutil.rmtree(attempt_dir, ignore_errors=True)
@@ -480,9 +554,15 @@ def capture_external_inputs(workflow_dir: Path) -> dict[str, Any]:
                 "status": "blocked", "reason": str(exc), "stage_advanced": False}
 
 
-def load_current_external_bundle(workflow_dir: Path) -> tuple[dict[str, Any], dict[str, Any], Path, str]:
-    """Return the current approved source/design context and its newest external capture."""
+def load_current_external_bundle(
+    workflow_dir: Path, *, allow_no_capture: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any] | None, Path | None, str | None]:
+    """Return approved source/design context with the capture required by its declarations."""
     context = _step3_context(workflow_dir)
+    if not context["external_ids"]:
+        if allow_no_capture:
+            return context, None, None, None
+        raise ValueError("the approved saved scenario declares no external inputs")
     root = context["root"]
     capture_root = root / "stage4" / "external_inputs"
     paths = sorted(capture_root.glob("revision-*/external_inputs.json"), reverse=True) if capture_root.exists() else []
@@ -512,19 +592,25 @@ def load_current_external_bundle(workflow_dir: Path) -> tuple[dict[str, Any], di
     }
     if (capture.get("schema_version") != "step4.external_inputs.v1" or capture.get("status") != "pass"
             or any(capture.get(key) != value for key, value in expected.items())
-            or capture.get("model_scope") != {"sha256": context["evidence_paths"]["model_scope"][1],
-                                               "path": str(context["evidence_paths"]["model_scope"][0])}
+            or capture.get("model_scope") != _evidence_binding(context["evidence_paths"], "model_scope")
             or capture.get("candidate_trace") != {"sha256": context["evidence_paths"]["candidate_trace"][1],
                                                    "path": str(context["evidence_paths"]["candidate_trace"][0])}
             or capture.get("candidate_profile") != {"sha256": context["evidence_paths"]["candidate_profile"][1],
                                                      "path": str(context["evidence_paths"]["candidate_profile"][0])}):
         raise ValueError("latest Step 4 external capture is stale or bound to different evidence")
-    oracle_path = Path(capture.get("native_capture", {}).get("path", "")).resolve()
-    if (not oracle_path.is_file() or hash_file(oracle_path) != capture.get("native_capture", {}).get("sha256")
-            or capture.get("native_capture", {}).get("source_copy_sha256") != context["source_sha256"]
-            or capture.get("native_capture", {}).get("macros_executed") is not False
-            or capture.get("native_capture", {}).get("input_overrides") != []):
-        raise ValueError("native external capture file or source identity is stale")
+    source_mode = capture.get("source_mode", "native_excel")
+    if source_mode == "native_excel":
+        _require_capture_origin(context, "approved_excel_capture")
+        native = capture.get("native_capture", {})
+        oracle_path = Path(native.get("path", "")).resolve()
+        if (not oracle_path.is_file() or hash_file(oracle_path) != native.get("sha256")
+                or native.get("source_copy_sha256") != context["source_sha256"]
+                or native.get("macros_executed") is not False or native.get("input_overrides") != []):
+            raise ValueError("native external capture file or source identity is stale")
+    elif source_mode == "rate_file":
+        _require_capture_origin(context, "user_rate_file")
+    else:
+        raise ValueError("unknown external capture source mode")
     formula_records, age_values, formula_hash, age_hash = _read_source_cut_facts(context)
     if (capture.get("formula_cut_members") != [formula_records[key] for key in sorted(formula_records)]
             or capture.get("formula_cut_formula_set_sha256") != formula_hash
@@ -535,12 +621,21 @@ def load_current_external_bundle(workflow_dir: Path) -> tuple[dict[str, Any], di
     artifact_hash = hash_file(path)
     if capture.get("external_capture_sha256") != _capture_hash(capture):
         raise ValueError("external capture payload hash is invalid")
+    if source_mode == "rate_file":
+        rate_reference = capture.get("rate_file")
+        sealed_rates = path.parent / "rate_inputs.json"
+        rates = sealed_rates.read_bytes()
+        if ("native_capture" in capture
+                or rate_reference != {"path": str(sealed_rates), "sha256": hashlib.sha256(rates).hexdigest()}
+                or _json_hash(_rate_file_values(json.loads(rates), context, age_values)) != capture["external_values_sha256"]):
+            raise ValueError("bound rate file is stale or differs from the captured values")
     return context, capture, path, artifact_hash
 
 
 def load_current_external_inputs(workflow_dir: Path) -> tuple[dict[str, Any], Path, str]:
     """Return the newest current external value artifact and its file hash."""
     _context, capture, path, digest = load_current_external_bundle(workflow_dir)
+    assert capture is not None and path is not None and digest is not None
     return capture, path, digest
 
 

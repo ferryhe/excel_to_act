@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 from openpyxl import Workbook
@@ -16,6 +18,7 @@ from excel_to_act.steps.step4.discovery import discover_active_trace
 from excel_to_act.steps.step4.implementation import create_implementation_plan
 from excel_to_act.steps.step4.generator import generate_model
 from excel_to_act.steps.step5 import validate_generated
+from excel_to_act.steps.step5 import workflow as step5_workflow
 
 
 def test_same_request_external_data_requires_exact_source_version_and_input() -> None:
@@ -52,14 +55,21 @@ def _json(path: Path, value: dict) -> str:
 
 def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
                        age_axis: str = "Qtable!C5:C110", *,
-                       generation_ready: bool = False) -> tuple[Path, Path]:
+                       generation_ready: bool = False, with_scope: bool = True,
+                       invalid_candidate: str | None = None, use_rates: bool = False) -> tuple[Path, Path]:
     extents = _EXTENTS if extents is None else extents
+    saved_only = generation_ready and not extents
+    input_sheet = "Inputs" if saved_only else "Main"
+    target_name = "Answer" if saved_only else "GP"
+    target_formula = ("=Inputs!A1+Rates!B1" if saved_only else "=Main!A1*2") if generation_ready else "=1"
+    if use_rates:
+        target_formula = "=Main!A1+Rates!B2"
     source_dir = tmp_path / "source"
     source_dir.mkdir()
     source_path = source_dir / "model.xlsx"
     workbook = Workbook()
     main = workbook.active
-    main.title = "Main"
+    main.title = input_sheet
     if generation_ready:
         main["A1"] = 3
     sheets = {main.title: main}
@@ -80,10 +90,14 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
             raise ValueError("fixture external extent must be vertical")
         for row in range(min_row, max_row + 1):
             sheets[sheet].cell(row, min_col, "=UNSUPPORTED()")
+    if saved_only:
+        if "Rates" not in sheets:
+            sheets["Rates"] = workbook.create_sheet("Rates")
+        sheets["Rates"]["B1"] = 3
     premium = workbook.create_sheet("Premium")
-    premium["J1"] = "=Main!A1*2" if generation_ready else "=1"
+    premium["J1"] = target_formula
     workbook.defined_names.add(__import__("openpyxl").workbook.defined_name.DefinedName(
-        "GP", attr_text="'Premium'!$J$1"))
+        target_name, attr_text="'Premium'!$J$1"))
     workbook.save(source_path)
     workbook.close()
     source_hash = _sha(source_path)
@@ -101,16 +115,16 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
                 "input_overrides": []}
     if generation_ready:
         scenario["primary_inputs"] = {
-            "input.main": {"source_cell": "Main!A1", "source_literal": 3}}
+            "input.main": {"source_cell": f"{input_sheet}!A1", "source_literal": 3}}
     catalog_variables = ([{"variable_id": "input.main", "role": "raw_business_input",
                            "logical_name": "input.main", "shape": [], "axes": [],
-                           "source_extents": [{"sheet": "Main", "range": "A1",
+                           "source_extents": [{"sheet": input_sheet, "range": "A1",
                                                 "source_role": "stored_input"}]}]
                          if generation_ready else [])
     semantic_variables = ({
         "input.main": {"variable_id": "input.main", "role": "raw", "kind": "scalar",
                         "shape": [], "axes": [], "dependencies": [], "initial_condition": None,
-                        "source_extents": [{"ref": "Main!A1", "role": "raw_input",
+                        "source_extents": [{"ref": f"{input_sheet}!A1", "role": "raw_input",
                                              "coordinate_mapping": {"kind": "scalar", "fixed_axes": []}}]},
         "model.answer": {"variable_id": "model.answer", "role": "derived", "kind": "scalar",
                           "shape": [], "axes": [], "dependencies": [{"variable_id": "input.main"}],
@@ -123,6 +137,14 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
                                                  "execution": "scalar", "recurrence_group": None,
                                                  "snapshot_before_update": False}]},
     } if generation_ready else {})
+    if saved_only and invalid_candidate != "raw_boundary":
+        scenario["primary_inputs"]["input.rate"] = {"source_cell": "Rates!B1", "source_literal": 3}
+        catalog_variables.append({**catalog_variables[0], "variable_id": "input.rate", "logical_name": "input.rate",
+                                  "source_extents": [{"sheet": "Rates", "range": "B1", "source_role": "stored_input"}]})
+        first_input = semantic_variables["input.main"]
+        semantic_variables["input.rate"] = {**first_input, "variable_id": "input.rate",
+            "source_extents": [{**first_input["source_extents"][0], "ref": "Rates!B1"}]}
+        semantic_variables["model.answer"]["dependencies"].append({"variable_id": "input.rate"})
     external_descriptors = []
     cuts = []
     axis_id = "fixture_age"
@@ -147,6 +169,8 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
         }
         external_descriptors.append({"variable_id": variable_id, "boundary_variable_id": variable_id,
                                      "source_extents": [plan_extent], "shape": shape})
+        if use_rates:
+            semantic_variables["model.answer"]["dependencies"].append({"variable_id": variable_id})
         members = []
         for row in range(min_row, max_row + 1):
             address = f"{sheet}!{get_column_letter(min_col)}{row}"
@@ -189,14 +213,16 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
     model_scope_path = evidence_dir / "model_scope.json"
     candidate_trace_path = evidence_dir / "candidate_trace.json"
     candidate_profile_path = evidence_dir / "candidate_profile.json"
-    _json(model_scope_path, {"source_sha256": source_hash, "allowed_regions": []})
-    formula = "=Main!A1*2" if generation_ready else "=1"
+    scope_binding = ({"path": str(model_scope_path),
+                      "sha256": _json(model_scope_path, {"source_sha256": source_hash, "allowed_regions": []})}
+                     if with_scope else None)
     source_families = ([{"family_id": "source.answer", "source_members": ["Premium!J1"],
                          "member_count": 1}] if generation_ready else [])
     _json(candidate_profile_path, {"source_sha256": source_hash, "families": source_families})
-    candidate_trace = {"source_sha256": source_hash, "external_formula_cuts": cuts,
+    candidate_trace = {"source_sha256": source_hash, "model_scope": scope_binding,
+                       "external_formula_cuts": [] if invalid_candidate == "external_cut" else cuts,
                        "cells": [{"address": "Premium!J1", "role": "calculated_formula",
-                                  "formula": formula}]}
+                                  "formula": "=2" if invalid_candidate == "formula" else target_formula}]}
     _json(candidate_trace_path, candidate_trace)
     plan_path = evidence_dir / "semantic_plan.json"
     semantic_map_path = evidence_dir / "semantic_map.json"
@@ -204,11 +230,10 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
         {"source_family_id": "source.answer", "equation_family_id": "equation.answer",
          "variable_id": "model.answer", "module_id": "module.answer",
          "source_members": ["Premium!J1"]}] if generation_ready else [])})
-    plan = {"status": "pass", "source": {"source_sha256": source_hash},
+    plan = {"status": "pass", "source": {"source_sha256": source_hash}, "selection_basis": "static_candidate",
             "variables": semantic_variables, "external_boundary_variables": external_descriptors,
             "semantic_map_input": {"path": str(semantic_map_path), "sha256": semantic_map_hash},
-            "evidence": {"model_scope": {"path": str(model_scope_path), "sha256": _sha(model_scope_path)},
-                         "source_candidate_trace": {"path": str(candidate_trace_path), "sha256": _sha(candidate_trace_path)},
+            "evidence": {"source_candidate_trace": {"path": str(candidate_trace_path), "sha256": _sha(candidate_trace_path)},
                          "source_family_profile": {"path": str(candidate_profile_path), "sha256": _sha(candidate_profile_path)}},
             "equation_families": ([{"family_id": "equation.answer", "function_name": "answer"}]
                                    if generation_ready else []),
@@ -225,6 +250,8 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
                           "active_formula_members_mapped": 1, "source_family_count": 1,
                           "semantic_family_count": 1, "array_instance_count": 0}
                          if generation_ready else {})}
+    if scope_binding is not None:
+        plan["evidence"]["model_scope"] = scope_binding
     plan_hash = _json(plan_path, plan)
     check_path = evidence_dir / "semantic_check.json"
     check_hash = _json(check_path, {"status": "pass", "semantic_plan_sha256": plan_hash,
@@ -240,17 +267,21 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
             "semantic_check": {"path": str(check_path), "sha256": check_hash},
         }},
         "design": {"semantic_mapping_required": generation_ready, "scenarios": [scenario], "targets": [
-            {"target_id": "T_GP", "selector": "GP", "shape": [], "result_order": 0}],
+            {"target_id": f"T_{target_name}", "selector": target_name, "shape": [], "result_order": 0}],
         },
     }
+    if use_rates:
+        stage3_payload["design"]["external_value_capture_plan"] = {"permitted_origins": ["user_rate_file"]}
     append_stage_artifact(workflow, 3, "analysis_design.json", stage3_payload, "Synthetic approved design.")
     record_decision(workflow, 3, "agent", "approve", "Synthetic fixture approval.")
     record_decision(workflow, 3, "human", "approve", "Synthetic fixture approval.")
     return workflow, source_path
 
 
-def _mock_oracle(source: Path, out: Path, *, targets: list[str], ranges: list[str]) -> dict:
+def _mock_oracle(source: Path, out: Path, *, targets: list[str], ranges: list[str],
+                 primary_input_addresses: list[str]) -> dict:
     assert targets == []
+    assert primary_input_addresses == []
     out.mkdir(parents=True)
     oracle_ranges = {}
     for selector in ranges:
@@ -309,14 +340,52 @@ def test_external_capture_uses_catalog_ids_and_declared_vector_length(tmp_path: 
     assert artifact["age_axis"]["values"] == [0, 1, 2]
 
 
-def test_step4_generation_runs_only_through_current_modular_preflight(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize(("external", "with_scope", "rate_file_mode"), [
+    (True, True, False), (True, False, False), (False, True, False), (False, False, False),
+    (True, True, True),
+])
+def test_step4_generation_runs_only_through_current_modular_preflight(
+    tmp_path: Path, monkeypatch, external: bool, with_scope: bool, rate_file_mode: bool,
+) -> None:
     from excel_to_act.steps.conversion_workflow import load_workflow
 
     workflow, source = _external_workflow(
-        tmp_path, {"external.rate": "Rates!B2:B3"}, "Rates!A2:A3", generation_ready=True)
-    monkeypatch.setattr(external_inputs, "capture_excel_oracle", _mock_oracle)
-    capture = external_inputs.capture_external_inputs(workflow)
-    assert capture["status"] == "pass", capture
+        tmp_path, {"external.rate": "Rates!B2:B3"} if external else {}, "Rates!A2:A3",
+        generation_ready=True, with_scope=with_scope, use_rates=rate_file_mode)
+    capture_artifact_hash = None
+    target_name = "GP" if external else "Answer"
+    if external:
+        blocked = discover_active_trace(workflow)
+        assert blocked["status"] == "blocked" and "run `step4 capture-external" in blocked["reason"]
+        if rate_file_mode:
+            def unexpected_excel(*args, **kwargs):
+                pytest.fail("direct rate files must never invoke Excel")
+
+            monkeypatch.setattr(external_inputs, "capture_excel_oracle", unexpected_excel)
+            blocked = external_inputs.capture_external_inputs(workflow)
+            assert blocked["status"] == "blocked" and "requires a supplied rate file" in blocked["reason"]
+            rates_path = tmp_path / "rates.json"
+            rates = {"schema_version": "step4.rate_inputs.v1", "source_sha256": _sha(source),
+                     "scenario_sha256": "d" * 64, "age_keys": [0, 1],
+                     "values": {"external.rate": [3, 4]}}
+            _json(rates_path, rates)
+            capture = external_inputs.capture_external_inputs(workflow, rates_path)
+            artifact = json.loads(Path(capture["artifact"]).read_bytes())
+            assert artifact["source_mode"] == "rate_file" and "native_capture" not in artifact
+            assert Path(artifact["rate_file"]["path"]).read_bytes() == rates_path.read_bytes()
+        else:
+            monkeypatch.setattr(external_inputs, "capture_excel_oracle", _mock_oracle)
+            capture = external_inputs.capture_external_inputs(workflow)
+        assert capture["status"] == "pass", capture
+        capture_artifact_hash = _sha(Path(capture["artifact"]))
+    else:
+        def unexpected_capture(*args, **kwargs):
+            pytest.fail("saved-only discovery must never call Excel")
+
+        monkeypatch.setattr(external_inputs, "capture_excel_oracle", unexpected_capture)
+        blocked = external_inputs.capture_external_inputs(workflow)
+        assert blocked["status"] == "blocked" and "declares no external inputs" in blocked["reason"]
+        assert not (workflow / "stage4" / "external_inputs").exists()
     older_discovery = discover_active_trace(workflow)
     assert older_discovery["status"] == "pass", older_discovery
     older_trace_path = Path(older_discovery["active_trace"])
@@ -346,7 +415,7 @@ def test_step4_generation_runs_only_through_current_modular_preflight(tmp_path: 
         "binding": {
             "active_trace_sha256": _sha(Path(discovery["active_trace"])),
             "candidate_trace_sha256": _sha(evidence / "candidate_trace.json"),
-            "external_capture_sha256": _sha(Path(capture["artifact"])),
+            "external_capture_sha256": capture_artifact_hash,
             "semantic_check_sha256": _sha(check_path),
             "semantic_plan_sha256": _sha(plan_path),
             "source_profile_sha256": _sha(profile_path),
@@ -356,7 +425,7 @@ def test_step4_generation_runs_only_through_current_modular_preflight(tmp_path: 
         },
         "reference_resolution": {
             "cell_ranges": cell_ranges,
-            "named_references": [{"name": "GP", "scope": "workbook", "kind": "scalar",
+            "named_references": [{"name": target_name, "scope": "workbook", "kind": "scalar",
                                   "source_ref": "Premium!J1", "variable_id": "model.answer"}],
         },
         "execution_plan": {"passes": [{"pass_id": "pass.answer", "module_id": "module.answer",
@@ -366,6 +435,9 @@ def test_step4_generation_runs_only_through_current_modular_preflight(tmp_path: 
     input_path.write_text(json.dumps(implementation, indent=2), encoding="utf-8")
     preflight = create_implementation_plan(workflow, input_path)
     assert preflight["status"] == "pass", preflight
+    plan_record = json.loads(Path(preflight["artifact"]).read_text(encoding="utf-8"))
+    assert (plan_record["external_capture"] is not None) is external
+    assert (plan_record["model_scope"] is not None) is with_scope
 
     workflow_before_stale_trace = (workflow / "workflow.json").read_bytes()
     stale_generation = generate_model(workflow, older_trace_path)
@@ -384,12 +456,13 @@ def test_step4_generation_runs_only_through_current_modular_preflight(tmp_path: 
     bundle_manifest = json.loads((bundle / "model_manifest.json").read_text(encoding="utf-8"))
     raw_values = json.loads((bundle / "source_values.json").read_text(encoding="utf-8"))
     assert bundle_manifest["execution_kind"] == "modular"
-    assert raw_values == {"main!A1": 3}
+    assert raw_values == ({"main!A1": 3} if external else {"inputs!A1": 3, "rates!B1": 3})
+    assert (bundle_manifest["external_capture_sha256"] is not None) is external
     assert bundle_manifest["formula_cache_inputs"] is False
     assert _sha(source) == bundle_manifest["source_sha256"]
     report = json.loads((workflow / generated["artifact"]["json"]).read_text(encoding="utf-8"))
     assert report["smoke_execution"] == "pass"
-    assert report["smoke"]["targets"]["GP"] == 6
+    assert report["smoke"]["targets"][target_name] == 6
     assert report["formula_cache_inputs"] is False
 
     for reviewer in ("agent", "human"):
@@ -397,7 +470,64 @@ def test_step4_generation_runs_only_through_current_modular_preflight(tmp_path: 
         record_decision(workflow, 4, reviewer, "approve", "Synthetic modular generation fixture.")
     validation = validate_generated(workflow)
     assert validation["status"] == "pass", validation
-    assert validation["result_summary"]["targets"]["GP"] == 6
+    assert validation["result_summary"]["targets"][target_name] == 6
+    if rate_file_mode:
+        assert bundle_manifest["external_source_mode"] == "rate_file"
+        assert report["external_capture"]["source_mode"] == "rate_file"
+        rates["values"]["external.rate"][0] = 12
+        _json(rates_path, rates)
+        result_path = tmp_path / "changed-rate-result.json"
+        command = [sys.executable, str(bundle / "model.py"), "--rates", str(rates_path),
+                   "--out", str(result_path)]
+        subprocess.run(command, check=True)
+        rate_result = json.loads(result_path.read_bytes())
+        assert rate_result["targets"] == {"GP": 15}
+        assert rate_result["execution_mode"] == "rate_input" and len(rate_result["rate_input_sha256"]) == 64
+        rates["age_keys"].reverse()
+        _json(rates_path, rates)
+        rejected = subprocess.run(command, capture_output=True, text=True)
+        assert rejected.returncode != 0 and "age keys differ" in rejected.stderr
+        sealed = Path(artifact["rate_file"]["path"])
+        sealed.write_bytes(sealed.read_bytes() + b" ")
+        with pytest.raises(ValueError, match="bound rate file is stale"):
+            external_inputs.load_current_external_inputs(workflow)
+
+    if not external and not with_scope:
+        def fake_saved_capture(_source, output_dir, *, targets, ranges, target_shapes, primary_input_addresses):
+            assert targets == ["Answer"] and target_shapes == {"Answer": []}
+            assert primary_input_addresses == ["inputs!A1", "rates!B1"]
+            assert len(ranges) == 1 and ranges[0].casefold() == "premium!j1"
+            _json(output_dir / "excel_oracle.json", {
+                "schema_version": "gp.excel_oracle.v1", "status": "pass", "engine": "Microsoft Excel",
+                "source_sha256": _sha(source), "source_copy_sha256": _sha(source),
+                "calculation_state": 0, "macros_executed": False, "input_overrides": [],
+                "primary_inputs": {"'INPUTS'!$a$1": {"value": 3, "has_formula": False},
+                                   "Rates!B1": {"value": 3, "has_formula": False}},
+                "named_targets": {"Answer": {"value": 6}},
+                "ranges": {ranges[0]: {"values": [[6]], "formulas": [["=Inputs!A1+Rates!B1"]],
+                                       "excel_errors": [[None]]}},
+            })
+            return {"status": "pass"}
+
+        monkeypatch.setattr(step5_workflow, "capture_excel_oracle", fake_saved_capture)
+        native = step5_workflow.capture_oracle(workflow)
+        assert native["status"] == "pass", native
+        reconciled = step5_workflow.reconcile(workflow, Path(validation["validation"]), Path(native["artifact"]))
+        assert reconciled["status"] == "pass", reconciled
+        assert reconciled["compared"]["primary_inputs"] == reconciled["compared"]["required_primary_inputs"] == 2
+
+
+@pytest.mark.parametrize(("invalid_candidate", "reason"), [
+    ("external_cut", "must declare the same external inputs"),
+    ("formula", "formula text differs from its approved candidate"),
+    ("raw_boundary", "outside the accepted raw or adapter metadata boundary"),
+])
+def test_step4_discovery_rejects_invalid_candidate_evidence(tmp_path: Path, invalid_candidate: str, reason: str) -> None:
+    extents = {"external.rate": "Rates!B2:B3"} if invalid_candidate == "external_cut" else {}
+    workflow, _source = _external_workflow(tmp_path, extents, "Rates!A2:A3", generation_ready=True,
+                                           with_scope=False, invalid_candidate=invalid_candidate)
+    result = discover_active_trace(workflow)
+    assert result["status"] == "blocked" and reason in result["reason"], result
 
 
 def test_external_capture_rejects_changed_catalog_pair_before_native_call(tmp_path: Path, monkeypatch) -> None:

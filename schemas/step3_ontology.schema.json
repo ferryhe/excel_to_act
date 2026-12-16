@@ -1,0 +1,815 @@
+{
+  "$defs": {
+    "Apply": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "enum": [
+            "positive",
+            "negative",
+            "percent",
+            "add",
+            "subtract",
+            "multiply",
+            "divide",
+            "power",
+            "concat",
+            "eq",
+            "ne",
+            "lt",
+            "le",
+            "gt",
+            "ge",
+            "area",
+            "range",
+            "discount",
+            "if",
+            "iferror",
+            "ifna",
+            "and",
+            "or",
+            "min",
+            "max",
+            "sum",
+            "sumproduct",
+            "match",
+            "lookup",
+            "transpose",
+            "offset",
+            "indirect",
+            "pv"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "args": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "add": "#/$defs/Apply",
+                "and": "#/$defs/Apply",
+                "area": "#/$defs/Apply",
+                "cell": "#/$defs/Cell",
+                "concat": "#/$defs/Apply",
+                "discount": "#/$defs/Apply",
+                "divide": "#/$defs/Apply",
+                "eq": "#/$defs/Apply",
+                "error": "#/$defs/Symbol",
+                "ge": "#/$defs/Apply",
+                "gt": "#/$defs/Apply",
+                "if": "#/$defs/Apply",
+                "iferror": "#/$defs/Apply",
+                "ifna": "#/$defs/Apply",
+                "indirect": "#/$defs/Apply",
+                "le": "#/$defs/Apply",
+                "literal": "#/$defs/Constant",
+                "lookup": "#/$defs/Apply",
+                "lt": "#/$defs/Apply",
+                "match": "#/$defs/Apply",
+                "max": "#/$defs/Apply",
+                "min": "#/$defs/Apply",
+                "multiply": "#/$defs/Apply",
+                "name": "#/$defs/Symbol",
+                "ne": "#/$defs/Apply",
+                "negative": "#/$defs/Apply",
+                "offset": "#/$defs/Apply",
+                "or": "#/$defs/Apply",
+                "percent": "#/$defs/Apply",
+                "positive": "#/$defs/Apply",
+                "power": "#/$defs/Apply",
+                "previous": "#/$defs/Previous",
+                "pv": "#/$defs/Apply",
+                "range": "#/$defs/Apply",
+                "subtract": "#/$defs/Apply",
+                "sum": "#/$defs/Apply",
+                "sumproduct": "#/$defs/Apply",
+                "transpose": "#/$defs/Apply",
+                "unsupported": "#/$defs/Symbol"
+              },
+              "propertyName": "op"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Constant"
+              },
+              {
+                "$ref": "#/$defs/Symbol"
+              },
+              {
+                "$ref": "#/$defs/Cell"
+              },
+              {
+                "$ref": "#/$defs/Previous"
+              },
+              {
+                "$ref": "#/$defs/Apply"
+              }
+            ]
+          },
+          "title": "Args",
+          "type": "array"
+        }
+      },
+      "required": [
+        "op",
+        "args"
+      ],
+      "title": "Apply",
+      "type": "object"
+    },
+    "Argument": {
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "title": "Ref",
+          "type": "string"
+        },
+        "offsets": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Offsets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ref",
+        "offsets"
+      ],
+      "title": "Argument",
+      "type": "object"
+    },
+    "Calculation": {
+      "additionalProperties": false,
+      "properties": {
+        "module": {
+          "title": "Module",
+          "type": "string"
+        },
+        "coverage": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Coverage"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/Argument"
+          },
+          "title": "Inputs",
+          "type": "array"
+        },
+        "business_formula": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Business Formula"
+        },
+        "formulas": {
+          "items": {
+            "$ref": "#/$defs/Formula"
+          },
+          "title": "Formulas",
+          "type": "array"
+        },
+        "output": {
+          "$ref": "#/$defs/Value"
+        },
+        "time_origin": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Time Origin"
+        },
+        "index_axis": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Index Axis"
+        },
+        "initial_condition": {
+          "title": "Initial Condition"
+        },
+        "error_policy": {
+          "title": "Error Policy",
+          "type": "string"
+        },
+        "execution": {
+          "title": "Execution",
+          "type": "string"
+        },
+        "variation_axes": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Variation Axes",
+          "type": "object"
+        },
+        "review": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Review",
+          "type": "array"
+        }
+      },
+      "required": [
+        "module",
+        "coverage",
+        "inputs",
+        "business_formula",
+        "formulas",
+        "output",
+        "time_origin",
+        "index_axis",
+        "initial_condition",
+        "error_policy",
+        "execution",
+        "variation_axes",
+        "review"
+      ],
+      "title": "Calculation",
+      "type": "object"
+    },
+    "Cell": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "cell",
+          "title": "Op",
+          "type": "string"
+        },
+        "sheet": {
+          "minLength": 1,
+          "title": "Sheet",
+          "type": "string"
+        },
+        "column": {
+          "pattern": "^[A-Z]{1,3}$",
+          "title": "Column",
+          "type": "string"
+        },
+        "row": {
+          "title": "Row",
+          "type": "integer"
+        },
+        "relative": {
+          "title": "Relative",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "op",
+        "sheet",
+        "column",
+        "row",
+        "relative"
+      ],
+      "title": "Cell",
+      "type": "object"
+    },
+    "Constant": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "literal",
+          "title": "Op",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value"
+        }
+      },
+      "required": [
+        "op",
+        "value"
+      ],
+      "title": "Constant",
+      "type": "object"
+    },
+    "Formula": {
+      "additionalProperties": false,
+      "properties": {
+        "family_id": {
+          "title": "Family Id",
+          "type": "string"
+        },
+        "origin": {
+          "title": "Origin",
+          "type": "string"
+        },
+        "fill": {
+          "title": "Fill",
+          "type": "string"
+        },
+        "expression": {
+          "minLength": 2,
+          "pattern": "^=",
+          "title": "Expression",
+          "type": "string"
+        },
+        "program": {
+          "discriminator": {
+            "mapping": {
+              "add": "#/$defs/Apply",
+              "and": "#/$defs/Apply",
+              "area": "#/$defs/Apply",
+              "cell": "#/$defs/Cell",
+              "concat": "#/$defs/Apply",
+              "discount": "#/$defs/Apply",
+              "divide": "#/$defs/Apply",
+              "eq": "#/$defs/Apply",
+              "error": "#/$defs/Symbol",
+              "ge": "#/$defs/Apply",
+              "gt": "#/$defs/Apply",
+              "if": "#/$defs/Apply",
+              "iferror": "#/$defs/Apply",
+              "ifna": "#/$defs/Apply",
+              "indirect": "#/$defs/Apply",
+              "le": "#/$defs/Apply",
+              "literal": "#/$defs/Constant",
+              "lookup": "#/$defs/Apply",
+              "lt": "#/$defs/Apply",
+              "match": "#/$defs/Apply",
+              "max": "#/$defs/Apply",
+              "min": "#/$defs/Apply",
+              "multiply": "#/$defs/Apply",
+              "name": "#/$defs/Symbol",
+              "ne": "#/$defs/Apply",
+              "negative": "#/$defs/Apply",
+              "offset": "#/$defs/Apply",
+              "or": "#/$defs/Apply",
+              "percent": "#/$defs/Apply",
+              "positive": "#/$defs/Apply",
+              "power": "#/$defs/Apply",
+              "previous": "#/$defs/Previous",
+              "pv": "#/$defs/Apply",
+              "range": "#/$defs/Apply",
+              "subtract": "#/$defs/Apply",
+              "sum": "#/$defs/Apply",
+              "sumproduct": "#/$defs/Apply",
+              "transpose": "#/$defs/Apply",
+              "unsupported": "#/$defs/Symbol"
+            },
+            "propertyName": "op"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/Constant"
+            },
+            {
+              "$ref": "#/$defs/Symbol"
+            },
+            {
+              "$ref": "#/$defs/Cell"
+            },
+            {
+              "$ref": "#/$defs/Previous"
+            },
+            {
+              "$ref": "#/$defs/Apply"
+            }
+          ],
+          "title": "Program"
+        }
+      },
+      "required": [
+        "family_id",
+        "origin",
+        "fill",
+        "expression",
+        "program"
+      ],
+      "title": "Formula",
+      "type": "object"
+    },
+    "Input": {
+      "additionalProperties": false,
+      "properties": {
+        "module": {
+          "title": "Module",
+          "type": "string"
+        },
+        "boundary_id": {
+          "title": "Boundary Id",
+          "type": "string"
+        },
+        "binding": {
+          "enum": [
+            "fixed_source",
+            "request",
+            "direct_external",
+            "unclassified"
+          ],
+          "title": "Binding",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/Value"
+        },
+        "required": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Required"
+        },
+        "allow_blank": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Allow Blank"
+        },
+        "default_policy": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Default Policy"
+        },
+        "allowed_range": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Allowed Range"
+        },
+        "external_policy": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "External Policy"
+        },
+        "variation_axes": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Variation Axes",
+          "type": "object"
+        }
+      },
+      "required": [
+        "module",
+        "boundary_id",
+        "binding",
+        "value",
+        "required",
+        "allow_blank",
+        "default_policy",
+        "allowed_range",
+        "external_policy",
+        "variation_axes"
+      ],
+      "title": "Input",
+      "type": "object"
+    },
+    "Previous": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "previous",
+          "title": "Op",
+          "type": "string"
+        },
+        "sheet": {
+          "minLength": 1,
+          "title": "Sheet",
+          "type": "string"
+        },
+        "column": {
+          "pattern": "^[A-Z]{1,3}$",
+          "title": "Column",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "sheet",
+        "column"
+      ],
+      "title": "Previous",
+      "type": "object"
+    },
+    "Result": {
+      "additionalProperties": false,
+      "properties": {
+        "refs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Refs",
+          "type": "array"
+        },
+        "selector": {
+          "title": "Selector",
+          "type": "string"
+        },
+        "result_order": {
+          "title": "Result Order",
+          "type": "integer"
+        },
+        "shape": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Shape",
+          "type": "array"
+        },
+        "axes": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Axes",
+          "type": "array"
+        },
+        "value_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value Type"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Unit"
+        },
+        "start_cells": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Start Cells",
+          "type": "array"
+        }
+      },
+      "required": [
+        "refs",
+        "selector",
+        "result_order",
+        "shape",
+        "axes",
+        "value_type",
+        "unit",
+        "start_cells"
+      ],
+      "title": "Result",
+      "type": "object"
+    },
+    "Symbol": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "enum": [
+            "name",
+            "error",
+            "unsupported"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "value": {
+          "minLength": 1,
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "value"
+      ],
+      "title": "Symbol",
+      "type": "object"
+    },
+    "Value": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "shape": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Shape",
+          "type": "array"
+        },
+        "axes": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Axes",
+          "type": "array"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Unit"
+        },
+        "sources": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "value_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Value Type"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "shape",
+        "axes",
+        "unit",
+        "sources",
+        "value_type"
+      ],
+      "title": "Value",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "step3.ontology.v2",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Source Sha256",
+      "type": "string"
+    },
+    "semantic_plan_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Semantic Plan Sha256",
+      "type": "string"
+    },
+    "formula_language": {
+      "const": "act.operators.v1",
+      "title": "Formula Language",
+      "type": "string"
+    },
+    "scope": {
+      "title": "Scope",
+      "type": "string"
+    },
+    "request_hashes": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Request Hashes",
+      "type": "object"
+    },
+    "dependency_basis": {
+      "enum": [
+        "static",
+        "observed_union"
+      ],
+      "title": "Dependency Basis",
+      "type": "string"
+    },
+    "case_ids": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Case Ids",
+      "type": "array"
+    },
+    "inputs": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Input"
+      },
+      "title": "Inputs",
+      "type": "object"
+    },
+    "calculations": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Calculation"
+      },
+      "title": "Calculations",
+      "type": "object"
+    },
+    "outputs": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Result"
+      },
+      "title": "Outputs",
+      "type": "object"
+    },
+    "review": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Review",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "source_sha256",
+    "semantic_plan_sha256",
+    "formula_language",
+    "scope",
+    "request_hashes",
+    "dependency_basis",
+    "case_ids",
+    "inputs",
+    "calculations",
+    "outputs",
+    "review"
+  ],
+  "title": "ModelOntology",
+  "type": "object"
+}

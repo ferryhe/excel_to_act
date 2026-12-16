@@ -8,6 +8,10 @@
 
 Excel to Act 通过七个审阅步骤，把 Excel 模型转换为独立 Python 工具：提取、索引、输入确认与设计、代码生成、验证、内部交付和最终转换报告。提取定稿后，使用 `step1 report` 开始流程。每一步的确切 JSON/Markdown 报告对都须先经 Agent 审阅，再由用户明确决定。
 
+已有通过第 4 步的可变输入模型时，可用 [generalize 命令](docs/cli.md#exploring-new-input-combinations)生成独立的 Python 模型，试算清单外的新组合。原有场景及其验收记录保持不变。按命令示例生成后，在项目根目录运行 `python output/pricing-explore/model.py --changes examples/pricing-changes.json` 即可试算。
+
+使用[批量计算接口](docs/cli.md#batch-calculations)可以一次试算多组输入，按原顺序返回结果。参考[批量输入示例](examples/pricing-batch.json)和[模型性能优化技能](.agents/skills/excel-model-performance/SKILL.md)。
+
 ## 流程
 
 ```mermaid
@@ -32,7 +36,7 @@ flowchart TD
     A1 & A2 & A3I & A3 & A4 & A5 & A6 & A7 -->|退回| R[返回责任步骤 · 修改 · 重新审阅]
 ```
 
-运行 `step1 report --run FINAL_RUN --out NEW_DIR`，再按第 2–5 步命令和审阅要求操作。第 5 步批准后，运行 `workflow bind-comparison --workflow NEW_DIR --comparison COMPARISON.json --comparison-sha256 APPROVED_SHA256` 绑定匹配的对比证据，哈希须来自独立核验记录。`workflow status --workflow DIR` 显示当前证据、有效的内部交付和下一步。第 6 步交付前须审阅确切工具包及报告对，交付后须成功执行并验证文件回读。[工作流指南](docs/workflow.md)同时说明如何只读挂接已批准的父流程证据。
+运行 `step1 report --run FINAL_RUN --out NEW_DIR`，再按第 2–5 步命令和审阅要求操作。单个保存场景对账通过后，已有可独立运行并经过该场景验证的 Python 包。第 6 步内部交付还需要可变输入契约和对应的场景证据。原生 `exact_cases` 流程直接使用已批准的第 5 步汇总报告，其他路径见[交付条件](docs/cli.md#6-package-and-internally-deliver-the-approved-tool)。`workflow status --workflow DIR` 显示当前证据、有效的内部交付和下一步。第 6 步交付前须审阅确切工具包及报告对，交付后须成功执行并验证文件回读。[工作流指南](docs/workflow.md)同时说明如何只读挂接已批准的父流程证据。
 
 ## CLI 与交付物
 
@@ -57,7 +61,16 @@ Step 3 从声明的结果倒推，并确认标量、向量、表格、原始输�
 
 需要 Python 3.11+。使用 VBA 检查工具时，请安装可选的 `vba` 扩展。
 
-[第 1 步示例](examples/README.md)会自行创建测试工作簿，并完成提取、检查和定稿。设计的支持域为 `exact_cases` 时，请按[有限场景准备](docs/cli.md#finite-case-preparation)和 [32 场景验证](docs/cli.md#exact-case-validation)操作。每个请求都须单独验证并捕获对应的原生 Excel 结果；只有汇总全部 32 个已批准场景的 `finalize-cases` 才会创建正式第 5 步检查点。
+第一次转换建议先验证一个保存场景，再逐步开放可变参数。
+
+[完整示例](examples/README.md#saved-scenario-from-excel-to-python)演示如何准备 5 份输入文件、转换一个三表模型并验证结果。可选用本机 Excel 对账。
+
+1. **选结果。** 优先选一个有工作簿级名称的标量公式，记录它的单元格、单位和预期用途。第 3 步可以分析更大的区域，生成前要确认每个输出都有可执行的名称映射。
+2. **定输入。** 用 `step3 draft-catalog` 从目标倒查，核对原始输入、轴、常量和外部数据。按[第 3 步指南](docs/cli.md#3-explore-and-report-the-design)确认输入目录，保留原分析目录。在新目录完成候选追踪和公式分组后，用 `step3 draft-semantic-map` 生成映射草稿，复核待确认项，再运行计划和检查。
+3. **生成并试跑。** 没有外部输入时直接运行 `step4 discover`。有外部费率时，按设计用 `step4 capture-external --rate-file rates.json` 直接导入，或用 `step4 capture-external` 从 Excel 重算取值。通过实现预检后再生成 Python 包。
+4. **用 Excel 对账。** 按[保存场景验证指南](docs/cli.md#saved-scenario-validation)依次执行 `validate`、`oracle`、`reconcile`。先检查覆盖数。若有差异，从报告的 `first_divergence` 查看最先发现差异的上游输入或公式。证据不足时，报告会标为 `unresolved`。对账通过后再评估变参范围和交付。
+
+[第 1 步示例](examples/README.md)会自行创建测试工作簿，并完成提取、检查和定稿。新建七步流程的第 5 步须先[准备变动场景](docs/cli.md#finite-case-preparation)，再运行 `excel-to-act step5 run-variations --workflow WORKFLOW_DIR`。程序按批准清单逐组运行独立 Python 和原生 Excel，核对输入、向量、公式和输出。多个输入可变时须包含单项和同时变动。报告列出各场景新增的原始值、向量位置和公式。单个基准通过后仍需完成[变动验收](docs/cli.md#exact-case-validation)。
 
 ```powershell
 python -m pip install -e ".[vba]"
@@ -65,8 +78,10 @@ excel-to-act step1 tools
 excel-to-act step1 agent
 excel-to-act workflow status --workflow WORKFLOW_DIR
 $BUNDLE = "output/WORKFLOW/stage4/bundles/revision-NNNN/bundle"
-python "$BUNDLE/model.py" --inputs "REQUEST.json" --out "output/result.json"
+python "$BUNDLE/model.py" --out "output/result.json"
 ```
+
+以上命令运行已生成包的保存场景。用费率文件生成的保存场景包可用 `--rates 新费率.json` 替换整组费率，不会重算费率上游公式。基准对账仅适用于原始费率。仅在运行包支持经确认的可变输入时追加 `--inputs REQUEST.json`。每一步的审阅要求保持不变。
 
 ## 开发与打包
 
@@ -82,4 +97,4 @@ python -m build --outdir output/package-build
 
 这些开发构建写入 `output/package-build/`。带版本的分发包请按[发布指南](docs/release.md)操作；该流程要求在全新目录中构建，并保留每份完整安装包。构建安装包不会批准或交付转换后的模型。
 
-参见[七步工作流](docs/workflow.md)、[CLI 指南](docs/cli.md)、[通用 Agent 约定](docs/design/generic_agent_contracts.md)、[结果驱动分析指南](docs/design/result_driven_analysis.md)和[报告约定](docs/design/model_conversion_report.md)。`input/` 和 `output/` 下的源工作簿及运行证据属于本地数据。根目录 README 中英文版本为双语；其他作者编写的项目文档为英语。
+参见[七步工作流](docs/workflow.md)、[CLI 指南](docs/cli.md)、[通用 Agent 约定](docs/design/generic_agent_contracts.md)、[结果驱动分析指南](docs/design/result_driven_analysis.md)、[模型对象与计算执行设计提案](docs/design/model_objects_and_execution.md)和[报告约定](docs/design/model_conversion_report.md)。`input/` 和 `output/` 下的源工作簿及运行证据属于本地数据。根目录 README 中英文版本为双语；其他作者编写的项目文档为英语。

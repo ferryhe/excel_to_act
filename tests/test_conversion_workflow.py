@@ -12,6 +12,30 @@ from excel_to_act.steps.step4.generator import generate_model
 from excel_to_act.steps.step3 import input_boundary
 
 
+def test_same_inventory_is_hashed_once_per_check_and_rechecked_next_time(tmp_path, monkeypatch):
+    shared = tmp_path / "inventory.json"
+    shared.write_text("one")
+    binding = {"path": str(shared), "sha256": workflow.hash_file(shared)}
+    revision = {"input_files": {"first": binding, "second": binding}, "artifact": {}}
+    calls = []
+    original = workflow.hash_file
+
+    def record(path):
+        calls.append(path)
+        return original(path)
+
+    monkeypatch.setattr(workflow, "hash_file", record)
+    manifest = {"schema_version": "conversion.workflow.v2", "origin": "native"}
+    reasons = workflow._revision_staleness(tmp_path, manifest, 3, revision)
+    assert not any(reason.startswith("input file") for reason in reasons)
+    assert calls == [shared]
+    shared.write_text("two")
+    reasons = workflow._revision_staleness(tmp_path, manifest, 3, revision)
+    assert [reason for reason in reasons if reason.startswith("input file")] == [
+        "input file changed or missing: first", "input file changed or missing: second"]
+    assert calls == [shared, shared]
+
+
 def _delegated_stage3(root: Path, tmp_path: Path, *, mode: str = "production") -> tuple[Path, dict]:
     source = {"workbook_sha256": "a" * 64, "source_id": "source-1", "run_id": "run-1"}
     if mode == "synthetic_fixture":

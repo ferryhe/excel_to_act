@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import itertools
 import math
 from pathlib import Path
 import re
@@ -17,6 +16,7 @@ from excel_to_act.steps.conversion_workflow import (
     display_report_axes,
     display_report_value,
     hash_file,
+    json_bytes,
     load_workflow,
     read_json,
     require_stage_approved,
@@ -24,8 +24,12 @@ from excel_to_act.steps.conversion_workflow import (
 from excel_to_act.steps.step3.workflow import _load_context, _read_stage
 from excel_to_act.steps.step3.input_boundary import confirmed_boundary_reference, _require_bound_workflow
 from excel_to_act.steps.step3.calculation import _parse_reference
+from excel_to_act.steps.step3.objects import ObjectAnalysis, object_markdown
+from excel_to_act.steps.step3.ontology import build_ontology, ontology_markdown
+from excel_to_act.schemas.step3_ontology import ModelOntology
+from excel_to_act.steps.step3.operators import branch_catalog
 from excel_to_act.steps.step3.exact_cases import (
-    _case_axes, _digest, verify_case_semantic_pair, verify_native_case_producer,
+    _case_axes, _check_case_axes, _digest, verify_case_semantic_pair, verify_native_case_producer,
 )
 from excel_to_act.steps.step3.tools.interface import (
     validate_output_interface_declarations,
@@ -42,7 +46,8 @@ _STATIC_ARTIFACTS = {
 }
 
 
-def create_design_report(analysis_dir: Path, design_path: Path, workflow_dir: Path) -> dict[str, Any]:
+def create_design_report(analysis_dir: Path, design_path: Path, workflow_dir: Path,
+                         *, preview_out: Path | None = None) -> dict[str, Any]:
     try:
         workflow_root, workflow = load_workflow(workflow_dir)
         _manifest, stage2 = require_stage_approved(workflow_root, 2)
@@ -158,9 +163,12 @@ def create_design_report(analysis_dir: Path, design_path: Path, workflow_dir: Pa
                    "evidence_policy": {"static_artifacts_only": True, "formula_calculation_performed": False,
                                        "native_excel_called": False, "formula_cache_used": False}}
         exact_cases = (design.get("tool_interface") or {}).get("support_domain", {}).get("cases", [])
+        if "object_model" in design and not declared_semantic:
+            raise ValueError("object_model requires a checked semantic plan")
+        objects = ObjectAnalysis(semantic_values["semantic_plan"], design) if declared_semantic else None
         if exact_cases:
             _validate_exact_cases_for_design(exact_cases, boundary_reference, boundary_json,
-                                             source_copy, context_dir, analysis, artifacts)
+                                             source_copy, context_dir, analysis, artifacts, objects=objects)
             payload["evidence_policy"]["static_artifacts_only"] = False
             payload["evidence_policy"]["referenced_native_case_evidence"] = True
             payload["case_semantics"] = [
@@ -169,12 +177,29 @@ def create_design_report(analysis_dir: Path, design_path: Path, workflow_dir: Pa
                  "plan_sha256": case["plan"]["sha256"],
                  "coverage": read_json(Path(case["plan"]["path"]))["coverage"]}
                 for case in exact_cases]
+            domain = design["tool_interface"]["support_domain"]
+            variation_ids = {row["case_id"] for row in payload["case_semantics"][1:]}
+            for name in ("boundary", "random"):
+                if not set(domain.get("variation_groups", {}).get(name, [])) <= variation_ids:
+                    raise ValueError(f"{name} cases must identify approved non-baseline variations")
+        if objects is not None:
+            trace_path = semantic_inputs.get("step3_active_trace") or semantic_inputs["step3_source_candidate_trace"]
+            trace = read_json(trace_path)
+            payload["object_analysis"] = objects.finish(trace if not exact_cases else {})
+            payload["ontology"] = build_ontology(semantic_values["semantic_plan"], trace, payload)
+            policy = design.get("object_model", {})
+            payload["branch_catalog"] = branch_catalog(
+                ModelOntology.model_validate(payload["ontology"]), policy.get("branch_exclusions"),
+                policy.get("exception_tests"))
         if boundary_reference is not None:
             payload["input_boundary_reference"] = boundary_reference
+        if preview_out is not None:
+            payload["status"] = "preview"
         markdown = _design_markdown(
             payload,
+            workflow_link=(workflow_root / "workflow.json").as_posix() if preview_out else "../../workflow.json",
             boundary_link=(
-                (Path("..") / boundary_json.parent.name / boundary_json.name).as_posix()
+                (boundary_json if preview_out else Path("..") / boundary_json.parent.name / boundary_json.name).as_posix()
                 if boundary_json is not None else None
             ),
         )
@@ -201,6 +226,13 @@ def create_design_report(analysis_dir: Path, design_path: Path, workflow_dir: Pa
                 input_files[f"exact_case_{index:02d}_{name}"] = path
             for name in ("plan", "profile"):
                 input_files[f"exact_case_{index:02d}_{name}_markdown"] = Path(case[name]["path"]).with_suffix(".md")
+        if preview_out is not None:
+            directory = preview_out.expanduser().resolve()
+            directory.mkdir(parents=True, exist_ok=False)
+            (directory / "analysis_design.json").write_bytes(json_bytes(payload))
+            (directory / "analysis_design.md").write_text(markdown, encoding="utf-8")
+            return {"tool": payload["tool"], "status": "pass", "preview": str(directory),
+                    "revision_created": False}
         revision = append_stage_artifact(workflow_root, 3, "analysis_design.json", payload, markdown,
                                          input_files=input_files,
                                          input_stages={2: stage2["artifact"]})
@@ -212,11 +244,30 @@ def create_design_report(analysis_dir: Path, design_path: Path, workflow_dir: Pa
                 "reason": str(exc)}
 
 
+def _check_case_targets(targets: list[dict], plan: dict, index: int) -> None:
+    """A formula trace can start directly at a cell without ever reading its output name."""
+    names = {item["name"].casefold(): item for item in
+             plan.get("reference_resolution", {}).get("named_references", [])}
+    for target in targets:
+        selector = target["selector"]
+        if target.get("shape") != [] or _parse_reference(selector, "") is not None:
+            continue
+        binding = names.get(selector.casefold(), {})
+        cells = target["start_cells"]
+        expected = _parse_reference(cells[0], "") if len(cells) == 1 else None
+        actual = _parse_reference(binding.get("source_ref", ""), "")
+        if (not binding.get("variable_id") or expected is None or actual is None
+                or actual.address.casefold() != expected.address.casefold()):
+            raise ValueError(f"exact-case {index} needs the named scalar output {selector} "
+                             f"bound to {target['start_cells']}")
+
+
 def _validate_exact_cases_for_design(cases: list[dict[str, Any]], boundary_reference: dict[str, Any] | None,
                                      boundary_path: Path | None, source_path: Path,
                                      analysis_dir: Path | None = None,
                                      analysis: dict[str, Any] | None = None,
-                                     artifacts: dict[str, dict[str, str]] | None = None) -> None:
+                                     artifacts: dict[str, dict[str, str]] | None = None, *,
+                                     objects: ObjectAnalysis | None = None) -> None:
     if boundary_reference is None or boundary_path is None:
         raise ValueError("exact cases need a confirmed current input boundary")
     boundary = read_json(boundary_path)
@@ -228,6 +279,10 @@ def _validate_exact_cases_for_design(cases: list[dict[str, Any]], boundary_refer
         raise ValueError("exact-case design omits or repeats a confirmed public request")
     axes = []
     pair_paths: set[tuple[str, str]] = set()
+    if analysis_dir is not None:
+        from excel_to_act.steps.step3.semantic import case_plan_checker
+
+        check = case_plan_checker(analysis_dir)
     for index, case in enumerate(cases, 1):
         case_artifacts = {}
         for label, reference in case.items():
@@ -254,6 +309,9 @@ def _validate_exact_cases_for_design(cases: list[dict[str, Any]], boundary_refer
             raise ValueError(f"exact-case {index} source, request, native, or boundary binding differs")
         verify_native_case_producer(producer, case, source_path, raw, public)
         plan, profile, _nested = verify_case_semantic_pair(case, source_sha256, hash_file(boundary_path))
+        _check_case_targets(boundary.get("target_selection", {}).get("targets", []), plan, index)
+        if objects is not None:
+            objects.observe(trace, raw["input_overrides"])
         pair = (case["plan"]["path"], case["profile"]["path"])
         if pair in pair_paths or any(path in previous for previous in pair_paths for path in pair):
             raise ValueError(f"exact-case {index} reuses another case's plan or profile")
@@ -273,14 +331,11 @@ def _validate_exact_cases_for_design(cases: list[dict[str, Any]], boundary_refer
                     analysis["binding"]["artifacts"]["inventory_sha256"]):
                 raise ValueError(f"exact-case {index} analysis fields, dependencies or inventory differ")
         if analysis_dir is not None:
-            from excel_to_act.steps.step3.semantic import validate_case_semantic_plan
-
-            checked = validate_case_semantic_plan(analysis_dir, Path(case["plan"]["path"]))
-            if checked["status"] != "pass":
-                raise ValueError(f"exact-case {index} semantic plan is stale: {checked['reason']}")
-    expected = set(itertools.product(*sample["case_axes"].values()))
-    if len(set(axes)) != len(axes) or set(axes) != expected:
-        raise ValueError("exact-case design does not cover each confirmed scenario once")
+            try:
+                check(Path(case["plan"]["path"]))
+            except (ValueError, OSError, KeyError, TypeError) as exc:
+                raise ValueError(f"exact-case {index} semantic plan is stale: {exc}") from exc
+    _check_case_axes(sample, axes)
 
 
 def _validate_design_content(design: dict[str, Any]) -> None:
@@ -504,6 +559,10 @@ def _design_evidence_markdown(value: dict[str, Any]) -> str:
         lines.append("No per-object tool-interface declarations were supplied; the derived contract will mark those facts unknown and block runtime readiness.")
     domain = (tool_interface or {}).get("support_domain", {})
     if domain.get("status") == "exact_cases":
+        if value.get("case_semantics"):
+            lines.append(f"Step 5 baseline request: `{value['case_semantics'][0]['case_id']}`.")
+        if domain.get("variation_groups"):
+            lines.append(f"Declared boundary and random samples: `{json.dumps(domain['variation_groups'])}`.")
         lines.extend(["", f"Finite same-request evidence: {len(domain['cases'])} exact hash-bound cases; "
                       "each cites its raw request, public request, sealed native producer, and current-source formula trace.",
                       "The current Stage 4 discovery and case support certificate must still be built and checked. "
@@ -844,6 +903,18 @@ def _design_markdown(
             lines.append(f"| `{case['case_id']}` | {coverage['ordinary_formula_members_mapped']} | "
                          f"{coverage['array_formula_followers_mapped']} | "
                          f"`{case['profile_sha256']}` | `{case['plan_sha256']}` |")
+    lines.extend(object_markdown(value.get("object_analysis")))
+    if "ontology" in value:
+        lines.extend(ontology_markdown(value["ontology"]))
+    if "branch_catalog" in value:
+        catalog = value["branch_catalog"]
+        lines.extend(["", "## Conditional coverage", "", f"Decision sites: {len(catalog['sites'])}",
+                      "Each outcome needs evidence or an explicit reason in this design.", ""])
+        lines.extend(f"- `{key}` — {note}" for key, note in catalog["exclusions"].items())
+        for arm, test in catalog.get("exception_tests", {}).items():
+            lines.append(f"- `{arm}` — {test['reason']} Use `{test['case_id']}`, inject "
+                         f"`{test['forced_value']['excel_error']}` at `{test['forced_cell']}` "
+                         f"and expect `{test['expected']!r}` at `{catalog['sites'][arm.rsplit('/', 1)[0]]['origin']}`.")
     lines.extend(["", "## Limits and unresolved items", ""])
     questions = design.get("open_questions")
     if isinstance(questions, list):
@@ -873,8 +944,12 @@ def _design_markdown(
     if boundary:
         link = boundary_link or boundary.get("artifact", {}).get("json", "Not recorded")
         lines.append(f"- Confirmed input-boundary JSON: [input_boundary.json](<{Path(link).as_posix()}>).")
+    if value.get("status") == "preview":
+        lines.insert(0, "**Preview only. No revision was created and no approval changed.**\n")
+        lines.append("- Generate a workflow revision before requesting review.")
+    else:
+        lines.append("- Next: the Agent reviews this exact JSON/Markdown pair first. After Agent PASS, the actual human reviews it after an explicit response. TypeSafe delegation and live TypeSafe review commands are disabled.")
     lines.extend([
-        "- Next: the Agent reviews this exact JSON/Markdown pair first. After Agent PASS, the actual human reviews it after an explicit response. TypeSafe delegation and live TypeSafe review commands are disabled.",
         "- A question that clarifies material target, scope, input kind, axis, units, or business meaning is not a final approval. To reject, route to the responsible current or earlier Step and refresh affected evidence.",
         "- Report creation status and Agent PASS are technical/review states; formal human acceptance remains in the current ledger.", "",
         "## Detailed design evidence", "",

@@ -4,9 +4,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$request = Get-Content -LiteralPath $RequestPath -Raw | ConvertFrom-Json
+$request = Get-Content -LiteralPath $RequestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $excel = $null
 $book = $null
+$calculationBook = $null
 
 function Get-CellRecord($cell) {
     $text = [string]$cell.Text
@@ -26,21 +27,53 @@ function Get-CellRecord($cell) {
     }
 }
 
-function Get-RangeRecord($workbook, $item) {
+function Get-RateWireValue($value) {
+    if ($value -isnot [double] -and $value -isnot [int] -and $value -isnot [long]) {
+        throw 'Oracle rate input did not read back as a number.'
+    }
+    return @{ binary64 = [BitConverter]::DoubleToInt64Bits([double]$value).ToString('X16') }
+}
+
+function Get-RangeRecord($workbook, $item, $rateCoordinates) {
     $worksheet = $workbook.Worksheets.Item([string]$item.sheet)
     $range = $worksheet.Range([string]$item.address)
+    $firstRow = $range.Row
+    $firstColumn = $range.Column
+    $height = $range.Rows.Count
+    $width = $range.Columns.Count
+    $values = $range.Value2
+    $source = $range.Formula
     $rows = [System.Collections.Generic.List[object]]::new()
     $formulas = [System.Collections.Generic.List[object]]::new()
     $errors = [System.Collections.Generic.List[object]]::new()
-    for ($row = 1; $row -le $range.Rows.Count; $row++) {
+    for ($row = 1; $row -le $height; $row++) {
         $valueRow = [System.Collections.Generic.List[object]]::new()
         $formulaRow = [System.Collections.Generic.List[object]]::new()
         $errorRow = [System.Collections.Generic.List[object]]::new()
-        for ($column = 1; $column -le $range.Columns.Count; $column++) {
-            $record = Get-CellRecord $range.Cells.Item($row, $column)
-            $valueRow.Add($record.value)
-            $formulaRow.Add($record.formula)
-            $errorRow.Add($record.excel_error)
+        for ($column = 1; $column -le $width; $column++) {
+            $errorCode = $null
+            if ($values -is [array] -and $source -is [array]) {
+                $value = $values[$row, $column]
+                $formula = [string]$source[$row, $column]
+            } else {
+                $value = $values
+                $formula = [string]$source
+            }
+            # Consult the formatted cell only for potential Excel error codes.
+            if ($value -is [int] -or $value -is [System.Runtime.InteropServices.ErrorWrapper] -or
+                (($height * $width -gt 1) -and ($values -isnot [array] -or $source -isnot [array]))) {
+                $record = Get-CellRecord $range.Cells.Item($row, $column)
+                $value = $record.value
+                $formula = $record.formula
+                $errorCode = $record.excel_error
+            }
+            if ($rateCoordinates.Count -gt 0 -and
+                $rateCoordinates.ContainsKey("$($item.sheet)!$($firstRow + $row - 1),$($firstColumn + $column - 1)")) {
+                $value = Get-RateWireValue $value
+            }
+            $valueRow.Add($value)
+            $formulaRow.Add($formula)
+            $errorRow.Add($errorCode)
         }
         $rows.Add(@($valueRow.ToArray()))
         $formulas.Add(@($formulaRow.ToArray()))
@@ -140,14 +173,53 @@ try {
     $excel.EnableEvents = $false
     $excel.AskToUpdateLinks = $false
     $excel.AutomationSecurity = 3
+    if ($request.rate_overrides) {
+        # Excel takes its calculation mode from the first workbook it opens.
+        $calculationBook = $excel.Workbooks.Add()
+        $excel.Calculation = -4135
+    }
     $book = $excel.Workbooks.Open([string]$request.copy_path, 0, $false)
 
-    $primary = @{}
-    if ($request.primary_input_addresses.Count -gt 0) {
-        $main = $book.Worksheets.Item('Main')
-        foreach ($address in $request.primary_input_addresses) {
-            $primary[[string]$address] = Get-CellRecord $main.Range([string]$address)
+    $rateBlocks = [System.Collections.Generic.List[object]]::new()
+    $rateCoordinates = @{}
+    # Batch only contiguous runs in the same column. Never write across a gap.
+    $rates = $request.rate_overrides
+    for ($start = 0; $start -lt $rates.Count; $start = $end) {
+        $item = $rates[$start]
+        if ($item.address -notmatch '^([A-Z]+)([0-9]+)$') { throw 'Invalid rate address' }
+        $letter = $Matches[1]
+        $first = [int]$Matches[2]
+        $end = $start + 1
+        while ($end -lt $rates.Count -and $rates[$end].sheet -eq $item.sheet -and
+               $rates[$end].address -eq "$letter$($first + $end - $start)") {
+            $end++
         }
+        $block = $book.Worksheets.Item([string]$item.sheet).Range("$($item.address):$($rates[$end-1].address)")
+        if ($block.HasFormula -ne $true -or $excel.Calculation -ne -4135) {
+            throw "Oracle rate replacement needs formula cells in manual calculation mode: $($item.qualified_address)"
+        }
+        $rateBlocks.Add(@{range=$block; start=$start; end=$end; original=$block.Formula})
+        $column = $block.Column
+        $numbers = [object[,]]::new(($end - $start), 1)
+        for ($i = $start; $i -lt $end; $i++) {
+            $rateCoordinates["$($item.sheet)!$($first + $i - $start),$column"] = $true
+            $numbers[($i - $start),0] = [BitConverter]::Int64BitsToDouble([Convert]::ToInt64([string]$rates[$i].value.binary64, 16))
+        }
+        if ($end - $start -eq 1) { $numbers = $numbers[0,0] }
+        $block.GetType().InvokeMember('Value2', [System.Reflection.BindingFlags]::SetProperty,
+            $null, $block, (,$numbers)) | Out-Null
+    }
+    $primary = @{}
+    $primarySheets = @{}
+    foreach ($item in $request.primary_input_addresses) {
+        $sheet = [string]$item.sheet
+        if (-not $primarySheets.ContainsKey($sheet)) {
+            $primarySheets[$sheet] = $book.Worksheets.Item($sheet)
+        }
+        $cell = $primarySheets[$sheet].Range([string]$item.address)
+        $record = Get-CellRecord $cell
+        $record.has_formula = [bool]$cell.HasFormula
+        $primary[[string]$item.key] = $record
     }
     $applied = @{}
     foreach ($item in $request.input_overrides) {
@@ -171,6 +243,32 @@ try {
     $excel.CalculateFullRebuild()
     $timer.Stop()
 
+    $rateReadbacks = @{}
+    foreach ($run in $rateBlocks) {
+        if ($run.range.HasFormula -ne $false) { throw 'Rates must read back as literals.' }
+        $actual = $run.range.Value2
+        $literals = $run.range.Formula
+        $original = $run.original
+        for ($i = $run.start; $i -lt $run.end; $i++) {
+            $row = $i - $run.start + 1
+            if ($run.end - $run.start -gt 1) {
+                $value = $actual[$row,1]
+                $literal = $literals[$row,1]
+                $formula = $original[$row,1]
+            } else {
+                $value = $actual
+                $literal = $literals
+                $formula = $original
+            }
+            $rateReadbacks[[string]$rates[$i].qualified_address] = @{
+                value = Get-RateWireValue $value
+                has_formula = $false
+                formula = [string]$literal
+                original_formula = [string]$formula
+                excel_error = $null
+            }
+        }
+    }
     $afterTargets = @{}
     foreach ($name in $request.targets) {
         $namedRange = $book.Names.Item([string]$name).RefersToRange
@@ -180,7 +278,7 @@ try {
     }
     $afterRanges = @{}
     foreach ($item in $request.ranges) {
-        $afterRanges[[string]$item.qualified_address] = Get-RangeRecord $book $item
+        $afterRanges[[string]$item.qualified_address] = Get-RangeRecord $book $item $rateCoordinates
     }
 
     $settings = @{
@@ -189,6 +287,7 @@ try {
         max_change = [double]$excel.MaxChange
         calculation = [int]$excel.Calculation
         version = [string]$excel.Version
+        date_1904 = [bool]$book.Date1904
     }
     $afterCells = @{}
     $standardNames = @{
@@ -237,12 +336,20 @@ try {
         premium_values_B9_CD115 = $premiumValues
         premium_formulas_B9_CD115 = $premiumFormulas
     }
+    if ($request.rate_overrides) {
+        $result.rate_overrides = @($request.rate_overrides)
+        $result.rate_readback = $rateReadbacks
+    }
     $json = $result | ConvertTo-Json -Depth 100
     $encoding = [System.Text.UTF8Encoding]::new($false)
     [System.IO.File]::WriteAllText($OutputPath, $json, $encoding)
 } finally {
     if ($book -ne $null) {
         $book.Close($false)
+    }
+    if ($calculationBook -ne $null) {
+        $calculationBook.Close($false)
+        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($calculationBook)
     }
     if ($excel -ne $null) {
         $excel.Quit()

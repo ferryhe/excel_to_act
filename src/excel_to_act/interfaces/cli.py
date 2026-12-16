@@ -29,6 +29,7 @@ from excel_to_act.steps.step3.profiling import (
     profile_source_families,
 )
 from excel_to_act.steps.step3.input_boundary import create_input_boundary
+from excel_to_act.steps.step3.drafts import draft_input_catalog, draft_semantic_map
 from excel_to_act.steps.step3.exact_cases import produce_exact_cases
 from excel_to_act.steps.step3.tools.interface import export_tool_interface
 from excel_to_act.steps.conversion_workflow import load_workflow, record_decision, workflow_origin, workflow_status
@@ -38,7 +39,7 @@ from excel_to_act.steps.step3.design import create_design_report
 from excel_to_act.steps.step4 import (
     capture_external_inputs, create_implementation_plan, discover_active_trace, generate_model,
 )
-from excel_to_act.steps.step5 import capture_oracle, finalize_cases, reconcile, validate_generated
+from excel_to_act.steps.step5 import capture_oracle, finalize_cases, reconcile, run_variations, validate_generated
 from excel_to_act.steps.step5.tools import tool_catalog as step5_tool_catalog
 from excel_to_act.steps.step6.tools import tool_catalog as step6_tool_catalog
 from excel_to_act.steps.seven_stage import bind_native_comparison, create_attached_workflow, create_candidate, deliver, revoke_delivery
@@ -488,6 +489,33 @@ def step3_prepare(
         raise typer.Exit(code=1)
 
 
+@step3_app.command("draft-catalog")
+def step3_draft_catalog(
+    analysis: Path = typer.Option(..., "--analysis", exists=True, file_okay=False),
+    targets: Path = typer.Option(..., "--targets", exists=True, dir_okay=False, readable=True),
+    out: Path = typer.Option(..., "--out", "-o"),
+) -> None:
+    """Draft editable source objects for an exact target selection."""
+    result = draft_input_catalog(analysis, targets, out)
+    _emit_json(result)
+    if result["status"] != "pass":
+        raise typer.Exit(code=1)
+
+
+@step3_app.command("draft-semantic-map")
+def step3_draft_semantic_map(
+    analysis: Path = typer.Option(..., "--analysis", exists=True, file_okay=False),
+    source_trace: Path = typer.Option(..., "--source-trace", exists=True, dir_okay=False, readable=True),
+    profile: Path = typer.Option(..., "--profile", exists=True, dir_okay=False, readable=True),
+    out: Path = typer.Option(..., "--out", "-o"),
+) -> None:
+    """Draft editable mappings from the current confirmed-catalog trace and profile."""
+    result = draft_semantic_map(analysis, source_trace, profile, out)
+    _emit_json(result)
+    if result["status"] != "pass":
+        raise typer.Exit(code=1)
+
+
 @step3_app.command("input-catalog")
 def step3_input_catalog(
     analysis: Path = typer.Option(..., "--analysis", exists=True, file_okay=False,
@@ -682,10 +710,11 @@ def step3_report(
                                 help="Agent-authored step3.analysis_design.input.v1 JSON"),
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False,
                                   help="Workflow directory with approved Step 2 checkpoint"),
+    preview_out: Path | None = typer.Option(None, "--preview-out", help="Check and render in a new directory without changing workflow revisions"),
 ) -> None:
     """Create a reviewable source-bound analysis/design report; performs no formula calculation."""
     _reject_upstream_write(workflow)
-    result = create_design_report(analysis, design, workflow)
+    result = create_design_report(analysis, design, workflow, preview_out=preview_out)
     _emit_json(result)
     if result.get("status") != "pass":
         raise typer.Exit(code=1)
@@ -714,6 +743,56 @@ def step4_agent() -> None:
 def step4_tools() -> None:
     """Print Step 4 generation actions and limits."""
     _emit_json(step4_tool_catalog())
+
+
+@step3_app.command("export-ontology")
+def export_ontology(
+    workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+    domain: Path = typer.Option(..., "--domain", exists=True, dir_okay=False),
+    ontology: Path = typer.Option(..., "--ontology", exists=True, dir_okay=False),
+    out: Path = typer.Option(..., "--out", dir_okay=False),
+    extension: Path | None = typer.Option(None, "--extension", exists=True, dir_okay=False),
+) -> None:
+    """Export a portable exploratory definition from a checked exact-case base."""
+    from excel_to_act.steps.step3.portable import export_portable
+
+    try:
+        _emit_json(export_portable(workflow, domain, ontology, out, extension))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        _emit_json({"status": "blocked", "reason": str(exc)})
+        raise typer.Exit(code=1) from exc
+
+
+@step4_app.command("compile-ontology")
+def compile_ontology(
+    ontology: Path = typer.Option(..., "--ontology", exists=True, dir_okay=False),
+    out: Path = typer.Option(..., "--out", file_okay=False),
+) -> None:
+    """Generate offline Python directly from one portable definition."""
+    from excel_to_act.steps.step4.generalize import compile_portable
+
+    try:
+        _emit_json(compile_portable(ontology, out))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        _emit_json({"status": "blocked", "reason": str(exc)})
+        raise typer.Exit(code=1) from exc
+
+
+@app.command("generalize")
+def generalize(
+    workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+    domain: Path = typer.Option(..., "--domain", exists=True, dir_okay=False),
+    out: Path = typer.Option(..., "--out", file_okay=False),
+    ontology: Path | None = typer.Option(None, "--ontology", exists=True, dir_okay=False),
+) -> None:
+    """Compile a separate exploratory model without changing workflow approvals."""
+    from excel_to_act.steps.step4.generalize import build_parametric_model
+
+    try:
+        _emit_json(build_parametric_model(workflow, domain, out, ontology))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        _emit_json({"status": "blocked", "reason": str(exc)})
+        raise typer.Exit(code=1) from exc
 
 
 @step4_app.command("generate")
@@ -757,10 +836,14 @@ def step4_discover(workflow: Path = typer.Option(..., "--workflow", exists=True,
 @step4_app.command("capture-external")
 def step4_capture_external(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+    rate_file: Path | None = typer.Option(None, "--rate-file", exists=True, dir_okay=False, readable=True),
 ) -> None:
-    """Capture only formula-derived input vectors approved by the current Step 3 design."""
+    """Bind formula-derived input vectors approved by the current Step 3 design.
+
+    Supply a rate JSON file with --rate-file or capture the vectors in native Excel.
+    """
     _reject_upstream_write(workflow)
-    result = capture_external_inputs(workflow)
+    result = capture_external_inputs(workflow, rate_file)
     _emit_json(result)
     if result.get("status") != "pass":
         raise typer.Exit(code=1)
@@ -823,14 +906,34 @@ def step5_reconcile(
         raise typer.Exit(code=1)
 
 
+@step5_app.command("run-variations")
+def step5_run_variations(
+    workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+    exception_report: list[Path] | None = typer.Option(
+        None, "--exception-report", exists=True, dir_okay=False, readable=True,
+        help="Repeat for each reviewed error-injection test",
+    ),
+) -> None:
+    """Run every approved case in Excel and Python and prepare formal Step 5 review."""
+    _reject_upstream_write(workflow)
+    result = run_variations(workflow, exception_reports=exception_report)
+    _emit_json(result)
+    if result.get("status") != "pass":
+        raise typer.Exit(code=1)
+
+
 @step5_app.command("finalize-cases")
 def step5_finalize_cases(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
     case_report: list[Path] = typer.Option(..., "--case-report", exists=True, dir_okay=False, readable=True),
+    exception_report: list[Path] | None = typer.Option(
+        None, "--exception-report", exists=True, dir_okay=False, readable=True,
+        help="Error-injection probe kept outside the branch coverage denominator",
+    ),
 ) -> None:
-    """Create one formal Stage 5 pair from all 32 current exact-case receipts."""
+    """Create one formal Stage 5 pair from every current approved exact-case receipt."""
     _reject_upstream_write(workflow)
-    result = finalize_cases(workflow, case_report)
+    result = finalize_cases(workflow, case_report, exception_reports=exception_report or [])
     _emit_json(result)
     if result.get("status") != "pass":
         raise typer.Exit(code=1)

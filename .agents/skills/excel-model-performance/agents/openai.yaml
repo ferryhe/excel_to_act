@@ -1,0 +1,4 @@
+interface:
+  display_name: "Excel Model Performance"
+  short_description: "Profile Python batches and reconcile with Excel"
+  default_prompt: "Use $excel-model-performance to optimize my generated Python model and verify the same cases against Excel."

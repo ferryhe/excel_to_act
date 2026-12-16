@@ -8,6 +8,10 @@ Use the complete [`excel-to-act` skill](.agents/skills/excel-to-act/SKILL.md) fo
 
 Excel to Act converts Excel models into standalone Python tools through seven reviewed stages: extraction, indexing, input confirmation and design, code generation, validation, internal delivery, and a final conversion report. Start with `step1 report` after extraction is finalized. Each stage requires Agent review followed by an explicit human decision on its exact JSON/Markdown report pair.
 
+For new input combinations in a reviewed variable model, see [Exploring new input combinations](docs/cli.md#exploring-new-input-combinations). The separate Python model leaves the accepted cases and their approvals unchanged.
+
+For [batch calculations](docs/cli.md#batch-calculations), supply an ordered list of named scenarios. The [performance skill](.agents/skills/excel-model-performance/SKILL.md) measures the speedup and checks scenario-level results.
+
 ## Workflow
 
 ```mermaid
@@ -32,7 +36,7 @@ flowchart TD
     A1 & A2 & A3I & A3 & A4 & A5 & A6 & A7 -->|reject| R[Return to a responsible stage · revise · review]
 ```
 
-Use `step1 report --run FINAL_RUN --out NEW_DIR`, then follow the Step 2–5 commands and review gates. After Step 5 is approved, bind a matching comparison with `workflow bind-comparison --workflow NEW_DIR --comparison COMPARISON.json --comparison-sha256 APPROVED_SHA256`; obtain the digest from a separate verification record. `workflow status --workflow DIR` shows current evidence, effective internal delivery, and the next permitted stage. Step 6 requires review of its exact package and report pair before delivery, followed by successful execution and readback of the delivered files. The [workflow guide](docs/workflow.md) also describes attaching approved parent evidence as read-only input.
+Use `step1 report --run FINAL_RUN --out NEW_DIR`, then follow the Step 2–5 commands and review gates. A passing saved-scenario comparison verifies a standalone Python bundle for that scenario. Step 6 internal delivery also requires a variable-input contract and matching case evidence. Native `exact_cases` workflows use the approved Step 5 aggregate report directly. See [delivery prerequisites](docs/cli.md#6-package-and-internally-deliver-the-approved-tool) for the other routes. `workflow status --workflow DIR` shows current evidence, effective internal delivery, and the next permitted stage. Step 6 requires review of its exact package and report pair before delivery, followed by successful execution and readback of the delivered files. The [workflow guide](docs/workflow.md) also describes attaching approved parent evidence as read-only input.
 
 ## CLI and deliverables
 
@@ -57,7 +61,16 @@ Primary handoffs lead with the decision, scope, verified results, limits, unreso
 
 Python 3.11+ is required. Install the optional `vba` extra when using the VBA inspection tools.
 
-The [Step 1 demo](examples/README.md) creates its own synthetic workbook and runs extraction through finalization. For a design with an `exact_cases` support domain, follow the [finite-case preparation](docs/cli.md#finite-case-preparation) and [32-case validation](docs/cli.md#exact-case-validation) routes. Each request needs its own validation and matching native capture; only `finalize-cases` over all 32 approved cases creates the formal Step 5 checkpoint.
+For a first conversion, verify one saved scenario before opening the model to variable inputs.
+
+The [runnable example](examples/README.md#saved-scenario-from-excel-to-python) shows all five input files and checks a three-sheet model with an optional native Excel comparison.
+
+1. **Choose a result.** Start with a scalar formula named at workbook level. Record the cell, units and intended use. Step 3 can analyze larger regions. Confirm that every output has an executable name binding before generation.
+2. **Define the inputs.** Use `step3 draft-catalog` to trace backward from the result. Review raw inputs, axes, constants and external data. Follow the [Step 3 guide](docs/cli.md#3-explore-and-report-the-design) to confirm the catalog. Keep that analysis intact. Trace and profile formulas in a new directory, run `step3 draft-semantic-map`, review the open items, then plan and check the model.
+3. **Generate and run.** Start with `step4 discover` when there are no external inputs. For external rates, follow the design and import them directly with `step4 capture-external --rate-file rates.json` or calculate them with native Excel using `step4 capture-external`. Run implementation preflight before Python generation.
+4. **Compare with Excel.** Run `validate`, `oracle` and `reconcile` in order for the [saved scenario](docs/cli.md#saved-scenario-validation). Check coverage first. For differences, start with the upstream input or formula identified by `first_divergence`. The report marks insufficient evidence as `unresolved`. Reconcile the saved scenario before considering variable inputs or delivery.
+
+The [Step 1 demo](examples/README.md) creates its own synthetic workbook and runs extraction through finalization. Native Step 5 approval requires [finite-case preparation](docs/cli.md#finite-case-preparation) and [variation testing](docs/cli.md#exact-case-validation). Run `excel-to-act step5 run-variations --workflow WORKFLOW_DIR` to check every approved request in isolated Python and native Excel. A saved scenario alone cannot pass this gate.
 
 ```powershell
 python -m pip install -e ".[vba]"
@@ -65,8 +78,10 @@ excel-to-act step1 tools
 excel-to-act step1 agent
 excel-to-act workflow status --workflow WORKFLOW_DIR
 $BUNDLE = "output/WORKFLOW/stage4/bundles/revision-NNNN/bundle"
-python "$BUNDLE/model.py" --inputs "REQUEST.json" --out "output/result.json"
+python "$BUNDLE/model.py" --out "output/result.json"
 ```
+
+This runs the generated bundle's saved scenario. Add `--inputs REQUEST.json` only for a bundle with an approved variable-input contract. The stage reviews still apply.
 
 ## Development and packaging
 
@@ -82,4 +97,4 @@ python -m build --outdir output/package-build
 
 These development builds go to `output/package-build/`. For a versioned distribution, use the [release guide](docs/release.md), which requires a new output directory before building and preserves each completed package. Building a package does not approve or deliver a converted model.
 
-See the [seven-stage workflow](docs/workflow.md), [CLI guide](docs/cli.md), [generic Agent contracts](docs/design/generic_agent_contracts.md), [result-driven analysis guide](docs/design/result_driven_analysis.md), and [report contract](docs/design/model_conversion_report.md). Source workbooks and run evidence under `input/` and `output/` are local data. The README pair is bilingual; other authored project documentation is in English.
+See the [seven-stage workflow](docs/workflow.md), [CLI guide](docs/cli.md), [generic Agent contracts](docs/design/generic_agent_contracts.md), [result-driven analysis guide](docs/design/result_driven_analysis.md), [model objects and execution proposal](docs/design/model_objects_and_execution.md), and [report contract](docs/design/model_conversion_report.md). Source workbooks and run evidence under `input/` and `output/` are local data. The README pair is bilingual; other authored project documentation is in English.

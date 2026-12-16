@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from datetime import date, datetime
+
 import pytest
+from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 
-from excel_to_act.steps.step3.calculation import CalculationBlocked, _parse_reference
+from excel_to_act.steps.step3.calculation import CalculationBlocked, FormulaEvaluator, _parse_reference
 from excel_to_act.steps.step4 import modular_runtime as runtime
+from excel_to_act.steps.step4.modular_bundle import _raw_literal
 from excel_to_act.steps.step4.modular_compiler import (
     SourceCell,
     _build_execution_schedule,
@@ -20,6 +24,8 @@ from excel_to_act.steps.step4.modular_compiler import (
 def _reference(address: str) -> str:
     if address == "Main!A1":
         return "runtime.logical_reference(values['policy.issue_age'], (), ())"
+    if address == "Main!B1":
+        return "runtime.logical_reference(values['policy.year_keys'], (0,), ())"
     if address == "Main!B1:B2":
         return "runtime.logical_reference(values['policy.year_keys'], (0,), (2,))"
     if address == "Main!C1":
@@ -31,7 +37,7 @@ def _name(name: str) -> str:
     raise CalculationBlocked(f"unmapped name: {name}")
 
 
-def _compile(formula: str, *, resolver=_reference, names=_name, indices=()) -> str:
+def _compile(formula: str | tuple, *, resolver=_reference, names=_name, indices=()) -> str:
     return compile_formula_function(
         "source_equation", formula, "Main", "Main!D1",
         lambda ref, sheet, owner: resolver(ref.address),
@@ -72,6 +78,52 @@ def test_false_and_blank_operands_emit_valid_python_and_if_is_lazy() -> None:
     assert _execute(ifna, {}) == 1
 
 
+def test_logical_indirect_preserves_named_cell_reference() -> None:
+    indirect = ("call", "INDIRECT", [("literal", "NamedRate")])
+    comparison = ("binary", ">", ("reference", _parse_reference("Main!A1", "")), ("literal", 2))
+    source = _compile(("call", "OR", [indirect, comparison]))
+    values = {"policy.issue_age": 2, "rate": "TRUE",
+              "__names__": {"namedrate": {"kind": "variable", "variable_id": "rate"}}}
+    assert _execute(source, values) is False
+
+
+def test_logical_if_preserves_the_selected_reference_and_keeps_other_arm_lazy() -> None:
+    condition = ("binary", ">", ("reference", _parse_reference("Main!A1", "")), ("literal", 0))
+    selection = ("call", "IF", [condition, ("name", "NamedFlag"), ("literal", "TRUE")])
+    source = _compile(("call", "OR", [selection, ("literal", False)]), names=lambda _: "values['flag']")
+    assert _execute(source, {"policy.issue_age": 1, "flag": "TRUE"}) is False
+    assert _execute(source, {"policy.issue_age": 0}) is True
+
+
+@pytest.mark.parametrize("value", [date(2024, 2, 7), datetime(2024, 2, 7)])
+def test_logical_date_reference_matches_source_evaluator(tmp_path, value) -> None:
+    formula = "=IFERROR(OR(A1),2)"
+    book = Workbook()
+    book.active.title = "Main"
+    book.active.append([value, formula])
+    path = tmp_path / "dates.xlsx"
+    book.save(path)
+    evaluator = FormulaEvaluator(path)
+    try:
+        assert evaluator.evaluate_cell("Main", 1, 2) is True
+    finally:
+        evaluator.close()
+    assert _execute(_compile(formula), {"policy.issue_age": _raw_literal(value, "d")}) is True
+
+
+@pytest.mark.parametrize("handler", ["IFERROR", "IFNA"])
+def test_compiled_error_handler_checks_single_cell_offset(handler) -> None:
+    cell = ("reference", _parse_reference("Main!B1", ""))
+    offset = ("call", "OFFSET", [cell, ("literal", 0), ("literal", 0)])
+    handled = ("call", handler, [offset, ("literal", 2)], "site")
+    source = _compile(("call", "SUM", [handled]))
+    for first, result, mask in [(3, 3, 1), (runtime.ExcelError("#N/A"), 2, 2)]:
+        hits = {}
+        assert _execute(source, {"policy.year_keys": [first, 7], "__branches__": hits}) == result
+        assert hits == {"site": mask}
+    assert _execute(_compile(handled), {"policy.year_keys": [3, 7]}) == [3]
+
+
 def test_dynamic_reference_is_lazy_but_active_unmapped_name_blocks() -> None:
     source = compile_formula_function(
         "source_equation", '=IF(FALSE,INDIRECT("Missing"),7)', "Main", "Main!D1",
@@ -95,6 +147,12 @@ def test_formula_result_scalarizes_cell_references_and_preserves_range_values() 
 
     vector = _compile("=IF(TRUE,B1:B2,0)")
     assert _execute(vector, {"policy.year_keys": [10, 20]}) == [10, 20]
+
+
+def test_compiled_ifna_checks_the_error_in_a_scalar_reference() -> None:
+    source = _compile("=_xlfn.IFNA(A1,4)")
+    assert _execute(source, {"policy.issue_age": {"excel_error": "#N/A"}}) == 4
+    assert _execute(source, {"policy.issue_age": {"excel_error": "#DIV/0!"}}) == runtime.ExcelError("#DIV/0!")
 
 
 def test_transpose_coerces_only_blank_referenced_cells_to_zero() -> None:
@@ -176,6 +234,8 @@ def test_column_overlay_vlookup_reads_only_the_selected_return_row() -> None:
     # B6 is absent from the approved inputs, but key 2 selects B7 and must not
     # force that unrelated header cell.
     assert runtime.vlookup(lambda: 2, lambda: table, lambda: 2, lambda: False) == 20
+    values["test.array_wrapper"][0] = 42
+    assert runtime.vlookup(lambda: 2, lambda: table, lambda: 2, lambda: False) == 42
 
     # If the lookup actually selects the absent cell, preserve the explicit
     # source-missing blocker instead of substituting a header or blank.
@@ -380,6 +440,58 @@ def _unsupported_preflight_plan(formula: str) -> tuple[dict[str, object], dict[s
     return plan, trace
 
 
+def test_offset_range_in_a_single_payment_case_keeps_the_scalar_anchor() -> None:
+    plan, trace = _unsupported_preflight_plan("=SUM(A1:OFFSET(A1,Term-1,0))")
+    plan["variables"].append({"variable_id": "loading", "role": "derived", "shape": [],
+        "axes": [], "dependencies": [], "source_extents": [{"ref": "Main!A1", "role": "formula_output",
+            "coordinate_mapping": {"kind": "scalar", "axes": []}}]})
+    plan["equation_families"].append({"family_id": "eq.loading", "function_name": "compute_loading"})
+    plan["source_mappings"].append({"source_family_id": "loading", "equation_family_id": "eq.loading",
+        "variable_id": "loading", "source_members": ["Main!A1"]})
+    trace["cells"].append({"address": "Main!A1", "formula": "=0.18", "role": "calculated_formula"})
+    compilation = compile_mapped_families(plan, trace, lambda *_: "values['term']")
+    namespace = {"runtime": runtime}
+    exec(compile(compilation["functions"]["calculate_preflight"], "formula_families.py", "exec"), namespace)
+    refs = compilation["source_family_bindings"]["preflight"]
+    for term, expected in ((1, 0.18), (2, runtime.ExcelError("#REF!"))):
+        assert namespace["calculate_preflight"]({"loading": 0.18, "term": term}, refs) == expected
+
+
+def test_offset_range_joins_metadata_to_the_mapped_column() -> None:
+    plan, trace = _unsupported_preflight_plan("=SUM(A1:OFFSET(A1,Term-1,0))")
+    plan["adapter_metadata_cells"] = [
+        {"address": "Main!A1", "group_id": "seeds", "indices": [1], "axes": [None]}]
+    plan["variables"].append({"variable_id": "model.series", "role": "derived", "shape": [2],
+        "axes": [{"name": "year"}], "dependencies": [], "source_extents": [
+            {"ref": "Main!A2:A3", "role": "formula_output",
+             "coordinate_mapping": {"kind": "row_ordinal", "axes": [{"axis": "year", "dimension": 0,
+                 "source_coordinate": "row", "origin": 2, "index_origin": 0}]}}]})
+    plan["equation_families"].append({"family_id": "eq.series", "function_name": "calculate_series"})
+    members = ["Main!A2", "Main!A3"]
+    plan["source_mappings"].append({"source_family_id": "series", "equation_family_id": "eq.series",
+        "variable_id": "model.series", "source_members": members})
+    trace["cells"].extend({"address": address, "formula": "=1", "role": "calculated_formula"}
+                          for address in members)
+
+    def resolve_name(*_: str) -> str:
+        return "values['term']"
+
+    compilation = compile_mapped_families(plan, trace, resolve_name)
+    source = compilation["functions"]["calculate_preflight"]
+    assert "runtime.range_to_row_offset" in source
+    namespace = {"runtime": runtime}
+    exec(compile(source, "formula_families.py", "exec"), namespace)
+    refs = compilation["source_family_bindings"]["preflight"]
+    values = {"__adapter_metadata__": {"seeds": [100, 1, 200]}, "model.series": [2, 4]}
+    for term, expected in ((1, 1), (2, 3), (3, 7), (0, runtime.ExcelError("#REF!")),
+                           (4, runtime.ExcelError("#REF!"))):
+        assert namespace["calculate_preflight"]({**values, "term": term}, refs) == expected
+
+    members.pop(0)
+    assert "runtime.range_to_row_offset" not in compile_mapped_families(
+        plan, trace, resolve_name)["functions"]["calculate_preflight"]
+
+
 def test_compiler_preflight_blocks_unsupported_active_reference_and_name() -> None:
     plan, trace = _unsupported_preflight_plan("=A1+1")
     trace["edges"] = [{"consumer": "Main!B1", "prerequisite": "Main!A1",
@@ -520,6 +632,10 @@ def test_approved_adapter_metadata_reference_lowers_to_grouped_logical_slot() ->
     assert "Premium!AL7" not in expression
     assert runtime.adapter_metadata({"__adapter_metadata__": {"premium.labels": ["MultipleCIInc"]}},
                                     "premium.labels", (0,)) == "MultipleCIInc"
+    transpose = _compile("=TRANSPOSE(Premium!AL7)", resolver=lambda _: expression)
+    for value, expected in ((None, 0), ("", ""), ({"excel_error": "#N/A"}, runtime.ExcelError("#N/A"))):
+        result = _execute(transpose, {"__adapter_metadata__": {"premium.labels": [value]}})
+        assert result == ([[expected]] if not isinstance(expected, runtime.ExcelError) else expected)
 
 
 def test_translated_formula_rows_share_metadata_axis_reference_body() -> None:
@@ -707,14 +823,15 @@ def test_copied_source_family_compiles_once_to_a_direct_indexed_function() -> No
 
 
 @pytest.mark.parametrize(
-    ("formulas", "expected_expression", "expected_value"),
+    ("formulas", "metadata", "expected_expression", "expected_value"),
     [
-        (["=A1+10", "=A2+10", "=A3+10"], "i0", 15),
-        (["=A$1+10", "=A$1+10", "=A$1+10"], "(0,)", 13),
+        (["=A1+10", "=A2+10", "=A3+10"], False, "i0", 15),
+        (["=A$1+10", "=A$1+10", "=A$1+10"], False, "(0,)", 13),
+        (["=A1+$A$1", "=A2+$A$1", "=A3+$A$1"], True, "(i0 + 3)", 8),
     ],
 )
 def test_family_alignment_uses_translated_source_indices_but_keeps_fixed_rows(
-    formulas: list[str], expected_expression: str, expected_value: int,
+    formulas: list[str], metadata: bool, expected_expression: str, expected_value: int,
 ) -> None:
     plan = {"variables": [
         {"variable_id": "raw.other", "shape": [3], "dependencies": [], "source_extents": [
@@ -729,15 +846,28 @@ def test_family_alignment_uses_translated_source_indices_but_keeps_fixed_rows(
     ], "equation_families": [{"family_id": "eq.age", "function_name": "age_step"}],
         "source_mappings": [{"source_family_id": "source.age", "equation_family_id": "eq.age",
             "variable_id": "model.age", "source_members": ["Main!B1", "Main!B2", "Main!B3"]}]}
+    if metadata:
+        plan["variables"].pop(0)
+        plan["adapter_metadata_cells"] = [
+            {"address": f"Main!A{row}", "group_id": "seeds", "indices": [index], "axes": ["source_row"]}
+            for row, index in enumerate((1, 4, 5), 1)]
     trace = {"cells": [{"address": f"Main!B{row}", "formula": formula, "role": "calculated_formula"}
                        for row, formula in enumerate(formulas, 1)]}
 
     result = compile_mapped_families(plan, trace, lambda name, sheet, owner: "None")
     source = result["functions"]["age_step"]
     namespace = {"runtime": runtime}
-    exec(compile(source, "formula_families.py", "exec"), namespace)
-    assert namespace["age_step"]({"raw.other": [3, 4, 5]}, ["raw.other"], 2) == expected_value
+    for function_source in result["functions"].values():
+        exec(compile(function_source, "formula_families.py", "exec"), namespace)
+    values = {"raw.other": [3, 4, 5], "__adapter_metadata__": {"seeds": [100, 3, 100, 100, 4, 5]}}
+    refs = result["source_family_bindings"]["source.age"]
+    assert namespace["age_step"](values, refs, 2) == expected_value
     assert expected_expression in source
+    if metadata:
+        assert namespace["age_step"](values, refs, 1) == 7
+        exception, = result["member_function_exceptions"]
+        assert exception["address"] == "Main!B1"
+        assert namespace[exception["function_name"]](values, exception["binding_variables"], 0) == 6
 
 
 def test_grouped_driver_runs_a_named_projection_loop_without_source_addresses() -> None:
@@ -1028,6 +1158,74 @@ def test_distinct_row_axis_names_do_not_merge_across_sheets() -> None:
     compilation = compile_mapped_families(plan, trace, lambda *_: "None")
     with pytest.raises(CalculationBlocked, match="same-pass execution-cluster cycle"):
         render_grouped_driver(plan, compilation)
+
+
+@pytest.mark.parametrize(("first_dependency", "second_dependency"), [
+    (None, "G1"),
+    (None, "J1"),
+    ("J1", "G1"),
+], ids=["scalar-bridge", "reverse-lag", "cell-cycle"])
+def test_same_sheet_scalar_can_run_between_source_row_loops(
+    first_dependency: str | None, second_dependency: str,
+) -> None:
+    plan = {"variables": {}, "equation_families": {}, "source_mappings": [],
+            "execution_plan": {"passes": [{"pass_id": "calculation",
+                "source_family_ids": ["after", "scalar", "before"]}]}}
+    row_axes = [{"axis": "year", "dimension": 0, "source_coordinate": "row",
+                 "origin": 1, "index_origin": 0}]
+    for family_id, members in (("before", ["G1", "G2"]), ("scalar", ["H1"]), ("after", ["J1", "J2"])):
+        scalar = family_id == "scalar"
+        axes = [] if scalar else row_axes
+        variable_id = f"model.{family_id}"
+        plan["variables"][variable_id] = {
+            "variable_id": variable_id, "role": "derived", "shape": [] if scalar else [2],
+            "axes": [] if scalar else [{"name": "year"}], "dependencies": [],
+            "equation_segments": [{"segment_id": family_id, "source_family_ids": [family_id],
+                "equation_family_ids": [f"eq.{family_id}"],
+                "execution": "scalar" if scalar else "vectorized",
+                "index_axis": None if scalar else "year", "index_start": 0,
+                "index_stop_exclusive": len(members)}],
+            "source_extents": [{"ref": f"Calc!{':'.join(members)}", "role": "formula_output",
+                "coordinate_mapping": {"kind": "scalar" if scalar else "row_ordinal", "axes": axes}}],
+        }
+        plan["source_mappings"].append({"source_family_id": family_id,
+            "equation_family_id": f"eq.{family_id}", "variable_id": variable_id,
+            "source_members": [f"Calc!{cell}" for cell in members], "index_mapping": {"axes": axes}})
+        plan["equation_families"][f"eq.{family_id}"] = {
+            "family_id": f"eq.{family_id}", "function_name": f"calculate_{family_id}"}
+
+    trace = {"cells": [
+        {"address": f"Calc!{cell}", "formula": formula, "role": "calculated_formula"}
+        for cell, formula in (("G1", f"={first_dependency}" if first_dependency else "=1"),
+                              ("G2", f"={second_dependency}+1"), ("H1", "=G1+2"),
+                              ("J1", "=H1+4"), ("J2", "=G1+J1"))
+    ], "edges": [
+        {"consumer": f"Calc!{consumer}", "prerequisite": f"Calc!{prerequisite}",
+         "relationship": "cell_reference"}
+        for consumer, prerequisite in (("G1", first_dependency), ("G2", second_dependency), ("H1", "G1"),
+                                       ("J1", "H1"), ("J2", "G1"), ("J2", "J1"))
+        if prerequisite is not None
+    ]}
+    compilation = compile_mapped_families(plan, trace, lambda *_: "None")
+    if first_dependency or second_dependency != "G1":
+        with pytest.raises(CalculationBlocked, match="same-pass execution-cluster cycle"):
+            render_grouped_driver(plan, compilation)
+        return
+
+    driver = render_grouped_driver(plan, compilation)
+    before, scalar, after = compilation["emitted_schedule"]["calculation"]
+    assert [before["families"], scalar["families"], after["families"]] == [["before"], ["scalar"], ["after"]]
+    assert before["loop_cluster_id"] != after["loop_cluster_id"]
+    assert driver.count("for _year in range(") == 2
+
+    namespace = {"runtime": runtime}
+    for source in compilation["functions"].values():
+        exec(compile(source, "formula_families.py", "exec"), namespace)
+    exec(compile(driver, "pricing.py", "exec"), namespace)
+    values = {"model.before": [None, None], "model.scalar": None, "model.after": [None, None]}
+    functions = {name: namespace[name] for name in compilation["functions"]}
+    namespace["run_pricing"](values, functions)
+    assert values == {"model.before": [1, 2], "model.scalar": 3, "model.after": [7, 8]}
 
 
 def test_distinct_row_axis_names_do_not_merge_external_family() -> None:

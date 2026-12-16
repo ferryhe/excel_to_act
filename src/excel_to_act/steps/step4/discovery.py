@@ -175,9 +175,9 @@ def discover_active_trace(workflow_dir: Path) -> dict[str, Any]:
         allowed_source_values: set[str] = set()
         if stage3.get("design", {}).get("semantic_mapping_required") is True:
             external_context, external_capture, external_capture_path, external_capture_file_hash = (
-                load_current_external_bundle(root))
+                load_current_external_bundle(root, allow_no_capture=True))
             if external_context["stage3_revision"]["artifact"]["json_sha256"] != stage3_revision["artifact"]["json_sha256"]:
-                raise ValueError("external capture context differs from the current approved Stage 3 design")
+                raise ValueError("candidate evidence differs from the current approved Stage 3 design")
             candidate_trace = external_context["candidate_trace"]
             candidate_profile_path, candidate_profile_sha = external_context["evidence_paths"]["candidate_profile"]
             candidate_trace_path, candidate_trace_sha = external_context["evidence_paths"]["candidate_trace"]
@@ -198,30 +198,32 @@ def discover_active_trace(workflow_dir: Path) -> dict[str, Any]:
             if not candidate_formulae:
                 raise ValueError("approved static candidate trace contains no formula members")
 
-            formula_by_address = {_cell_key(item["address"]): item
-                                  for item in external_capture["formula_cut_members"]}
-            for boundary in external_context["boundaries"]:
-                variable_id = boundary["boundary_variable_id"]
-                values = external_capture["external_values"].get(variable_id)
-                addresses = _addresses(boundary["source_range"])
-                if not isinstance(values, list) or len(values) != len(addresses):
-                    raise ValueError(f"captured external input has an invalid vector shape: {variable_id}")
-                for index, address in enumerate(addresses):
-                    key = _cell_key(address)
-                    formula_record = formula_by_address.get(key)
-                    if formula_record is None:
-                        raise ValueError(f"captured external formula member is missing: {address}")
-                    _record_external_override(external_overrides, address, {
-                        "boundary_variable_id": variable_id,
-                        "value": values[index],
-                        "source_formula": formula_record["formula"],
-                        "source_formula_sha256": formula_record["formula_sha256"],
-                        "capture_artifact_sha256": external_capture_file_hash,
-                    })
+            if external_capture is not None:
+                formula_by_address = {_cell_key(item["address"]): item
+                                      for item in external_capture["formula_cut_members"]}
+                for boundary in external_context["boundaries"]:
+                    variable_id = boundary["boundary_variable_id"]
+                    values = external_capture["external_values"].get(variable_id)
+                    addresses = _addresses(boundary["source_range"])
+                    if not isinstance(values, list) or len(values) != len(addresses):
+                        raise ValueError(f"captured external input has an invalid vector shape: {variable_id}")
+                    for index, address in enumerate(addresses):
+                        key = _cell_key(address)
+                        formula_record = formula_by_address.get(key)
+                        if formula_record is None:
+                            raise ValueError(f"captured external formula member is missing: {address}")
+                        _record_external_override(external_overrides, address, {
+                            "boundary_variable_id": variable_id,
+                            "value": values[index],
+                            "source_formula": formula_record["formula"],
+                            "source_formula_sha256": formula_record["formula_sha256"],
+                            "capture_artifact_sha256": external_capture_file_hash,
+                        })
             allowed_source_values = _declared_source_addresses(external_context)
-            model_scope = read_json(external_context["evidence_paths"]["model_scope"][0])
-            allowed_source_values.update(_approved_stored_empty_addresses(
-                source_path, source_hash, model_scope, candidate_trace))
+            scope = external_context["evidence_paths"].get("model_scope")
+            if scope is not None:
+                allowed_source_values.update(_approved_stored_empty_addresses(
+                    source_path, source_hash, read_json(scope[0]), candidate_trace))
 
         evaluator = FormulaEvaluator(source_path, external_overrides=external_overrides)
         target_values: dict[str, Any] = {}
@@ -272,7 +274,7 @@ def discover_active_trace(workflow_dir: Path) -> dict[str, Any]:
                 raise ValueError("active source reads are outside the accepted raw or adapter metadata boundary: "
                                  + ", ".join(unbound_raw[:8]))
         if set(_cell_key(item["address"]) for item in external_cells) - set(external_overrides):
-            raise ValueError("active external boundary read is not in the approved five-vector capture")
+            raise ValueError("active external boundary read is not in the approved capture")
 
         trace = {"schema_version": "step4.discovery_trace.v1", "source_path": str(source_path),
                  "source_sha256": source_hash,
@@ -294,7 +296,9 @@ def discover_active_trace(workflow_dir: Path) -> dict[str, Any]:
                  "source_error_values": [item for item in evaluator.cells.values()
                                          if isinstance(item.get("value"), dict) and "excel_error" in item["value"]],
                  "targets": target_values, "formula_cache_inputs": False,
-                 "native_excel_called": False, "external_values_from_native_capture": external_context is not None,
+                 "native_excel_called": False,
+                 "external_values_from_native_capture": (external_capture is not None
+                                                         and external_capture.get("source_mode") != "rate_file"),
                  "unresolved_frontier_count": 0,
                  "candidate_formula_member_count": len(candidate_formulae) if candidate_formulae else None,
                  "active_formula_member_count": len(formula_cells),
@@ -342,8 +346,11 @@ def discover_active_trace(workflow_dir: Path) -> dict[str, Any]:
                 f"Reached cells: {payload['counts']['cells']}; active generated formulas: {payload['counts']['formula_cells']}; external boundary inputs: {payload['counts']['external_boundary_cells']}; raw source cells: {payload['counts']['raw_source_cells']}; edges: {payload['counts']['dependency_edges']}.",
                 f"Names: {payload['counts']['names']}; lookups: {payload['counts']['lookups']}; branches: {payload['counts']['branches']}; dynamic ranges: {payload['counts']['dynamic_ranges']}.",
                 "The evaluator used formula text and raw workbook values; saved formula caches were not read.",
-                "Discovery used formula text and raw literals only. External vectors came from the separately bound native FullRebuild capture; discovery itself did not call Excel.",
-                (f"The active formula set is a strict subset of {payload['counts']['candidate_formula_member_count']} reviewed candidates; no formula caches were read."
+                ("External vectors came from the separately bound rate file."
+                 if external_capture and external_capture.get("source_mode") == "rate_file"
+                 else "External vectors came from the separately bound native Excel FullRebuild capture."
+                 if external_capture else "Discovery used no external vector capture."),
+                (f"The active formula set is covered by {payload['counts']['candidate_formula_member_count']} reviewed candidates."
                  if payload["counts"]["candidate_formula_member_count"] is not None
                  else "This trace has no separately bound static candidate profile; no formula caches were read."),
                 "This trace does not prove Excel equivalence.", "",
