@@ -164,6 +164,8 @@ Use only the bound workbook and evidence artifacts. Do not edit the source Excel
 
 ## Model objects and dependency review
 
+Use `object_model.branch_exclusions` for individually justified unreachable IF outcomes. An IFERROR or IFNA fallback needs an ordinary case or a dedicated `object_model.exception_tests` entry keyed by the full site and arm. Review its reason, control case, injected cell, Excel error and expected result. The control must exercise the normal path and expose both cells. Never use a fallback exclusion to bypass a test.
+
 The semantic design JSON contains a step3.ontology.v2 definition. Review inputs, calculations and outputs together. Supply a label, unit and business_formula in object_model.objects for each calculation where meaning is known. Only derived objects may carry a business formula. Confirm arguments, prior-period offsets, boundary seeds, Excel origin expressions and fill ranges. Compare each act.operators.v1 program with its source expression. Resolve unsupported operations before generation. Verify result selectors and output order, the exact scenario domain and direct data bindings.
 
 For a semantic design, inspect the object_analysis section of step3 report. Use object_model.profiles to assign every raw and external variable ID to fixed, P (policy), S (scenario) or PS within each explicitly named shock definition. Unannotated inputs default to PS. In object_model.objects, annotate module, coverage and unit where known. Specify time_origin as the sheet row of the first common projection period, or index_axis for an unrelated lookup dimension. Never infer time from a copied formula or a vectorized label.

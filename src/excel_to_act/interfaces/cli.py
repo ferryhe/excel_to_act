@@ -909,10 +909,14 @@ def step5_reconcile(
 @step5_app.command("run-variations")
 def step5_run_variations(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+    exception_report: list[Path] | None = typer.Option(
+        None, "--exception-report", exists=True, dir_okay=False, readable=True,
+        help="Repeat for each reviewed error-injection test",
+    ),
 ) -> None:
     """Run every approved case in Excel and Python and prepare formal Step 5 review."""
     _reject_upstream_write(workflow)
-    result = run_variations(workflow)
+    result = run_variations(workflow, exception_reports=exception_report)
     _emit_json(result)
     if result.get("status") != "pass":
         raise typer.Exit(code=1)

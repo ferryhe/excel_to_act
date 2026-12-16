@@ -195,14 +195,14 @@ def prepare_model(workflow: Path, domain_path: Path, out: Path, ontology: Path |
     if definition is not None and not isinstance(definition, dict):
         raise ValueError("Expected a Step 3 report or definition")
     design_input = definition if ontology else design
-    exclusions = (design_input or {}).get("design", {}).get("object_model", {}).get("branch_exclusions")
+    policy = (design_input or {}).get("design", {}).get("object_model", {})
     if ontology and isinstance(definition, dict) and "ontology" in definition:
         definition = definition["ontology"]
     programs = None
     provenance = {}
     if ontology or (definition is not None and definition.get("schema_version") != "step3.ontology.v1"):
         model = ModelOntology.model_validate(definition)
-        layout["branch_catalog"] = branch_catalog(model, exclusions)
+        layout["branch_catalog"] = branch_catalog(model, policy.get("branch_exclusions"), policy.get("exception_tests"))
         programs = bind_ontology(model, plan, design["analysis"]["artifacts"]["semantic_plan"]["sha256"])
         contract = layout["variable_contract"]
         mutable = {spec["variable_id"] for spec in contract["mutable"].values()}
@@ -255,7 +255,8 @@ def compile_portable(ontology: Path, out: Path) -> dict:
             or layout["raw_bindings"] != bundle._raw_bindings(plan, index, variables)
             or any(x["address"] not in data["raw"] for x in layout["raw_bindings"])
             or {k: x.refs for k, x in model.outputs.items()} != {k: [v] for k, v in layout["target_bindings"].items()}
-            or branch_catalog(model, layout["branch_catalog"]["exclusions"]) != layout["branch_catalog"]):
+            or branch_catalog(model, layout["branch_catalog"]["exclusions"],
+                              layout["branch_catalog"].get("exception_tests")) != layout["branch_catalog"]):
         raise ValueError("Inconsistent portable model bindings")
     functions, deferred = _compile(plan, None, layout, programs)
     metadata = dict(scope="exploratory", source_sha256=model.source_sha256, portable_sha256=digest,

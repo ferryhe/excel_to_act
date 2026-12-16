@@ -7,7 +7,7 @@ from excel_to_act.schemas.step3_ontology import Formula, ModelOntology
 from excel_to_act.steps.step3.calculation import _Parser
 from excel_to_act.steps.step3.objects import ObjectAnalysis
 from excel_to_act.steps.step3.ontology import _templates, build_ontology, ontology_markdown
-from excel_to_act.steps.step3.operators import formula_program, lower_program
+from excel_to_act.steps.step3.operators import branch_catalog, formula_program, lower_program
 from excel_to_act.steps.step4.modular_compiler import bind_ontology
 
 
@@ -24,7 +24,7 @@ def test_formula_fill_keeps_gaps_absolute_references_and_boundaries():
         _templates(mapping, formulas)
 
 
-def example():
+def example(tests=None):
     def variable(role, ref):
         return dict(role=role, kind="scalar", shape=[], axes=[], source_extents=[{"ref": ref}],
                     dependencies=[], error_policy="preserve", initial_condition=None)
@@ -42,10 +42,33 @@ def example():
                                                       "unit": "currency"}}},
               "tool_interface": {"objects": [{"variable_id": "amount", "required": True,
                                              "value_type": "number", "mutability": "mutable"}]}}
+    if tests is not None:
+        design["object_model"]["exception_tests"] = tests
+        trace["cells"][0]["formula"] = "=IFNA(A1,0)"
     analysis = ObjectAnalysis(plan, design).finish(trace)
     report = {"object_analysis": analysis, "design": design,
               "analysis": {"artifacts": {"semantic_plan": {"sha256": "b" * 64}}}}
     return build_ontology(plan, trace, report)
+
+
+def test_only_reviewed_error_handlers_can_use_fault_evidence():
+    arm = "charge:1:ifna/fallback"
+    rule = dict(reason="Lookup can fail", case_id="saved", forced_cell="S!A1",
+                forced_value={"excel_error": "#N/A"}, expected=0)
+    tests = {arm: rule}
+    raw = example(tests)
+    raw.update(case_ids=["saved"], request_hashes={"saved": "a"*64})
+    model = ModelOntology.model_validate(raw)
+    catalog = branch_catalog(model, exception_tests=tests)
+    assert catalog["sites"]["charge:1:ifna"]["formula"] == "=IFNA(A1,0)"
+    with pytest.raises(ValueError, match="Error fallbacks"):
+        branch_catalog(model, {arm: "skip"})
+    for invalid in ({"charge:1:ifna/normal": rule}, {"unknown/fallback": rule}, {arm: "no binding"},
+                    {arm: dict(rule, case_id="missing")}, {arm: dict(rule, forced_cell="S!B1")},
+                    {arm: dict(rule, forced_cell="S!A1:A2")}, {arm: dict(rule, forced_value=0)},
+                    {arm: dict(rule, forced_value={"excel_error": "#VALUE!"})}):
+        with pytest.raises(ValueError):
+            branch_catalog(model, exception_tests=invalid)
 
 
 def test_ontology_connects_inputs_calculations_and_named_results():

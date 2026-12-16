@@ -25,7 +25,7 @@ def _destination(book, name):
 
 def _extend(book, spec, definition, plan, layout, raw):
     """Read only explicit scalar names, literal ranges and ordinary formula columns."""
-    if set(spec) - {"fields", "ranges", "tables", "dependencies", "branch_exclusions"}:
+    if set(spec) - {"fields", "ranges", "tables", "dependencies", "branch_exclusions", "exception_tests"}:
         raise ValueError("Unknown portable extension setting")
     names = layout["named_bindings"]
     contract = layout["variable_contract"]
@@ -169,7 +169,8 @@ def export_portable(workflow: Path, domain: Path, ontology: Path, out: Path, ext
     definition.update(scope="exploratory", semantic_plan_sha256=bundle._canonical_hash(plan))
     model = ModelOntology.model_validate(definition)
     exclusions = spec.get("branch_exclusions", layout["branch_catalog"]["exclusions"])
-    layout["branch_catalog"] = branch_catalog(model, exclusions)
+    tests = spec.get("exception_tests", layout["branch_catalog"].get("exception_tests"))
+    layout["branch_catalog"] = branch_catalog(model, exclusions, tests)
     layout.pop("variable_shapes", None)
     data = dict(schema_version="step3.portable.v1", ontology=definition, plan=plan, layout=layout,
                 raw=raw, assets=assets, base_plan_sha256=base_sha, stage4_sha256=metadata["stage4_sha256"])

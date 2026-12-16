@@ -23,7 +23,7 @@ from excel_to_act.steps.conversion_workflow import (
 )
 from excel_to_act.steps.step5.workflow import _bundle_file_paths, _stage4, _verify_case_receipts
 from excel_to_act.steps.step5.variations import variation_coverage
-from excel_to_act.steps.step5.branches import verified_branch_coverage
+from excel_to_act.steps.step5.branches import verify_branch_acceptance
 
 
 def _has_test_fixture(value: Any) -> bool:
@@ -298,6 +298,20 @@ def _candidate_comparison(manifest: dict[str, Any], comparison_path: Path,
     return pinned_sha
 
 
+def recheck_branch_acceptance(stage5, layout, records, source_sha, manifest_sha):
+    stored = stage5.get("exception_branch_tests")
+    probes = stored.get("probes") if isinstance(stored, dict) else []
+    if not isinstance(probes, list) or any(not isinstance(p, dict) or not isinstance(p.get("path"), str)
+                                           for p in probes):
+        raise ValueError("Invalid Step 5 exception evidence")
+    verified = verify_branch_acceptance(layout, records, [Path(p["path"]) for p in probes],
+                                        source_sha, manifest_sha)
+    if stored is not None and verified["exception_branch_tests"] != stored:
+        raise ValueError("Step 5 exception evidence differs from the current files")
+    if verified["branch_coverage"] != stage5.get("branch_coverage"):
+        raise ValueError("formal Step 5 branch coverage differs from current evidence")
+
+
 def _require_stage5(stage5: dict[str, Any], source_sha: str, stage4_sha: str) -> None:
     if (not isinstance(stage5, dict)
             or stage5.get("schema_version") != "step5.validation_report.v1"
@@ -344,8 +358,7 @@ def _require_stage5(stage5: dict[str, Any], source_sha: str, stage4_sha: str) ->
             {**model_manifest["files"], "model_manifest.json": hash_file(bundle_manifest_path)})
         if records != cases:
             raise ValueError("formal exact-case Step 5 receipt ledger differs from current evidence")
-        if verified_branch_coverage(read_json(layout_path), records) != stage5.get("branch_coverage"):
-            raise ValueError("formal Step 5 branch coverage differs from current evidence")
+        recheck_branch_acceptance(stage5, read_json(layout_path), records, source_sha, hash_file(bundle_manifest_path))
         return
     oracle_record = stage5.get("oracle")
     standalone_record = stage5.get("standalone_validation")

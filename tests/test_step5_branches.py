@@ -21,32 +21,68 @@ def test_design_exceptions_do_not_inflate_the_measured_coverage():
             branch_coverage(catalog, [("saved", invalid)])
 
 
-def test_exception_probe_is_formally_verified_outside_coverage(tmp_path):
-    catalog = {"sites": {"err": {"arms": ["value", "fallback"], "origin": "Premium!BY11"}},
-               "exclusions": {}, "exception_tests": {"err/fallback": "Only reachable on an injected Excel error."}}
-    probe = {"source_sha256": "a" * 64, "forced_cell": "Premium!BQ11", "forced_value": {"excel_error": "#N/A"},
-             "cell": "Premium!BY11", "original_formula": "=IFERROR(BQ11,\"\")",
-             "control": {"Premium!BQ11": 0.0, "Premium!BY11": 0.0},
-             "excel": "", "python": "", "match": True, "included_in_coverage": False}
+@pytest.fixture
+def fault_case(tmp_path):
+    from excel_to_act.steps.conversion_workflow import hash_file
+
+    site = "cost:1:iferror"
+    arm = site + "/fallback"
+    spec = dict(case_id="saved", reason="Injected error", forced_cell="Premium!BQ11",
+                forced_value={"excel_error": "#N/A"}, expected="")
+    catalog = {"sites": {site: {"arms": ["normal", "fallback"], "origin": "Premium!BY11",
+                                "formula": '=IFERROR(BQ11,"")'}},
+               "exclusions": {}, "exception_tests": {arm: spec}}
+    control = {"Premium!BQ11": 0.0, "Premium!BY11": 0.0}
+    result = tmp_path / "result.json"
+    result.write_text(json.dumps({"cells": control, "branch_hits": {site: 1}}), encoding="utf-8")
+    context = dict(source_sha256="a"*64, bundle_manifest_sha256="b"*64,
+                   records=[{"case_id": "saved", "model_result": {"path": str(result), "sha256": hash_file(result)}}])
+    probe = dict(arm=arm, source_sha256=context["source_sha256"], bundle_manifest_sha256=context["bundle_manifest_sha256"],
+                 case_id="saved", forced_cell="Premium!BQ11", forced_value={"excel_error": "#N/A"},
+                 cell="Premium!BY11", original_formula='=IFERROR(BQ11,"")', control=control,
+                 excel="", python="", match=True, included_in_coverage=False, branch_hits={site: 2})
     path = tmp_path / "fault.json"
     path.write_text(json.dumps(probe), encoding="utf-8")
+    return catalog, context, path, probe
 
-    result = verified_exception_tests(catalog, [path])
-    assert result == {"status": "pass", "included_in_coverage": False, "verified_arms": ["err/fallback"],
-                      "probes": [{"path": str(path), "cell": "Premium!BY11", "forced_cell": "Premium!BQ11",
-                                  "source_sha256": "a" * 64}]}
-    assert verified_exception_tests({"sites": {}, "exceptions": {}}, [])["status"] == "not_applicable"
-    verified = branch_coverage(catalog, [("saved", {"err": 1})], verified_exceptions=result["verified_arms"])
+
+def test_exception_probe_is_formally_verified_outside_coverage(fault_case):
+    from excel_to_act.steps.conversion_workflow import hash_file
+
+    catalog, context, path, probe = fault_case
+    result = verified_exception_tests(catalog, [path], **context)
+    assert result["verified_arms"] == [probe["arm"]]
+    assert result["probes"][0]["sha256"] == hash_file(path)
+    hits = [("saved", {"cost:1:iferror": 1})]
+    assert branch_coverage(catalog, hits)["status"] == "blocked"
+    verified = branch_coverage(catalog, hits, verified_exceptions=result["verified_arms"])
     assert verified["status"] == "pass" and verified["gaps"] == []
-    assert verified["covered"] == 1 and verified["exception_verified"] == ["err/fallback"]
-
+    assert verified["covered"] == 1 and verified["outcomes"] == 2
     with pytest.raises(ValueError, match="missing for"):
-        verified_exception_tests(catalog, [])
-    for invalid in ({"included_in_coverage": True}, {"match": False}, {"excel": "", "python": "0"}):
-        data = dict(probe, **invalid)
-        path.write_text(json.dumps(data), encoding="utf-8")
-        with pytest.raises(ValueError):
-            verified_exception_tests({"sites": {}, "exclusions": {}}, [path])
+        verified_exception_tests(catalog, [], **context)
+    with pytest.raises(ValueError, match="duplicate"):
+        verified_exception_tests(catalog, [path, path], **context)
+    with pytest.raises(ValueError, match="undeclared"):
+        verified_exception_tests({**catalog, "exception_tests": {}}, [path], **context)
+    with pytest.raises(ValueError, match="fallback"):
+        branch_coverage({**catalog, "exclusions": {probe["arm"]: "skip"}}, hits)
+    with pytest.raises(ValueError, match="stale"):
+        branch_coverage(catalog, [("saved", {"cost:1:iferror": 3})], verified_exceptions=result["verified_arms"])
+
+
+@pytest.mark.parametrize("change", [
+    {"source_sha256": "d"*64}, {"bundle_manifest_sha256": "e"*64}, {"case_id": "other"},
+    {"forced_cell": "Premium!BR11"}, {"cell": "Premium!BY12"}, {"arm": "cost:1:iferror/normal"},
+    {"forced_value": 0}, {"forced_value": {"excel_error": "#VALUE!"}}, {"original_formula": "=1"},
+    {"included_in_coverage": True}, {"match": False}, {"match": 1}, {"excel": "", "python": "0"},
+    {"excel": 0, "python": 0}, {"control": {}}, {"control": {"Premium!BQ11": 2, "Premium!BY11": 0}},
+    {"branch_hits": {}}, {"branch_hits": {"cost:1:iferror": 1}},
+])
+def test_unrelated_or_incomplete_probe_fails(fault_case, change):
+    catalog, context, path, probe = fault_case
+    path.write_text(json.dumps({**probe, **change}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        verified_exception_tests(catalog, [path], **context)
 
 
 def test_branch_masks_are_local_lazy_and_include_fallback_outcomes():

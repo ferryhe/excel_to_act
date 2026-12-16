@@ -1,11 +1,12 @@
 """Lossless vertical formula templates shared by Step 3 and the Python emitter."""
 
+import math
 import re
 
 from openpyxl.utils.cell import column_index_from_string, coordinate_from_string
 
 from excel_to_act.schemas.step3_ontology import ARITY, BINARY, UNARY, Operation
-from excel_to_act.steps.step3.calculation import CalculationBlocked, CellRange, ExcelError, _Parser
+from excel_to_act.steps.step3.calculation import CalculationBlocked, CellRange, ExcelError, _parse_reference, _Parser
 
 _INFIX = {symbol: op for op, symbol in BINARY.items()}
 _PREFIX = {symbol: op for op, symbol in UNARY.items()}
@@ -77,20 +78,47 @@ def decision_sites(key, calculation):
         yield formula, sites
 
 
-def branch_catalog(model, exclusions=None):
+def branch_catalog(model, exclusions=None, exception_tests=None):
     sites = {}
+    tests = {} if exception_tests is None else exception_tests
+    if not isinstance(tests, dict):
+        raise ValueError("exception_tests must map each fallback arm to its injection test")
     for key, calc in model.calculations.items():
         for formula, labels in decision_sites(key, calc):
             for label in labels:
                 sites.setdefault(label, {"object": key, "origin": formula.origin,
                                          "arms": ["true", "false"] if label.endswith(":if")
                                          else ["normal", "fallback"]})
+                if f"{label}/fallback" in tests:
+                    sites[label].setdefault("formula", formula.expression)
     allowed = {f"{site}/{arm}" for site, spec in sites.items() for arm in spec["arms"]}
     exclusions = {} if exclusions is None else exclusions
     if (not isinstance(exclusions, dict) or exclusions.keys() - allowed
             or any(not isinstance(x, str) or not x.strip() for x in exclusions.values())):
         raise ValueError("Each branch exclusion requires a known site/arm and a reason")
-    return {"sites": sites, "exclusions": exclusions}
+    if any(key.endswith("/fallback") for key in exclusions):
+        raise ValueError("Error fallbacks require exception_tests or ordinary cases, not exclusions")
+    for arm, spec in tests.items():
+        if arm not in allowed or not arm.endswith("/fallback"):
+            raise ValueError(f"Expected a known IFERROR or IFNA fallback: {arm}")
+        site = arm.rsplit("/", 1)[0]
+        if (not isinstance(spec, dict) or set(spec) != {"reason", "case_id", "forced_cell", "forced_value", "expected"}
+                or not isinstance(spec["reason"], str) or not spec["reason"].strip()
+                or spec["case_id"] not in model.case_ids):
+            raise ValueError(f"Invalid exception test or unknown control case: {arm}")
+        cell = spec["forced_cell"]
+        ref = _parse_reference(cell, "") if isinstance(cell, str) else None
+        if (not ref or not ref.sheet or not ref.single
+                or ref.address.casefold() == sites[site]["origin"].casefold()):
+            raise ValueError(f"Expected a separate injected cell for {arm}")
+        codes = ("#N/A",) if site.endswith(":ifna") else (
+            "#N/A", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#NULL!")
+        if spec["forced_value"] not in [{"excel_error": code} for code in codes]:
+            raise ValueError(f"Invalid injected Excel error for {arm}")
+        expected = spec["expected"]
+        if type(expected) not in (str, bool, int, float) or (type(expected) is float and not math.isfinite(expected)):
+            raise ValueError(f"Expected a scalar fallback result for {arm}")
+    return {"sites": sites, "exclusions": exclusions, **({"exception_tests": tests} if tests else {})}
 
 
 def lower_program(program: Operation, row: int, sites=None) -> tuple:

@@ -312,8 +312,9 @@ def test_run_variations_uses_approved_cases_and_tolerances(tmp_path: Path, monke
             return {"status": "fail", "artifact": report, "mismatch_count": 1}
         return {"status": "pass", "artifact": report}
 
-    def finalize(workflow, case_reports):
+    def finalize(workflow, case_reports, *, exception_reports):
         assert workflow == root and case_reports == reports
+        assert exception_reports == [first, second]
         events.append((None, "finalize"))
         return {"status": "pass", "case_count": len(case_reports)}
 
@@ -322,7 +323,12 @@ def test_run_variations_uses_approved_cases_and_tolerances(tmp_path: Path, monke
     monkeypatch.setattr(step5_workflow, "reconcile", reconcile_case)
     monkeypatch.setattr(step5_workflow, "finalize_cases", finalize)
 
-    invocation = CliRunner().invoke(app, ["step5", "run-variations", "--workflow", str(root)])
+    first, second = (tmp_path / key / "fault.json" for key in ("a", "b"))
+    for probe in (first, second):
+        probe.parent.mkdir()
+        probe.write_text("{}", encoding="utf-8")
+    invocation = CliRunner().invoke(app, ["step5", "run-variations", "--workflow", str(root),
+                                         "--exception-report", str(first), "--exception-report", str(second)])
     assert invocation.exit_code == int(failure is not None), invocation.exception
     result = json.loads(invocation.stdout)
     stages = ("validate", "oracle", "reconcile")
@@ -346,7 +352,8 @@ def test_run_variations_uses_approved_cases_and_tolerances(tmp_path: Path, monke
         assert events.count((None, "finalize")) == 1
 
 
-def test_formal_report_and_step6_recheck_variation_coverage(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("with_faults", [False, True])
+def test_formal_report_and_step6_recheck_variation_coverage(tmp_path: Path, monkeypatch, with_faults) -> None:
     source = tmp_path / "source.xlsx"
     source.write_bytes(b"synthetic workbook identity")
     source_sha = hash_file(source)
@@ -358,6 +365,14 @@ def test_formal_report_and_step6_recheck_variation_coverage(tmp_path: Path, monk
     bundle.mkdir(parents=True)
     layout = bundle / "input_layout.json"
     catalog = {"sites": {"x:1:if": {"arms": ["true", "false"]}}, "exclusions": {}}
+    handlers = {}
+    if with_faults:
+        for col in ("B", "C"):
+            key = f"{col}:1:iferror"
+            catalog["sites"][key] = dict(arms=["normal", "fallback"], origin=f"S!{col}1", formula="=IFERROR(A1,0)")
+            handlers[key + "/fallback"] = dict(reason="Upstream error", case_id="case-00", forced_cell="S!A1",
+                                                forced_value={"excel_error": "#N/A"}, expected=0)
+        catalog["exception_tests"] = handlers
     layout.write_text(json.dumps({"variable_contract": contract, "branch_catalog": catalog}), encoding="utf-8")
     model = bundle / "model_manifest.json"
     files = {"input_layout.json": hash_file(layout)}
@@ -365,13 +380,25 @@ def test_formal_report_and_step6_recheck_variation_coverage(tmp_path: Path, monk
                                  "support_certificate_sha256": "support",
                                  "variable_input_contract_sha256": "contract"}), encoding="utf-8")
     files["model_manifest.json"] = hash_file(model)
+    probes = []
+    for arm, rule in handlers.items():
+        site = arm.rsplit("/", 1)[0]
+        cell = catalog["sites"][site]["origin"]
+        path = tmp_path / site[0] / "fault.json"
+        path.parent.mkdir()
+        probe = dict(source_sha256=source_sha, bundle_manifest_sha256=hash_file(model), arm=arm, cell=cell,
+                     original_formula="=IFERROR(A1,0)", control={"S!A1": 2, cell: 2}, excel=0, python=0,
+                     branch_hits={site: 2}, match=True, included_in_coverage=False, **rule)
+        path.write_text(json.dumps(probe), encoding="utf-8")
+        probes.append(path)
     monkeypatch.setattr(step5_workflow, "_stage4", lambda _root: (
         {}, {"artifact": {"json_sha256": "stage4"}}, {"target_names": ["GP"], "bundle": {"files": files}}, bundle))
     records = [{"case_id": f"case-{index:02d}", "report": {"path": str(path)}, "formula_member_count": 1}
                for index, path in enumerate(reports)]
     for i, record in enumerate(records):
         evidence = tmp_path / f"branches-{i}.json"
-        evidence.write_text(json.dumps({"branch_hits": {"x:1:if": 1}}), encoding="utf-8")
+        normal = {"branch_hits": dict.fromkeys(catalog["sites"], 1), "cells": {"s!A1": 2, "s!B1": 2, "s!C1": 2}}
+        evidence.write_text(json.dumps(normal), encoding="utf-8")
         record["model_result"] = {"path": str(evidence), "sha256": hash_file(evidence)}
 
     def verify(actual_root, paths, approved, *_args):
@@ -383,7 +410,12 @@ def test_formal_report_and_step6_recheck_variation_coverage(tmp_path: Path, monk
         assert "| `case-02` | single | X |" in markdown
         assert "Single-input comparisons across the matrix" in markdown
         assert "## Exception branch tests" in markdown
-        assert payload["exception_branch_tests"]["status"] == "not_applicable"
+        faults = payload["exception_branch_tests"]
+        assert faults["status"] == ("pass" if with_faults else "not_applicable")
+        assert len(faults["probes"]) == len(handlers)
+        for item in faults["probes"]:
+            file = _kwargs["input_files"]["exception:" + item["arm"]]
+            assert file == Path(item["path"]) and hash_file(file) == item["sha256"] in markdown
         report_path.write_text(json.dumps(payload), encoding="utf-8")
         return {"revision": 1, "artifact": {"json": str(report_path)}}
 
@@ -391,21 +423,35 @@ def test_formal_report_and_step6_recheck_variation_coverage(tmp_path: Path, monk
     monkeypatch.setattr(step5_workflow, "_verify_case_receipts", verify)
     monkeypatch.setattr(seven_stage, "_verify_case_receipts", verify)
     monkeypatch.setattr(step5_workflow, "append_stage_artifact", append)
-    blocked = step5_workflow.finalize_cases(root, reports)
+    if with_faults:
+        missing = step5_workflow.finalize_cases(root, reports, probes[:1])
+        assert missing["status"] == "blocked" and "C:1:iferror/fallback" in missing["reason"]
+    blocked = step5_workflow.finalize_cases(root, reports, probes)
     assert blocked["status"] == "blocked" and "x:1:if/false" in blocked["reason"]
     assert not report_path.exists()
-    evidence.write_text(json.dumps({"branch_hits": {"x:1:if": 2}}), encoding="utf-8")
+    normal["branch_hits"]["x:1:if"] = 2
+    evidence.write_text(json.dumps(normal), encoding="utf-8")
     records[-1]["model_result"]["sha256"] = hash_file(evidence)
-    result = step5_workflow.finalize_cases(root, reports)
+    result = step5_workflow.finalize_cases(root, reports, probes)
     assert result["status"] == "pass", result
     report = json.loads(report_path.read_text())
     assert report["case_count"] == 3 and report["variation_coverage"]["single_count"] == 2
     seven_stage._require_stage5(report, source_sha, "stage4")
-    assert report["branch_coverage"]["covered"] == 2
+    assert report["branch_coverage"]["covered"] == 2 + len(handlers)
+    if with_faults:
+        assert report["branch_coverage"]["exception_verified"] == sorted(handlers)
+        for path in probes:
+            original = path.read_bytes()
+            path.write_bytes(original + b"\n")
+            with pytest.raises(ValueError, match="exception evidence differs"):
+                seven_stage._require_stage5(report, source_sha, "stage4")
+            path.write_bytes(original)
+        with pytest.raises(ValueError, match="missing for"):
+            seven_stage._require_stage5({**report, "exception_branch_tests": None}, source_sha, "stage4")
     report["branch_coverage"]["covered"] = 1
     with pytest.raises(ValueError, match="branch coverage differs"):
         seven_stage._require_stage5(report, source_sha, "stage4")
-    report["branch_coverage"]["covered"] = 2
+    report["branch_coverage"]["covered"] = 2 + len(handlers)
     pairs = report["variation_coverage"]["single_input_pairs"]
     pairs["X"] = ["case-01", "case-01"]
     with pytest.raises(ValueError, match="variation coverage differs"):

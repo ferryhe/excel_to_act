@@ -40,7 +40,7 @@ from excel_to_act.steps.step3.exact_cases import verify_case_semantic_pair
 from excel_to_act.steps.step4.external_inputs import validate_same_request_external_data
 from excel_to_act.steps.step4.modular_bundle import _canonical_hash
 from excel_to_act.steps.step5.variations import variation_coverage
-from excel_to_act.steps.step5.branches import verified_branch_coverage, verified_exception_tests
+from excel_to_act.steps.step5.branches import verify_branch_acceptance
 
 
 _LEGACY_GP_PRIMARY = {"C3", "C4", "C6", "C7", "C8", "J48", "O26"}
@@ -1894,14 +1894,13 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path],
             root, case_reports, contract, source_sha, stage4_sha, manifest_sha,
             targets, stage4["bundle"]["files"])
         layout = read_json(bundle / "input_layout.json")
-        exceptions = verified_exception_tests(layout["branch_catalog"], exception_reports or []) \
-            if "branch_catalog" in layout else {"status": "not_applicable", "included_in_coverage": False,
-                                                 "probes": [], "verified_arms": []}
-        branches = verified_branch_coverage(layout, records, exceptions["verified_arms"])
+        acceptance = verify_branch_acceptance(layout, records, exception_reports or [], source_sha, manifest_sha)
+        exceptions = acceptance["exception_branch_tests"]
+        branches = acceptance["branch_coverage"]
         input_files.update({"source_workbook": Path(workflow["source"]["workbook_path"]),
                             "bundle_manifest": bundle / "model_manifest.json",
                             **{f"generated:{name}": bundle / name for name in stage4["bundle"]["files"]},
-                            **{f"exception:{Path(probe['path']).name}": Path(probe["path"])
+                            **{f"exception:{probe['arm']}": Path(probe["path"])
                                for probe in exceptions["probes"]}})
         if hash_file(input_files["source_workbook"]) != source_sha:
             raise ValueError("source workbook changed before formal Stage 5 finalization")
@@ -1915,7 +1914,7 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path],
                    "variable_input_contract_sha256": model_manifest["variable_input_contract_sha256"],
                    "tolerances": contract["support_domain"]["tolerances"],
                    "case_count": len(records), "cases": records, "variation_coverage": coverage,
-                   "branch_coverage": branches, "exception_branch_tests": exceptions,
+                   **acceptance,
                    "compared": {"exact_cases": len(records),
                                 "active_formula_members": sum(item["formula_member_count"] for item in records),
                                 "required_active_formula_members": sum(item["formula_member_count"] for item in records),
@@ -1937,8 +1936,9 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path],
                               *(f"- `{key}` — {reason}" for key, reason in branches["exclusions"].items()), "",
                               "## Exception branch tests", "",
                               f"Status: **{exceptions['status']}**",
-                              "Error-injection probes stay outside the branch coverage denominator.",
-                              *(f"- `{probe['path']}` — cell `{probe['cell']}` forced through `{probe['forced_cell']}`"
+                              "Fault tests do not change observed counts or the number of possible outcomes.",
+                              *(f"- `{probe['arm']}` — `{probe['case_id']}`, `{probe['forced_cell']}` "
+                                f"→ `{probe['cell']}`, `{probe['path']}`, SHA-256 `{probe['sha256']}`"
                                 for probe in exceptions["probes"]), "",
                               "## Variation coverage", "",
                               f"Baseline case: `{coverage['baseline_case_id']}`",
@@ -1979,13 +1979,13 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path],
         return {"schema_version": payload["schema_version"], "tool": payload["tool"],
                 "status": "pass", "workflow": str(root), "revision": revision["revision"],
                 "artifact": revision["artifact"], "case_count": len(records), "mismatch_count": 0,
-                "variation_coverage": coverage, "branch_coverage": branches}
+                "variation_coverage": coverage, **acceptance}
     except Exception as exc:
         return {"schema_version": "step5.validation_report.v1", "tool": "step5.finalize-cases",
                 "status": "blocked", "reason": str(exc)}
 
 
-def run_variations(workflow_dir: Path) -> dict[str, Any]:
+def run_variations(workflow_dir: Path, exception_reports: list[Path] | None = None) -> dict[str, Any]:
     """Run every currently approved Step 3/4 exact case through formal Step 5 validation."""
     tool = "step5.run-variations"
     stage = "preflight"
@@ -2030,7 +2030,7 @@ def run_variations(workflow_dir: Path) -> dict[str, Any]:
             reports.append(Path(result["artifact"]))
         else:
             stage, case_id, evidence = "finalize", None, {}
-            result = finalize_cases(root, reports)
+            result = finalize_cases(root, reports, exception_reports=exception_reports)
             if result.get("status") == "pass":
                 return {**result, "tool": tool}
         reason = (result.get("reason") or (result.get("first_divergence") or {}).get("reason")

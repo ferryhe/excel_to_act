@@ -498,7 +498,8 @@ def validate_implementation(workflow_dir: Path, implementation_path: Path) -> di
     if definition is not None and definition.get("schema_version") != "step3.ontology.v1":
         model = ModelOntology.model_validate(definition)
         programs = bind_ontology(model, context["semantic_plan"], hash_file(context["semantic_plan_path"]))
-        catalog = branch_catalog(model, context["stage3"]["design"].get("object_model", {}).get("branch_exclusions"))
+        policy = context["stage3"]["design"].get("object_model", {})
+        catalog = branch_catalog(model, policy.get("branch_exclusions"), policy.get("exception_tests"))
     compiled = compile_mapped_families(plan, context["trace"], resolve_name, programs)
     generated_source = render_grouped_driver(plan, compiled)
     compile(generated_source, "pricing.py", "exec")

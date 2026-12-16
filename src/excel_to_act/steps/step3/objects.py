@@ -51,8 +51,8 @@ class ObjectAnalysis:
         self._targets = design["targets"]
         self.variables = plan["variables"]
         spec = design.get("object_model", {})
-        if not isinstance(spec, dict) or set(spec) - {"profiles", "objects", "branch_exclusions"}:
-            raise ValueError("object_model accepts only profiles, objects and branch_exclusions")
+        if not isinstance(spec, dict) or set(spec) - {"profiles", "objects", "branch_exclusions", "exception_tests"}:
+            raise ValueError("object_model accepts only profiles, objects, branch_exclusions and exception_tests")
         self.profiles = _profiles(spec, self.variables)
         mutable = {item["variable_id"] for item in (design.get("tool_interface") or {}).get("objects", [])
                    if item.get("mutability") == "mutable"}

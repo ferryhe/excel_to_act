@@ -13,13 +13,14 @@ from excel_to_act.steps.step4 import generalize, modular_runtime as runtime
 
 
 @pytest.fixture
-def fixture_model(tmp_path, monkeypatch):
+def fixture_model(tmp_path, monkeypatch, request):
     root = tmp_path / "workflow"
     root.mkdir()
     book = root / "source.xlsx"
     wb = Workbook()
     wb.active.title = "S"
-    wb.active.append([1, 2, "=IF(A1=3,E1,IF(A1=1,B1,B2)*D1)", "=A1*2", "=E1+1"])
+    formula = getattr(request, "param", "=IF(A1=3,E1,IF(A1=1,B1,B2)*D1)")
+    wb.active.append([1, 2, formula, "=A1*2", "=E1+1"])
     wb.active["B2"] = 3
     wb.save(book)
     sha = hash_file(book)
@@ -120,11 +121,9 @@ blocked(lambda: run_model(**q), "Stale")
     assert b"asset changed" in subprocess.run(python + ["model.py"], cwd=out, capture_output=True).stderr
 
 
-def test_generalize_compiles_operator_program_and_checks_bindings(fixture_model, monkeypatch):
+def _operator_definition(root):
     from excel_to_act.steps.step3.ontology import build_ontology
-    from excel_to_act.steps.step3.portable import export_portable
 
-    root, domain, out = fixture_model
     plan = json.loads((root / "plan.json").read_bytes())
     trace = json.loads((root / "trace.json").read_bytes())
     plan["selection_basis"] = "exact_cases"
@@ -143,7 +142,14 @@ def test_generalize_compiles_operator_program_and_checks_bindings(fixture_model,
                           "tool_interface": {"objects": [dict(variable_id="amount", mutability="mutable"),
                                                          dict(variable_id="rate", mutability="external")],
                                              "support_domain": contract["support_domain"]}})
-    definition = build_ontology(plan, trace, report)
+    return build_ontology(plan, trace, report)
+
+
+def test_generalize_compiles_operator_program_and_checks_bindings(fixture_model, monkeypatch):
+    from excel_to_act.steps.step3.portable import export_portable
+
+    root, domain, out = fixture_model
+    definition = _operator_definition(root)
     path = root.parent / "proposal.json"
     # A new program changes the exploratory result even with the old Excel annotation.
     definition["calculations"]["factor"]["formulas"][0]["program"]["args"][1]["value"] = 5
@@ -182,6 +188,55 @@ def test_generalize_rejects_overwrites_and_stale_evidence(fixture_model):
     with pytest.raises(ValueError, match="Changed source evidence"):
         generalize.build_parametric_model(root, domain, out)
     assert not out.exists()
+
+
+@pytest.mark.parametrize("fixture_model", ['=IFERROR(D1*B1,0)'], indirect=True)
+def test_step3_to_step6_portable_fault_evidence(fixture_model):
+    from excel_to_act.steps.seven_stage import recheck_branch_acceptance
+    from excel_to_act.steps.step3.portable import export_portable
+    from excel_to_act.steps.step5.branches import verify_branch_acceptance
+
+    root, domain, out = fixture_model
+    definition = _operator_definition(root)
+    arm = "result:1:iferror/fallback"
+    rule = dict(reason="An upstream Excel error", forced_cell="S!D1", case_id="saved",
+                forced_value={"excel_error": "#N/A"}, expected=0)
+    path = root.parent / "design.json"
+    design = {"object_model": {"exception_tests": {arm: rule}}}
+    path.write_text(json.dumps({"ontology": definition, "design": design}), encoding="utf8")
+    portable = root.parent / "standalone.json"
+    export_portable(root, domain, path, portable)
+    generalize.compile_portable(portable, out)
+    layout = json.loads((out / "input_layout.json").read_bytes())
+    assert layout["branch_catalog"]["exception_tests"] == {arm: rule}
+    # Exercise the emitted operator on both the control and the injected path.
+    subprocess.run([sys.executable, "-B", "-E", "-s", "-S", "-c", """
+import json,model
+import modular_runtime as runtime
+from pathlib import Path
+normal=model.run_model(**model.make_request())
+Path('result.json').write_text(json.dumps(normal))
+addr,_,indices,fn,refs,_=next(x for x in model._layout()['calls'] if x[0]=='s!C1')
+values={'factor':runtime.ExcelError('#N/A'),'rate':[2,3],'__branches__':{}}
+answer=fn(values,refs,*indices)
+Path('injected.json').write_text(json.dumps({'python':answer,'branch_hits':values['__branches__']}))
+"""], cwd=out, check=True)
+    source, manifest = hash_file(root / "source.xlsx"), hash_file(out / "manifest.json")
+    records = [dict(case_id="saved", model_result=dict(path=str(out / "result.json"),
+                                                     sha256=hash_file(out / "result.json")))]
+    path = root.parent / "fault.json"
+    probe = dict(arm=arm, case_id="saved", cell="S!C1", forced_cell="S!D1", forced_value=rule["forced_value"],
+                 original_formula="=IFERROR(D1*B1,0)", control={"S!D1": 2, "S!C1": 4}, excel=0, match=True,
+                 source_sha256=source, bundle_manifest_sha256=manifest, included_in_coverage=False,
+                 **json.loads((out / "injected.json").read_bytes()))
+    path.write_text(json.dumps(probe), encoding="utf8")
+    report = verify_branch_acceptance(layout, records, [path], source, manifest)
+    assert report["branch_coverage"]["exception_verified"] == [arm]
+    assert report["branch_coverage"]["covered"] == 1
+    recheck_branch_acceptance(report, layout, records, source, manifest)
+    path.write_text(json.dumps(probe, indent=2), encoding="utf8")
+    with pytest.raises(ValueError, match="exception evidence differs"):
+        recheck_branch_acceptance(report, layout, records, source, manifest)
 
 
 def test_batch_runs_named_cases_in_order_without_carryover(fixture_model):

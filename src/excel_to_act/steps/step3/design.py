@@ -187,9 +187,10 @@ def create_design_report(analysis_dir: Path, design_path: Path, workflow_dir: Pa
             trace = read_json(trace_path)
             payload["object_analysis"] = objects.finish(trace if not exact_cases else {})
             payload["ontology"] = build_ontology(semantic_values["semantic_plan"], trace, payload)
+            policy = design.get("object_model", {})
             payload["branch_catalog"] = branch_catalog(
-                ModelOntology.model_validate(payload["ontology"]),
-                design.get("object_model", {}).get("branch_exclusions"))
+                ModelOntology.model_validate(payload["ontology"]), policy.get("branch_exclusions"),
+                policy.get("exception_tests"))
         if boundary_reference is not None:
             payload["input_boundary_reference"] = boundary_reference
         if preview_out is not None:
@@ -910,6 +911,10 @@ def _design_markdown(
         lines.extend(["", "## Conditional coverage", "", f"Decision sites: {len(catalog['sites'])}",
                       "Each outcome needs evidence or an explicit reason in this design.", ""])
         lines.extend(f"- `{key}` — {note}" for key, note in catalog["exclusions"].items())
+        for arm, test in catalog.get("exception_tests", {}).items():
+            lines.append(f"- `{arm}` — {test['reason']} Use `{test['case_id']}`, inject "
+                         f"`{test['forced_value']['excel_error']}` at `{test['forced_cell']}` "
+                         f"and expect `{test['expected']!r}` at `{catalog['sites'][arm.rsplit('/', 1)[0]]['origin']}`.")
     lines.extend(["", "## Limits and unresolved items", ""])
     questions = design.get("open_questions")
     if isinstance(questions, list):

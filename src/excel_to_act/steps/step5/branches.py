@@ -1,8 +1,9 @@
 """Measure selected outcomes, keeping design exceptions out of the numerator."""
 
+import json
 from pathlib import Path
 
-from excel_to_act.steps.conversion_workflow import hash_file, read_json
+from excel_to_act.steps.conversion_workflow import hash_bytes, hash_file, read_json
 
 
 def branch_coverage(catalog, evidence, *, verified_exceptions=None):
@@ -30,6 +31,11 @@ def branch_coverage(catalog, evidence, *, verified_exceptions=None):
     if unexpected:
         raise ValueError(f"Remove stale branch exceptions: {sorted(unexpected)}")
     verified = set(verified_exceptions or ())
+    if any(arm.endswith("/fallback") for arm in exceptions):
+        raise ValueError("A fallback requires a verified exception test or a normal case")
+    if verified - catalog.get("exception_tests", {}).keys() or any(
+            not arm.endswith("/fallback") for arm in verified):
+        raise ValueError("Verified exception tests must be declared fallback arms")
     stale_tests = verified - set(missed)
     if stale_tests:
         raise ValueError(f"Remove stale verified exception tests: {sorted(stale_tests)}")
@@ -53,51 +59,80 @@ def branch_coverage(catalog, evidence, *, verified_exceptions=None):
     return report
 
 
-def verified_exception_tests(catalog, reports):
-    """Verify dedicated error-injection probes that stay outside branch coverage."""
-    fallback_arms = list(catalog.get("exception_tests", {}))
-    sites = catalog.get("sites", {})
-    probes = []
+def _model_result(record):
+    ref = record["model_result"]
+    path = Path(ref["path"])
+    if hash_file(path) != ref["sha256"]:
+        raise ValueError("Branch evidence no longer matches the reconciled model result")
+    return read_json(path)
+
+
+def _same_value(actual, expected):
+    if type(expected) in (int, float):
+        return type(actual) in (int, float) and actual == expected
+    return type(actual) is type(expected) and actual == expected
+
+
+def verified_exception_tests(catalog, reports, *, source_sha256, bundle_manifest_sha256, records):
+    """Bind one dedicated fault receipt to each reviewed handler and its normal control."""
+    tests = catalog.get("exception_tests", {})
+    cases = {record["case_id"]: record for record in records}
+    probes = {}
     for report in reports:
-        path = Path(report)
-        data = read_json(path)
-        if data.get("included_in_coverage") is not False:
-            raise ValueError(f"{path}: exception probes must stay outside branch coverage")
-        required = ("source_sha256", "forced_cell", "forced_value", "cell", "original_formula",
-                    "control", "excel", "python", "match")
-        missing_keys = [key for key in required if key not in data]
-        if missing_keys:
-            raise ValueError(f"{path}: incomplete exception probe: {missing_keys}")
-        if not data["match"] or data["excel"] != data["python"]:
-            raise ValueError(f"{path}: native Excel and Python disagree on the injected error")
-        probes.append({"path": str(path), "cell": data["cell"],
-                       "forced_cell": data["forced_cell"], "source_sha256": data["source_sha256"]})
-    required_cells = []
-    for arm in fallback_arms:
+        path = Path(report).resolve(strict=True)
+        raw = path.read_bytes()
+        data = json.loads(raw)
+        arm = data.get("arm") if isinstance(data, dict) else None
+        if not isinstance(arm, str) or arm not in tests or arm in probes:
+            raise ValueError(f"{path}: undeclared or duplicate exception test: {arm}")
+        spec = tests[arm]
         site = arm.rsplit("/", 1)[0]
-        origin = sites.get(site, {}).get("origin")
-        if origin is None or not any(probe["cell"] == origin for probe in probes):
-            required_cells.append(arm)
-    if required_cells:
-        raise ValueError("Exception branch tests missing for: " + ", ".join(required_cells))
+        target = catalog["sites"][site]
+        control_id = spec["case_id"]
+        if control_id not in cases:
+            raise ValueError(f"{arm}: missing reconciled control case {control_id}")
+        expected = {"source_sha256": source_sha256, "bundle_manifest_sha256": bundle_manifest_sha256,
+                    "case_id": control_id, "cell": target["origin"], "original_formula": target["formula"],
+                    "forced_cell": spec["forced_cell"], "forced_value": spec["forced_value"],
+                    "excel": spec["expected"], "python": spec["expected"],
+                    "match": True, "included_in_coverage": False}
+        for key, value in expected.items():
+            if key not in data or not _same_value(data[key], value):
+                raise ValueError(f"{path}: {arm} missing or inconsistent {key}")
+        hits = data.get("branch_hits")
+        if not isinstance(hits, dict) or type(hits.get(site)) is not int or hits[site] != 2:
+            raise ValueError(f"{arm}: injected calculation did not select the fallback")
+        normal = _model_result(cases[control_id])
+        values = {k.casefold(): v for group in ("raw_inputs", "cells") for k, v in normal.get(group, {}).items()}
+        control = data.get("control")
+        if normal.get("branch_hits", {}).get(site) != 1 or not isinstance(control, dict):
+            raise ValueError(f"{arm}: missing normal control")
+        for cell in (target["origin"], spec["forced_cell"]):
+            if (cell not in control or cell.casefold() not in values
+                    or not _same_value(control[cell], values[cell.casefold()])):
+                raise ValueError(f"{arm}: control differs from {control_id} at {cell}")
+        probes[arm] = {"arm": arm, "path": str(path), "sha256": hash_bytes(raw), **expected}
+    missing = tests.keys() - probes.keys()
+    if missing:
+        raise ValueError("Exception branch tests missing for: " + ", ".join(sorted(missing)))
     return {"status": "pass" if probes else "not_applicable", "included_in_coverage": False,
-            "probes": probes, "verified_arms": fallback_arms}
+            "probes": [probes[key] for key in sorted(probes)], "verified_arms": sorted(probes)}
 
 
 def verified_branch_coverage(layout, records, verified_exceptions=None):
     if "branch_catalog" not in layout:
         return None  # Historical bundles predate conditional evidence.
 
-    def cases():
-        for record in records:
-            ref = record["model_result"]
-            path = Path(ref["path"])
-            if hash_file(path) != ref["sha256"]:
-                raise ValueError("Branch evidence no longer matches the reconciled model result")
-            yield record["case_id"], read_json(path).get("branch_hits")
-
-    coverage = branch_coverage(layout["branch_catalog"], cases(), verified_exceptions=verified_exceptions)
+    evidence = ((record["case_id"], _model_result(record).get("branch_hits")) for record in records)
+    coverage = branch_coverage(layout["branch_catalog"], evidence, verified_exceptions=verified_exceptions)
     if coverage["gaps"]:
         raise ValueError("Uncovered Step 5 branches need cases or a reviewed Step 3 exclusion: "
                          + ", ".join(coverage["gaps"]))
     return coverage
+
+
+def verify_branch_acceptance(layout, records, reports, source_sha256, manifest_sha256):
+    exceptions = verified_exception_tests(layout.get("branch_catalog", {}), reports, records=records,
+                                          source_sha256=source_sha256, bundle_manifest_sha256=manifest_sha256)
+    coverage = verified_branch_coverage(layout, records, exceptions["verified_arms"])
+    return {"branch_coverage": coverage, "exception_branch_tests": exceptions}

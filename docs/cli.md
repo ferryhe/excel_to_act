@@ -344,7 +344,25 @@ When the results differ, inspect `first_divergence` in the JSON and the correspo
 
 ### Exact-case validation
 
-For new acceptance, generate a bundle containing the Step 3 conditional catalog. Step 5 counts observed IF true/false, IFERROR normal/fallback and IFNA normal/fallback outcomes from the verified result of each approved request. Multiple periods of one case can select both outcomes. Missing evidence blocks acceptance. Add cases where possible. For an unreachable outcome, the design may declare `object_model.branch_exclusions` as a map from an exact site and arm, such as `annual_amount:1:if/true`, to a nonempty explanation. Review these individually. Finalization rejects an exception once a case exercises it. A previously accepted legacy report remains readable.
+For new acceptance, generate a bundle containing the Step 3 conditional catalog. Step 5 counts observed IF true/false, IFERROR normal/fallback and IFNA normal/fallback outcomes from the verified result of each approved request. Multiple periods of one case can select both outcomes. Missing evidence blocks acceptance. Add cases where possible. For an unreachable IF outcome, the design may declare `object_model.branch_exclusions` as a map from an exact site and arm, such as `annual_amount:1:if/true`, to a nonempty explanation. Review these individually. Finalization rejects an exception once a case exercises it. A previously accepted legacy report remains readable.
+
+For an unobserved IFERROR or IFNA fallback, declare a dedicated test in the Step 3 design. A portable extension accepts the same `exception_tests` map at its top level. Each test needs a normal control case in the model. IFNA tests require `#N/A`. The compiler derives the target address and original formula from the site. The following example applies only when that specific Pricing rule has been reviewed.
+
+```json
+{
+  "object_model": {
+    "exception_tests": {
+      "other_cost_11:1:iferror/fallback": {
+        "reason": "Check cost handling when the input cost is unavailable.",
+        "case_id": "saved",
+        "forced_cell": "Premium!BQ11",
+        "forced_value": {"excel_error": "#N/A"},
+        "expected": ""
+      }
+    }
+  }
+}
+```
 
 With a complete bound plan the conditional report includes `reachability`. Its `guard_conflicts` identify opposing caller predicates, `unobserved_error_handlers` list remaining fallback arms and `unknown` lists other missing outcomes. The denominator after removing conflicts still includes untested error paths. No diagnostic is a waiver. A recorded hit contradicting a proof stops verification.
 
@@ -377,7 +395,9 @@ foreach ($case in $cases) {
 excel-to-act step5 finalize-cases --workflow WORKFLOW_DIR @caseReports --exception-report FAULT.json
 ```
 
-Use `--exception-report` for each dedicated error-injection probe; repeat the option for more probes. A probe must declare `included_in_coverage: false`, bind the source hash and injected cell, and show the same native Excel and Python result. When the reviewed branch catalog excludes an error-handler arm, a matching probe is required and its file hash is recorded with the formal report. Probes never enter the branch coverage numerator or denominator.
+Both `run-variations` and `finalize-cases` accept repeated `--exception-report FILE` options. Omit them if there are no declared fault tests. Use one report per arm. Run the injection in a private copy with macros and external links disabled and in the corresponding generated Python calculation. Keep the ordinary control results intact.
+
+Each JSON report supplies `arm`, `case_id`, `source_sha256`, `bundle_manifest_sha256` (the SHA-256 of the generated manifest file), `cell`, `original_formula`, `forced_cell`, `forced_value`, and `control` with the two ordinary cell values keyed by qualified address. Record the isolated Python `branch_hits` mask of 2 for that site, `excel` and `python` equal to the declared expected result, `match: true` and `included_in_coverage: false`. Missing, duplicate, stale or unrelated probes block acceptance. A dedicated test resolves its gap without changing measured counts. Step 5 records the absolute path and file digest for each arm, even for matching filenames. Step 6 rereads those files and repeats the checks against the current package and reconciled controls.
 
 The returned `validation` from `validate` names the execution evidence file; `oracle.artifact` names the matching Excel capture; `reconcile.artifact` names that case's `case_report.json`. Each case receipt records only that request and does not advance Stage 5. `finalize-cases` requires one distinct current passing receipt per approved case and rechecks their source, request, trace, package, native result, and tolerance bindings. It writes one formal `validation_report.json/.md` pair for Agent review and actual-human acceptance. Saved-scenario evidence, fewer cases, or a successful report command cannot replace those decisions. After the formal checkpoint is approved, a native `exact_cases` workflow passes that report directly to Step 6.
 
