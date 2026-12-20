@@ -173,10 +173,11 @@ def v2_status(root: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     stages[5]["meaning"] = "package candidate and internal delivery"
     stages[6]["meaning"] = "final conversion report"
     effective = None
-    try:
-        effective = require_delivery(root)
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
+    if manifest.get("delivery") and stages[5]["status"] == "approved":
+        try:
+            effective = require_delivery(root)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
     approved = {"approved"}
     if manifest.get("mode") == "synthetic_fixture":
         approved.add("simulated_approved")

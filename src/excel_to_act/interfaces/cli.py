@@ -469,6 +469,35 @@ def step3_tools() -> None:
     _emit_json(step3_tool_catalog())
 
 
+@step3_app.command("recommend-inputs")
+def step3_recommend_inputs(
+    workbook: Path = typer.Option(..., "--workbook", exists=True, dir_okay=False, readable=True),
+    out: Path = typer.Option(..., "--out", "-o", help="New evidence directory"),
+    target: str = typer.Option("", "--target", help="Explicit scalar formula name or Sheet!A1. Default: discover one."),
+    goal: str = typer.Option("", "--goal", help="Optional business scope"),
+    language: str = typer.Option("en", "--language", help="en or zh-CN"),
+) -> None:
+    """Independently discover, classify and test inputs with Codex and desktop Excel. No workflow writes."""
+    from excel_to_act.steps.conversion_workflow import hash_file
+    from excel_to_act.views.studio_inputs import recommend
+
+    if workbook.suffix.lower() not in (".xlsx", ".xlsm") or language not in ("en", "zh-CN"):
+        raise typer.BadParameter("Use .xlsx or .xlsm and --language en or zh-CN.")
+    try:
+        out.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as exc:
+        raise typer.BadParameter("--out requires a new directory.") from exc
+    try:
+        result = recommend(workbook.resolve(), hash_file(workbook), [target] if target else [], goal,
+                           language, lambda text: typer.echo(text, err=True), out=out, origin="cli")
+    except (ValueError, OSError, RuntimeError) as exc:
+        _emit_json({"status": "blocked", "error": str(exc), "out": out})
+        raise typer.Exit(code=1) from exc
+    _emit_json({"status": "pass", "targets": result["targets"], "baseline": result["baseline"],
+                "recommended": [i["address"] for i in result["fields"] if i["recommended"]],
+                "report": out / "report.md", "evidence": out / "recommendation.json"})
+
+
 @step3_app.command("prepare")
 def step3_prepare(
     index: Path = typer.Option(..., "--index", help="Pass-validated Step 2 index.json"),
@@ -1032,6 +1061,67 @@ def step7_report(workflow: Path = typer.Option(..., "--workflow", exists=True, f
         raise typer.Exit(code=1)
 
 
+@app.command("mcp")
+def mcp_serve(
+    project: str = typer.Option(..., "--project", help="Bind this server to one existing Studio project"),
+    projects: Path = typer.Option(Path("output"), "--projects", exists=True, file_okay=False),
+    studio_port: int = typer.Option(8765, "--studio-port", min=1, max=65535, help="Local Studio link port"),
+    allow_proposals: bool = typer.Option(False, "--allow-proposals", help="Allow pending definition suggestions"),
+) -> None:
+    """Serve project tools over MCP stdio. Read-only by default."""
+    try:
+        from excel_to_act.interfaces.mcp_server import make_mcp
+    except ModuleNotFoundError as exc:
+        if exc.name != "mcp":
+            raise
+        raise typer.BadParameter("Install the optional MCP extra: pip install 'excel-to-act[mcp]'") from exc
+    try:
+        server = make_mcp(projects, project, port=studio_port, allow_proposals=allow_proposals)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    server.run(transport="stdio")
+
+
+@views_app.command("serve")
+def views_serve(
+    projects: Path = typer.Option(Path("output"), "--projects", help="Directory containing PROJECT/workflow folders"),
+    project: str = typer.Option("", "--project", help="Initially selected project"),
+    port: int = typer.Option(8765, "--port", min=0, max=65535),
+    chat_mcp: bool = typer.Option(False, "--chat-mcp", help="Offer read-only project access in Codex chat options"),
+) -> None:
+    """Run the interactive local workflow and ontology editor."""
+    from excel_to_act.views.studio_server import make_server
+
+    try:
+        with make_server(projects, project, port, chat_mcp=chat_mcp) as server:
+            typer.echo(f"Excel-to-Act Studio  http://127.0.0.1:{server.server_port}/")
+            server.serve_forever()
+    except (OSError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1)
+
+
+@views_app.command("studio")
+def views_studio(
+    workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+    out: Path = typer.Option(..., "--out", "-o", help="New offline HTML file"),
+    ontology: Path | None = typer.Option(None, "--ontology", exists=True, dir_okay=False,
+                                        help="Matching Step 3 preview report or v2 ontology"),
+    suggestions: Path | None = typer.Option(None, "--suggestions", exists=True, dir_okay=False,
+                                           help="Agent suggestions bound to this snapshot"),
+    reports_only: bool = typer.Option(False, "--reports-only",
+                                     help="Verify report pairs only. Leave approval and delivery unverified."),
+) -> None:
+    """Browse workflow reports and edit ontology drafts without changing approvals."""
+    from excel_to_act.views.studio import build_studio
+
+    try:
+        _emit_json(build_studio(workflow, out, ontology, suggestions, reports_only=reports_only))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        _emit_json({"status": "blocked", "reason": str(exc)})
+        raise typer.Exit(code=1)
+
+
 @views_app.command("compile")
 def views_compile(
     handoff: Path = typer.Option(..., "--handoff", help="Step 1 source or batch handoff JSON"),
@@ -1237,3 +1327,7 @@ def step1_finalize(run: Path = typer.Option(..., "--run", help="Per-source run d
     _emit_json(result)
     if result["status"] in {"fail", "error", "blocked"}:
         raise typer.Exit(code=1)
+
+
+if __name__ == "__main__":
+    app()

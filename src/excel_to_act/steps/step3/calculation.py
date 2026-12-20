@@ -1349,7 +1349,14 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
                                          "qualified_address": f"{sheet_title}!{address}"})
             available_names = set(workbook.defined_names)
             available_names.update(name for sheet in workbook.worksheets for name in sheet.defined_names)
-            unknown = [name for name in canonical_targets if name not in available_names]
+            unknown = []
+            for name in canonical_targets:
+                if name in available_names:
+                    continue
+                cell = _parse_reference(name, "")
+                if (not cell or not cell.single or cell.sheet.casefold() not in sheet_titles
+                        or canonical_shapes[name] or not re.fullmatch(r".+![A-Za-z]{1,3}[1-9][0-9]{0,6}", name)):
+                    unknown.append(name)
             if unknown:
                 raise ValueError(f"unknown defined name(s): {', '.join(unknown)}")
             if input_overrides is not None and not isinstance(input_overrides, list):

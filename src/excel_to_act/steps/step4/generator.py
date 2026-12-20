@@ -77,15 +77,18 @@ def _bind_current_support_domain(
                    or receipts[name].get("artifact_sha256") != design_sha256
                    for name in ("agent", "human"))):
         raise CalculationBlocked("post-discovery support lacks approved exact-case design evidence")
+    needs_capture = domain.get("external_policy") != {} or capture_path is not None or capture_sha256 is not None
     if (discovery_path is None or not discovery_path.is_file() or not trace_path.is_file()
-            or capture_path is None or not capture_path.is_file() or hash_file(capture_path) != capture_sha256):
+            or (needs_capture and (capture_path is None or not capture_path.is_file()
+                                   or hash_file(capture_path) != capture_sha256))):
         raise CalculationBlocked("post-discovery support has a missing or stale current capture or trace")
     trace_sha256 = hash_file(trace_path)
     try:
         discovery = read_json(discovery_path)
         if discovery.get("active_trace_sha256") != trace_sha256:
             raise CalculationBlocked("post-discovery support differs from the current discovery trace")
-        capture, trace = read_json(capture_path), read_json(trace_path)
+        capture = read_json(capture_path) if capture_path else None
+        trace = read_json(trace_path)
     except (OSError, ValueError) as exc:
         raise CalculationBlocked("post-discovery support has malformed current evidence") from exc
     if trace.get("external_capture_sha256") != capture_sha256:
@@ -98,10 +101,10 @@ def _bind_current_support_domain(
             or discovery.get("active_trace_sha256") != trace_sha256
             or trace.get("source_sha256") != source_sha256
             or trace.get("design_sha256") != design_sha256
-            or capture.get("schema_version") != "step4.external_inputs.v1"
-            or capture.get("status") != "pass"
-            or capture.get("source_sha256") != source_sha256
-            or capture.get("stage3", {}).get("artifact_json_sha256") != design_sha256):
+            or (capture is not None and (capture.get("schema_version") != "step4.external_inputs.v1"
+                                        or capture.get("status") != "pass"
+                                        or capture.get("source_sha256") != source_sha256
+                                        or capture.get("stage3", {}).get("artifact_json_sha256") != design_sha256))):
         raise CalculationBlocked("post-discovery support differs from the current design, capture, or trace")
     bound = copy.deepcopy(definition)
     bound["support_domain"]["active_trace_sha256"] = trace_sha256
@@ -329,8 +332,10 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
         if isinstance(item, dict):
             target_names.update(value for value in item.get("compare", []) if isinstance(value, str) and "!" not in value and ":" not in value)
     trace_names = {(item.get("scope", "workbook"), item.get("name")) for item in trace.get("names", [])}
-    target_names = {name for name in target_names
-                    if any(record_name and record_name.casefold() == name.casefold() for _, record_name in trace_names)}
+    direct = {row["selector"] for row in trace.get("targets", {}).values()
+              if isinstance(row, dict) and "!" in row.get("selector", "") and row.get("shape") == []}
+    target_names = {name for name in target_names if name in direct
+                    or any(record_name and record_name.casefold() == name.casefold() for _, record_name in trace_names)}
     if not target_names:
         raise ValueError("approved design does not identify a target name present in the active trace")
 

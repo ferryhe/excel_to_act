@@ -354,17 +354,8 @@ def _build_plan(value: Any, input_path: Path, analysis_dir: Path, manifest: dict
     source_classification = validate_raw_source_extents(variables, inventory,
                                                         source_binding["source_sha256"])
     equation_families = _validate_equation_families(value.get("equation_families"), modules)
-    reference_resolution = None
-    execution_plan = None
-    if "reference_resolution" in value:
-        reference_resolution = _validate_reference_resolution(value["reference_resolution"], variables)
     source_mappings = _validate_source_mappings(value.get("source_mappings"), families_by_id,
                                                equation_families, variables, modules)
-    if reference_resolution is not None:
-        execution_plan = _validate_execution_plan(value.get("execution_plan"), modules,
-                                                  set(families_by_id), variables, source_mappings)
-    if exact_case and (reference_resolution is None or execution_plan is None):
-        raise ValueError("exact-case semantic map needs source reference resolution and ordered execution passes")
     expected_family_ids = set(families_by_id)
     assigned_family_ids = {item["source_family_id"] for item in source_mappings}
     if assigned_family_ids != expected_family_ids:
@@ -383,8 +374,16 @@ def _build_plan(value: Any, input_path: Path, analysis_dir: Path, manifest: dict
     array_maps = _validate_array_mappings(value.get("array_mappings"), trace_arrays, array_members,
                                           variables, modules, trace_ordinary, profile_members,
                                           {item["source_family_id"]: item for item in source_mappings})
-    if reference_resolution is not None:
+    reference_resolution = None
+    execution_plan = None
+    if "reference_resolution" in value:
+        reference_resolution = _validate_reference_resolution(
+            value["reference_resolution"], variables, source_mappings, array_maps)
+        execution_plan = _validate_execution_plan(value.get("execution_plan"), modules,
+                                                  set(families_by_id), variables, source_mappings)
         _validate_execution_segments(variables, source_mappings, array_maps)
+    if exact_case and (reference_resolution is None or execution_plan is None):
+        raise ValueError("exact-case semantic map needs source reference resolution and ordered execution passes")
     _validate_mapped_demand(variables, source_mappings, array_maps)
     for group in array_maps:
         fingerprint_input = {"array_family_id": group["array_family_id"], "instances": group["instances"]}
@@ -841,7 +840,9 @@ def _normalize_source_extent(reference: str) -> str:
     return f"{sheet.casefold()}!{local.replace('$', '').upper()}"
 
 
-def _validate_reference_resolution(value: Any, variables: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _validate_reference_resolution(value: Any, variables: dict[str, dict[str, Any]],
+                                   source_mappings: list[dict[str, Any]],
+                                   array_maps: list[dict[str, Any]]) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("reference_resolution must be an object")
     named = value.get("named_references")
@@ -850,6 +851,7 @@ def _validate_reference_resolution(value: Any, variables: dict[str, dict[str, An
         raise ValueError("reference_resolution needs named_references and cell_ranges lists")
     seen_names: set[tuple[str, str]] = set()
     normalized_names: list[dict[str, Any]] = []
+    source_index = None
     for item in named:
         if not isinstance(item, dict) or not all(isinstance(item.get(key), str) and item[key].strip()
                                                  for key in ("name", "kind", "source_ref", "resolution")):
@@ -861,10 +863,25 @@ def _validate_reference_resolution(value: Any, variables: dict[str, dict[str, An
         if key in seen_names:
             raise ValueError(f"duplicate named reference: {scope}!{item['name']}")
         seen_names.add(key)
-        _validate_source_ref(item["source_ref"], f"named reference {item['name']}")
+        sheet, local, dimensions = _validate_source_ref(item["source_ref"], f"named reference {item['name']}")
         if item["kind"] == "scalar":
             if item.get("variable_id") not in variables:
                 raise ValueError(f"named scalar {item['name']} needs a known variable_id")
+        elif item["kind"] == "variable_coordinate":
+            variable_id, indices = item.get("variable_id"), item.get("indices")
+            if (not isinstance(variable_id, str) or variable_id not in variables or dimensions != 0
+                    or not isinstance(indices, list) or any(type(index) is not int for index in indices)):
+                raise ValueError(f"named coordinate {item['name']} needs one source cell and a logical index")
+            if source_index is None:
+                from excel_to_act.steps.step4.modular_compiler import build_source_cell_index
+
+                source_index = build_source_cell_index({"variables": variables, "source_mappings": source_mappings,
+                                                        "array_mappings": array_maps})
+            col, row, _, _ = range_boundaries(local)
+            matches = [cell for cell in source_index.get((sheet.casefold(), row, col), [])
+                       if cell.variable_id == variable_id and cell.indices == tuple(indices)]
+            if len(matches) != 1:
+                raise ValueError(f"named coordinate {item['name']} differs from its mapped source cell")
         elif item["kind"] == "range":
             table_binding = item.get("table_binding")
             if not ((isinstance(table_binding, str) and table_binding.strip())

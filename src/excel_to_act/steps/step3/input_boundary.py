@@ -313,7 +313,7 @@ def create_input_boundary(
                     for index, case in enumerate(sample_boundary["request_cases"])}
                    if sample_boundary is not None else {}),
                 **({"sample_fixed_literal_contract": Path(sample_boundary["fixed_literal_contract"]["path"])}
-                   if sample_boundary is not None else {}),
+                   if sample_boundary is not None and "fixed_literal_contract" in sample_boundary else {}),
             },
             input_stages={2: _stage2["artifact"]},
         )
@@ -333,7 +333,8 @@ def _validate_sample_boundary(sample: Any, variables: list[dict[str, Any]],
     _reject_unlisted_fields(sample, {"schema_version", "source_workbook_sha256", "request_cases",
                                     "case_axes", "request_fields", "external_vectors",
                                     "fixed_source_fields", "fixed_source_literals",
-                                    "fixed_literal_contract", "case_selection", "external_source_mode"},
+                                    "fixed_literal_contract", "case_selection", "external_source_mode",
+                                    "matrix_cases", "matrix_seed"},
                            "sample_boundary")
     if sample.get("case_selection", "cartesian") not in ("cartesian", "listed"):
         raise ValueError("sample case selection must be cartesian or listed")
@@ -346,25 +347,31 @@ def _validate_sample_boundary(sample: Any, variables: list[dict[str, Any]],
     cases, fields, vectors = (sample.get(key) for key in
                             ("request_cases", "request_fields", "external_vectors"))
     fixed_fields, literals = sample.get("fixed_source_fields"), sample.get("fixed_source_literals")
-    if any(not isinstance(items, list) or not items for items in
-           (cases, fields, vectors, fixed_fields, literals)):
+    matrix = "matrix_cases" in sample
+    if any(not isinstance(items, list) for items in (cases, fields, vectors, fixed_fields, literals)) or (
+            not cases or not fields or (not matrix and not (vectors and fixed_fields and literals))):
         raise ValueError("sample boundary requires nonempty request, vector, and fixed-source lists")
     contract_ref = sample.get("fixed_literal_contract")
-    _reject_unlisted_fields(contract_ref, {"path", "sha256"}, "fixed literal contract")
-    contract_path = Path(contract_ref.get("path", "")).expanduser().resolve()
-    if (not _is_sha256(contract_ref.get("sha256")) or not contract_path.is_file()
-            or conversion.hash_file(contract_path) != contract_ref["sha256"]):
-        raise ValueError("fixed literal contract is missing or its SHA-256 changed")
-    contract = conversion.read_json(contract_path)
-    if (not isinstance(contract, dict)
-            or contract.get("schema_version") != "step4.private_fixed_literals.v1"
-            or contract.get("source_sha256") != source_sha256
-            or not _is_sha256(contract.get("implementation_plan_sha256"))
-            or not _is_sha256(contract.get("interface_sha256"))
-            or not isinstance(contract.get("records"), list)):
-        raise ValueError("fixed literal contract has wrong schema or source binding")
+    if matrix:
+        metadata = sample["matrix_cases"]
+        if (vectors or fixed_fields or contract_ref is not None or sample.get("case_selection") != "listed"
+                or sample.get("external_source_mode", "native_excel") != "native_excel"
+                or any(variable["role"] != "source_raw" for variable in variables)
+                or not isinstance(metadata, list) or len(metadata) != len(cases) or len(cases) < 2
+                or type(sample.get("matrix_seed")) is not int
+                or any(not isinstance(row, dict) or set(row) != {"id", "kind"}
+                       or not isinstance(row["id"], str) or re.fullmatch(r"[A-Za-z0-9_-]{1,64}", row["id"]) is None
+                       or row["kind"] not in {"baseline", "single", "combined", "boundary", "random"}
+                       for row in metadata)
+                or metadata[0] != {"id": "saved", "kind": "baseline"}
+                or any(row["kind"] == "baseline" for row in metadata[1:])
+                or len({row["id"].casefold() for row in metadata}) != len(metadata)):
+            raise ValueError("a workbook-native scalar matrix needs distinct case IDs and matching raw inputs")
+        contract = None
+    else:
+        contract = _read_fixed_literal_contract(contract_ref, source_sha256)
     expected_literals: set[str] = set()
-    for record in contract["records"]:
+    for record in contract["records"] if contract else []:
         if (not isinstance(record, dict) or set(record) != {"address", "indices", "value", "variable_id"}
                 or not isinstance(record["address"], str)
                 or _reference_bounds(record["address"]) is None
@@ -375,9 +382,6 @@ def _validate_sample_boundary(sample: Any, variables: list[dict[str, Any]],
         if key in expected_literals:
             raise ValueError("fixed literal contract contains duplicate source addresses")
         expected_literals.add(key)
-    if (any(not isinstance(item, dict) or not isinstance(item.get("address"), str) for item in literals)
-            or {_address_key(item["address"]) for item in literals} != expected_literals):
-        raise ValueError("fixed source literal addresses differ from the bound source closure")
     variables_by_id = {item["variable_id"]: item for item in variables}
     field_names: set[str] = set()
     field_cells: set[str] = set()
@@ -404,6 +408,15 @@ def _validate_sample_boundary(sample: Any, variables: list[dict[str, Any]],
         field_names.add(name)
         field_cells.update(keys)
         request_ids.add(variable_id)
+    if matrix:
+        if any(variables_by_id[field["variable_id"]]["kind"] != "scalar" for field in fields):
+            raise ValueError("workbook-native matrix fields must be scalar source cells")
+        expected_literals = {key for item in variables for key, _ in _variable_coordinates(item)} - field_cells
+    if (any(not isinstance(item, dict) or not isinstance(item.get("address"), str)
+            or (matrix and (type(item.get("present")) is not bool or "source_literal" not in item))
+            for item in literals)
+            or {_address_key(item["address"]) for item in literals} != expected_literals):
+        raise ValueError("fixed source literal addresses differ from the bound source closure")
     axes = sample.get("case_axes")
     if not isinstance(axes, dict) or not axes or not set(axes) <= field_names:
         raise ValueError("sample case axes must name request fields")
@@ -557,7 +570,7 @@ def _validate_sample_boundary(sample: Any, variables: list[dict[str, Any]],
                     or actual != expected or "present" in entry and entry["present"] is not (cell is not None)):
                 raise ValueError(f"fixed source literal mismatch at {address}")
             checked_literals.add(key)
-            if entry in literals and not any(
+            if contract is not None and entry in literals and not any(
                     _address_key(record["address"]) == key and record["value"] == expected
                     for record in contract["records"]):
                 raise ValueError(f"fixed source literal differs from the bound source closure at {address}")
@@ -588,6 +601,23 @@ def _validate_sample_boundary(sample: Any, variables: list[dict[str, Any]],
                 item["variable_id"] for item in variables
                 if any(_address_key(address) in checked_literals
                        for _key, address in _variable_coordinates(item))})}
+
+
+def _read_fixed_literal_contract(contract_ref: Any, source_sha256: str) -> dict[str, Any]:
+    _reject_unlisted_fields(contract_ref, {"path", "sha256"}, "fixed literal contract")
+    contract_path = Path(contract_ref.get("path", "")).expanduser().resolve()
+    if (not _is_sha256(contract_ref.get("sha256")) or not contract_path.is_file()
+            or conversion.hash_file(contract_path) != contract_ref["sha256"]):
+        raise ValueError("fixed literal contract is missing or its SHA-256 changed")
+    contract = conversion.read_json(contract_path)
+    if (not isinstance(contract, dict)
+            or contract.get("schema_version") != "step4.private_fixed_literals.v1"
+            or contract.get("source_sha256") != source_sha256
+            or not _is_sha256(contract.get("implementation_plan_sha256"))
+            or not _is_sha256(contract.get("interface_sha256"))
+            or not isinstance(contract.get("records"), list)):
+        raise ValueError("fixed literal contract has wrong schema or source binding")
+    return contract
 
 
 def _require_bound_workflow(analysis: dict[str, Any], binding: dict[str, Any],
@@ -1677,9 +1707,17 @@ def _boundary_markdown(
                       f"Case selection: {sample.get('case_selection', 'cartesian')}. "
                       f"External source: {sample.get('external_source_mode', 'native_excel')}. "
                       "The machine checkpoint binds every request by SHA-256. "
-                      "Fixed contract fields carried by requests are not extra mutable inputs. "
-                      f"Separate fixed-literal source ledger: `{sample['fixed_literal_contract']['path']}` "
-                      f"(SHA-256 `{sample['fixed_literal_contract']['sha256']}`).", "",
+                      "Fixed contract fields carried by requests are not extra mutable inputs.", ""])
+        if "matrix_cases" in sample:
+            lines.extend(["| Case | Kind | Request SHA-256 |", "|---|---|---|"])
+            lines.extend(f"| {row['id']} | {row['kind']} | `{ref['sha256']}` |"
+                         for row, ref in zip(sample["matrix_cases"], sample["request_cases"], strict=True))
+            lines.append("")
+        else:
+            contract = sample["fixed_literal_contract"]
+            lines.extend([f"Separate fixed-literal source ledger: `{contract['path']}` "
+                          f"(SHA-256 `{contract['sha256']}`).", ""])
+        lines.extend([
                       "| Request field | Exact source cells | Scope |", "|---|---|---|"])
         for field in sample["request_fields"]:
             scope = (f"fixed to `{field['fixed_source_literal']}`" if "fixed_source_literal" in field

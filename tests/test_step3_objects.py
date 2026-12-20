@@ -109,3 +109,31 @@ def test_fixed_profile_cannot_hide_request_changes():
     design["tool_interface"] = {"objects": [{"variable_id": "age", "mutability": "mutable"}]}
     with pytest.raises(ValueError, match="cannot be fixed"):
         ObjectAnalysis(plan, design)
+
+
+def test_checked_case_extends_only_the_matching_formula_family():
+    plan, design = example()
+    mapping = dict(variable_id="pv", source_members=["Life!H1"], module_id="pricing",
+                   source_family_id="row", source_formula_fingerprint="origin", equation_family_id="rate")
+    plan["source_mappings"].append(mapping)
+    area = ["Life!H1", "Life!H2", "Life!H3"]
+    case = {"variables": {"series": dict(plan["variables"]["pv"], kind="projection_series",
+                                         shape=[3], source_extents=[{"ref": "Life!H1:H3"}])},
+            "source_mappings": [dict(mapping, variable_id="series", source_members=area,
+                                     index_mapping={"kind": "row_ordinal"})]}
+    expanded = trace([("H2", "B1"), ("H3", "B2")])
+    expanded["cells"].extend({"role": "calculated_formula", "address": "Life!H" + n, "formula": "=B" + n}
+                             for n in ("2", "3"))
+    objects = ObjectAnalysis(plan, design)
+    objects.observe(trace([]))
+    objects.observe(expanded, case_plan=case)
+    objects.observe(trace([]))
+    result = objects.finish({})["objects"]["pv"]
+    assert result["sources"] == ["Life!H1:H3"] and result["shape"] == [3]
+    assert result["input_lineage"] == ["age", "shock"]
+    assert objects.extra_formulas == {"life!h2": "=B2", "life!h3": "=B3"}
+    assert objects.mappings[0]["variable_id"] == "pv" and objects.mappings[0]["source_members"] == area
+    assert plan["variables"]["pv"]["shape"] == [] and mapping["source_members"] == ["Life!H1"]
+    case["source_mappings"][0]["source_formula_fingerprint"] = "other"
+    with pytest.raises(ValueError, match="outside the object map"):
+        ObjectAnalysis(plan, design).observe(expanded, case_plan=case)

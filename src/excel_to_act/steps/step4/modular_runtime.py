@@ -746,18 +746,31 @@ def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callabl
         approx = _truth(force(approximate)) if approximate is not None else True
     except ExcelError as exc:
         return exc
-    if isinstance(table_value, LogicalReference) and len(table_value.shape) == 2:
+    if (isinstance(table_value, LogicalReference)
+            and (len(table_value.shape) == 2
+                 or (len(table_value.shape) == 1 and table_value.source_shape is not None))):
         if isinstance(key, ExcelError):
             return key
-        start, left = table_value.start
-        height, width = table_value.shape
+        data, start, shape = table_value.data, table_value.start, table_value.shape
+        if len(shape) == 2:
+            height, width = shape
+        else:
+            height, width = table_value.source_shape
+            if height < 1 or width < 1 or height * width != shape[0]:
+                raise CalculationBlocked("logical reference source orientation does not match its values")
+
+        def cell(row: int, column_index: int) -> Any:
+            if len(shape) == 2:
+                return data[start[0] + row][start[1] + column_index]
+            return data[start[0] + row * width + column_index]
+
         if col < 1 or col > width:
             return ExcelError("#VALUE!" if col < 1 else "#REF!")
-        keys = [literal(table_value.data[row][left]) for row in range(start, start + height)]
+        keys = [literal(cell(row, 0)) for row in range(height)]
         selected = _lookup_row(keys, key, approx)
         if isinstance(selected, ExcelError):
             return selected
-        result = reference_value(table_value.data[start + selected][left + col - 1])
+        result = reference_value(cell(selected, col - 1))
         return 0 if result is None or result == "" else result
     error = _first_error([key, table_value])
     if error:

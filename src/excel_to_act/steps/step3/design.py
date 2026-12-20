@@ -25,6 +25,7 @@ from excel_to_act.steps.step3.workflow import _load_context, _read_stage
 from excel_to_act.steps.step3.input_boundary import confirmed_boundary_reference, _require_bound_workflow
 from excel_to_act.steps.step3.calculation import _parse_reference
 from excel_to_act.steps.step3.objects import ObjectAnalysis, object_markdown
+from excel_to_act.steps.step3.naming import apply_workbook_names
 from excel_to_act.steps.step3.ontology import build_ontology, ontology_markdown
 from excel_to_act.schemas.step3_ontology import ModelOntology
 from excel_to_act.steps.step3.operators import branch_catalog
@@ -163,6 +164,9 @@ def create_design_report(analysis_dir: Path, design_path: Path, workflow_dir: Pa
                    "evidence_policy": {"static_artifacts_only": True, "formula_calculation_performed": False,
                                        "native_excel_called": False, "formula_cache_used": False}}
         exact_cases = (design.get("tool_interface") or {}).get("support_domain", {}).get("cases", [])
+        if not exact_cases and boundary_json and (
+                read_json(boundary_json).get("sample_boundary") or {}).get("matrix_cases"):
+            raise ValueError("the confirmed matrix needs native capture and checked plans for every case")
         if "object_model" in design and not declared_semantic:
             raise ValueError("object_model requires a checked semantic plan")
         objects = ObjectAnalysis(semantic_values["semantic_plan"], design) if declared_semantic else None
@@ -186,7 +190,12 @@ def create_design_report(analysis_dir: Path, design_path: Path, workflow_dir: Pa
             trace_path = semantic_inputs.get("step3_active_trace") or semantic_inputs["step3_source_candidate_trace"]
             trace = read_json(trace_path)
             payload["object_analysis"] = objects.finish(trace if not exact_cases else {})
-            payload["ontology"] = build_ontology(semantic_values["semantic_plan"], trace, payload)
+            apply_workbook_names(source_copy, payload["object_analysis"]["objects"])
+            plan = {**semantic_values["semantic_plan"], "variables": objects.variables,
+                    "source_mappings": objects.mappings}
+            trace["cells"].extend({"address": address, "formula": formula}
+                                  for address, formula in objects.extra_formulas.items())
+            payload["ontology"] = build_ontology(plan, trace, payload)
             policy = design.get("object_model", {})
             payload["branch_catalog"] = branch_catalog(
                 ModelOntology.model_validate(payload["ontology"]), policy.get("branch_exclusions"),
@@ -277,6 +286,8 @@ def _validate_exact_cases_for_design(cases: list[dict[str, Any]], boundary_refer
     if (len(cases) != sample["request_case_count"] or len(approved) != len(cases)
             or {case["public_request"]["sha256"] for case in cases} != approved):
         raise ValueError("exact-case design omits or repeats a confirmed public request")
+    if "matrix_cases" in sample and [case["public_request"] for case in cases] != sample["request_cases"]:
+        raise ValueError("exact-case design must follow the confirmed matrix order")
     axes = []
     pair_paths: set[tuple[str, str]] = set()
     if analysis_dir is not None:
@@ -292,6 +303,8 @@ def _validate_exact_cases_for_design(cases: list[dict[str, Any]], boundary_refer
             case_artifacts[label] = read_json(path)
         public, raw = case_artifacts["public_request"], case_artifacts["raw_request"]
         producer, trace = case_artifacts["producer"], case_artifacts["trace"]
+        if "matrix_cases" in sample and trace.get("case_id") != sample["matrix_cases"][index - 1]["id"]:
+            raise ValueError(f"exact-case {index} ID differs from the confirmed matrix")
         axes.append(_case_axes(boundary, public))
         native = producer.get("evidence", {}).get("native_oracle")
         if (not isinstance(native, dict) or set(native) != {"path", "sha256"}
@@ -310,8 +323,6 @@ def _validate_exact_cases_for_design(cases: list[dict[str, Any]], boundary_refer
         verify_native_case_producer(producer, case, source_path, raw, public)
         plan, profile, _nested = verify_case_semantic_pair(case, source_sha256, hash_file(boundary_path))
         _check_case_targets(boundary.get("target_selection", {}).get("targets", []), plan, index)
-        if objects is not None:
-            objects.observe(trace, raw["input_overrides"])
         pair = (case["plan"]["path"], case["profile"]["path"])
         if pair in pair_paths or any(path in previous for previous in pair_paths for path in pair):
             raise ValueError(f"exact-case {index} reuses another case's plan or profile")
@@ -335,6 +346,8 @@ def _validate_exact_cases_for_design(cases: list[dict[str, Any]], boundary_refer
                 check(Path(case["plan"]["path"]))
             except (ValueError, OSError, KeyError, TypeError) as exc:
                 raise ValueError(f"exact-case {index} semantic plan is stale: {exc}") from exc
+        if objects is not None:
+            objects.observe(trace, raw["input_overrides"], case_plan=plan)
     _check_case_axes(sample, axes)
 
 
@@ -357,6 +370,9 @@ def _validate_design_content(design: dict[str, Any]) -> None:
         if not isinstance(target["shape"], list) or any(not isinstance(size, int) or size < 0 for size in target["shape"]):
             raise ValueError("target shape must be a list of non-negative dimensions; [] represents a scalar")
         target_ids.add(target_id)
+        for field in ("label", "definition", "module"):
+            if field in target and (not isinstance(target[field], str) or not target[field].strip()):
+                raise ValueError(f"invalid target {field} for {target_id}")
         orders.append(target["result_order"])
     if sorted(orders) != list(range(len(targets))):
         raise ValueError("target result_order must be a stable zero-based sequence")
@@ -906,6 +922,15 @@ def _design_markdown(
     lines.extend(object_markdown(value.get("object_analysis")))
     if "ontology" in value:
         lines.extend(ontology_markdown(value["ontology"]))
+        annotations = design.get("object_model", {}).get("objects", {})
+        definitions = [(key, item) for key, item in annotations.items() if item.get("definition")]
+        definitions.extend((f"output/{t['target_id']}", t) for t in targets
+                           if any(t.get(k) for k in ("label", "module", "definition")))
+        if definitions:
+            lines.extend(["", "## Business definitions", ""])
+            for key, item in definitions:
+                text = " · ".join(item[k] for k in ("label", "module", "definition") if item.get(k))
+                lines.append(f"- `{key}` — {' '.join(text.splitlines())}")
     if "branch_catalog" in value:
         catalog = value["branch_catalog"]
         lines.extend(["", "## Conditional coverage", "", f"Decision sites: {len(catalog['sites'])}",

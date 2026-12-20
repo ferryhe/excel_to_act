@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import cache
 import hashlib
@@ -183,7 +185,53 @@ def hash_bytes(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
+_verification_digest = ContextVar("verification_digest", default=None)
+_verification_log = ContextVar("verification_log", default=None)
+
+
+def verification_progress(message: str) -> None:
+    log = _verification_log.get()
+    if log is not None:
+        log(message)
+
+
+@contextmanager
+def report_verification_to(progress):
+    token = _verification_log.set(progress)
+    try:
+        yield
+    finally:
+        _verification_log.reset(token)
+
+
+@contextmanager
+def verification_session(progress):
+    """Share repeated file reads only within one read-only status check."""
+    seen = {}
+
+    def digest(path: Path) -> str:
+        stat = path.stat()
+        stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        previous = seen.get(path)
+        if previous is None or previous[0] != stamp:
+            if not seen or len(seen) % 100 == 0:
+                progress(f"已核验 {len(seen)} 个文件，正在检查 {path.name}")
+            seen[path] = stamp, _file_digest(path)
+        return seen[path][1]
+
+    token = _verification_digest.set(digest)
+    try:
+        yield
+        progress(f"已核验 {len(seen)} 个文件")
+    finally:
+        _verification_digest.reset(token)
+
+
 def hash_file(path: Path) -> str:
+    return (_verification_digest.get() or _file_digest)(path)
+
+
+def _file_digest(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
@@ -480,6 +528,24 @@ def _revision_staleness(root: Path, manifest: dict[str, Any], stage: int, revisi
         path = Path(item["path"])
         if not path.is_file() or digest(path) != item.get("sha256"):
             reasons.append(f"input file changed or missing: {key}")
+    reasons.extend(upstream_revision_changes(manifest, revision))
+    if workflow_origin(manifest) == "attached":
+        try:
+            from excel_to_act.steps.seven_stage import require_parent
+            require_parent(root, manifest)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            reasons.append(f"pinned parent is stale: {exc}")
+    artifact = revision.get("artifact", {})
+    for kind in ("json", "md"):
+        path = root / artifact.get(kind, "")
+        expected = artifact.get(f"{kind}_sha256")
+        if not path.is_file() or hash_file(path) != expected:
+            reasons.append(f"stage {stage} {kind} artifact changed")
+    return reasons
+
+
+def upstream_revision_changes(manifest: dict, revision: dict) -> list[str]:
+    reasons = []
     for key, expected in revision.get("input_stages", {}).items():
         try:
             prior = current_revision(manifest, int(key))
@@ -500,18 +566,6 @@ def _revision_staleness(root: Path, manifest: dict[str, Any], stage: int, revisi
                        and actual.get("md_sha256") == expected.get("md_sha256"))
         if not matches:
             reasons.append(f"stage {key} artifact changed")
-    if workflow_origin(manifest) == "attached":
-        try:
-            from excel_to_act.steps.seven_stage import require_parent
-            require_parent(root, manifest)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            reasons.append(f"pinned parent is stale: {exc}")
-    artifact = revision.get("artifact", {})
-    for kind in ("json", "md"):
-        path = root / artifact.get(kind, "")
-        expected = artifact.get(f"{kind}_sha256")
-        if not path.is_file() or hash_file(path) != expected:
-            reasons.append(f"stage {stage} {kind} artifact changed")
     return reasons
 
 

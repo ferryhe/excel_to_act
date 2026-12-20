@@ -151,7 +151,7 @@ def _coordinate_id(prefix: str, sheet: str, local: str) -> str:
     return f"{prefix}_{local.lower().replace(':', '_')}_{stamp}"
 
 
-def _layout(local: str) -> tuple[list[int], list[dict], dict]:
+def _layout(local: str, *, array: bool = False) -> tuple[list[int], list[dict], dict]:
     col, row, end_col, end_row = range_boundaries(local.replace("$", ""))
     if col == end_col and row == end_row:
         return [], [], {"kind": "scalar", "axes": []}
@@ -159,16 +159,16 @@ def _layout(local: str) -> tuple[list[int], list[dict], dict]:
     for source, start, end, origin in (
         ("row", row, end_row, row), ("column", col, end_col, get_column_letter(col)),
     ):
-        if start != end:
+        if array or start != end:
             axes.append({"axis": f"source_{source}", "dimension": len(axes),
                          "source_coordinate": source, "origin": origin, "index_origin": 0})
-    shape = [size for size in (end_row - row + 1, end_col - col + 1) if size > 1]
+    shape = [size for size in (end_row - row + 1, end_col - col + 1) if array or size > 1]
     kind = "matrix" if len(shape) == 2 else f"{axes[0]['source_coordinate']}_ordinal"
     return shape, [{"name": axis["axis"]} for axis in axes], {"kind": kind, "axes": axes}
 
 
-def _variable(variable_id: str, role: str, sheet: str, local: str) -> dict:
-    shape, axes, coordinates = _layout(local)
+def _variable(variable_id: str, role: str, sheet: str, local: str, *, array: bool = False) -> dict:
+    shape, axes, coordinates = _layout(local, array=array)
     return {
         "variable_id": variable_id, "role": role, "shape": shape, "axes": axes,
         "kind": {0: "scalar", 1: "projection_series", 2: "matrix"}[len(shape)],
@@ -252,6 +252,9 @@ def _semantic_draft(boundary: dict, trace: dict, families: list, fields: dict, d
             variable["boundary_variable_id"] = variable_id
         variables.append(variable)
     occupied_ids = {item["variable_id"] for item in boundary["variables"]}
+    arrays = {item["anchor"]: item for item in trace["arrays"] if item.get("array_ref")}
+    array_mappings = []
+    mapped_anchors = set()
     for family in families:
         source_id = family["family_id"]
         source_members = family["source_members"]
@@ -266,14 +269,25 @@ def _semantic_draft(boundary: dict, trace: dict, families: list, fields: dict, d
         first_cell = first_range.split(":")[0]
         last_cell = runs[-1][1].split(":")[-1]
         local = first_cell if first_cell == last_cell else f"{first_cell}:{last_cell}"
+        array = arrays.get(source_members[0]) if len(source_members) == 1 else None
+        if array:
+            local = array["array_ref"]
         _, first_row, _, last_row = range_boundaries(local)
         row_count = last_row - first_row + 1
         variable_id = _coordinate_id("derived", sheet, local)
         while variable_id in occupied_ids:
             variable_id += "_formula"
         occupied_ids.add(variable_id)
-        variable = _variable(variable_id, "derived", sheet, local)
+        variable = _variable(variable_id, "derived", sheet, local, array=bool(array))
         coords = variable["source_extents"][0]["coordinate_mapping"]
+        if array:
+            coords["array_ref"] = local
+            mapped_anchors.add(array["anchor"])
+            array_mappings.append({"array_family_id": f"array_{source_id}", "instances": [{
+                "anchor": array["anchor"], "array_ref": local, "anchor_source_family_id": source_id,
+                "shape": array["shape"], "orientation": "Excel row-column order", "axes": variable["axes"],
+                "variable_id": variable_id, "module_id": "calculation",
+            }]})
         if len(runs) > 1:
             variable["source_extents"] = [{"ref": f"{sheet}!{extent}", "coordinate_mapping": coords,
                                            "role": "formula_output"} for _, extent, _ in runs]
@@ -282,8 +296,8 @@ def _semantic_draft(boundary: dict, trace: dict, families: list, fields: dict, d
         equation_id = f"equation_{source_id}"
         variable["equation_segments"].append({
             "segment_id": "formula", "source_family_ids": [source_id], "equation_family_ids": [equation_id],
-            "index_axis": "scalar" if row_count == 1 else "source_row", "index_start": 0,
-            "index_stop_exclusive": row_count, "execution": "scalar" if row_count == 1 else "vectorized",
+            "index_axis": "source_row" if variable["shape"] else "scalar", "index_start": 0,
+            "index_stop_exclusive": row_count, "execution": "vectorized" if variable["shape"] else "scalar",
             "source_row_start": first_row, "source_row_stop_exclusive": last_row + 1,
             "recurrence_group": None, "snapshot_before_update": False,
         })
@@ -312,12 +326,14 @@ def _semantic_draft(boundary: dict, trace: dict, families: list, fields: dict, d
     mapped_ids = {item["source_family_id"] for item in mappings}
     return {
         "modules": [{"module_id": "calculation", "order": 1, "purpose": "Evaluate the selected source formulas."}],
-        "variables": variables, "equation_families": equations, "source_mappings": mappings, "array_mappings": [],
+        "variables": variables, "equation_families": equations, "source_mappings": mappings,
+        "array_mappings": array_mappings,
     }, {
         "mapped_formula_count": sum(family["member_count"] for family in families
                                     if family["family_id"] in mapped_ids),
         "unmapped_inputs": unresolved_inputs, "unmapped_families": unresolved_families,
-        "unmapped_arrays": trace["arrays"], "possible_recurrence_variable_ids": sorted(internal),
+        "unmapped_arrays": [item for item in trace["arrays"] if item["anchor"] not in mapped_anchors],
+        "possible_recurrence_variable_ids": sorted(internal),
         "trace_unknowns": trace["unknowns"], "review_items": [
             "Confirm the logical variable names, units, axes, conditions and supported scenario.",
             "Field dependencies conservatively include other rows. Verify formula-level execution order and cycles.",

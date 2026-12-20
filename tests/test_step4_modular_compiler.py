@@ -638,6 +638,35 @@ def test_approved_adapter_metadata_reference_lowers_to_grouped_logical_slot() ->
         assert result == ([[expected]] if not isinstance(expected, runtime.ExcelError) else expected)
 
 
+def test_vlookup_reads_a_subtable_of_flat_adapter_metadata() -> None:
+    addresses = ["Main!A1", "Main!B2", "Main!C2", "Main!B3", "Main!C3", "Main!A4"]
+    plan = {
+        "variables": [{"variable_id": "model.answer", "shape": [], "axes": [], "dependencies": []}],
+        "adapter_metadata_groups": {"factors": {"addresses": addresses}},
+        "adapter_metadata_cells": [
+            {"address": address, "group_id": "factors", "indices": [index], "axes": [None]}
+            for index, address in enumerate(addresses)],
+    }
+    reference = _parse_reference("Main!B2:C3", "Main")
+    assert reference is not None
+    expression = lower_mapped_reference(
+        reference, owner_variable_id="model.answer", owner_indices=(), owner_axes=(),
+        semantic_plan=plan, source_index=build_source_cell_index(plan),
+    )
+    source = _compile("=VLOOKUP(Key,B2:C3,2,FALSE)", resolver=lambda _: expression,
+                      names=lambda _: "values['key']")
+    missing = runtime.MissingSourceValue("Main!C3")
+    for result in (0.75, None, {"excel_error": "#DIV/0!"}):
+        groups = {"factors": [missing, "first", result, "second", missing, missing]}
+        values = {"__adapter_metadata__": groups, "key": "FIRST"}
+        actual = _execute(source, values)
+        if isinstance(result, dict):
+            assert actual.code == "#DIV/0!"
+        else:
+            assert actual == (0 if result is None else result)
+        assert _execute(source, {**values, "key": "absent"}).code == "#N/A"
+
+
 def test_translated_formula_rows_share_metadata_axis_reference_body() -> None:
     plan = {"variables": [{"variable_id": "premium.rate", "shape": [2],
                            "axes": [{"name": "projection_year"}], "dependencies": []}],

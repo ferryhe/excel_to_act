@@ -49,7 +49,9 @@ class ObjectAnalysis:
 
     def __init__(self, plan, design):
         self._targets = design["targets"]
-        self.variables = plan["variables"]
+        self.variables = plan["variables"].copy()
+        self.mappings = list(plan["source_mappings"])
+        self.extra_formulas = {}
         spec = design.get("object_model", {})
         if not isinstance(spec, dict) or set(spec) - {"profiles", "objects", "branch_exclusions", "exception_tests"}:
             raise ValueError("object_model accepts only profiles, objects, branch_exclusions and exception_tests")
@@ -81,7 +83,8 @@ class ObjectAnalysis:
         self.multi_period = set()
         for key, var in self.variables.items():
             label = self.labels.get(key, {})
-            allowed = {"label", "module", "coverage", "unit", "time_origin", "index_axis", "business_formula"}
+            allowed = {"label", "module", "coverage", "unit", "time_origin", "index_axis",
+                       "business_formula", "definition"}
             if not isinstance(label, dict) or set(label) - allowed:
                 raise ValueError(f"invalid object_model annotation for {key}")
             if var["role"] != "derived" and "business_formula" in label:
@@ -145,7 +148,48 @@ class ObjectAnalysis:
                 offsets.add(shift)
                 self.samples.setdefault((key, dep, shift), (consumer, cell))
 
-    def observe(self, trace, overrides=()):
+    def _extend_families(self, trace, case_plan):
+        # A variable-size range may expose only its first row in the static candidate trace.
+        # Grow a single existing object only when the checked case proves a strict superset.
+        additions = {c["address"].casefold(): c for c in trace["cells"]
+                     if c["role"] == "calculated_formula" and c["address"].casefold() not in self.owner}
+        if not additions:
+            return
+        for mapping in case_plan["source_mappings"]:
+            members = mapping["source_members"]
+            addresses = {a.casefold() for a in members}
+            new = addresses & additions.keys()
+            if not new:
+                continue
+            owners = {self.owner[a] for a in addresses if a in self.owner}
+            if len(owners) != 1:
+                continue
+            key, = owners
+            prior = [(i, m) for i, m in enumerate(self.mappings) if m["variable_id"] == key]
+            if len(prior) != 1:
+                continue
+            index, old = prior[0]
+            var = case_plan["variables"][mapping["variable_id"]]
+            if (var["role"] != "derived" or var["shape"] != [len(members)]
+                    or mapping["index_mapping"]["kind"] != "row_ordinal"
+                    or not {a.casefold() for a in self.members[key]} < addresses
+                    or any(not old.get(k) or old[k] != mapping.get(k)
+                           for k in ("source_family_id", "source_formula_fingerprint", "module_id"))):
+                continue
+            self.mappings[index] = {**mapping, "variable_id": key}
+            self.variables[key] = {**var, "variable_id": key}
+            self.members[key] = members
+            for address in new:
+                self.owner[address] = key
+                self.extra_formulas[address] = additions[address]["formula"]
+                if key in self.time or "index_axis" in self.labels.get(key, {}):
+                    self.index[address] = _reference_bounds(address)[1] - self.time.get(key, 1)
+            if var["kind"] == "projection_series" and key not in self.time and "index_axis" not in self.labels.get(key, {}):
+                self.issues[key].add("unconfirmed row axis")
+
+    def observe(self, trace, overrides=(), *, case_plan=None):
+        if case_plan is not None:
+            self._extend_families(trace, case_plan)
         for item in overrides:
             address = item["qualified_address"].casefold()
             key = self.owner.get(address)

@@ -233,8 +233,10 @@ def test_recheck_reads_new_formulas_after_source_replacement(tmp_path: Path, mon
 
 def test_synthetic_exact_case_produces_sealed_native_and_trace(tmp_path: Path, monkeypatch) -> None:
     source, case, manifest, boundary_ref = _fixture(tmp_path, monkeypatch)
-    result = exact_cases.produce_exact_cases(tmp_path, manifest, tmp_path / "cases")
+    traced = []
+    result = exact_cases.produce_exact_cases(tmp_path, manifest, tmp_path / "cases", on_traced=traced.append)
     assert result["status"] == "pass", result
+    assert traced == [1]
     output = json.loads(Path(result["artifact"]).read_text())
     item = output["cases"][0]
     trace = json.loads(Path(item["trace"]["path"]).read_text())

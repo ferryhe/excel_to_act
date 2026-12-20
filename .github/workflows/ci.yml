@@ -96,7 +96,7 @@ jobs:
           cache: pip
 
       - name: Install package and dev dependencies
-        run: python -m pip install -e '.[dev]' build
+        run: python -m pip install -e '.[dev,mcp]' build
 
       - name: Compile Python sources
         run: python -m compileall src

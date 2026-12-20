@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
+from collections.abc import Callable
 from graphlib import CycleError, TopologicalSorter
 import hashlib
 import json
@@ -31,6 +32,7 @@ from excel_to_act.steps.conversion_workflow import (
     require_stage_approved,
 )
 from excel_to_act.steps.step3.calculation import (
+    CellRange,
     _formula_signature,
     _parse_reference,
     _verify_oracle_rate_readback,
@@ -1164,17 +1166,26 @@ def _first_divergence(
     }
 
 
+_LiteralAxisCache = dict[tuple[Path, str, CellRange, bytes], list[Any]]
+
+
 def _read_literal_source_axis(source_path: Path, expected_source_sha256: Any,
-                              axis_ref: Any, expected_values: list[Any]
+                              axis_ref: CellRange, expected_values: list[Any], *,
+                              cache: _LiteralAxisCache | None = None,
                               ) -> tuple[list[Any], list[dict[str, Any]]]:
     """Verify the captured age axis is a literal source range, without using cached formula values."""
     mismatches: list[dict[str, Any]] = []
     if not source_path.is_file():
         return [], [{"kind": "external_age_axis_source_missing", "path": str(source_path)}]
-    source_before = hash_file(source_path)
+    # Verify the source bytes again after every pause between case receipts.
+    source_before = conversion._file_digest(source_path)
     if source_before != expected_source_sha256:
         return [], [{"kind": "external_age_axis_source_binding",
                      "expected": expected_source_sha256, "actual": source_before}]
+    if cache is not None:
+        cache_key = (source_path.resolve(), source_before, axis_ref, conversion.json_bytes(expected_values))
+        if cache_key in cache:
+            return cache[cache_key], []
     try:
         # This workbook is inspected only; VBA parts are neither executed nor saved.
         workbook = load_workbook(source_path, data_only=False, read_only=False)
@@ -1206,10 +1217,12 @@ def _read_literal_source_axis(source_path: Path, expected_source_sha256: Any,
                                    "expected": len(expected_values), "actual": len(source_values)})
     finally:
         workbook.close()
-    source_after = hash_file(source_path)
+    source_after = conversion._file_digest(source_path)
     if source_after != expected_source_sha256:
         mismatches.append({"kind": "external_age_axis_source_binding",
                            "expected": expected_source_sha256, "actual": source_after})
+    if cache is not None and not mismatches:
+        cache[cache_key] = source_values
     return source_values, mismatches
 
 
@@ -1218,6 +1231,7 @@ def _compare_external_boundary(manifest: dict[str, Any], bundle: Path,
                                abs_tol: float, rel_tol: float,
                                source_path: Path, variable_mode: bool = False, *,
                                rate_readback: dict[str, dict[str, Any]] | None = None,
+                               literal_axis_cache: _LiteralAxisCache | None = None,
                                ) -> tuple[dict[str, int], list[dict[str, Any]]]:
     """Compare external rate values, source formula cuts and the age axis."""
     layout_path = bundle / "input_layout.json"
@@ -1388,7 +1402,7 @@ def _compare_external_boundary(manifest: dict[str, Any], bundle: Path,
                 mismatches.append({"kind": "external_age_axis_bundle_value",
                                    "reason": "captured age keys differ from bundled source metadata"})
             source_values, source_errors = _read_literal_source_axis(
-                source_path, manifest.get("source_sha256"), axis_ref, age_values)
+                source_path, manifest.get("source_sha256"), axis_ref, age_values, cache=literal_axis_cache)
             mismatches.extend(source_errors)
             for index, row in enumerate(range(axis_ref.min_row, axis_ref.max_row + 1)):
                 address = f"{axis_ref.sheet}!{get_column_letter(axis_ref.min_col)}{row}"
@@ -1722,7 +1736,9 @@ def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any
     inputs: dict[str, Path] = {}
     observed: set[str] = set()
     stage5_root = root / "stage5"
-    for path in paths:
+    literal_axis_cache: _LiteralAxisCache = {}
+    for index, path in enumerate(paths, start=1):
+        conversion.verification_progress(f"正在核验第 5 步场景 {index}/{len(paths)}")
         path = path.resolve()
         if not _inside(path, stage5_root / "cases") or path.name != "case_report.json" or not path.is_file():
             raise ValueError("case receipt must be an existing Stage 5 case_report.json")
@@ -1822,7 +1838,8 @@ def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any
             rate_readback = _check_direct_rates(bundle, manifest, oracle, model, True)
             _metrics, external_mismatches = _compare_external_boundary(
                 manifest, bundle, model, native_cells, tolerances["absolute"], tolerances["relative"],
-                Path(oracle["source_path"]), True, rate_readback=rate_readback)
+                Path(oracle["source_path"]), True, rate_readback=rate_readback,
+                literal_axis_cache=literal_axis_cache)
             if external_mismatches:
                 raise ValueError(f"{case_id}: external inputs did not reconcile: {external_mismatches[0]}")
         model_cells = model.get("cells")
@@ -1985,7 +2002,12 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path],
                 "status": "blocked", "reason": str(exc)}
 
 
-def run_variations(workflow_dir: Path, exception_reports: list[Path] | None = None) -> dict[str, Any]:
+def run_variations(
+    workflow_dir: Path,
+    exception_reports: list[Path] | None = None,
+    *,
+    progress: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
     """Run every currently approved Step 3/4 exact case through formal Step 5 validation."""
     tool = "step5.run-variations"
     stage = "preflight"
@@ -2001,11 +2023,14 @@ def run_variations(workflow_dir: Path, exception_reports: list[Path] | None = No
         coverage = variation_coverage(contract)
         domain = contract["support_domain"]
         tolerances = domain["tolerances"]
-        for case, covered in zip(domain["cases"], coverage["cases"], strict=True):
+        pairs = zip(domain["cases"], coverage["cases"], strict=True)
+        for index, (case, covered) in enumerate(pairs, start=1):
             case_id = covered["case_id"]
             stage = "validate"
             evidence = {}
             result = {}
+            if progress is not None:
+                progress(f"Step 5 · {index}/{len(domain['cases'])} · {case_id}")
             request = Path(case["public_request"]["path"])
             if not request.is_file() or hash_file(request) != case["public_request"]["sha256"]:
                 raise ValueError("approved public request is missing or changed")
@@ -2030,6 +2055,8 @@ def run_variations(workflow_dir: Path, exception_reports: list[Path] | None = No
             reports.append(Path(result["artifact"]))
         else:
             stage, case_id, evidence = "finalize", None, {}
+            if progress is not None:
+                progress("Step 5 · Finalizing the variation report")
             result = finalize_cases(root, reports, exception_reports=exception_reports)
             if result.get("status") == "pass":
                 return {**result, "tool": tool}

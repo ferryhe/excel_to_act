@@ -205,8 +205,7 @@ def add_adapter_metadata(plan: dict[str, Any], catalog: dict[str, Any],
             cells.append({"address": address, "group_id": group_id,
                           "indices": [index], "axes": [axis]})
 
-    # A confirmed catalog may identify a source-owned adapter blank that the
-    # earlier candidate scope did not fence as a separate single cell.
+    # Catalog records can preserve stored blanks that no approved case reads.
     notes = catalog.get("source_scope_notes")
     reconciliation = notes.get("stored_coordinate_reconciliation", {}) if isinstance(notes, dict) else {}
     declared_blanks = {_address_key(item["address"])
@@ -215,39 +214,6 @@ def add_adapter_metadata(plan: dict[str, Any], catalog: dict[str, Any],
                        and item.get("source_value_status") == "stored_blank_no_literal"
                        and isinstance(item.get("address"), str)}
     catalog_blanks: set[str] = set()
-    for record in catalog.get("source_records", []):
-        extents = record.get("source_extents", [])
-        if record.get("classification") != "adapter_metadata" or len(extents) != 1:
-            continue
-        extent = extents[0]
-        if extent.get("source_role") != "raw_source":
-            continue
-        reference = _parse_reference(f"{extent.get('sheet', '')}!{extent.get('range', '')}", "Main")
-        if reference is None or not reference.single:
-            continue
-        address = _address_key(_address(reference.sheet, reference.min_row, reference.min_col))
-        if address in declared_blanks:
-            provenance = record.get("provenance")
-            if (reconciliation.get("source_copy_sha256") != source_sha256
-                    or not isinstance(provenance, dict)
-                    or provenance.get("source_workbook_sha256") != source_sha256):
-                raise CalculationBlocked(f"catalog blank source binding is stale: {address}")
-            catalog_blanks.add(address)
-
-    from excel_to_act.steps.step4.discovery import _approved_stored_empty_addresses
-
-    try:
-        scoped_blanks = _approved_stored_empty_addresses(
-            source_path, source_sha256, model_scope, candidate_trace)
-        verified_catalog_blanks = _approved_stored_empty_addresses(
-            source_path, source_sha256,
-            {"allowed_regions": [{"source_ref": address} for address in sorted(catalog_blanks)]},
-            candidate_trace) if catalog_blanks else set()
-    except (OSError, ValueError) as exc:
-        raise CalculationBlocked(str(exc)) from exc
-    if verified_catalog_blanks != catalog_blanks:
-        raise CalculationBlocked("catalog blank is absent from the source candidate trace")
-    approved_blank_addresses = scoped_blanks | verified_catalog_blanks
 
     for record in catalog.get("axis_metadata", []):
         axis_id = record.get("axis_id")
@@ -277,17 +243,47 @@ def add_adapter_metadata(plan: dict[str, Any], catalog: dict[str, Any],
             addresses.extend(_address(parsed.sheet, row, col)
                              for row in range(parsed.min_row, parsed.max_row + 1)
                              for col in range(parsed.min_col, parsed.max_col + 1))
-        audited = len(addresses) == 1 and _address_key(addresses[0]) in verified_catalog_blanks
+        keys = {_address_key(address) for address in addresses}
+        audited = (classification == "adapter_metadata" and bool(keys) and keys <= declared_blanks
+                   and all(extent.get("source_role") == "raw_source"
+                           for extent in record.get("source_extents", [])))
+        if audited:
+            provenance = record.get("provenance")
+            if (reconciliation.get("source_copy_sha256") != source_sha256
+                    or not isinstance(provenance, dict)
+                    or provenance.get("source_workbook_sha256") != source_sha256):
+                raise CalculationBlocked(f"catalog blank source binding is stale: {min(keys)}")
+            catalog_blanks.update(keys)
         add_group(f"source.{record_id}", addresses, None,
                   "source_audited_blank" if audited else classification)
 
+    from excel_to_act.steps.step4.discovery import _approved_stored_empty_addresses
+
+    try:
+        scoped_blanks = _approved_stored_empty_addresses(
+            source_path, source_sha256, model_scope, candidate_trace)
+        verified_catalog_blanks = _approved_stored_empty_addresses(
+            source_path, source_sha256,
+            {"allowed_regions": [{"source_ref": address} for address in sorted(catalog_blanks)]},
+            candidate_trace) if catalog_blanks else set()
+    except (OSError, ValueError) as exc:
+        raise CalculationBlocked(str(exc)) from exc
+    if verified_catalog_blanks != catalog_blanks:
+        raise CalculationBlocked("catalog blank is absent from the source candidate trace")
+    approved_blank_addresses = scoped_blanks | verified_catalog_blanks
+    trace_cells = [item for item in trace.get("cells", [])
+                   if isinstance(item, dict) and isinstance(item.get("address"), str)]
     active_trace_blanks = {
         _address_key(item["address"])
-        for item in trace.get("cells", [])
-        if isinstance(item, dict) and item.get("role") == "source_value"
-        and item.get("value", object()) is None and isinstance(item.get("address"), str)
+        for item in trace_cells
+        if item.get("role") == "source_value" and "value" in item and item["value"] is None
     }
-    if not approved_blank_addresses <= active_trace_blanks:
+    conflicting_trace_cells = {
+        _address_key(item["address"]) for item in trace_cells
+        if item.get("role") != "source_value" or "value" not in item or item["value"] is not None
+    }
+    if (not scoped_blanks - verified_catalog_blanks <= active_trace_blanks
+            or approved_blank_addresses & conflicting_trace_cells):
         raise CalculationBlocked("approved stored-empty coordinate is not a current active-trace blank")
     add_group("source.verified_empty", sorted(scoped_blanks - verified_catalog_blanks),
               None, "source_audited_blank")
@@ -386,8 +382,9 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
         if (case_plan.get("binding_sha256") != plan.get("binding_sha256")
                 or case_profile.get("inventory") != profile.get("inventory")):
             raise CalculationBlocked(f"exact-case {index} analysis binding or inventory differs")
-    target_refs = {item.get("name"): item.get("source_ref")
-                   for item in plan.get("reference_resolution", {}).get("named_references", [])}
+    target_refs = {item["name"].casefold(): item.get("source_ref")
+                   for item in plan.get("reference_resolution", {}).get("named_references", [])
+                   if isinstance(item.get("name"), str)}
     proofs: list[dict[str, str]] = []
     for case in cases:
         artifacts = {}
@@ -510,7 +507,7 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                                _parse_reference(address, "Main").min_col): value
                 for address, value in overrides.items()}
             for name in target_names:
-                ref = _parse_reference(target_refs.get(name, ""), "Main")
+                ref = _parse_reference(name if "!" in name else target_refs.get(name.casefold(), ""), "Main")
                 if ref is None or not ref.single or not ref.sheet:
                     raise CalculationBlocked(f"exact-case target has no source cell: {name}")
                 evaluator.evaluate_cell(ref.sheet, ref.min_row, ref.min_col, dependency=False)
@@ -562,7 +559,6 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                     or any(value.get("role") not in {"derived", "raw"}
                            or value.get("initial_condition") is not None
                            for value in extra_variables.values())
-                    or _target_bindings(target_names, case_plan) != _target_bindings(target_names, plan)
                     or "adapter_metadata_groups" in case_plan and
                     case_plan["adapter_metadata_groups"] != plan.get("adapter_metadata_groups", {})
                     or "adapter_metadata_cells" in case_plan and
@@ -607,6 +603,9 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                                   if address not in source_values})
             case_names = _named_bindings(case_plan, case_index,
                                          set(source_values) | set(case_literals))
+            if (_target_bindings(target_names, case_index, case_variables, case_names)
+                    != _target_bindings(target_names, base_index, base_variables, names)):
+                raise CalculationBlocked("exact-case target coordinates differ from bundle")
             if not {item["name"].casefold() for item in trace.get("names", [])} <= set(case_names):
                 raise CalculationBlocked("exact-case named source reference is unmapped")
         validate_family_coverage(case_plan, case_profile, trace)
@@ -1393,16 +1392,24 @@ def _named_bindings(plan: dict[str, Any], index: dict[tuple[str, int, int], list
     return result
 
 
-def _target_bindings(target_names: list[str], plan: dict[str, Any]) -> dict[str, str]:
-    refs = {item.get("name", "").casefold(): item
-            for item in plan.get("reference_resolution", {}).get("named_references", [])
-            if isinstance(item.get("name"), str)}
-    result: dict[str, str] = {}
+def _target_bindings(target_names: list[str], index: dict[tuple[str, int, int], list[SourceCell]],
+                     variables: dict[str, dict[str, Any]], names: dict[str, Any]
+                     ) -> dict[str, tuple[str, tuple[int, ...]]]:
+    result: dict[str, tuple[str, tuple[int, ...]]] = {}
     for name in target_names:
-        record = refs.get(name.casefold())
-        if not isinstance(record, dict) or not isinstance(record.get("variable_id"), str):
+        if "!" in name:
+            cell = _unique_binding(index, name)
+            variable_id, indices = cell.variable_id, cell.indices
+        else:
+            binding = names.get(name.casefold(), {})
+            variable_id, indices = binding.get("variable_id"), binding.get("indices", ())
+        if variable_id not in variables:
             raise CalculationBlocked(f"approved target has no scalar logical binding: {name}")
-        result[name] = record["variable_id"]
+        shape = variables[variable_id]["shape"]
+        if len(indices) != len(shape) or any(type(index) is not int or not 0 <= index < size
+                                             for index, size in zip(indices, shape)):
+            raise CalculationBlocked(f"approved target is not a scalar logical output: {name}")
+        result[name] = (variable_id, tuple(indices))
     return result
 
 
@@ -1845,7 +1852,8 @@ def run_model(inputs=None, external_data=None, *, rates=None):
         layout = {**layout, "formula_cells": metadata["formula_cells"],
                   "variable_shapes": {**layout["variable_shapes"], **metadata["extra_variable_shapes"],
                                       **metadata.get("resized_derived_shapes", {})}}
-    targets = {name: _json_value(runtime.at(values, variable_id, []))
+    target_indices = layout.get("target_indices", {})
+    targets = {name: _json_value(runtime.at(values, variable_id, target_indices.get(name, [])))
                for name, variable_id in layout["target_bindings"].items()}
     calculated_variables = {}
     for item in layout["formula_cells"]:
@@ -2067,7 +2075,9 @@ def build_modular_bundle_files(
         implementation_binding = {"path": str(implementation_plan_path),
                                   "sha256": implementation_plan_sha256,
                                   "revision": implementation_plan_record.get("revision")}
-    targets = _target_bindings(target_names, semantic_plan)
+    target_coordinates = _target_bindings(target_names, index, variables, names)
+    targets = {name: variable_id for name, (variable_id, _) in target_coordinates.items()}
+    target_indices = {name: indices for name, (_, indices) in target_coordinates.items() if indices}
     def resolve_name(name: str, sheet: str, owner: str) -> str:
         if name.casefold() not in names:
             raise CalculationBlocked(f"named reference is not mapped: {name}")
@@ -2108,6 +2118,7 @@ def build_modular_bundle_files(
         "formula_cells": formula_cells,
         "named_bindings": names,
         "target_bindings": targets,
+        **({"target_indices": target_indices} if target_indices else {}),
         "variable_contract": variable_contract,
     }
     equation_families = semantic_plan.get("equation_families", [])

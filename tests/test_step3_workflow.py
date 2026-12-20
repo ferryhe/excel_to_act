@@ -2365,7 +2365,10 @@ def test_semantic_plan_maps_formula_families_and_array_followers_once(tmp_path: 
                                      "error_policy": "Preserve raw source value.", "output_usage": "Scenario input."}],
                       "reference_resolution": {
                           "named_references": [{"name": "GP", "kind": "scalar", "source_ref": "Main!C3",
-                                                "variable_id": "input.gp", "resolution": "raw_scalar"}],
+                                                "variable_id": "input.gp", "resolution": "raw_scalar"},
+                                               {"name": "SelectedRate", "kind": "variable_coordinate",
+                                                "source_ref": "Main!F2", "variable_id": "rates.matrix",
+                                                "indices": [1, 0], "resolution": "selected rate"}],
                           "cell_ranges": [{"source_ref": "Main!F1:F2", "variable_id": "rates.matrix", "role": "formula_output",
                                            "coordinate_mapping": {"kind": "row_column_ordinal", "axes": [
                                                {"axis": "age", "dimension": 0, "source_coordinate": "row", "origin": 1, "index_origin": 0},
@@ -2413,6 +2416,7 @@ def test_semantic_plan_maps_formula_families_and_array_followers_once(tmp_path: 
     assert plan["array_mappings"][0]["instances"][0]["source_members"] == ["Main!F2"]
     assert plan["equation_families"]["eq-rate-anchor"]["family_fingerprint"]
     assert plan["reference_resolution"]["named_references"][0]["variable_id"] == "input.gp"
+    assert plan["reference_resolution"]["named_references"][1]["indices"] == [1, 0]
     assert plan["variables"]["rates.matrix"]["equation_segments"][0]["source_family_ids"] == ["source-family-1"]
     assert plan["source_classification"]["demanded_raw_formula_overlaps"] == 0
     assert plan["source_classification"]["demanded_raw_array_follower_overlaps"] == 0
@@ -2447,6 +2451,14 @@ def test_semantic_plan_maps_formula_families_and_array_followers_once(tmp_path: 
     assert "unknown variable" in blocked_reference["diagnostics"][0]["message"]
     assert plan_path.read_bytes() == original_plan
     assert check_path.read_bytes() == original_check
+
+    wrong_coordinate = json.loads(json.dumps(semantic_input))
+    wrong_coordinate["reference_resolution"]["named_references"][1]["indices"] = [0, 0]
+    wrong_coordinate_path = tmp_path / "wrong_named_coordinate.json"
+    _write_json(wrong_coordinate_path, wrong_coordinate)
+    blocked_coordinate = semantic.build_semantic_plan(analysis_dir, wrong_coordinate_path)
+    assert blocked_coordinate["status"] == "blocked"
+    assert "differs from its mapped source cell" in blocked_coordinate["diagnostics"][0]["message"]
 
 
     invalid_execution_plan = json.loads(json.dumps(semantic_input))

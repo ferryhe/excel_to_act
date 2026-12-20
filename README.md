@@ -2,7 +2,17 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
+
+## Workflow and ontology studio
+
+Run `excel-to-act views serve --projects output` and open [the local Studio](http://127.0.0.1:8765/). Select a project or upload a workbook. Track the seven stages on the left and use chat on the right for actions and approvals. Ask “Show GP dependencies” or “Show the differences in a table in the center” to display one result at a time. Choose **＋ Options** for manual editing and other commands. Studio saves versioned annotations and connects to your signed-in Codex CLI for scoped discovery and independent review. See the [Studio guide](docs/studio.md) for prerequisites and acceptance limits.
+
+See [project tools](docs/studio.md#optional-project-tools) for optional MCP access to stage reports, workbook cells, scenarios and ontology dependencies.
+
+Studio supports English and Simplified Chinese, light and dark themes, a workbook selector and Codex suggestions for inputs, outputs and test values. In Step 3, generate an editable scenario matrix automatically or pick raw scalar inputs and numeric formulas by name or cell address in Excel first. Check ranges, edit variations and request independent review. Native recalculation requires Windows and Microsoft Excel. Models with external rate vectors require existing scenario-specific evidence.
+
+Run `excel-to-act views studio --workflow WORKFLOW_DIR --out output/studio.html` and open the new local file. Browse all seven reports, trace Step 3 objects back to Excel, review agent suggestions and edit business definitions. See the [studio guide](docs/studio.md) for offline drafts, discovery and preview validation.
 
 Use the complete [`excel-to-act` skill](.agents/skills/excel-to-act/SKILL.md) for agent-driven conversion. The [release guide](docs/release.md) covers the versioned skill/plugin ZIP, matching Python wheel, installation, checksums, and publication requirements. The runtime includes dedicated Step 6 delivery and Step 7 reporting skills.
 

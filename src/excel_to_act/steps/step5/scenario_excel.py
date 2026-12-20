@@ -52,6 +52,8 @@ def _assert_literal(cell_range, qualified: str) -> None:
 
 
 def _matches_literal(actual, expected) -> bool:
+    if type(expected) is bool:
+        return actual is expected
     if type(expected) is str:
         return type(actual) is str and actual == expected
     return type(actual) in (float, int) and actual == expected
@@ -85,7 +87,7 @@ def _literal_readback(blocks, expected: dict) -> dict:
 
 
 def _capture_open_book(excel, book, scenarios: list[dict], ranges: list[str],
-                       output: Path, source_sha256: str) -> None:
+                       output: Path, source_sha256: str, *, check_validation=False) -> None:
     def bind(address: str, *, scalar: bool = False):
         sheet, left, top, right, bottom = _coordinates(address, scalar=scalar)
         coordinate = f"{get_column_letter(left)}{top}:{get_column_letter(right)}{bottom}"
@@ -136,6 +138,19 @@ def _capture_open_book(excel, book, scenarios: list[dict], ranges: list[str],
         record = {"case_id": case_id, "source_sha256": source_sha256, "inputs": input_values,
                   "rates": rate_values, "targets": targets, "cells": cell_values,
                   "macros_executed": False, "calculation_state": state}
+        if check_validation:
+            from pywintypes import com_error
+
+            checks = {}
+            for cell, (address,) in inputs:
+                try:
+                    rule = cell.Validation
+                    if rule.Type:
+                        checks[address] = rule.Value
+                except com_error:
+                    # Excel also raises when the cell has no validation rule.
+                    checks[address] = None
+            record["validation"] = checks
         destination = output / f"{case_id}.json"
         pending = destination.with_suffix(".json.tmp")
         pending.write_text(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n",
@@ -144,7 +159,7 @@ def _capture_open_book(excel, book, scenarios: list[dict], ranges: list[str],
 
 
 def capture_scenarios(workbook: Path, scenarios: list[dict], ranges: list[str], *,
-                      output: Path) -> None:
+                      output: Path, after_capture=None, check_validation=False) -> None:
     """Write one fresh calculation record per scenario using Windows Excel and pywin32."""
     if not scenarios:
         raise ValueError("At least one Excel scenario is required")
@@ -167,7 +182,7 @@ def capture_scenarios(workbook: Path, scenarios: list[dict], ranges: list[str], 
                     raise ValueError(f"Duplicate Excel input coordinate: {address}")
                 coordinates.add(coordinate)
                 if not (type(value) in (int, float) and math.isfinite(value)
-                        or kind == "inputs" and type(value) is str):
+                        or kind == "inputs" and type(value) in (str, bool)):
                     raise ValueError(f"Expected a finite literal Excel value at {address}")
 
     import pythoncom
@@ -198,7 +213,10 @@ def capture_scenarios(workbook: Path, scenarios: list[dict], ranges: list[str], 
             excel.Calculation = _MANUAL
             source_book = excel.Workbooks.Open(str(copy), UpdateLinks=0, ReadOnly=True,
                                                IgnoreReadOnlyRecommended=True)
-            _capture_open_book(excel, source_book, scenarios, ranges, output, source_sha256)
+            _capture_open_book(excel, source_book, scenarios, ranges, output, source_sha256,
+                               check_validation=check_validation)
+            if after_capture is not None:
+                after_capture(excel, source_book)
         finally:
             try:
                 try:

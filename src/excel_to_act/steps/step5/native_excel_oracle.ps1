@@ -9,6 +9,13 @@ $excel = $null
 $book = $null
 $calculationBook = $null
 
+function Get-TargetRange($book, [string]$name) {
+    if ($name -match '^(.+)!([A-Za-z]{1,3}[1-9][0-9]{0,6})$') {
+        return ,$book.Worksheets.Item($Matches[1]).Range($Matches[2])
+    }
+    return ,$book.Names.Item($name).RefersToRange
+}
+
 function Get-CellRecord($cell) {
     $text = [string]$cell.Text
     $formula = [string]$cell.Formula
@@ -234,7 +241,7 @@ try {
 
     $beforeTargets = @{}
     foreach ($name in $request.targets) {
-        $namedRange = $book.Names.Item([string]$name).RefersToRange
+        $namedRange = Get-TargetRange $book $name
         $shapeProperty = $request.target_shapes.PSObject.Properties[[string]$name]
         $shape = if ($null -ne $shapeProperty) { $shapeProperty.Value } else { @() }
         $beforeTargets[[string]$name] = Get-TargetRecord $namedRange $shape
@@ -271,7 +278,7 @@ try {
     }
     $afterTargets = @{}
     foreach ($name in $request.targets) {
-        $namedRange = $book.Names.Item([string]$name).RefersToRange
+        $namedRange = Get-TargetRange $book $name
         $shapeProperty = $request.target_shapes.PSObject.Properties[[string]$name]
         $shape = if ($null -ne $shapeProperty) { $shapeProperty.Value } else { @() }
         $afterTargets[[string]$name] = Get-TargetRecord $namedRange $shape
