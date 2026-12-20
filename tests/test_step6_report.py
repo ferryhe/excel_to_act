@@ -279,6 +279,7 @@ def _build_workflow(root: Path) -> tuple[Path, Path, Path]:
         "oracle": {
             "engine": "Microsoft Excel", "macros_executed": False, "input_overrides": [],
             "engine_settings": {"calculation": -4105, "version": "16.0", "iteration": True,
+                                "xlm_preflight": "clear", "automation_security": 3, "events_enabled": False,
                                 "max_change": 0.001, "max_iterations": 5},
             "path": str(root / "excel_oracle.json"),
         },
@@ -382,7 +383,7 @@ def test_step6_human_report_preserves_evidence_and_binds_catalog_files(tmp_path:
     assert "Comparison tolerances: absolute 1e-12; relative 1e-12. Mismatches: 0." in markdown
     assert "Validation method" in markdown and "Microsoft Excel" in markdown
     assert "Standalone Python run" in markdown and "Native workbook comparison" in markdown
-    assert "Macros executed for the oracle run: No." in markdown
+    assert "The oracle confirmed the native Excel macro policy." in markdown
     assert "Oracle input overrides: none recorded." in markdown
     assert "Formula-cache inputs: No." in markdown
     assert "Recorded Excel run conditions: Excel version 16.0; iteration enabled; maximum 5 iterations; maximum change 0.001." in markdown

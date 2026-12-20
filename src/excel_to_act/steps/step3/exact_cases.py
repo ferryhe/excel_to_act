@@ -16,6 +16,7 @@ from openpyxl import load_workbook
 from excel_to_act.steps.conversion_workflow import hash_file, load_workflow, read_json
 from excel_to_act.steps.step3.calculation import FormulaEvaluator, _parse_reference, _verify_oracle_rate_readback
 from excel_to_act.steps.step3.input_boundary import confirmed_boundary_reference
+from excel_to_act.steps.native_policy import has_native_macro_policy
 
 
 def _digest(value: Any) -> str:
@@ -258,7 +259,7 @@ def verify_native_case_producer(producer: dict[str, Any], case: dict[str, Any],
             or oracle.get("engine_settings", {}).get("version") is None
             or oracle.get("engine_settings", {}).get("calculation") != (
                 -4135 if boundary["sample_boundary"].get("external_source_mode") == "rate_file" else -4105)
-            or oracle.get("calculation_state") != 0 or oracle.get("macros_executed") is not False
+            or oracle.get("calculation_state") != 0 or not has_native_macro_policy(oracle)
             or type(oracle.get("full_rebuild_seconds")) not in {int, float}
             or not math.isfinite(oracle["full_rebuild_seconds"])
             or oracle["full_rebuild_seconds"] < 0
@@ -396,7 +397,7 @@ def _produce_case(case: dict[str, Any], boundary: dict[str, Any], source: Path,
             or oracle.get("schema_version") != "gp.excel_oracle.v1"
             or oracle.get("tool") != "step5.oracle"
             or oracle.get("status") != "pass" or oracle.get("engine") != "Microsoft Excel"
-            or oracle.get("macros_executed") is not False
+            or not has_native_macro_policy(oracle)
             or oracle.get("engine_settings", {}).get("version") is None
             or oracle.get("engine_settings", {}).get("calculation") != (
                 -4135 if boundary["sample_boundary"].get("external_source_mode") == "rate_file" else -4105)

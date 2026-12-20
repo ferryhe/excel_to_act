@@ -1677,6 +1677,7 @@ import importlib
 import json
 import math
 from pathlib import Path
+import re
 import modular_runtime as runtime
 from input_adapter import build_values, _allocate, _assign, _canonical_hash
 from pricing import run_pricing
@@ -1787,6 +1788,11 @@ def _variable_inputs(layout, inputs, external_data):
         if selected is None:
             raise runtime.CalculationBlocked("request has no verified formula, lookup, and dependency closure")
         if "variant_id" in selected:
+            variant_id = selected["variant_id"]
+            if (not isinstance(variant_id, str) or re.fullmatch(r"v[0-9]{4,}", variant_id) is None
+                    or not {f"formula_families_{variant_id}.py", f"pricing_{variant_id}.py",
+                            f"variant_{variant_id}.json"} <= files.keys()):
+                raise runtime.CalculationBlocked("selected formula variant is invalid or missing from the bundle")
             contract = {**contract, "selected_variant": selected}
     return overrides, external_values, input_digest, dependency_digest, contract
 

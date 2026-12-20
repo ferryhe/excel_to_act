@@ -959,6 +959,12 @@ def test_generated_model_selects_only_exact_distinct_formula_variants(
     assert namespace["run_model"](input_records[1], {})["targets"]["Answer"] == 11
     assert namespace["run_model"](input_records[2], {})["targets"]["Answer"] == 102
     assert namespace["run_model"](input_records[1], {})["cells"] == {"main!B1": 11}
+    manifest_path = tmp_path / "model_manifest.json"
+    missing_driver = json.loads(manifest_path.read_text(encoding="utf-8"))
+    del missing_driver["files"]["pricing_v0001.py"]
+    manifest_path.write_text(json.dumps(missing_driver), encoding="utf-8")
+    with pytest.raises(runtime.CalculationBlocked, match="selected formula variant is invalid or missing"):
+        namespace["run_model"](input_records[1], {})
     (tmp_path / "model_manifest.json").write_text(json.dumps({
         "source_sha256": source_hash, "files": files,
         "variable_input_contract_sha256": _canonical_hash(contract),

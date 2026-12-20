@@ -38,6 +38,15 @@ excel-to-act mcp --projects output --project demo --studio-port 8765
 
 在客户端的本地 MCP 配置中把 `excel-to-act` 设为命令，把后面的各项设为独立参数。建议使用可执行文件和项目目录的绝对路径。客户端不在同一台机器时，回环链接不会指向工作台所在机器。
 
+需要把独立 MCP 进程固定在当前工作流版本时，可从仓库根目录计算清单文件的 SHA-256，再传入 `--expected-manifest`。也可使用之前的 `workflow_status` 返回的 `binding.manifest`。
+
+```powershell
+$manifest = (Get-FileHash output/demo/workflow/workflow.json -Algorithm SHA256).Hash.ToLowerInvariant()
+excel-to-act mcp --projects output --project demo --studio-port 8765 --expected-manifest $manifest
+```
+
+每次工具调用都核对当前工作流清单，包括 Excel 查询和显式启用的待确认建议。哈希变化时，调用会报工作流版本已变更。确认新版本后，用新的哈希重启进程。省略此参数时，独立 MCP 进程读取当前版本。`--chat-mcp` 启动的进程会自动使用已获准的清单哈希。该参数只固定工作流清单版本。报告分页仍需用 `expected_sha` 核对报告版本，待确认建议仍需核对草稿版本。
+
 | 工具 | 用法和边界 |
 | --- | --- |
 | `workflow_status` | 读取七步、审批记录、当前输入边界和矩阵摘要。`reportsOnly` 为真时只做了报告核对，完整依赖核验仍由工作台执行 |

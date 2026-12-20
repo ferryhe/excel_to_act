@@ -43,12 +43,17 @@ from excel_to_act.steps.step4.external_inputs import validate_same_request_exter
 from excel_to_act.steps.step4.modular_bundle import _canonical_hash
 from excel_to_act.steps.step5.variations import variation_coverage
 from excel_to_act.steps.step5.branches import verify_branch_acceptance
+from excel_to_act.steps.native_policy import has_native_macro_policy
 
 
 _LEGACY_GP_PRIMARY = {"C3", "C4", "C6", "C7", "C8", "J48", "O26"}
 _STDLIB = {"__future__", "argparse", "collections", "copy", "dataclasses", "datetime", "functools",
-           "hashlib", "importlib", "itertools", "json", "math", "operator", "pathlib", "re",
+           "hashlib", "itertools", "json", "math", "operator", "pathlib", "re",
            "statistics", "sys", "typing"}
+_VARIANT_IMPORTS = {
+    ast.dump(ast.parse(f'importlib.import_module(f"{prefix}_{{variant_id}}")', mode="eval").body)
+    for prefix in ("formula_families", "pricing")
+}
 
 
 def _inside(path: Path, parent: Path) -> bool:
@@ -315,6 +320,8 @@ def _verify_python(bundle: Path, manifest: dict[str, Any]) -> list[str]:
     if not any(name == "model.py" for name, _path in python_files):
         failures.append("generated bundle is missing model.py")
     local_modules = {PurePosixPath(name.replace("\\", "/")).stem for name, _path in python_files}
+    modular_bundle = (manifest.get("execution_kind") == "modular"
+                      or manifest.get("schema_version") == "step4.modular_model.v1")
     for name, path in python_files:
         source = path.read_text(encoding="utf-8")
         try:
@@ -323,22 +330,32 @@ def _verify_python(bundle: Path, manifest: dict[str, Any]) -> list[str]:
         except (SyntaxError, UnicodeError) as exc:
             failures.append(f"{name} does not compile: {exc}")
             continue
-        for node in ast.walk(tree):
+        variant_loader = modular_bundle and name == "model.py" and "importlib" not in local_modules
+        nodes = list(ast.walk(tree))
+        variant_loaders = {node.func.value for node in nodes
+                           if variant_loader and isinstance(node, ast.Call)
+                           and isinstance(node.func, ast.Attribute) and ast.dump(node) in _VARIANT_IMPORTS}
+        for node in nodes:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     root_name = alias.name.split(".", 1)[0]
-                    if root_name not in _STDLIB and root_name not in local_modules:
+                    if root_name == "importlib":
+                        if not (variant_loader and alias.name == "importlib" and alias.asname is None):
+                            failures.append(f"{name} imports unsupported module {alias.name}")
+                    elif root_name not in _STDLIB and root_name not in local_modules:
                         failures.append(f"{name} imports unsupported module {root_name}")
             elif isinstance(node, ast.ImportFrom) and node.module:
                 root_name = node.module.split(".", 1)[0]
-                if node.level or (root_name not in _STDLIB and root_name not in local_modules):
+                if (node.level or root_name == "importlib"
+                        or (root_name not in _STDLIB and root_name not in local_modules)):
                     failures.append(f"{name} imports unsupported module {root_name}")
+            elif (isinstance(node, ast.Name) and node.id in {"importlib", "__import__"}
+                  and node not in variant_loaders):
+                failures.append(f"{name} uses an unsupported dynamic import at line {node.lineno}")
     for name, _path in files:
         if Path(name).suffix.casefold() in {".xls", ".xlsx", ".xlsm"}:
             failures.append(f"source workbook must not be included in the generated bundle: {name}")
     python_names = {name for name, _path in python_files}
-    modular_bundle = (manifest.get("execution_kind") == "modular"
-                      or manifest.get("schema_version") == "step4.modular_model.v1")
     runtime_name = "modular_runtime.py" if modular_bundle else "runtime.py"
     if runtime_name not in python_names:
         failures.append(f"generated bundle is missing {runtime_name}")
@@ -355,6 +372,20 @@ def _verify_python(bundle: Path, manifest: dict[str, Any]) -> list[str]:
     if modular_bundle:
         layout_path = bundle / "input_layout.json"
         layout = read_json(layout_path) if layout_path.is_file() else {}
+        contract = layout.get("variable_contract") if isinstance(layout, dict) else None
+        cases = contract.get("verified_cases") if isinstance(contract, dict) else None
+        if cases is not None:
+            if not isinstance(cases, list) or "input_layout.json" not in manifest["files"]:
+                failures.append("verified formula variants must be declared in the hashed input layout")
+            else:
+                for case in cases:
+                    if not isinstance(case, dict) or "variant_id" not in case:
+                        continue
+                    variant_id = case["variant_id"]
+                    if (not isinstance(variant_id, str) or re.fullmatch(r"v[0-9]{4,}", variant_id) is None
+                            or not {f"formula_families_{variant_id}.py", f"pricing_{variant_id}.py",
+                                    f"variant_{variant_id}.json"} <= manifest["files"].keys()):
+                        failures.append(f"generated bundle has an invalid or incomplete formula variant: {variant_id!r}")
         bindings = layout.get("external_bindings", []) if isinstance(layout, dict) else None
         if not isinstance(bindings, list):
             failures.append("modular input_layout.json has no external-binding list")
@@ -622,8 +653,8 @@ def _preflight_oracle(oracle: Any, source_hash: str, stage4_hash: str,
         raise ValueError("oracle source and private-copy hashes must match the approved workbook")
     if oracle.get("stage4_artifact_sha256") != stage4_hash:
         raise ValueError("oracle was captured for a different approved Step 4 artifact")
-    if oracle.get("macros_executed") is not False:
-        raise ValueError("oracle must disable macros")
+    if not has_native_macro_policy(oracle):
+        raise ValueError("oracle must confirm the required macro policy")
     if input_sha256 is not None:
         if (oracle.get("input_sha256") != input_sha256 or oracle.get("scenario_id") != input_sha256
                 or not isinstance(oracle.get("input_overrides"), list) or not oracle["input_overrides"]
@@ -828,6 +859,30 @@ def _read_active_trace(report: dict[str, Any], trace_ref: dict[str, Any]) -> dic
             or not isinstance(trace.get("cells"), list)):
         raise ValueError("approved Step 4 active trace has the wrong source or cell list")
     return trace
+
+
+def _reconciliation_targets(report: dict[str, Any], design: dict[str, Any]) -> tuple[set[str], dict[str, Any]]:
+    names = report.get("target_names")
+    if not isinstance(names, list) or not names or any(not isinstance(name, str) or not name for name in names):
+        raise ValueError("Stage 4 must report a non-empty list of target names")
+    reported = set(names)
+    if "targets" not in design:
+        return reported, {}
+    specs = {item["selector"]: item for item in design["targets"]
+             if isinstance(item, dict) and isinstance(item.get("selector"), str)}
+    expected = set(specs)
+    # Validation-plan names are calculated outputs only when the active trace resolves them.
+    plan_names = {name for item in design.get("validation_plan", []) if isinstance(item, dict)
+                  for name in item.get("compare", []) if isinstance(name, str) and "!" not in name and ":" not in name}
+    if plan_names - expected:
+        trace = _read_active_trace(report, report.get("active_trace", {}))
+        trace_names = {item["name"].casefold() for item in trace.get("names", [])
+                       if isinstance(item, dict) and isinstance(item.get("name"), str)}
+        expected.update(name for name in plan_names if name.casefold() in trace_names)
+    if expected != reported:
+        raise ValueError("Stage 4 target names differ from the bound Stage 3 design "
+                         f"(missing: {sorted(expected - reported)}, unexpected: {sorted(reported - expected)})")
+    return expected, specs
 
 
 def _active_formula_details(report: dict[str, Any], manifest: dict[str, Any],
@@ -1474,9 +1529,7 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
         mismatches: list[dict[str, Any]] = []
         compared_targets = 0
         design = _bound_stage3_design(root, workflow_manifest, stage4_revision)
-        target_specs = {item["selector"]: item for item in design.get("targets", [])
-                        if isinstance(item, dict) and isinstance(item.get("selector"), str)}
-        expected_targets = set(report.get("target_names", []))
+        expected_targets, target_specs = _reconciliation_targets(report, design)
         target_results, target_mismatches, compared_targets = _compare_named_targets(
             expected_targets, model_result.get("targets"), oracle.get("named_targets"),
             target_specs, abs_tol, rel_tol)
@@ -1627,7 +1680,8 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
                    "oracle": {"path": str(oracle_path), "sha256": hash_file(oracle_path),
                               "engine": oracle.get("engine"), "engine_settings": oracle.get("engine_settings"),
                               "source_copy_sha256": oracle.get("source_copy_sha256"),
-                              "macros_executed": oracle.get("macros_executed"),
+                              **({"macros_executed": oracle["macros_executed"]}
+                                 if "macros_executed" in oracle else {}),
                               "input_overrides": oracle.get("input_overrides"),
                               **({"external_source_mode": "rate_file", "rate_override_count": len(rate_readback)}
                                  if rate_readback is not None else {})},
@@ -1811,7 +1865,7 @@ def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any
         if (oracle.get("validation_sha256") != validation_ref["sha256"]
                 or oracle.get("engine") != "Microsoft Excel"
                 or oracle.get("source_copy_sha256") != source_sha
-                or oracle.get("macros_executed") is not False):
+                or not has_native_macro_policy(oracle)):
             raise ValueError(f"{case_id}: native oracle does not bind this exact execution")
         raw = model.get("raw_inputs")
         try:
@@ -1899,17 +1953,18 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path],
     try:
         root, workflow = load_workflow(workflow_dir)
         conversion._require_upstream_writable(workflow)
-        _manifest, stage4_revision, stage4, bundle = _stage4(root)
+        workflow_manifest, stage4_revision, stage4, bundle = _stage4(root)
         model_manifest = read_json(bundle / "model_manifest.json")
         contract = _exact_case_contract(bundle)
         coverage = variation_coverage(contract)
         source_sha = workflow["source"]["workbook_sha256"]
         stage4_sha = stage4_revision["artifact"]["json_sha256"]
         manifest_sha = hash_file(bundle / "model_manifest.json")
-        targets = stage4.get("target_names", [])
+        design = _bound_stage3_design(root, workflow_manifest, stage4_revision)
+        targets, _target_specs = _reconciliation_targets(stage4, design)
         records, input_files = _verify_case_receipts(
             root, case_reports, contract, source_sha, stage4_sha, manifest_sha,
-            targets, stage4["bundle"]["files"])
+            sorted(targets), stage4["bundle"]["files"])
         layout = read_json(bundle / "input_layout.json")
         acceptance = verify_branch_acceptance(layout, records, exception_reports or [], source_sha, manifest_sha)
         exceptions = acceptance["exception_branch_tests"]
@@ -2080,7 +2135,8 @@ def _reconciliation_evidence_markdown(value: dict[str, Any], design: dict[str, A
              "- Generated code compile and isolated execution: passed.",
              f"- Microsoft Excel engine: `{value['oracle']['engine']}`",
              f"- Private copy SHA-256: `{value['oracle']['source_copy_sha256']}`",
-             f"- Macros executed: `{value['oracle']['macros_executed']}`; input overrides: `{value['oracle']['input_overrides']}`",
+             f"- Native macro policy verified: `{has_native_macro_policy(value['oracle'])}`; "
+             f"input overrides: `{value['oracle']['input_overrides']}`",
              f"- Primary inputs matched: {compared['primary_inputs']} / {compared.get('required_primary_inputs')}",
              f"- Named targets matched: {compared['named_targets']} / {compared['required_targets']}",
              f"- Active source formula members compared: {compared['active_formula_members']} / {compared['required_active_formula_members']}",

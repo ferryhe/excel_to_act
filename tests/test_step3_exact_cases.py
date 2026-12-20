@@ -182,7 +182,8 @@ def _fixture(tmp_path: Path, monkeypatch):
     raw = {"source_sha256": source_hash, "scenario_id": "synthetic-case-1",
            "input_overrides": records, "input_sha256": exact_cases._digest(records)}
     native = {"schema_version": "gp.excel_oracle.v1", "tool": "step5.oracle", "status": "pass",
-              "engine": "Microsoft Excel", "engine_settings": {"version": "16.0", "calculation": -4105},
+              "engine": "Microsoft Excel", "engine_settings": {"version": "16.0", "calculation": -4105,
+                  "xlm_preflight": "clear", "automation_security": 3, "events_enabled": False},
               "calculation_state": 0, "full_rebuild_seconds": 1.0, "macros_executed": False,
               "source_sha256": source_hash, "source_copy_sha256": source_hash,
               "scenario_id": "synthetic-case-1", "input_sha256": exact_cases._digest(records),

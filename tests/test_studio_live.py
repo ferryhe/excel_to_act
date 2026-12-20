@@ -246,8 +246,11 @@ def test_studio_transport_enforces_local_session_and_serves_reports(live, tmp_pa
             assert request("POST", "/api/save", "{}", {**login, **origin})[0] == 403
             assert request("POST", "/api/save", "{}", {**login, "X-Studio-Token": data["live"]["token"]})[0] == 403
             assert request("POST", "/api/save", "{}", {**token, "Origin": "https://wrong.example"})[0] == 403
-            assert request("GET", path, headers=login) == (200, "Test")
-            assert request("GET", path + "&sha=obsolete", headers=login)[0] == 400
+            evidence = "/api/input-evidence?project=" + live.default
+            for url in (path, evidence):
+                assert request("GET", url, headers=login)[0] == 403
+            assert request("GET", path, headers=token) == (200, "Test")
+            assert request("GET", path + "&sha=obsolete", headers=token)[0] == 400
             packet = studio_drafts.empty_packet(data)
             status, body = request("POST", "/api/save", json.dumps(request_body(data, packet=packet)), token)
             assert status == 200 and json.loads(body)["version"] == 1
@@ -279,6 +282,7 @@ def test_studio_transport_enforces_local_session_and_serves_reports(live, tmp_pa
             for action in ("decision", "save", "agent", "chat-mcp"):
                 assert request("POST", "/api/" + action, json.dumps({"project": project}), token)[0] == 403
             assert request("GET", path, headers=other)[0] == 403
+            assert request("GET", evidence, headers=other)[0] == 403
             assert request("POST", "/api/history", json.dumps({"project": project, "offset": 0}), other)[0] == 200
         finally:
             server.shutdown()

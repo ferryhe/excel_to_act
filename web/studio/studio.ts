@@ -378,10 +378,10 @@ function report(index: number, boundary=false, preferred?:string) {
   const decisionNames: Metadata = {approve: "通过", reject: "退回"};
   const receipts = live ? "" : (["agent","human","typesafe"] as const).filter(k=>r[k])
     .map(k=>tag(t(reviewerNames[k]) + " · " + t(decisionNames[r[k].decision] || r[k].decision))).join(" ");
-  const pathLink = (path: string, kind: string) => {
+  const pathLink = (path: string, kind: "md" | "json") => {
     if (live) {
-      const params = new URLSearchParams({project: live.project, stage: boundary ? "boundary" : String(index+1), kind});
-      return ui`<a href="/api/report?${esc(params.toString())}" target="_blank" rel="noopener">${esc(t(kind === "md" ? "查看报告" : "查看结构化证据"))}</a>`;
+      const params = new URLSearchParams({stage: boundary ? "boundary" : String(index+1), kind, sha:r[`${kind}Sha256`]});
+      return button(t(kind === "md" ? "查看报告" : "查看结构化证据"),"open-record",params.toString(),"link");
     }
     const p = path.replaceAll("\\","/");
     const url = "file://" + (p.startsWith("/")?"":"/") + p.split("/").map(s=>encodeURIComponent(s).replace(/%3A/g,":")).join("/");
@@ -468,12 +468,29 @@ function reportToolbar() {
   </div>`;
 }
 const reportPages=new Map<string,Promise<string[]>>();
+async function fetchRecord(params:URLSearchParams) {
+  params.set("project", live.project);
+  const path=params.has("run")?"/api/input-evidence":"/api/report";
+  const response=await fetch(path+"?"+params,{headers:{"X-Studio-Token":live.token}});
+  if (!response.ok) throw Error((await response.json()).error);
+  return response;
+}
+async function openRecord(query:string,title:string) {
+  const tab=window.open("","_blank");
+  if (!tab) return tell(t("请允许打开新标签页。","Allow pop-ups to open this record."));
+  tab.opener=null;
+  tab.document.title=title;
+  const pre=tab.document.createElement("pre");
+  tab.document.body.append(pre);
+  pre.textContent=t("正在加载报告…","Loading report…");
+  try { pre.textContent=await (await fetchRecord(new URLSearchParams(query))).text(); }
+  catch (error) { pre.textContent=trStatus((error as Error).message); }
+}
 async function loadPagedReport(r:Report,boundary:boolean) {
   const article=$("stage-report");
-  const params=new URLSearchParams({project:live.project,stage:boundary?"boundary":String(r.stage),kind:"md",sha:r.mdSha256});
+  const params=new URLSearchParams({stage:boundary?"boundary":String(r.stage),kind:"md",sha:r.mdSha256});
   if (!reportPages.has(r.mdSha256)) {
-    reportPages.set(r.mdSha256,fetch("/api/report?"+params).then(async response=>{
-      if (!response.ok) throw Error((await response.json()).error);
+    reportPages.set(r.mdSha256,fetchRecord(params).then(async response=>{
       return (await response.text()).split(/\r?\n/);
     }));
   }
@@ -913,6 +930,7 @@ document.addEventListener("click", e=>{
   ].includes(action)) return tell("当前任务结束后可继续修改。");
   const stage: Stage = value === "boundary" ? "boundary" : Number(value);
   switch (action) {
+    case "open-record": void openRecord(value,b.textContent); break;
     case "chat-cancel": proposal=undefined; drawMessages(); break;
     case "edit-matrix": openMatrixEditor(); break;
     case "chat-apply": applyProposal(); break;
@@ -1822,9 +1840,9 @@ function setupLive(skipDraftRecovery=false) {
 function evidenceMarkup(content:string) {
   const marker=content.match(/\n\n\[excel-evidence:(recommend-[a-zA-Z0-9_-]+):([a-f0-9]{64})\]$/);
   if (!marker) return feedback(trStatus(content),true);
+  const params=new URLSearchParams({run:marker[1],sha:marker[2]});
   return feedback(content.slice(0,marker.index),true) +
-    '<a target="_blank" rel="noopener" href="/api/input-evidence?project='+encodeURIComponent(live.project)+
-    '&amp;run='+marker[1]+'&amp;sha='+marker[2]+'">'+t("查看 Excel 逐项实算记录","View Excel calculation records")+'</a>';
+    button(t("查看 Excel 逐项实算记录","View Excel calculation records"),"open-record",params.toString(),"link");
 }
 let chatting=false, historyOpen=false, moreHistory=(live?.messages.length||0)>=100;
 function setHistory(open:boolean) {

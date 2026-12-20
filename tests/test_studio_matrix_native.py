@@ -1,11 +1,14 @@
 import os
 from pathlib import Path
+import shutil
+from types import SimpleNamespace
 
 import pytest
 from openpyxl import Workbook
 from openpyxl.workbook.defined_name import DefinedName
 
 from excel_to_act.steps import conversion_workflow as workflow
+from excel_to_act.steps.step3 import calculation
 from excel_to_act.views import studio_actions, studio_matrix, studio_matrix_native
 
 
@@ -204,7 +207,44 @@ def test_scalar_matrix_reports_that_an_excel_output_must_be_numeric(scalar_model
                     reason="Set EXCEL_TO_ACT_TEST_NATIVE=1 on Windows with Microsoft Excel")
 @pytest.mark.parametrize("scalar_model,selector", [(True, "Result"), (False, "Model!B1")], indirect=["scalar_model"])
 def test_scalar_matrix_reconciles_full_native_excel(scalar_model, monkeypatch, selector):
-    root = scalar_model
+    _reconcile_scalar_matrix(scalar_model, monkeypatch, selector)
+
+
+@pytest.mark.parametrize("scalar_model,selector", [(True, "Result"), (False, "Model!B1")], indirect=["scalar_model"])
+def test_scalar_bundle_generation_and_reconciliation_without_excel(scalar_model, monkeypatch, selector):
+    """Exercise the same compiler and standalone model in CI, with fixed Excel responses."""
+    observed = []
+
+    def excel_response(command, **kwargs):
+        request = workflow.read_json(Path(command[command.index("-RequestPath") + 1]))
+        assert request["targets"] == [selector]
+        override, = request["input_overrides"]
+        assert override["qualified_address"] == "Model!A1"
+        amount = override["value"]
+        observed.append(amount)
+        expected = {10: 12, 15: 30}[amount]
+        formula = "=IF(A1>10,A1*A2,A1+A2)"
+        result = {
+            "engine": "Microsoft Excel", "calculation_state": 0, "full_rebuild_seconds": 0.0,
+            "macros_executed": False,
+            "engine_settings": {"version": "synthetic", "calculation": -4105, "xlm_preflight": "clear",
+                                "automation_security": 3, "events_enabled": False},
+            "applied_inputs": {"Model!A1": {"value": amount, "formula": str(amount)}},
+            "named_targets": {selector: {"value": expected, "formula": formula}},
+            "ranges": {r["qualified_address"]: {"values": [[expected]], "formulas": [[formula]],
+                                               "excel_errors": [[None]]} for r in request["ranges"]},
+        }
+        Path(command[command.index("-OutputPath") + 1]).write_bytes(workflow.json_bytes(result))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(calculation, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(calculation, "shutil", SimpleNamespace(copy2=shutil.copy2, which=lambda _: "fixture"))
+    monkeypatch.setattr(calculation, "subprocess", SimpleNamespace(run=excel_response))
+    _reconcile_scalar_matrix(scalar_model, monkeypatch, selector)
+    assert observed == [10, 15, 10, 15]
+
+
+def _reconcile_scalar_matrix(root, monkeypatch, selector):
     matrix = _matrix()
     matrix["cases"][1]["id"] = "sealed"
     _assert_pass(_submit(root, matrix, selector))

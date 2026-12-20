@@ -10,7 +10,7 @@ excel-to-act views serve --projects output
 
 Sign in as `studio` with the random password shown in the launch terminal. The default password changes on restart. The local HTTP server uses browser HTTP Basic authentication for the page and all API routes, including reports and evidence. Keep it on loopback. For an unattended launch, use `--password-stdin` and supply a random password of at least 16 printable ASCII characters on the first line of standard input from a trusted source. Keep the password out of URLs, command arguments, logs, agent prompts and project files.
 
-Studio is a single-operator application. The signed-in operator can switch among all projects under `--projects`. Writes and job controls additionally check a project-specific request token. A token on its own grants no access. Keep the browser and credentials under the operator's control. The service cannot distinguish a person from automation using that same authenticated browser or protect files from other processes that already have filesystem access. Standalone MCP servers receive no Studio login credentials.
+Studio is a single-operator application. The signed-in operator can switch among all projects under `--projects`. Reports, Excel evidence, writes and job controls also require a project-specific request token. Open raw reports and evidence from Studio so it can send the token in a request header. A token on its own grants no access. Keep the browser and credentials under the operator's control. The service cannot distinguish a person from automation using that same authenticated browser or protect files from other processes that already have filesystem access. Standalone MCP servers receive no Studio login credentials.
 
 Each project has its own `PROJECT/workflow/workflow.json` below the projects directory. Use `--project PROJECT` to open an existing project, or choose it in the header. Keep this directory limited to trusted local conversion projects. The service listens on loopback. Stop it with Ctrl+C after jobs finish.
 
@@ -80,6 +80,17 @@ Codex actions use the installed, signed-in Codex CLI. Only send content approved
 The language switch applies to the workspace, progress indicators and new Codex requests across tabs on the same local service. In live projects, visible Codex feedback in another language is translated on demand using the signed-in Codex CLI. The project caches translations locally. Use **Original** to check the source wording. Changing the display language preserves workbook names, formulas, user input, original reports and approval records. The editor retains the original draft wording until you change it. Offline snapshots and simulated projects do not make automatic translation requests.
 
 The TypeScript sources live in [web/studio](../web/studio). Run `npm ci` and `npm run build` after editing them, and include the emitted `studio.js` in the wheel. The service and conversion engines use Python. Future Rust and GPU compilation and scheduling belong in the reviewed execution design. The annotation editor preserves this structure without changing program logic.
+
+## Native Excel evidence and tests
+
+Before opening a private XLSX or XLSM copy, Studio checks its package for Excel 4.0 macro sheets. It stops if the check fails or the workbook contains such a sheet. Excel must also confirm that automation macros and events are disabled. These records describe the precautions taken. They cannot establish which macros ran in a past session. If older evidence contains only `macros_executed: false`, capture fresh evidence before using it for reconciliation or release.
+
+The default test suite exercises formula tracing, code generation, standalone execution and reconciliation for a defined name and a cell address using fixed responses at the Excel process boundary. To run the same two cases with desktop Excel on Windows, use the following commands from the repository root in PowerShell.
+
+```powershell
+$env:EXCEL_TO_ACT_TEST_NATIVE = "1"
+python -m pytest -q tests/test_studio_matrix_native.py::test_scalar_matrix_reconciles_full_native_excel
+```
 
 ## Optional project tools
 

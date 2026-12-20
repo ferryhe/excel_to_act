@@ -40,6 +40,7 @@ def _evidence(tmp_path: Path) -> tuple[dict, Path, dict, Path, dict]:
     bundle = hash_file(bundle_manifest)
     oracle = _write(tmp_path / "oracle.json", {
         "schema_version": "gp.excel_oracle.v1", "status": "pass", "engine": "Microsoft Excel",
+        "engine_settings": {"xlm_preflight": "clear", "automation_security": 3, "events_enabled": False},
         "source_sha256": source, "source_copy_sha256": source,
         "stage4_artifact_sha256": stage4,
     })
@@ -83,6 +84,7 @@ def _evidence(tmp_path: Path) -> tuple[dict, Path, dict, Path, dict]:
         native_result = _write(folder / "native-result.json", {
             "source_sha256": source, "source_copy_sha256": source,
             "engine": "Microsoft Excel", "scenario_id": scenario,
+            "engine_settings": {"xlm_preflight": "clear", "automation_security": 3, "events_enabled": False},
             "input_sha256": native_input_sha, "input_overrides": native_overrides,
             "named_targets": {"synthetic-target": {"value": index},
                               "synthetic-diagnostic": {"value": index + 1}}})
@@ -579,6 +581,24 @@ def test_pinned_evidence_file_changes_invalidate_comparison(tmp_path: Path, chan
     with pytest.raises(ValueError, match="native comparison"):
         seven_stage._require_comparison(comparison, comparison_path, paths["source"],
                                         paths["stage4"], paths["bundle"], pinned_sha, paths["bundle_manifest"])
+
+
+def test_comparison_requires_macro_policy_in_each_native_result(tmp_path: Path) -> None:
+    _stage5, _oracle, comparison, comparison_path, paths = _evidence(tmp_path)
+    axis = json.loads(paths["axis"].read_text())
+    case, bound = comparison["cases"][-1], axis["cases"][-1]
+    result_path = Path(bound["native_result_path"])
+    result = json.loads(result_path.read_text())
+    del result["engine_settings"]
+    result["macros_executed"] = False
+    _write(result_path, result)
+    case["native_result_sha256"] = bound["native_result_sha256"] = hash_file(result_path)
+    _write(paths["axis"], axis)
+    comparison["request_axis_manifest_sha256"] = hash_file(paths["axis"])
+    _write(comparison_path, comparison)
+    with pytest.raises(ValueError, match=f"{case['case']} lacks verified macro policy. Recapture"):
+        seven_stage._require_comparison(comparison, comparison_path, paths["source"],
+                                        paths["stage4"], paths["bundle"], hash_file(comparison_path), paths["bundle_manifest"])
 
 
 @pytest.mark.parametrize("fault", [

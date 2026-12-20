@@ -170,6 +170,7 @@ def _synthetic_receipt_set(tmp_path: Path, monkeypatch, *, count: int = 32,
             "input_sha256": input_sha, "scenario_id": input_sha, "input_overrides": overrides,
             "applied_inputs": {"Main!C3": {"value": index, "excel_error": None}},
             "macros_executed": False, "validation_sha256": hash_file(validation),
+            "engine_settings": {"xlm_preflight": "clear", "automation_security": 3, "events_enabled": False},
             "named_targets": {"GP": {"value": 7}},
             "ranges": {formula_address: {"qualified_address": formula_address,
                                         "values": [[2]], "formulas": [["=1+1"]],
@@ -597,6 +598,21 @@ def test_step5_reads_target_shapes_only_from_the_stage3_pair_bound_by_stage4(tmp
     assert _target_shapes(design) == {"Vector": [2], "Scalar": []}
 
 
+def test_reconciliation_target_names_include_resolved_validation_plan_names(tmp_path: Path) -> None:
+    trace_path = tmp_path / "trace.json"
+    trace_path.write_text(json.dumps({"source_sha256": "source", "cells": [],
+                                      "names": [{"name": "CheckNamed"}]}), encoding="utf-8")
+    design = {"targets": [{"selector": "Main!H2"}, {"selector": "GP"}],
+              "validation_plan": [{"compare": ["checknamed", "MissingName", "Main!A1:B2"]}]}
+    report = {"target_names": ["checknamed", "GP", "Main!H2"], "source_sha256": "source",
+              "active_trace": {"path": str(trace_path), "sha256": hash_file(trace_path)}}
+    expected, _specs = step5_workflow._reconciliation_targets(report, design)
+    assert expected == {"GP", "Main!H2", "checknamed"}
+    report["target_names"].append("Unexpected")
+    with pytest.raises(ValueError, match=r"unexpected: \['Unexpected'\]"):
+        step5_workflow._reconciliation_targets(report, design)
+
+
 def test_step5_capture_passes_bound_design_shapes_to_native_oracle(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "workflow"
     source = root / "source.xlsx"
@@ -699,6 +715,7 @@ def test_step5_oracle_requires_completed_native_calculation_state() -> None:
     oracle = {"schema_version": "gp.excel_oracle.v1", "tool": "step5.oracle", "status": "pass",
               "engine": "Microsoft Excel", "source_sha256": "source", "source_copy_sha256": "source",
               "stage4_artifact_sha256": "stage4", "macros_executed": False, "input_overrides": [],
+              "engine_settings": {"xlm_preflight": "clear", "automation_security": 3, "events_enabled": False},
               "primary_inputs": {address: {"value": 1} for address in
                                  ("C3", "C4", "C6", "C7", "C8", "J48", "O26")}}
     _preflight_oracle({**oracle, "calculation_state": 0}, "source", "stage4")
@@ -1101,6 +1118,33 @@ def test_step5_accepts_modular_runtime_but_keeps_legacy_runtime_contract(tmp_pat
     assert "generated bundle is missing runtime.py" in _verify_python(bundle, legacy_manifest)
 
 
+def test_step5_allows_only_generated_dynamic_variant_imports(tmp_path: Path) -> None:
+    from excel_to_act.steps.step4.modular_bundle import _model_source
+
+    contents = {"model.py": _model_source([], "scenario", "metadata"), "modular_runtime.py": "",
+                "input_adapter.py": "", "pricing.py": "", "formula_families.py": "",
+                "source_values.json": "{}", "formula_families_v0001.py": "", "pricing_v0001.py": "",
+                "variant_v0001.json": "{}", "input_layout.json": json.dumps({
+                    "variable_contract": {"verified_cases": [{"variant_id": "v0001"}]}})}
+    files = {}
+    for name, source in contents.items():
+        (tmp_path / name).write_text(source, encoding="utf-8")
+        files[name] = hash_file(tmp_path / name)
+    manifest = {"schema_version": "step4.modular_model.v1", "files": files, "formula_cache_inputs": False}
+    assert _verify_python(tmp_path, manifest) == []
+
+    driver_sha = files.pop("pricing_v0001.py")
+    assert any("invalid or incomplete formula variant" in failure for failure in _verify_python(tmp_path, manifest))
+    files["pricing_v0001.py"] = driver_sha
+    for source in ("import importlib\nimportlib.import_module('email')\n",
+                   "from importlib import import_module\nimport_module('email')\n",
+                   "__import__('email')\n"):
+        model_path = tmp_path / "model.py"
+        model_path.write_text(source, encoding="utf-8")
+        files["model.py"] = hash_file(model_path)
+        assert any("unsupported" in failure for failure in _verify_python(tmp_path, manifest))
+
+
 def test_step5_validates_separate_external_ledger_and_disallows_overlap(tmp_path: Path) -> None:
     bundle = tmp_path / "external-bundle"
     bundle.mkdir()
@@ -1318,8 +1362,10 @@ def test_first_divergence_prefers_a_mismatch_linked_to_the_result(tmp_path: Path
     assert len(differences) == 3
 
 
-@pytest.mark.parametrize("native", [True, False])
-def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(tmp_path: Path, monkeypatch, native) -> None:
+@pytest.mark.parametrize(("native", "omit_target"), [(True, False), (False, False), (True, True)])
+def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(
+    tmp_path: Path, monkeypatch, native, omit_target,
+) -> None:
     root = tmp_path / "workflow"
     source = root / "source" / "fixture.xlsm"
     source.parent.mkdir(parents=True)
@@ -1339,6 +1385,9 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(tmp_p
             stage_payload["design"] = {"targets": [
                 {"selector": "GP", "result_order": 0, "shape": [], "result_kind": "scalar"},
             ]}
+            if omit_target:
+                stage_payload["design"]["targets"].append(
+                    {"selector": "Main!H2", "result_order": 1, "shape": [], "result_kind": "scalar"})
         revision = append_stage_artifact(
             root, stage, f"stage{stage}.json", stage_payload,
             f"Synthetic stage {stage}.",
@@ -1424,6 +1473,7 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(tmp_p
         "schema_version": "gp.excel_oracle.v1", "tool": "step5.oracle", "status": "pass",
         "engine": "Microsoft Excel", "source_sha256": source_hash, "source_copy_sha256": source_hash,
         "stage4_artifact_sha256": stage4_hash, "macros_executed": False, "input_overrides": [],
+        "engine_settings": {"xlm_preflight": "clear", "automation_security": 3, "events_enabled": False},
         "primary_inputs": {address: {"value": 1} for address in
                            ("C3", "C4", "C6", "C7", "C8", "J48", "O26")},
         # calculation_state intentionally omitted
@@ -1450,6 +1500,7 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(tmp_p
             "engine": "Microsoft Excel", "calculation_state": 0,
             "source_sha256": source_hash, "source_copy_sha256": source_hash,
             "macros_executed": False, "input_overrides": [],
+            "engine_settings": {"xlm_preflight": "clear", "automation_security": 3, "events_enabled": False},
             "primary_inputs": {address: {"value": 1} for address in
                                ("C3", "C4", "C6", "C7", "C8", "J48", "O26")},
             "named_targets": {"GP": {"value": 1}, "ExtraTarget": {"value": 999}},
@@ -1466,6 +1517,11 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(tmp_p
     assert captured["stage_advanced"] is False
 
     reconciled = reconcile(root, Path(result["validation"]), Path(captured["artifact"]))
+    if omit_target:
+        assert reconciled["status"] == "blocked", reconciled
+        assert "missing: ['Main!H2']" in reconciled["reason"]
+        assert len(load_workflow(root)[1]["stages"]["5"]["revisions"]) == revisions_before
+        return
     assert reconciled["status"] == "pass", reconciled
     report_path = root / reconciled["artifact"]["json"]
     report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -1532,6 +1588,7 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(tmp_p
             "engine": "Microsoft Excel", "calculation_state": 0,
             "source_sha256": source_hash, "source_copy_sha256": source_hash,
             "macros_executed": False, "input_overrides": [{"qualified_address": "Main!C3", "value": 7}],
+            "engine_settings": {"xlm_preflight": "clear", "automation_security": 3, "events_enabled": False},
             "input_sha256": input_sha256, "scenario_id": scenario_id,
             "applied_inputs": {"Main!C3": {"value": 7, "excel_error": None}},
             "named_targets": {"GP": {"value": 7}},

@@ -298,7 +298,8 @@ def _mock_oracle(source: Path, out: Path, *, targets: list[str], ranges: list[st
         }
     source_hash = _sha(source)
     payload = {"schema_version": "gp.excel_oracle.v1", "tool": "step5.oracle", "status": "pass",
-               "engine": "Microsoft Excel", "engine_settings": {"full_rebuild": True},
+               "engine": "Microsoft Excel", "engine_settings": {"full_rebuild": True,
+                   "xlm_preflight": "clear", "automation_security": 3, "events_enabled": False},
                "source_sha256": source_hash, "source_copy_sha256": source_hash,
                "macros_executed": False, "input_overrides": [], "requested_ranges": ranges,
                "ranges": oracle_ranges}
@@ -323,6 +324,23 @@ def test_fixed_external_capture_binds_exact_catalog_and_formula_cut_set(tmp_path
     current, _path, digest = external_inputs.load_current_external_inputs(workflow)
     assert digest == _sha(Path(result["artifact"]))
     assert current["external_values_sha256"] == artifact["external_values_sha256"]
+
+
+def test_external_capture_rejects_legacy_macro_flag_without_policy(tmp_path: Path, monkeypatch) -> None:
+    workflow, _ = _external_workflow(tmp_path)
+
+    def legacy_capture(source, out, **request):
+        result = _mock_oracle(source, out, **request)
+        oracle = out / "excel_oracle.json"
+        payload = json.loads(oracle.read_bytes())
+        del payload["engine_settings"]
+        _json(oracle, payload)
+        return result
+
+    monkeypatch.setattr(external_inputs, "capture_excel_oracle", legacy_capture)
+    result = external_inputs.capture_external_inputs(workflow)
+    assert result["status"] == "blocked"
+    assert "macro-disabled native FullRebuild" in result["reason"]
 
 
 def test_external_capture_uses_catalog_ids_and_declared_vector_length(tmp_path: Path, monkeypatch) -> None:
@@ -501,6 +519,7 @@ def test_step4_generation_runs_only_through_current_modular_preflight(
                 "schema_version": "gp.excel_oracle.v1", "status": "pass", "engine": "Microsoft Excel",
                 "source_sha256": _sha(source), "source_copy_sha256": _sha(source),
                 "calculation_state": 0, "macros_executed": False, "input_overrides": [],
+                "engine_settings": {"xlm_preflight": "clear", "automation_security": 3, "events_enabled": False},
                 "primary_inputs": {"'INPUTS'!$a$1": {"value": 3, "has_formula": False},
                                    "Rates!B1": {"value": 3, "has_formula": False}},
                 "named_targets": {"Answer": {"value": 6}},

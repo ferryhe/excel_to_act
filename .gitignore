@@ -27,6 +27,14 @@ htmlcov/
 # Current CLI default: excel-to-act inspect <workbook> --out artifacts
 /artifacts/
 
+# Studio data under any --projects directory
+.studio.sqlite3
+.studio.sqlite3-journal
+.studio.sqlite3-shm
+.studio.sqlite3-wal
+.*-studio-evidence/
+**/workflow/studio-work/
+
 # Keep source workbooks out of version control; curated examples and test fixtures are explicit exceptions.
 *.xlsx
 *.xlsm

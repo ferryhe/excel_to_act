@@ -368,7 +368,7 @@ def test_step7_labels_stage3_exclusion_as_design_time_with_approved_stage4_and_5
 @pytest.mark.parametrize("fault", [None, "wrong_trace", "duplicate_case", "wrong_axes",
                                    "stale_report", "wrong_source", "missing_target",
                                    "extra_target", "malformed_target", "nonnumeric_target",
-                                   "wrong_target_count"])
+                                   "wrong_target_count", "legacy_native_policy"])
 @pytest.mark.parametrize("target_names", [("GP",), ("GP", "PVFB"),
                                          ("PVFB", "GP"), ("PVFB",)])
 def test_step7_exact_case_lineage_and_counts_fail_closed(
@@ -376,6 +376,7 @@ def test_step7_exact_case_lineage_and_counts_fail_closed(
     source_sha = "a" * 64
     design_cases = []
     cases = []
+    engine_settings = {"version": "16.0", "xlm_preflight": "clear", "automation_security": 3, "events_enabled": False}
     for index in (1, 2):
         case_id = f"synthetic-{index}"
         trace_sha = str(index) * 64
@@ -387,7 +388,11 @@ def test_step7_exact_case_lineage_and_counts_fail_closed(
         files = {}
         for kind in ("native_oracle", "model_result", "validation"):
             path = tmp_path / f"{case_id}-{kind}.json"
-            path.write_text("{}", encoding="utf-8")
+            payload = {}
+            if kind == "native_oracle":
+                payload = ({"macros_executed": False} if fault == "legacy_native_policy" else
+                           {"engine_settings": engine_settings})
+            path.write_text(json.dumps(payload), encoding="utf-8")
             files[kind] = {"path": str(path), "sha256": workflow.hash_file(path)}
         case_report = {"status": "ready_for_review", "exact_case": {"case_id": case_id},
                        "mismatch_count": 0, "target_results": {
@@ -396,7 +401,7 @@ def test_step7_exact_case_lineage_and_counts_fail_closed(
                        "oracle": {"sha256": files["native_oracle"]["sha256"],
                                   "source_copy_sha256": source_sha,
                                   "engine": "Microsoft Excel", "macros_executed": False,
-                                  "engine_settings": {"version": "16.0"}}}
+                                  "engine_settings": engine_settings}}
         path = tmp_path / f"{case_id}-report.json"
         path.write_text(json.dumps(case_report), encoding="utf-8")
         files["report"] = {"path": str(path), "sha256": workflow.hash_file(path)}
@@ -445,6 +450,7 @@ def test_step7_exact_case_lineage_and_counts_fail_closed(
         scope, results, method = _exact_case_details(stage3, stage5, {})
         assert scope == {"case_count": 2, "axes": {"IssueAge": [0, 30]}}
         assert len(results) == 2 and method["formula_member_count"] == 10
+        assert method["macro_policy_verified"] is True
         assert all(list(item["target_results"]) == list(target_names) for item in results)
         markdown = step7_markdown({"design_summary": {"targets": stage3["design"]["targets"]},
                                    "case_results": results})

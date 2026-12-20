@@ -22,6 +22,8 @@ from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.utils.cell import column_index_from_string, get_column_letter, range_boundaries
 
+from excel_to_act.steps.native_policy import has_native_macro_policy, require_xlm_free_workbook
+
 _FORMULA_CACHE_POLICY = "Formula cells are evaluated from formula text; data_only formula caches are never loaded."
 _ERRORS = {"#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#GETTING_DATA"}
 _CELL = re.compile(r"^\$?([A-Z]{1,3})\$?([1-9][0-9]*)$", re.IGNORECASE)
@@ -1054,7 +1056,7 @@ def calculate_gp(workbook_path: Path, baseline_path: Path, out_dir: Path, *, tar
     if baseline.get("source_sha256") != source_hash or baseline.get("source_copy_sha256") != source_hash:
         return {"schema_version": "gp.calculation_result.v1", "tool": "step3.gp", "status": "blocked",
                 "reason": "native Excel baseline source hash and source-copy hash must both match the workbook"}
-    if baseline.get("macros_executed") is not False or baseline.get("input_overrides") != []:
+    if not has_native_macro_policy(baseline) or baseline.get("input_overrides") != []:
         return {"schema_version": "gp.calculation_result.v1", "tool": "step3.gp", "status": "blocked",
                 "reason": "baseline must use a macro-disabled full rebuild with no input overrides"}
     expected_inputs = baseline.get("primary_inputs")
@@ -1213,7 +1215,8 @@ def _oracle_markdown(result: dict[str, Any]) -> str:
         rows = len(record.get("values", []))
         columns = len(record["values"][0]) if rows else 0
         lines.append(f"- `{address}`: {rows} rows by {columns} columns, with values and formulas in JSON.")
-    lines.extend(["", f"Macros executed: `false`; input overrides: `{len(result.get('input_overrides', []))}`; "
+    lines.extend(["", "Excel 4.0 macro-sheet preflight passed. Force-disable automation security and disabled events were confirmed.",
+                  f"Input overrides: `{len(result.get('input_overrides', []))}`; "
                   "workbook saved: `false`."])
     if result.get("rate_overrides"):
         lines.append(f"Excel received {len(result['rate_overrides'])} literal rate inputs before recalculation. "
@@ -1308,6 +1311,7 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
     canonical_rates: list[dict[str, Any]] = []
     total_cells = 0
     try:
+        require_xlm_free_workbook(source)
         # A streaming sheet reparses all preceding rows for every rate coordinate.
         workbook = load_workbook(source, data_only=False, read_only=not rate_overrides, keep_vba=False)
         try:
@@ -1430,6 +1434,8 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
             output_path = temp_dir / "oracle.json"
             shutil.copy2(source, copy_path)
             copy_hash = _hash_file(copy_path)
+            if copy_hash != source_hash:
+                raise CalculationBlocked("private oracle copy differs from the source workbook")
             request = {"source_path": str(source), "source_sha256": source_hash, "copy_path": str(copy_path),
                        "targets": canonical_targets, "target_shapes": canonical_shapes, "ranges": canonical_ranges,
                        "primary_input_addresses": canonical_primary,
@@ -1450,6 +1456,8 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
                 detail = (completed.stderr or completed.stdout).strip()
                 raise CalculationBlocked(f"native Excel oracle failed: {detail[-2000:]}")
             payload = json.loads(output_path.read_text(encoding="utf-8"))
+            if not has_native_macro_policy(payload):
+                raise CalculationBlocked("native Excel oracle did not confirm the required macro policy")
             if canonical_rates:
                 requested_rates = payload.get("rate_overrides", [])
                 readback_rates = payload.get("rate_readback", {})
@@ -1495,7 +1503,6 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
     payload["input_overrides"] = canonical_overrides
     payload["input_sha256"] = input_sha256
     payload["scenario_id"] = scenario_id
-    payload["macros_executed"] = False
     target_cells = {"AnnuityDue": "H1", "PVLoading": "H2", "PVFB": "H3", "GP": "J1"}
     for name, cell in target_cells.items():
         if name in named_targets:
@@ -1518,7 +1525,8 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
             "source_path": payload["source_path"], "source_sha256": payload["source_sha256"],
             "engine": payload["engine"], "engine_settings": payload["engine_settings"],
             "full_rebuild_seconds": payload["full_rebuild_seconds"],
-            "macros_executed": payload["macros_executed"], "input_overrides": payload["input_overrides"],
+            **({"macros_executed": payload["macros_executed"]} if "macros_executed" in payload else {}),
+            "input_overrides": payload["input_overrides"],
             **({"rate_override_count": len(canonical_rates)} if canonical_rates else {}),
             "named_targets": payload.get("named_targets", {}), "ranges": range_summaries,
             "artifacts": [str(result_path), str(out / "excel_oracle.md")]}

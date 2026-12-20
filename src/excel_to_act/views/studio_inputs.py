@@ -10,6 +10,7 @@ from openpyxl.formula.tokenizer import TokenizerError
 
 from excel_to_act.steps import conversion_workflow as wf
 from excel_to_act.steps.step3.calculation import CalculationBlocked, FormulaEvaluator
+from excel_to_act.steps.native_policy import has_native_macro_policy
 from excel_to_act.steps.step5.scenario_excel import capture_scenarios
 from excel_to_act.views import studio_candidates as candidates, studio_codex as codex
 from excel_to_act.views import studio_matrix as matrix
@@ -170,7 +171,7 @@ def _verify(source, digest, targets, fields, log, folder):
         row = wf.read_json(folder / (case["case_id"] + ".json"))
         if (row["source_sha256"] != digest or row["inputs"] != case["inputs"]
                 or row["case_id"] != case["case_id"] or row["targets"].keys() != targets.keys()
-                or row["calculation_state"] != 0 or row["macros_executed"] is not False):
+                or row.get("calculation_state") != 0 or not has_native_macro_policy(row)):
             raise ValueError("Excel 实算证据与待验证的工作簿、输入或输出不一致。")
         results.append(row)
     if wf.hash_file(source) != digest:

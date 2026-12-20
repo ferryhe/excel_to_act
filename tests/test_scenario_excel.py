@@ -7,7 +7,7 @@ from excel_to_act.steps.step5.scenario_excel import _capture_open_book, compare_
 
 
 def test_scenarios_replace_rates_before_each_calculation_and_capture_typed_cells(tmp_path):
-    excel = Mock(Calculation=-4135, CalculationState=0)
+    excel = Mock(Calculation=-4135, CalculationState=0, AutomationSecurity=3, EnableEvents=False)
     raw_input = Mock(HasFormula=False)
     rate_vector = Mock(HasFormula=False)
     captured_range = Mock(Value2=((None, -2146826246, "#N/A"),))
@@ -50,6 +50,8 @@ def test_scenarios_replace_rates_before_each_calculation_and_capture_typed_cells
         assert record["cells"] == {"Main!D1": None, "Main!E1": {"excel_error": "#N/A"},
                                    "Main!F1": "#N/A"}
         assert record["macros_executed"] is False
+        assert record["engine_settings"] == {"xlm_preflight": "clear", "automation_security": 3,
+                                              "events_enabled": False}
         assert record["calculation_state"] == 0
         assert record["source_sha256"] == "source-hash"
 
@@ -72,6 +74,7 @@ def comparison_records():
     request = {"case_id": "changed", "inputs": {"Main!A1": 0}, "rates": {"Rates!A1": 0.125},
                "targets": {"GP": "Premium!J1"}}
     native = {"case_id": "changed", "source_sha256": "source-hash", "macros_executed": False,
+              "engine_settings": {"xlm_preflight": "clear", "automation_security": 3, "events_enabled": False},
               "calculation_state": 0, "inputs": {"MAIN!A1": 0.0}, "rates": {"rates!A1": 0.125},
               "targets": {"GP": 100.0}, "cells": {"Premium!J1": 100.0, "Main!B3": 0.0}}
     model = {"case_id": "changed", "inputs": {"main!A1": 0}, "rates": {"Rates!A1": 0.125},
@@ -113,6 +116,7 @@ def test_compare_scenario_rejects_literal_drift_target_drift_and_matching_errors
     (2, "case_id", "different", "Scenario IDs"),
     (1, "calculation_state", 1, "completed native rebuild"),
     (1, "macros_executed", True, "macros disabled"),
+    (1, "engine_settings", {}, "macros disabled"),
     (1, "targets", {}, "target names"),
     (2, "rates", {}, "rates addresses"),
     (2, "cells", {"premium!J1": 100}, "missing active cell Main!B3"),

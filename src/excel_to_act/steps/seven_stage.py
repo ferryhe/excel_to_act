@@ -24,6 +24,7 @@ from excel_to_act.steps.conversion_workflow import (
 from excel_to_act.steps.step5.workflow import _bundle_file_paths, _stage4, _verify_case_receipts
 from excel_to_act.steps.step5.variations import variation_coverage
 from excel_to_act.steps.step5.branches import verify_branch_acceptance
+from excel_to_act.steps.native_policy import has_native_macro_policy
 
 
 def _has_test_fixture(value: Any) -> bool:
@@ -378,6 +379,7 @@ def _require_stage5(stage5: dict[str, Any], source_sha: str, stage4_sha: str) ->
             or oracle.get("schema_version") != "gp.excel_oracle.v1"
             or oracle.get("status") != "pass"
             or oracle.get("engine") != "Microsoft Excel"
+            or not has_native_macro_policy(oracle)
             or oracle.get("source_sha256") != source_sha
             or oracle.get("source_copy_sha256") != source_sha
             or oracle.get("stage4_artifact_sha256") != stage4_sha):
@@ -549,6 +551,9 @@ def _require_comparison(comparison: dict[str, Any], comparison_path: Path, sourc
                 or public.get("interface_sha256") != contract["interface_sha256"]
                 or public.get("support_domain_sha256") != support_domain_sha):
             raise ValueError("native comparison result or source lineage is invalid")
+        if not has_native_macro_policy(native_result):
+            raise ValueError(f"native comparison case {case['case']} lacks verified macro policy. "
+                             "Recapture it with the current Excel oracle.")
         scenario = native_request.get("scenario_id")
         if (not isinstance(scenario, str) or not scenario.endswith(case["case"])
                 or scenario in native_scenarios):

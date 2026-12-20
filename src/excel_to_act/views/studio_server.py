@@ -71,7 +71,7 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
                     job = studio.jobs[params["id"]]
                     self._check_token(tokens.get(job.project))
                     return self._send(job.snapshot())
-                if "X-Studio-Token" in self.headers:
+                if url.path in ("/api/report", "/api/input-evidence"):
                     self._check_token(tokens.get(params.get("project")))
                 if url.path == "/api/input-evidence":
                     from excel_to_act.views.studio_inputs import read_evidence

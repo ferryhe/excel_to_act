@@ -18,6 +18,7 @@ from excel_to_act.steps.conversion_workflow import (
     stage_status,
 )
 from excel_to_act.steps.seven_stage import require_delivery, require_upstream
+from excel_to_act.steps.native_policy import has_native_macro_policy
 
 
 def _publication_details(candidate: dict[str, Any], comparison_path: Path,
@@ -117,7 +118,8 @@ def _exact_case_details(stage3: dict[str, Any], stage5: dict[str, Any],
                 or oracle["sha256"] != item["native_oracle"]["sha256"]
                 or oracle.get("source_copy_sha256") != stage5["source_sha256"]
                 or oracle.get("engine") != "Microsoft Excel"
-                or oracle.get("macros_executed") is not False):
+                or not has_native_macro_policy(oracle)
+                or not has_native_macro_policy(read_json(Path(item["native_oracle"]["path"])))):
             raise ValueError(f"Step 5 case {item['case_id']} has inconsistent native evidence")
         methods.add((oracle["engine"], oracle.get("engine_settings", {}).get("version")))
         formula_members += item["formula_member_count"]
@@ -130,7 +132,7 @@ def _exact_case_details(stage3: dict[str, Any], stage5: dict[str, Any],
             or compared.get("required_active_formula_members") != formula_members):
         raise ValueError("Step 5 formula-member denominator differs from its exact cases")
     scope = {"case_count": count, "axes": axes}
-    method = {"case_count": count, "engines": sorted(methods), "macros_executed": False,
+    method = {"case_count": count, "engines": sorted(methods), "macro_policy_verified": True,
               "formula_member_count": formula_members}
     return scope, results, method
 
@@ -1055,8 +1057,9 @@ def _report_markdown(
             engine_text = ", ".join(f"{name} {version}" for name, version in engines)
             method_lines.append(
                 f"{native_cases['case_count']} case-bound {engine_text} native oracles were compared "
-                "with isolated package runs; macros were not executed. The linked case reports retain "
-                "their actual capture provenance.")
+                "with isolated package runs. The linked case reports retain their capture provenance.")
+            if native_cases.get("macro_policy_verified") is True:
+                method_lines.append("Each oracle confirmed the native Excel macro policy.")
         if isinstance(standalone, dict):
             standalone_path = standalone.get("path")
             standalone_link = _link("standalone validation artifact", standalone_path,
@@ -1072,8 +1075,8 @@ def _report_markdown(
             oracle_link = _link("native workbook oracle record", oracle_path,
                                 workflow_root, report_directory) if oracle_path else "native workbook oracle"
             method_lines.append(f"Native workbook comparison: {_plain(oracle_engine)} was the recorded oracle; {oracle_link} is linked.")
-            if "macros_executed" in oracle:
-                method_lines.append(f"Macros executed for the oracle run: {_plain(oracle.get('macros_executed'))}.")
+            if has_native_macro_policy(oracle):
+                method_lines.append("The oracle confirmed the native Excel macro policy.")
             overrides = oracle.get("input_overrides")
             if isinstance(overrides, list):
                 method_lines.append("Oracle input overrides: none recorded." if not overrides

@@ -21,6 +21,7 @@ def _capture_scalar(path, cases, ranges, *, output, check_validation):
     for case in cases:
         a, b = case["inputs"].get("Model!A1", 10), case["inputs"].get("Model!A2", 2)
         record = {**case, "source_sha256": wf.hash_file(path), "validation": {}, "calculation_state": 0, "macros_executed": False,
+                  "engine_settings": {"xlm_preflight": "clear", "automation_security": 3, "events_enabled": False},
                   "targets": {key: a*b if a > 10 else a+b for key in case["targets"]}}
         (output / (case["case_id"] + ".json")).write_bytes(wf.json_bytes(record))
 
@@ -243,7 +244,8 @@ def test_suggest_values_only_updates_selected_after_excel(scalar_model, monkeypa
     def unchanged(path, cases, ranges, *, output, check_validation):
         for case in cases:
             record = {**case, "source_sha256": wf.hash_file(path), "validation": {}, "calculation_state": 0,
-                      "macros_executed": False, "targets": {"Result": 12}}
+                      "macros_executed": False, "targets": {"Result": 12},
+                      "engine_settings": {"xlm_preflight": "clear", "automation_security": 3, "events_enabled": False}}
             (output / (case["case_id"] + ".json")).write_bytes(wf.json_bytes(record))
 
     monkeypatch.setattr(studio_codex, "_invoke", identify)
@@ -449,9 +451,10 @@ def test_conversation_configures_and_repairs_only_after_confirmation(scalar_mode
             assert calls[0]["targets"] == {"Result": "Model!B1"}
             assert {item["address"] for item in calls[0]["fields"]} == {"Model!A1", "Model!A2"}
             assert "Result 50" in page.inner_text("#codex-messages")
-            link = page.get_by_role("link", name="查看 Excel 逐项实算记录").get_attribute("href")
-            assert "probe_1" in page.request.get(link if link.startswith("http") else
-                                                f"http://127.0.0.1:{server.server_port}{link}").text()
+            with page.context.expect_page() as opened:
+                page.get_by_role("button", name="查看 Excel 逐项实算记录").click()
+            pw.expect(opened.value.locator("pre")).to_contain_text("probe_1")
+            opened.value.close()
             assert not draft.exists()
             assert not page.locator("[data-action=chat-apply]").count()
             page.fill("#codex-input", "以 Model!A1 为输入，测试 20，输出 Result")
@@ -766,9 +769,13 @@ def test_matrix_in_browser(scalar_model, monkeypatch):  # noqa: F811
             page.click("#define-inputs")
             submit("[data-matrix=recognize]")
             assert {i["key"] for i in tasks[0]["objects"]} == {"Model!A1", "Model!A2"}
-            assert page.locator('#scenario-matrix a[href*="/api/input-evidence"]').count() == 1
-            assert tasks[0]["language"] == "en"
             page.click("#define-inputs")
+            page.click("#fields-inputs > details > summary")
+            with page.context.expect_page() as opened:
+                page.click('#fields-inputs [data-action="open-record"][data-value*="run="]')
+            pw.expect(opened.value.locator("pre")).to_contain_text("Source SHA-256")
+            opened.value.close()
+            assert tasks[0]["language"] == "en"
             page.click("[data-matrix=inputs]")
             page.uncheck("[name=use1]")
             page.fill("[name=values0]", "20")

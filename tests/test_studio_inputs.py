@@ -46,7 +46,8 @@ def test_only_valid_sensitive_model_points_are_recommended(tmp_path, monkeypatch
             if drift and case["case_id"] == "restore":
                 total = 7
             data = {**case, "targets": {"out": {"excel_error": "#N/A"} if changed == ["error"] else total},
-                    "macros_executed": False, "calculation_state": 0, "source_sha256": digest, "validation": {"z": changed != ["z"]}}
+                    "macros_executed": False, "calculation_state": 0, "source_sha256": digest, "validation": {"z": changed != ["z"]},
+                    "engine_settings": {"xlm_preflight": "clear", "automation_security": 3, "events_enabled": False}}
             (output / (case["case_id"] + ".json")).write_bytes(wf.json_bytes(data))
 
     monkeypatch.setattr(inputs, "capture_scenarios", capture)

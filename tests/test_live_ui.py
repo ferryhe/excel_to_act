@@ -107,7 +107,16 @@ def test_live_browser_saves_previews_and_adopts_suggestions(studio_workflow, mon
 
             open_link(view="json")
             playwright.expect(linked.locator('[data-pane="json"]')).to_be_visible()
+            playwright.expect(linked.locator('[data-pane="json"] details').first).to_be_visible()
             playwright.expect(linked.locator("#stage-report")).to_be_hidden()
+            open_link(view="evidence")
+            for kind, excerpt in (("md", "Last record"), ("json", "Projection!A1")):
+                with context.expect_page() as opened:
+                    linked.click(f'[data-pane="evidence"] [data-action="open-record"][data-value*="kind={kind}"]')
+                raw = opened.value
+                playwright.expect(raw.locator("pre")).to_contain_text(excerpt)
+                assert raw.url == "about:blank" and raw.evaluate("window.opener === null")
+                raw.close()
             open_link(view="graph", key="output:premium")
             playwright.expect(linked.locator("#detail")).to_contain_text("output:premium")
             open_link(view="overview", key="output:premium")

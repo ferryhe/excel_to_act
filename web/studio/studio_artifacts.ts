@@ -119,10 +119,9 @@ function renderFlows(parent:HTMLElement) {
 }
 async function showJson(panel:HTMLElement,r:Report,boundary:boolean) {
   panel.textContent=t("正在加载报告…","Loading report…");
-  const params=new URLSearchParams({project:live.project,stage:boundary?"boundary":String(r.stage),kind:"json",sha:r.jsonSha256});
+  const params=new URLSearchParams({stage:boundary?"boundary":String(r.stage),kind:"json",sha:r.jsonSha256});
   try {
-    const response=await fetch("/api/report?"+params);
-    if (!response.ok) throw Error((await response.json()).error);
+    const response=await fetchRecord(params);
     const value=await response.json();
     if (!panel.isConnected) return;
     panel.replaceChildren();
