@@ -250,7 +250,8 @@ def _build_source_candidate_trace(
 
         analysis_dir, manifest, binding, step1_root, inventory_path = workflow._load_context(analysis_dir)
         workflow_root, workflow_manifest = load_workflow(workflow_dir)
-        _require_bound_workflow(analysis_dir, binding, workflow_root, workflow_manifest)
+        _require_bound_workflow(analysis_dir, binding, workflow_root, workflow_manifest,
+                                require_policy=draft_targets is None)
         fields, fields_sha = workflow._read_stage(analysis_dir, manifest, "fields")
         _dependencies, dependencies_sha = workflow._read_stage(analysis_dir, manifest, "dependencies")
         _plan, plan_sha = workflow._read_stage(analysis_dir, manifest, "plan")

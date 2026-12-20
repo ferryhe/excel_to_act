@@ -111,6 +111,18 @@ def test_opt_in_suggestion_is_pending_and_bound_to_exact_revision(project):
     assert (project / "workflow.json").read_bytes() == before
 
 
+def test_chat_mcp_rechecks_granted_manifest_on_each_read(tmp_path):
+    root = _project(tmp_path)
+    manifest = root / workflow.MANIFEST_NAME
+    server = make_mcp(tmp_path, "demo", expected_manifest=workflow.hash_file(manifest))
+    asyncio.run(server.call_tool("workflow_status", {}))
+    asyncio.run(server.call_tool("inspect_workbook", {}))
+    workflow.record_decision(root, 1, "agent", "approve", "Synthetic independent review")
+    for name in ("workflow_status", "inspect_workbook", "search_ontology"):
+        with pytest.raises(ToolError, match="重新授权"):
+            asyncio.run(server.call_tool(name, {}))
+
+
 def test_mcp_reads_sealed_cells_without_running_excel(tmp_path):
     root = _project(tmp_path)
     server = make_mcp(tmp_path, "demo")
@@ -125,7 +137,7 @@ def test_mcp_reads_sealed_cells_without_running_excel(tmp_path):
         asyncio.run(server.call_tool("inspect_workbook", {}))
 
 
-@pytest.mark.parametrize(("port", "enabled"), [(None, True), (8822, False), (8822, True)])
+@pytest.mark.parametrize(("port", "enabled"), [(None, False), (8822, False), (8822, True)])
 def test_codex_stage_chat_mcp_is_scoped_and_opt_in(project, monkeypatch, port, enabled):
     client = Studio(project.parent.parent, project.parent.name)
     client.chat_mcp_port = port
@@ -141,7 +153,14 @@ def test_codex_stage_chat_mcp_is_scoped_and_opt_in(project, monkeypatch, port, e
     monkeypatch.setattr(studio_codex.subprocess, "run", run)
     page = client.page()
     assert page["live"]["chatMcp"] == bool(port)
+    assert "token" not in page["live"]
     body = request_body(page, mode="chat", message="check", stage=1, conversation=True, useMcp=enabled)
+    forged = wait(client, client.post("agent", {**body, "useMcp": True}))
+    assert forged["status"] == "error" and "未授权" in forged["error"] and not commands
+    if enabled:
+        with pytest.raises(ValueError, match="工作流"):
+            client.post("chat-mcp", {**body, "enabled": True, "manifest": "outdated"})
+        body["mcpGrant"] = client.post("chat-mcp", {**body, "enabled": True})["grant"]
     result = wait(client, client.post("agent", body))
     assert result["status"] == "done", result
     config = [c for c in commands[0] if c.startswith("mcp_servers.")]
@@ -150,7 +169,11 @@ def test_codex_stage_chat_mcp_is_scoped_and_opt_in(project, monkeypatch, port, e
         args = tomllib.loads(config[0])["mcp_servers"]["excel_to_act"]["args"]
         assert args[args.index("--project") + 1] == project.parent.name
         assert args[args.index("--projects") + 1] == str(project.parent.parent)
+        assert args[args.index("--expected-manifest") + 1] == body["manifest"]
         assert "--allow-proposals" not in args
+        client.post("chat-mcp", {**body, "enabled": False, "grant": body["mcpGrant"]})
+        denied = wait(client, client.post("agent", body))
+        assert denied["status"] == "error" and "未授权" in denied["error"] and len(commands) == 1
     assert "--ignore-user-config" in commands[0] and "read-only" in commands[0]
 
 

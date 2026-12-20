@@ -24,21 +24,32 @@ def _binding(manifest):
             stage and stage["artifact"]["json_sha256"]]
 
 
-def _read(root, manifest):
-    path = root / "studio-work" / "matrix.json"
-    if path.is_file():
-        matrix = wf.read_json(path)
-        if matrix["binding"] == _binding(manifest):
-            return matrix
-    return {}
+def _read(path):
+    try:
+        return wf.read_json(path)
+    except FileNotFoundError:
+        return {}
 
 
-def snapshot(root, manifest):
-    matrix = _read(root, manifest)
+def _current(matrix, manifest):
+    if matrix.get("binding") != _binding(manifest):
+        return {}
     if matrix.get("published"):
         design = wf.current_revision(manifest, 3)
         if not design or design["artifact"]["json_sha256"] != matrix["published"]:
             return {}
+    return matrix
+
+
+def _check_generation(path, saved, manifest_path, original):
+    if wf.hash_file(manifest_path) != original:
+        raise ValueError("工作流已发生变化，请刷新")
+    if _read(path) != saved:
+        raise ValueError("情景矩阵已更新，请刷新。")
+
+
+def snapshot(root, manifest):
+    matrix = _current(_read(root / "studio-work" / "matrix.json"), manifest)
     return {k: v for k, v in matrix.items() if k not in ("binding", "files")}
 
 
@@ -377,10 +388,11 @@ def _review(matrix, language, log, checks=None):
 
 def run(root: Path, data: dict, body: dict, log):
     manifest, _ = wf.require_stage_approved(root, 2)
-    matrix = _read(root, manifest)
+    path = actions._work_dir(root) / "matrix.json"
+    saved = _read(path)
+    matrix = _current(saved, manifest)
     revision = matrix.get("revision", "")
-    if body.get("revision", "") != revision and not (body["op"] in ("generate", "inspect")
-                                                     and not snapshot(root, manifest)):
+    if body.get("revision", "") != revision and not (body["op"] == "inspect" and not matrix):
         raise ValueError("情景矩阵已更新，请刷新。")
     op = body["op"]
     language = body.get("language", "zh-CN")
@@ -391,10 +403,14 @@ def run(root: Path, data: dict, body: dict, log):
     if op == "inspect":
         matrix = {**submitted_cases(data, log), "binding": _binding(manifest)}
     elif op == "generate":
-        generated = _from_excel(root, manifest, body, language, log)
-        if matrix and body.get("conversation") is True:
-            wf._atomic_write(actions._work_dir(root) / f"matrix-backup-{revision}.json", wf.json_bytes(matrix))
-        matrix = generated
+        manifest_path = root / wf.MANIFEST_NAME
+        original = data["live"]["manifest"]
+        if wf.hash_file(manifest_path) != original or wf.load_workflow(root)[1] != manifest:
+            raise ValueError("工作流已发生变化，请刷新")
+        matrix = _from_excel(root, manifest, body, language, log)
+        if saved:
+            _check_generation(path, saved, manifest_path, original)
+            wf._atomic_write(path.with_name(f"matrix-backup-{saved['revision']}.json"), wf.json_bytes(saved))
     elif not matrix:
         raise ValueError("请先生成情景矩阵。")
     elif matrix.get("published"):
@@ -408,9 +424,11 @@ def run(root: Path, data: dict, body: dict, log):
             matrix["recognition"] = current["recognition"]
             matrix["inputs"] = current["inputs"]
     elif op == "confirm":
-        if (body.get("confirmed") is not True or not matrix.get("review")
-                or matrix["review"]["decision"] == "reject" or matrix.get("submitted")):
+        review = matrix.get("review")
+        if body.get("confirmed") is not True or not review or matrix.get("submitted"):
             raise ValueError("请先复核当前矩阵并确认提交。")
+        if review.get("decision") != "approve":
+            raise ValueError("请核对复核意见并重新复核。当前矩阵复核通过后才能提交。")
         _validate_cases(matrix, matrix["cases"], complete=True)
         from excel_to_act.views.studio_matrix_native import prepare_boundary
 
@@ -481,10 +499,11 @@ def run(root: Path, data: dict, body: dict, log):
         matrix.pop("submitted", None)
     else:
         raise ValueError("不支持的情景操作。")
-    # The first native analysis records its input-boundary policy in the manifest.
-    if (op == "generate" and _binding(wf.load_workflow(root)[1]) != matrix["binding"]
-            or op not in ("confirm", "generate") and wf.hash_file(root / wf.MANIFEST_NAME) != data["live"]["manifest"]):
-        raise ValueError("工作流已发生变化，请刷新")
     matrix["revision"] = wf.hash_bytes(wf.json_bytes(matrix))
-    wf._atomic_write(actions._work_dir(root) / "matrix.json", wf.json_bytes(matrix))
+    payload = wf.json_bytes(matrix)
+    if op == "generate":
+        _check_generation(path, saved, manifest_path, original)
+    elif op != "confirm" and wf.hash_file(root / wf.MANIFEST_NAME) != data["live"]["manifest"]:
+        raise ValueError("工作流已发生变化，请刷新")
+    wf._atomic_write(path, payload)
     return result if op == "confirm" else {"status": "pass", "count": len(matrix["cases"])}

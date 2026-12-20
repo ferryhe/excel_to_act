@@ -1066,6 +1066,7 @@ def mcp_serve(
     project: str = typer.Option(..., "--project", help="Bind this server to one existing Studio project"),
     projects: Path = typer.Option(Path("output"), "--projects", exists=True, file_okay=False),
     studio_port: int = typer.Option(8765, "--studio-port", min=1, max=65535, help="Local Studio link port"),
+    expected_manifest: str | None = typer.Option(None, "--expected-manifest", help="Require this workflow hash on each read"),
     allow_proposals: bool = typer.Option(False, "--allow-proposals", help="Allow pending definition suggestions"),
 ) -> None:
     """Serve project tools over MCP stdio. Read-only by default."""
@@ -1076,7 +1077,8 @@ def mcp_serve(
             raise
         raise typer.BadParameter("Install the optional MCP extra: pip install 'excel-to-act[mcp]'") from exc
     try:
-        server = make_mcp(projects, project, port=studio_port, allow_proposals=allow_proposals)
+        server = make_mcp(projects, project, port=studio_port, allow_proposals=allow_proposals,
+                          expected_manifest=expected_manifest)
     except (ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     server.run(transport="stdio")
@@ -1088,12 +1090,20 @@ def views_serve(
     project: str = typer.Option("", "--project", help="Initially selected project"),
     port: int = typer.Option(8765, "--port", min=0, max=65535),
     chat_mcp: bool = typer.Option(False, "--chat-mcp", help="Offer read-only project access in Codex chat options"),
+    password_stdin: bool = typer.Option(False, "--password-stdin", help="Read the Studio password from standard input"),
 ) -> None:
     """Run the interactive local workflow and ontology editor."""
+    import sys
+
     from excel_to_act.views.studio_server import make_server
 
     try:
-        with make_server(projects, project, port, chat_mcp=chat_mcp) as server:
+        if not password_stdin and not sys.stderr.isatty():
+            raise ValueError("Start Studio in a terminal or supply a password with --password-stdin.")
+        password = sys.stdin.readline().rstrip("\r\n") if password_stdin else None
+        with make_server(projects, project, port, chat_mcp=chat_mcp, password=password) as server:
+            if not password_stdin:
+                typer.echo(f"Studio login / 本次登录   studio   {server.password}", err=True)
             typer.echo(f"Excel-to-Act Studio  http://127.0.0.1:{server.server_port}/")
             server.serve_forever()
     except (OSError, ValueError) as exc:

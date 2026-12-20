@@ -42,6 +42,7 @@ const studioStrings = {
     "请先生成情景矩阵。": "Generate a scenario matrix first.",
     "已提交的情景只读，请重新读取当前设计。": "Submitted cases are read-only. Reload the current design.",
     "请先复核当前矩阵并确认提交。": "Review the current matrix before confirming submission.",
+    "请核对复核意见并重新复核。当前矩阵复核通过后才能提交。": "Check the review findings and review again. Submission requires a passing review of the current matrix.",
     "请选择 1 至 64 个可变字段。": "Select 1 to 64 variable inputs.",
     "请提供 1 至 6 个有效变化值。": "Provide 1 to 6 valid alternatives.",
     "不支持的情景操作。": "Unsupported scenario operation.",
@@ -508,6 +509,10 @@ const studioStrings = {
     "复核期间报告发生变化，请重新打开当前版本": "The report changed during review. Open the current version and try again.",
     "未找到工作流项目": "Workflow project not found.",
     "工作流已发生变化，请刷新": "The workflow changed. Refresh Studio.",
+    "项目会话已变更，请刷新页面": "The project session changed. Refresh Studio.",
+    "当前工作台未启用项目查询。": "Project queries are unavailable in this Studio session.",
+    "项目查询未授权或已失效，请重新勾选。": "Project access is off or has expired. Enable it again in Options.",
+    "请从本机工作台操作": "Use the local Studio page for this action.",
     "核验期间输入发生变化，请重新核验": "Inputs changed during verification. Verify again.",
     "任务开始": "Task started",
     "请上传 .xlsx 或 .xlsm 工作簿": "Upload an .xlsx or .xlsm workbook.",
@@ -2019,6 +2024,9 @@ let recoveries = [];
 let saveTimer = 0;
 let saving;
 let jobId = live?.job;
+let jobToken = live?.token;
+let mcpGrant = "";
+let changingMcp;
 let jobBusy = Boolean(jobId);
 let jobRequest;
 let pollTimer = 0, pollRevision = 0;
@@ -2027,8 +2035,8 @@ let excelView = false;
 const viewKey = "excel-to-act.live.view." + live?.project;
 const jobKey = (project) => "excel-to-act.live.job." + project;
 const recoveryKey = "excel-to-act.live.recovery." + live?.project;
-async function api(path, body) {
-    const headers = { "X-Studio-Token": live.token };
+async function api(path, body, token = live.token) {
+    const headers = { "X-Studio-Token": token };
     if (body !== undefined && !(body instanceof File))
         headers["Content-Type"] = "application/json";
     const response = await fetch(path, {
@@ -2281,13 +2289,16 @@ async function startJob(request) {
     if (!(request.body instanceof File) && request.body.action === "step3-semantics")
         $("live-job").scrollIntoView({ block: "start" });
     try {
+        if (request.route === "/api/agent")
+            await changingMcp;
         const body = request.body instanceof File ? request.body : { ...liveBinding(), ...request.body,
-            ...(request.body.conversation === true ? { useMcp: live.chatMcp && $("chat-mcp").checked } : {}),
+            ...(request.body.conversation === true && mcpGrant ? { useMcp: true, mcpGrant } : {}),
             ...(request.route === "/api/agent" ? { locale: studioLocale } : request.route === "/api/matrix" ? { language: studioLocale } : {}) };
-        const { id } = await api(request.route, body);
-        jobId = id;
+        const started = await api(request.route, body, body instanceof File ? live.createToken : live.token);
+        jobId = started.id;
+        jobToken = started.jobToken ?? live.token;
         if (!(request.body instanceof File) && request.body.op === "confirm" && request.body.reviewBoundary)
-            sessionStorage.setItem(viewKey + ".reviewJob", id);
+            sessionStorage.setItem(viewKey + ".reviewJob", jobId);
         void pollJob();
     }
     catch (error) {
@@ -2302,7 +2313,7 @@ async function pollJob() {
     clearTimeout(pollTimer);
     const rev = ++pollRevision;
     try {
-        const state = await api("/api/job?id=" + encodeURIComponent(jobId));
+        const state = await api("/api/job?id=" + encodeURIComponent(jobId), undefined, jobToken);
         if (rev === pollRevision)
             updateJob(state);
     }
@@ -2417,7 +2428,7 @@ async function jobControl(route, control) {
     const rev = ++pollRevision;
     document.querySelectorAll('[data-action="job-pause"],[data-action="job-resume"]').forEach(button => button.disabled = true);
     try {
-        const state = await api("/api/" + route, { id: jobId });
+        const state = await api("/api/" + route, { id: jobId }, jobToken);
         if (rev === pollRevision)
             updateJob(state);
     }
@@ -2591,7 +2602,7 @@ function updateCodexContext() {
     const send = form.querySelector("button[value=chat]");
     $("chat-context").textContent = typeof page === "number" ? t(stageNames[page]) : t(page === "history" ? "修订记录" : "本体编辑");
     $("chat-mcp-option").hidden = !stageChat || !live.chatMcp;
-    if (stageChat && live.chatMcp && $("chat-mcp").checked)
+    if (stageChat && mcpGrant)
         $("chat-context").textContent += t(" · 只读查询", " · Read-only access");
     $("codex-scope").hidden = stageChat || configure || !current;
     $("codex-context").hidden = stageChat;
@@ -2680,12 +2691,29 @@ function setupLive(skipDraftRecovery = false) {
         $("job-detail").open = false;
         const menu = $("chat-options");
         if (live.chatMcp) {
-            const mcp = $("chat-mcp"), key = viewKey + ".mcp." + live.manifest;
-            mcp.checked = sessionStorage.getItem(key) === "1";
+            const mcp = $("chat-mcp"), key = viewKey + ".mcp." + live.manifest + "." + live.token;
+            mcpGrant = sessionStorage.getItem(key) || "";
+            mcp.checked = !!mcpGrant;
             mcp.onchange = () => {
-                sessionStorage.setItem(key, mcp.checked ? "1" : "0");
+                mcp.disabled = true;
+                const grant = mcpGrant;
+                mcpGrant = "";
+                sessionStorage.removeItem(key);
                 updateCodexContext();
+                changingMcp = api("/api/chat-mcp", { ...liveBinding(), enabled: mcp.checked, grant })
+                    .then(reply => {
+                    if (reply.grant)
+                        sessionStorage.setItem(key, reply.grant);
+                    mcpGrant = reply.grant;
+                })
+                    .catch(error => tell(trStatus(error.message)))
+                    .finally(() => {
+                    mcp.checked = !!mcpGrant;
+                    mcp.disabled = false;
+                    updateCodexContext();
+                });
             };
+            updateCodexContext();
         }
         document.addEventListener("click", e => {
             const target = e.target;
@@ -3379,7 +3407,7 @@ function configureMatrix(message) {
     <label>${t("字段范围", "Field selection")}<select name="scope">${choices.map((c, i) => `<option value="${i}">${c.label}</option>`).join("")}</select></label>
     <p id="setup-fields" class="matrix-note"></p>
     <p>${t("将本次要求和相关的公式、标签、源值及校验规则发给 Codex。只保存情景草稿，不改 Excel、不提交或审批。", "Send these instructions and relevant formulas, labels, source values and validation rules to Codex. Only the draft is saved. No workbook edits, submission or approval.")}</p>
-    ${m?.revision ? `<p class="warning">${t("将重新生成所有测试值和情景，替换手工修改及草稿复核意见。已提交的记录保留。", "All test values and cases will be regenerated, replacing manual edits and draft review. Submitted records are kept.")}</p>` : ""}`, t("允许一次并生成草稿", "Allow once and generate draft"), form => {
+    ${m?.revision ? `<p class="warning">${t("将备份原草稿和复核意见。新草稿会替换手工修改及复核意见。", "The original draft and review will be backed up. The new draft replaces manual edits and review findings.")}</p>` : ""}`, t("允许一次并生成草稿", "Allow once and generate draft"), form => {
         const fd = new FormData(form), goal = String(fd.get("goal")).trim();
         if (!goal || goal.length > 2000)
             throw Error(t("请输入 1 至 2000 字的设置要求。", "Enter instructions of 1 to 2,000 characters."));
@@ -3400,7 +3428,7 @@ function autoMatrix(fromExcel) {
     const scope = t("向 Codex 发送候选公式、标签、相关源值和校验规则，生成可修改的草稿。", "Send candidate formulas, labels, related source values and validation rules to Codex to create an editable draft.");
     if (!confirm([scope, t("输入", "Inputs") + " · " + (inputs.join(", ") || t("自动识别", "Automatic")),
         t("输出", "Outputs") + " · " + (outputs.join(", ") || t("自动识别", "Automatic")),
-        live.matrix?.revision ? t("将替换当前矩阵草稿和复核意见。", "This replaces draft cases and their review.") : ""].join("\n")))
+        live.matrix?.revision ? t("将备份当前草稿和复核意见，再生成新草稿。", "The current draft and review will be backed up before a new draft is saved.") : ""].join("\n")))
         return;
     generateWithCodex(fromExcel, inputs, outputs, excelPrompt);
 }
@@ -3529,7 +3557,7 @@ function promptMatrixOutputs(outputs) {
     matrixModal(t("填写名称或地址", "Enter name or address"), `${inputs.length ? `<p>${t("仅改变以下输入", "Vary only these inputs")} · ${esc(inputs.join(", "))}</p>` : ""}
     <label>${t("输出的 Excel 定义名称或单元格，每行一个")}<textarea name="outputs" rows="4" required>${esc(outputs.join("\n"))}</textarea></label>
     <p>${t("例如 GP 或 Premium!J1。请选择数值公式。", "For example, GP or Premium!J1. Choose numeric formulas.")}</p>
-    ${live.matrix?.revision ? `<label class="check"><input type="checkbox" required> ${t("此操作会替换当前情景草稿。继续吗？", "Replace the current scenario draft?")}</label>` : ""}`, t("生成矩阵草稿", "Generate draft"), form => matrixJob("generate", t("生成矩阵草稿", "Generate draft"), { inputs, outputs: new FormData(form).get("outputs") }));
+    ${live.matrix?.revision ? `<label class="check"><input type="checkbox" required> ${t("备份当前草稿和复核意见，并替换为新草稿。", "Back up the current draft and review and replace them with a new draft.")}</label>` : ""}`, t("生成矩阵草稿", "Generate draft"), form => matrixJob("generate", t("生成矩阵草稿", "Generate draft"), { inputs, outputs: new FormData(form).get("outputs") }));
 }
 function openMatrixEditor() {
     if (!canBrowseExcel() || page !== 2 || jobBusy)
@@ -3560,7 +3588,7 @@ function renderMatrix() {
         recognize: t("仅为已选输入建议取值，经 Excel 实算后重新生成，替换手动修改。", "Verify values for selected inputs in Excel. Rebuilding replaces manual edits."),
         inspect: t("查看已提交的情景和费率，原记录保持不变。", "View submitted cases and rates without changing the record."),
         review: t("让 Codex 检查情景覆盖和输入组合。不会提交或批准。", "Ask Codex to check case coverage and combinations. No submission or approval."),
-        confirm: t("先提交，稍后手动启动复核。", "Submit now and start the review later."),
+        confirm: t("提交输入边界，稍后手动启动边界复核。", "Submit the input boundary and start its review later."),
         submitReview: t("提交新版本，将这份报告发给 Codex 独立复核并记录结论。", "Submit a new revision and send this report to Codex for independent review and recording."),
         add: t("基于原始值添加一个测试情景。", "Add a test case based on the saved values."),
         edit: t("修改此情景，保存后需要重新复核。", "Edit this case. Saving requires a new review."),
@@ -3663,12 +3691,12 @@ function renderMatrix() {
             return `<tr><td>${esc(row.id)}</td><td>${tag(kinds[row.kind] || row.kind)}</td><td>${values.join("<br>") || t("工作簿保存值", "Saved values")}</td>
         ${!locked ? `<td>${n ? btn("edit", "link", n) + btn("remove", "link", n) : "—"}</td>` : ""}</tr>`;
         });
-        const verdictReady = review && review.decision !== "reject";
+        const verdictReady = review?.decision === "approve";
         const note = locked ? t("已提交的矩阵只读。", "The submitted matrix is read-only.") :
             submitted ? t("修改后会生成草稿，已提交的记录保持不变。", "Edits create a draft and keep the submitted record intact.") :
                 incomplete ? t("请展开「定义输入」补充测试值。", "Open Define inputs to add test values.") :
                     review?.decision === "reject" ? t("请按复核意见修改，再复核。", "Resolve the findings and review again.") :
-                        review?.decision === "uncertain" ? t("请人工核对下方待确认项。若接受本次测试范围，可提交输入边界，之后仍需独立复核。", "Check the open items below. If the test scope is acceptable, submit the boundary for independent review.") :
+                        review?.decision === "uncertain" ? t("请核对下方待确认项，按需修改，再点击「复核情景矩阵」。复核通过后可提交。", "Check the open items below, make any needed changes, and select Review scenarios again. You can submit after the review passes.") :
                             verdictReady ? t("核对复核意见后可提交。提交后还需审核输入边界。", "Check the findings, then submit for input boundary review.") :
                                 t("将字段、测试值和情景发送给 Codex，检查覆盖范围和输入组合。", "Send fields, test values and cases to Codex to check coverage and combinations.");
         const ready = !submitted && !locked && !incomplete && verdictReady;
@@ -4305,7 +4333,8 @@ function conversationNext(r, next) {
         if (designPhase(r) !== 1)
             return next;
         return `<div class="guide-next"><h2>${ready ? t("情景复核通过", "Scenarios reviewed") : m.review ? t("请核对复核意见", "Check review findings") : t("草稿待复核", "Draft ready for review")}</h2>
-      <div class="row">${button(ready ? t("确认并提交输入边界", "Confirm and submit boundary") : t("复核情景", "Review scenarios"), ready ? "chat-submit" : "chat-review", "", "primary")}</div></div>`;
+      <div class="row">${button(ready ? t("确认并提交输入边界", "Confirm and submit boundary") :
+            m.review ? t("重新复核情景", "Review scenarios again") : t("复核情景", "Review scenarios"), ready ? "chat-submit" : "chat-review", "", "primary")}</div></div>`;
     }
     if (!r.revision || (r.boundaryOnly && r.guide?.status === "rejected")) {
         return `<div class="guide-next"><h2>${t("说明要验证的输入和输出", "Describe the inputs and outputs to test")}</h2>
@@ -4327,7 +4356,7 @@ function conversationNotes(recent) {
         messages.insertAdjacentHTML("beforeend", `<article class="message plan"><strong>${t("待确认方案", "Proposed change")}</strong>
       <p>${esc(p.instruction)}</p>
       ${setup ? `<p>${t("输入", "Inputs")} · ${esc(p.inputs.join(", ") || t("按要求识别", "Identify from instructions"))}<br>${t("输出", "Outputs")} · ${esc(p.outputs.join(", ") || t("按要求识别", "Identify from instructions"))}</p>` : ""}
-      ${setup && m?.revision ? `<p>${t("将备份原矩阵并重建草稿。已提交记录不变。", "Backs up the matrix and rebuilds the draft. Submitted records stay intact.")}</p>` : ""}
+      ${setup && m?.revision ? `<p>${t("将备份当前草稿和复核意见，再生成新草稿。", "The current draft and review will be backed up before a new draft is saved.")}</p>` : ""}
       ${button(action, "chat-apply", "", "primary")} ${button(t("暂不修改", "Not now"), "chat-cancel")}</article>`);
     }
     messages.scrollTop = messages.scrollHeight;
@@ -4340,7 +4369,7 @@ function applyProposal() {
         matrixJob("diagnose", t("预览情景修订", "Preview case changes"), { message: instruction, excel: false });
         return;
     }
-    matrixJob("generate", t("生成矩阵草稿", "Generate draft"), { conversation: true, auto: true, inputs, outputs: outputs.join("\n"), message: instruction });
+    matrixJob("generate", t("生成矩阵草稿", "Generate draft"), { auto: true, inputs, outputs: outputs.join("\n"), message: instruction });
 }
 function submitChatMatrix() {
     const m = live.matrix;

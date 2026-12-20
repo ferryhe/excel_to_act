@@ -57,6 +57,7 @@ interface WorkflowAction {
 }
 interface ChatMessage { role: "user" | "assistant"; content: string }
 interface LiveStudio {
+  createToken: string;
   chatMcp?: boolean;
   cellNames?: Record<string, [string, string | null]>;
   token: string; project: string; projects: string[]; actions: WorkflowAction[]; draft: DraftPacket | null;
@@ -1058,6 +1059,9 @@ let recoveries: Recovery[] = [];
 let saveTimer = 0;
 let saving: Promise<boolean> | undefined;
 let jobId = live?.job;
+let jobToken = live?.token;
+let mcpGrant = "";
+let changingMcp: Promise<void> | undefined;
 let jobBusy = Boolean(jobId);
 let jobRequest: JobRequest | undefined;
 let pollTimer = 0, pollRevision = 0;
@@ -1067,8 +1071,8 @@ const viewKey = "excel-to-act.live.view." + live?.project;
 const jobKey = (project: string) => "excel-to-act.live.job." + project;
 const recoveryKey = "excel-to-act.live.recovery." + live?.project;
 
-async function api<T>(path: string, body?: unknown): Promise<T> {
-  const headers: Metadata = {"X-Studio-Token": live.token};
+async function api<T>(path: string, body?: unknown, token=live.token): Promise<T> {
+  const headers: Metadata = {"X-Studio-Token": token};
   if (body !== undefined && !(body instanceof File)) headers["Content-Type"] = "application/json";
   const response = await fetch(path, {
     method: body === undefined ? "GET" : "POST",
@@ -1295,13 +1299,16 @@ async function startJob(request: JobRequest) {
   if (!(request.body instanceof File) && request.body.action==="step3-semantics")
     $("live-job").scrollIntoView({block:"start"});
   try {
+    if (request.route==="/api/agent") await changingMcp;
     const body = request.body instanceof File ? request.body : {...liveBinding(), ...request.body,
-      ...(request.body.conversation===true?{useMcp:live.chatMcp && $<HTMLInputElement>("chat-mcp").checked}:{}),
+      ...(request.body.conversation===true && mcpGrant?{useMcp:true,mcpGrant}:{}),
       ...(request.route==="/api/agent"?{locale:studioLocale}:request.route==="/api/matrix"?{language:studioLocale}:{})};
-    const {id} = await api<{id: string}>(request.route, body);
-    jobId = id;
+    const started = await api<{id: string; jobToken?:string}>(request.route, body,
+      body instanceof File ? live.createToken : live.token);
+    jobId = started.id;
+    jobToken = started.jobToken ?? live.token;
     if (!(request.body instanceof File) && request.body.op==="confirm" && request.body.reviewBoundary)
-      sessionStorage.setItem(viewKey+".reviewJob",id);
+      sessionStorage.setItem(viewKey+".reviewJob",jobId);
     void pollJob();
   } catch (error) {
     setJobBusy(false);
@@ -1315,7 +1322,7 @@ async function pollJob() {
   clearTimeout(pollTimer);
   const rev = ++pollRevision;
   try {
-    const state = await api<JobState>("/api/job?id=" + encodeURIComponent(jobId));
+    const state = await api<JobState>("/api/job?id=" + encodeURIComponent(jobId),undefined,jobToken);
     if (rev === pollRevision) updateJob(state);
   } catch (error) {
     if (rev === pollRevision) {
@@ -1420,7 +1427,7 @@ async function jobControl(route: "pause" | "resume", control: HTMLButtonElement)
   const rev = ++pollRevision;
   document.querySelectorAll<HTMLButtonElement>('[data-action="job-pause"],[data-action="job-resume"]').forEach(button => button.disabled = true);
   try {
-    const state = await api<JobState>("/api/" + route, {id: jobId});
+    const state = await api<JobState>("/api/" + route, {id: jobId},jobToken);
     if (rev === pollRevision) updateJob(state);
   } catch (error) {
     tell((error as Error).message);
@@ -1586,7 +1593,7 @@ function updateCodexContext() {
   const send=form.querySelector<HTMLButtonElement>("button[value=chat]");
   $("chat-context").textContent=typeof page==="number"?t(stageNames[page]):t(page==="history"?"修订记录":"本体编辑");
   $("chat-mcp-option").hidden=!stageChat || !live.chatMcp;
-  if (stageChat && live.chatMcp && $<HTMLInputElement>("chat-mcp").checked)
+  if (stageChat && mcpGrant)
     $("chat-context").textContent+=t(" · 只读查询"," · Read-only access");
   $("codex-scope").hidden=stageChat || configure || !current;
   $("codex-context").hidden=stageChat;
@@ -1669,12 +1676,28 @@ function setupLive(skipDraftRecovery=false) {
     $<HTMLDetailsElement>("job-detail").open=false;
     const menu=$<HTMLDetailsElement>("chat-options");
     if (live.chatMcp) {
-      const mcp=$<HTMLInputElement>("chat-mcp"), key=viewKey+".mcp."+live.manifest;
-      mcp.checked=sessionStorage.getItem(key)==="1";
+      const mcp=$<HTMLInputElement>("chat-mcp"), key=viewKey+".mcp."+live.manifest+"."+live.token;
+      mcpGrant=sessionStorage.getItem(key) || "";
+      mcp.checked=!!mcpGrant;
       mcp.onchange=()=>{
-        sessionStorage.setItem(key,mcp.checked?"1":"0");
+        mcp.disabled=true;
+        const grant=mcpGrant;
+        mcpGrant="";
+        sessionStorage.removeItem(key);
         updateCodexContext();
+        changingMcp=api<{grant:string}>("/api/chat-mcp",{...liveBinding(),enabled:mcp.checked,grant})
+          .then(reply=>{
+            if (reply.grant) sessionStorage.setItem(key,reply.grant);
+            mcpGrant=reply.grant;
+          })
+          .catch(error=>tell(trStatus(error.message)))
+          .finally(()=>{
+            mcp.checked=!!mcpGrant;
+            mcp.disabled=false;
+            updateCodexContext();
+          });
       };
+      updateCodexContext();
     }
     document.addEventListener("click",e=>{
       const target=e.target as Element;

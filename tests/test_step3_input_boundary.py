@@ -446,7 +446,7 @@ def test_input_boundary_rejects_malformed_stored_coordinate_before_reading_it(tm
         path, {"schema_version": "conversion.workflow.v2",
                    "origin": "native",
                "source": {"step1_source_copy_path": str(tmp_path / "source.xlsx")}}))
-    monkeypatch.setattr(input_boundary, "_require_bound_workflow", lambda *args: None)
+    monkeypatch.setattr(input_boundary, "_require_bound_workflow", lambda *args, **kwargs: None)
     monkeypatch.setattr(input_boundary.conversion, "require_stage_approved", lambda *args: (None, {"artifact": {}}))
     monkeypatch.setattr(input_boundary, "_validate_targets", lambda *args: targets)
     monkeypatch.setattr(input_boundary, "_validate_catalog_identity", lambda *args: None)

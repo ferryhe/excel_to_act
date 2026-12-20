@@ -37,7 +37,8 @@ def test_studio_locale_and_theme(studio_workflow, tmp_path):  # noqa: F811
         worker.start()
         try:
             browser = pw.chromium.launch(executable_path=binary)
-            context = browser.new_context(viewport={"width": 390, "height": 844}, color_scheme="light")
+            context = browser.new_context(
+                http_credentials={"username": "studio", "password": server.password}, viewport={"width": 390, "height": 844}, color_scheme="light")
             page = context.new_page()
             page.set_default_timeout(5000)
             errors = []

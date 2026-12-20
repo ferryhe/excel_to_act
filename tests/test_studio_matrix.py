@@ -8,11 +8,12 @@ from openpyxl.workbook.defined_name import DefinedName
 from openpyxl.worksheet.datavalidation import DataValidation
 
 from excel_to_act.steps import conversion_workflow as wf
+from excel_to_act.steps.step3 import profiling, workflow as step3_workflow
 from excel_to_act.views import studio_codex, studio_matrix as matrix
 from excel_to_act.views import studio_inputs
 from excel_to_act.views import studio_matrix_assist as assist
 from excel_to_act.views.studio_server import make_server
-from test_studio_matrix_native import scalar_model  # noqa: F401
+from test_studio_matrix_native import _approve, scalar_model  # noqa: F401
 
 
 def _capture_scalar(path, cases, ranges, *, output, check_validation):
@@ -27,6 +28,165 @@ def _capture_scalar(path, cases, ranges, *, output, check_validation):
 def _classified(address="Model!A1", values=("25",)):
     return {"fields": [{"address": address, "role": "model_point", "values": list(values),
                         "label": "Test amount", "reason": "User amount"}]}
+
+
+def _matrix_request(root, op, **fields):
+    data = {"live": {"manifest": wf.hash_file(root / wf.MANIFEST_NAME)}}
+    current = matrix.snapshot(root, wf.load_workflow(root)[1])
+    return matrix.run(root, data, {"op": op, "revision": current.get("revision", ""), **fields}, print)
+
+
+@pytest.mark.parametrize("options", [
+    {}, {"auto": True},
+    {"auto": True, "conversation": True, "inputs": ["Model!A1"], "message": "Test with 25"},
+], ids=["manual", "ai", "conversation"])
+def test_generate_backs_up_reviewed_matrix(scalar_model, monkeypatch, options):  # noqa: F811
+    root = scalar_model
+    path = root / "studio-work" / "matrix.json"
+
+    def invoke(task, *, response_schema=None):
+        if "fields" in task:
+            return _classified()
+        if "objects" in task:
+            assert task["message"] == "Test with 25"
+            return {"answer": "Test amount", "decision": "uncertain", "suggestions": [
+                {"key": "Model!A1", "source": "Model!A1", "reason": "Test amount",
+                 "changes": [{"field": "alternative", "value": "25"}]}]}
+        return {"answer": "Checked coverage", "decision": "approve", "suggestions": []}
+
+    monkeypatch.setattr(studio_codex, "_invoke", invoke)
+    monkeypatch.setattr(studio_inputs, "capture_scenarios", _capture_scalar)
+    before = wf.load_workflow(root)[1]
+    assert not before.get("input_boundary_policy")
+    original_manifest = (root / wf.MANIFEST_NAME).read_bytes()
+    _matrix_request(root, "generate", outputs="Result")
+    assert (root / wf.MANIFEST_NAME).read_bytes() == original_manifest
+    _matrix_request(root, "review")
+    original = path.read_bytes()
+    previous = wf.read_json(path)
+    backup = path.with_name(f"matrix-backup-{previous['revision']}.json")
+    with pytest.raises(ValueError, match="情景矩阵已更新"):
+        _matrix_request(root, "generate", outputs="Result", revision="outdated", **options)
+    assert path.read_bytes() == original and not backup.exists()
+
+    _matrix_request(root, "generate", outputs="Result", **options)
+    assert backup.read_bytes() == original
+    current = wf.read_json(path)
+    assert current["revision"] != previous["revision"] and "review" not in current
+    assert (root / wf.MANIFEST_NAME).read_bytes() == original_manifest
+
+
+def test_generate_after_upstream_revision_uses_empty_visible_revision(scalar_model):  # noqa: F811
+    root = scalar_model
+    path = root / "studio-work" / "matrix.json"
+    _matrix_request(root, "generate", outputs="Result")
+    original = path.read_bytes()
+    old = wf.read_json(path)
+    matrix.actions.run_action(root, {"origin": "native"}, "step2-index", {}, None, print)
+    _approve(root, 2)
+    assert not matrix.snapshot(root, wf.load_workflow(root)[1])
+    with pytest.raises(ValueError, match="情景矩阵已更新"):
+        _matrix_request(root, "generate", outputs="Result", revision=old["revision"])
+    assert path.read_bytes() == original
+    _matrix_request(root, "generate", outputs="Result")
+    assert path.with_name(f"matrix-backup-{old['revision']}.json").read_bytes() == original
+
+
+def test_first_generation_keeps_a_concurrent_upstream_revision(scalar_model, monkeypatch):  # noqa: F811
+    root = scalar_model
+    validate = step3_workflow._validate_saved_index
+    new_manifest = None
+
+    def change_upstream(*args):
+        nonlocal new_manifest
+        result = validate(*args)
+        matrix.actions.run_action(root, {"origin": "native"}, "step2-index", {}, None, print)
+        _approve(root, 2)
+        new_manifest = wf.load_workflow(root)[1]
+        return result
+
+    monkeypatch.setattr(step3_workflow, "_validate_saved_index", change_upstream)
+    with pytest.raises(ValueError, match="工作流已发生变化"):
+        _matrix_request(root, "generate", outputs="Result")
+    assert wf.load_workflow(root)[1] == new_manifest
+    assert not (root / "studio-work" / "matrix.json").exists()
+
+
+def test_only_matrix_submission_writes_boundary_policy(scalar_model, monkeypatch):  # noqa: F811
+    root = scalar_model
+    write = wf._write_manifest
+    writes = []
+
+    def record_write(path, manifest):
+        writes.append(manifest)
+        write(path, manifest)
+
+    monkeypatch.setattr(wf, "_write_manifest", record_write)
+    monkeypatch.setattr(matrix, "_review", lambda *args: {"decision": "approve", "answer": "Covered"})
+    _matrix_request(root, "generate", outputs="Result")
+    _matrix_request(root, "review")
+    assert writes == [] and not wf.load_workflow(root)[1].get("input_boundary_required")
+    draft = wf.read_json(root / "studio-work" / "matrix.json")
+    analysis = Path(draft["files"]["analysis"]["path"]).parent
+    trace = profiling.build_source_candidate_trace(analysis, root, root.parent / "formal-trace")
+    assert trace["status"] == "blocked" and "input-boundary process" in trace["diagnostics"][0]["message"]
+
+    assert _matrix_request(root, "confirm", confirmed=True)["status"] == "pass"
+    assert len(writes) == 1 and writes[0] == wf.load_workflow(root)[1]
+    assert writes[0]["input_boundary_policy"]["required_before_semantic_design"] is True
+    assert writes[0]["input_boundary"]["revision"] == 1
+    _approve(root, 3)
+    with pytest.raises(ValueError, match="does not release Step 4"):
+        wf.require_stage_approved(root, 3)
+
+
+@pytest.mark.parametrize("change", ["draft", "manifest", "backup failure"])
+def test_generate_preserves_current_matrix_on_conflict_or_backup_failure(scalar_model, monkeypatch, change):  # noqa: F811
+    root = scalar_model
+    path = root / "studio-work" / "matrix.json"
+    _matrix_request(root, "generate", outputs="Result")
+    original = path.read_bytes()
+    generate = matrix._from_excel
+    write = wf._atomic_write
+    updated = original
+
+    def during_generation(root, manifest, body, language, log):
+        nonlocal updated
+        result = generate(root, manifest, body, language, log)
+        if change == "draft":
+            _matrix_request(root, "save", cases=wf.read_json(path)["cases"][:-1])
+            updated = path.read_bytes()
+            assert updated != original
+        if change == "manifest":
+            matrix.actions._submit_inputs(root, manifest, "Result", log, baseline=True)
+        return result
+
+    def write_with_failed_backup(target, payload):
+        if change == "backup failure" and target.name.startswith("matrix-backup-"):
+            raise OSError("Backup could not be saved")
+        write(target, payload)
+
+    monkeypatch.setattr(matrix, "_from_excel", during_generation)
+    monkeypatch.setattr(wf, "_atomic_write", write_with_failed_backup)
+    reason = {"draft": "情景矩阵已更新", "manifest": "工作流已发生变化", "backup failure": "Backup could not be saved"}
+    with pytest.raises((ValueError, OSError), match=reason[change]):
+        _matrix_request(root, "generate", outputs="Result")
+    assert path.read_bytes() == updated
+    assert not list(path.parent.glob("matrix-backup-*.json"))
+
+
+@pytest.mark.parametrize("decision", ["uncertain", "reject"])
+def test_confirm_requires_passing_review_of_current_matrix(scalar_model, monkeypatch, decision):  # noqa: F811
+    root = scalar_model
+    path = root / "studio-work" / "matrix.json"
+    _matrix_request(root, "generate", outputs="Result")
+    monkeypatch.setattr(matrix, "_review", lambda *args: {"decision": decision, "answer": "Check these cases"})
+    _matrix_request(root, "review")
+    original = path.read_bytes()
+    manifest = wf.load_workflow(root)[1]
+    with pytest.raises(ValueError, match="复核通过后才能提交"):
+        _matrix_request(root, "confirm", confirmed=True)
+    assert path.read_bytes() == original and wf.load_workflow(root)[1] == manifest
 
 
 def test_business_limits_and_text_candidates():
@@ -273,7 +433,8 @@ def test_conversation_configures_and_repairs_only_after_confirmation(scalar_mode
         Thread(target=server.serve_forever, daemon=True).start()
         browser = engine.chromium.launch(executable_path=binary)
         try:
-            page = browser.new_page(viewport={"width": 390, "height": 844})
+            page = browser.new_page(
+                http_credentials={"username": "studio", "password": server.password}, viewport={"width": 390, "height": 844})
             page.set_default_timeout(10000)
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
@@ -313,9 +474,7 @@ def test_conversation_configures_and_repairs_only_after_confirmation(scalar_mode
             with page.expect_navigation():
                 page.click("#matrix-form .primary")
             assert wf.read_json(draft)["cases"][1]["values"] == {"Model!A1": 19}
-            # Initial analysis records the boundary policy, but never a submission or a decision.
-            after = wf.load_workflow(root)[1]
-            assert after["stages"] == original["stages"] and not after.get("input_boundary")
+            assert wf.load_workflow(root)[1] == original
             assert page.is_visible('#main [data-pane="matrix"]')
             page.click("#open-codex")
             assert page.is_visible("#codex-input")
@@ -349,7 +508,7 @@ def test_baseline_guide_preserves_reviewed_draft_in_browser(scalar_model, monkey
     pw = pytest.importorskip("playwright.sync_api")
     root = scalar_model
     draft_path = root / "studio-work" / "matrix.json"
-    matrix.run(root, {}, {"op": "generate", "outputs": "Result"}, print)
+    _matrix_request(root, "generate", outputs="Result")
     draft = wf.read_json(draft_path)
     draft["review"] = {"decision": "approve", "answer": "Old draft review"}
     draft_path.write_bytes(wf.json_bytes(draft))
@@ -367,7 +526,8 @@ def test_baseline_guide_preserves_reviewed_draft_in_browser(scalar_model, monkey
         Thread(target=server.serve_forever, daemon=True).start()
         browser = engine.chromium.launch(executable_path=binary)
         try:
-            page = browser.new_page(viewport={"width": 1380, "height": 900})
+            page = browser.new_page(
+                http_credentials={"username": "studio", "password": server.password}, viewport={"width": 1380, "height": 900})
             page.goto(f"http://127.0.0.1:{server.server_port}")
             page.click('#steps [data-value="2"]')
             submit_draft = ".guide-next [data-action=chat-submit]"
@@ -413,6 +573,7 @@ def test_matrix_in_browser(scalar_model, monkeypatch):  # noqa: F811
     }))
 
     allow_review = Event()
+    uncertain_review = Event()
 
     def invoke(task, *, response_schema=None):
         if "current" in task and "excel_checks" in task:
@@ -435,7 +596,8 @@ def test_matrix_in_browser(scalar_model, monkeypatch):  # noqa: F811
                  "changes": [{"field": "alternative", "value": "3"}]}
             ]}
         assert allow_review.wait(12)
-        return {"answer": "Checked current cases", "decision": "approve", "suggestions": []}
+        return {"answer": "Checked current cases", "decision": "uncertain" if uncertain_review.is_set() else "approve",
+                "suggestions": []}
 
     monkeypatch.setattr(studio_codex, "_invoke", invoke)
     with make_server(root.parent.parent, "project") as server, pw.sync_playwright() as engine:
@@ -446,7 +608,8 @@ def test_matrix_in_browser(scalar_model, monkeypatch):  # noqa: F811
         Thread(target=server.serve_forever, daemon=True).start()
         browser = engine.chromium.launch(executable_path=binary)
         try:
-            page = browser.new_page(viewport={"width": 1380, "height": 900})
+            page = browser.new_page(
+                http_credentials={"username": "studio", "password": server.password}, viewport={"width": 1380, "height": 900})
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.on("dialog", lambda dlg: dlg.accept())
@@ -503,6 +666,7 @@ def test_matrix_in_browser(scalar_model, monkeypatch):  # noqa: F811
             page.click("#chat-options > summary")
             page.click("#codex-configure")
             assert "Model!A1" in page.inner_text("#setup-fields") and "Result" in page.inner_text("#setup-fields")
+            assert "备份原草稿和复核意见" in page.inner_text("#matrix-form")
             assert "替换手工修改" in page.inner_text("#matrix-form")
             page.select_option("#matrix-form select", index=1)
             assert "Model!A1" not in page.inner_text("#setup-fields")
@@ -653,6 +817,12 @@ def test_matrix_in_browser(scalar_model, monkeypatch):  # noqa: F811
                 matrix.run(root, {}, {"revision": old["revision"], "op": "confirm", "confirmed": True}, print)
             page.fill("#matrix-search", "single")
             assert page.locator("#fields-cases > .matrix-table tbody tr:visible").count() == 1
+            uncertain_review.set()
+            submit("[data-matrix=review]")
+            assert not page.locator("#matrix-submit").count()
+            assert page.is_enabled("[data-matrix=review]")
+            assert "You can submit after the review passes." in page.inner_text("#fields-cases")
+            uncertain_review.clear()
             submit("[data-matrix=review]")
             assert tasks[-1]["cases"][1]["values"] == {"Model!A1": 18}
             assert "history" not in tasks[-1] and "recognition" not in tasks[-1]

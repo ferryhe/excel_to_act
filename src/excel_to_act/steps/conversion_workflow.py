@@ -20,6 +20,15 @@ from typing import Any
 MANIFEST_NAME = "workflow.json"
 STAGES = (1, 2, 3, 4, 5, 6)
 V2_STAGES = (1, 2, 3, 4, 5, 6, 7)
+_INPUT_BOUNDARY_POLICY = {
+    "input_boundary_required": True,
+    "input_boundary_policy": {
+        "schema_version": "step3.input_boundary.policy.v1",
+        "required_before_semantic_design": True,
+        "catalog_confirmation_releases_stage": 3,
+        "catalog_confirmation_releases_step4": False,
+    },
+}
 REJECTION_ROUTES = {
     1: {1},
     2: {1, 2},
@@ -453,6 +462,7 @@ def append_stage_artifact(
     *,
     input_files: dict[str, Path] | None = None,
     input_stages: dict[int, str | dict[str, Any]] | None = None,
+    initialize_input_boundary_policy: bool = False,
 ) -> dict[str, Any]:
     root, manifest = load_workflow(root)
     _require_writable(manifest)
@@ -508,6 +518,8 @@ def append_stage_artifact(
     if manifest["schema_version"] == "conversion.workflow.v2" and stage == 6:
         manifest["delivery"] = None
     if stage == 3 and payload.get("schema_version") == "step3.input_boundary.v1" and payload.get("phase") == "input_boundary":
+        if initialize_input_boundary_policy:
+            manifest.update(_INPUT_BOUNDARY_POLICY)
         manifest["input_boundary"] = {
             "schema_version": "step3.input_boundary.pointer.v1",
             "revision": revision_number,

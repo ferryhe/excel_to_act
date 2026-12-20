@@ -50,7 +50,8 @@ def _matrix(data: dict, source: str) -> dict:
     return matrix
 
 
-def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals: bool = False) -> FastMCP:
+def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals: bool = False,
+             expected_manifest: str | None = None) -> FastMCP:
     if not projects.is_dir() or not project:
         raise ValueError("请选择已存在的工作台项目")
     studio = Studio(projects, project)
@@ -61,8 +62,17 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
         "Keep submitted scenarios separate from the draft. No tool grants approval or delivery."
     ))
 
-    def objects():
+    def check_manifest(current):
+        if expected_manifest is not None and current != expected_manifest:
+            raise ValueError("工作流版本已变更，请刷新工作台并重新授权项目查询。")
+
+    def snapshot():
         data = studio.snapshot(project)
+        check_manifest(data["live"]["manifest"])
+        return data
+
+    def objects():
+        data = snapshot()
         if not data["ontology"] or data["stages"][2]["status"] == "stale":
             raise ValueError("当前没有可用的本体，请先检查第 3 步。")
         data["cellNames"] = excel_names(root, data)
@@ -76,7 +86,7 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
     @server.tool(annotations=READ)
     def workflow_status() -> dict[str, Any]:
         """Get stage gates, review records, current binding and separate matrix revisions. No full recheck."""
-        data = studio.snapshot(project)
+        data = snapshot()
         live = data["live"]
         boundary = data["inputBoundary"]
         matrix = live.get("matrix") or {}
@@ -96,7 +106,7 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
                           offset: Offset = 0, limit: Annotated[int, Field(ge=1, le=16000)] = 6000,
                           expected_sha: str | None = None) -> dict[str, Any]:
         """Read a verified report in characters. Pass the returned sha256 as expected_sha for later pages."""
-        data = studio.snapshot(project)
+        data = snapshot()
         report = stage_report(data, stage)
         text = report_text(report, kind, expected_sha)
         return {"binding": _binding(data), "report": _summary(report), "kind": kind,
@@ -110,6 +120,7 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
                          columns: Annotated[int, Field(ge=1, le=12)] = 6) -> dict[str, Any]:
         """Inspect a one-based window of the sealed workbook. Formula values are cached, not recalculated."""
         manifest = workflow.hash_file(root / workflow.MANIFEST_NAME)
+        check_manifest(manifest)
         _, saved = workflow.load_workflow(root)
         if workflow.workflow_origin(saved) != "native" or not saved["source"].get("step1_source_copy_path"):
             raise ValueError("当前项目没有可浏览的封存工作簿。")
@@ -137,7 +148,7 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
     def read_scenarios(source: Literal["submitted", "draft"], offset: Offset = 0,
                        limit: PageSize = 10) -> dict[str, Any]:
         """Read submitted exact cases or an unsubmitted draft. Values are changes from the input baselines."""
-        data = studio.snapshot(project)
+        data = snapshot()
         matrix = _matrix(data, source)
         cases = matrix["cases"]
         return {"binding": _binding(data), "source": source,
@@ -149,7 +160,7 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
     @server.tool(annotations=READ)
     def display_artifact(view: View, stage: Stage = 3, key: ObjectKey | None = None) -> dict[str, Any]:
         """Return a revision-bound link to a local Studio view. The user opens the link. No action is run."""
-        data = studio.snapshot(project)
+        data = snapshot()
         extra = {}
         if key and view not in ("overview", "graph"):
             raise ValueError("仅本体视图支持对象定位。")
@@ -189,7 +200,7 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
                                reason: Annotated[str, Field(max_length=2000)], manifest: str, fingerprint: str,
                                version: Offset) -> dict[str, Any]:
             """Queue one pending business definition against a search result binding. Never accept or submit it."""
-            data = studio.snapshot(project)
+            data = snapshot()
             binding = _binding(data)
             if binding != dict(project=project, manifest=manifest, fingerprint=fingerprint, version=version):
                 raise ValueError("工作流或草稿版本冲突，请重新检索。")

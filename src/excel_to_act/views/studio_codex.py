@@ -80,10 +80,10 @@ def _executable() -> str:
     return found
 
 
-def _mcp_config(workflow: str, port: int) -> str:
+def _mcp_config(workflow: str, port: int, manifest: str) -> str:
     project = Path(workflow).resolve().parent
     args = ["-m", "excel_to_act.interfaces.cli", "mcp", "--projects", str(project.parent),
-            "--project", project.name, "--studio-port", str(port)]
+            "--project", project.name, "--studio-port", str(port), "--expected-manifest", manifest]
     return ("mcp_servers.excel_to_act={command=" + json.dumps(sys.executable, ensure_ascii=False)
             + ",args=" + json.dumps(args, ensure_ascii=False) + ",startup_timeout_sec=30,required=true}")
 
@@ -353,7 +353,8 @@ def _conversation(task, data, stage):
     schema = _schema(answer=_TEXT, instruction=_TEXT, inputs=fields, outputs=fields,
                      action={"type": "string", "enum": actions})
     if port := data.get("chat_mcp_port"):
-        result = _invoke(task, response_schema=schema, mcp_config=_mcp_config(data["workflow"], port))
+        config = _mcp_config(data["workflow"], port, data["live"]["manifest"])
+        result = _invoke(task, response_schema=schema, mcp_config=config)
     else:
         result = _invoke(task, response_schema=schema)
     if (not isinstance(result, dict) or not _short_text(result.get("answer"), 10000)

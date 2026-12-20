@@ -6,7 +6,7 @@ Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
 
 ## Workflow and ontology studio
 
-Run `excel-to-act views serve --projects output` and open [the local Studio](http://127.0.0.1:8765/). Select a project or upload a workbook. Track the seven stages on the left and use chat on the right for actions and approvals. Ask “Show GP dependencies” or “Show the differences in a table in the center” to display one result at a time. Choose **＋ Options** for manual editing and other commands. Studio saves versioned annotations and connects to your signed-in Codex CLI for scoped discovery and independent review. See the [Studio guide](docs/studio.md) for prerequisites and acceptance limits.
+Run `excel-to-act views serve --projects output` and open [the local Studio](http://127.0.0.1:8765/). Sign in as `studio` with the password printed in the launch terminal. Select a project or upload a workbook. Track the seven stages on the left and use chat on the right for actions and approvals. Ask “Show GP dependencies” or “Show the differences in a table in the center” to display one result at a time. Choose **＋ Options** for manual editing and other commands. Studio saves versioned annotations and connects to your signed-in Codex CLI for scoped discovery and independent review. See the [Studio guide](docs/studio.md) for prerequisites and acceptance limits.
 
 See [project tools](docs/studio.md#optional-project-tools) for optional MCP access to stage reports, workbook cells, scenarios and ontology dependencies.
 

@@ -50,7 +50,8 @@ def test_approval_lifecycle_in_browser(tmp_path, monkeypatch):
         worker.start()
         try:
             browser = engine.chromium.launch(executable_path=binary)
-            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page = browser.new_page(
+                http_credentials={"username": "studio", "password": server.password}, viewport={"width": 1440, "height": 900})
             page.set_default_timeout(12000)
             page.on("dialog", lambda dialog: dialog.accept())
             errors = []

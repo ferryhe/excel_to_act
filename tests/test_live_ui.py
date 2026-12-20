@@ -86,7 +86,8 @@ def test_live_browser_saves_previews_and_adopts_suggestions(studio_workflow, mon
         worker.start()
         try:
             browser = pw.chromium.launch(executable_path=binary)
-            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            context = browser.new_context(
+                http_credentials={"username": "studio", "password": server.password}, viewport={"width": 1440, "height": 900})
             page = context.new_page()
             page.set_default_timeout(6000)
             errors = []

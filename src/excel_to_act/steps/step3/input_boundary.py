@@ -167,7 +167,7 @@ def create_input_boundary(
         workflow_root, manifest = conversion.load_workflow(workflow_dir)
         conversion._require_upstream_writable(manifest)
         analysis_dir, analysis, binding, _step1_root, _inventory_path = step3._load_context(analysis_dir)
-        _require_bound_workflow(analysis, binding, workflow_root, manifest)
+        _require_bound_workflow(analysis, binding, workflow_root, manifest, require_policy=False)
         _stage2 = conversion.require_stage_approved(workflow_root, 2)[1]
 
         targets_path = targets_path.expanduser().resolve()
@@ -316,6 +316,7 @@ def create_input_boundary(
                    if sample_boundary is not None and "fixed_literal_contract" in sample_boundary else {}),
             },
             input_stages={2: _stage2["artifact"]},
+            initialize_input_boundary_policy=True,
         )
         return {"schema_version": _BOUNDARY_SCHEMA, "tool": "step3.input-catalog", "status": "pass",
                 "workflow": str(workflow_root), "revision": revision["revision"],
@@ -621,7 +622,7 @@ def _read_fixed_literal_contract(contract_ref: Any, source_sha256: str) -> dict[
 
 
 def _require_bound_workflow(analysis: dict[str, Any], binding: dict[str, Any],
-                            workflow_root: Path, manifest: dict[str, Any]) -> None:
+                            workflow_root: Path, manifest: dict[str, Any], *, require_policy: bool = True) -> None:
     declared = binding.get("workflow_path")
     if not isinstance(declared, str) or Path(declared).resolve() != workflow_root:
         raise ValueError("analysis was not prepared for this workflow; run step3 prepare with --workflow")
@@ -631,7 +632,7 @@ def _require_bound_workflow(analysis: dict[str, Any], binding: dict[str, Any],
             or source.get("run_id") != bound.get("run_id")
             or source.get("workbook_sha256") != bound.get("source_sha256")):
         raise ValueError("analysis source identity does not match the workflow")
-    if manifest.get("input_boundary_required") is not True:
+    if require_policy and manifest.get("input_boundary_required") is not True:
         raise ValueError("workflow is not bound to the Step 3 input-boundary process")
 
 

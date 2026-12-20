@@ -146,8 +146,9 @@ def _review(root, data, stage, reviewer, decision, reason):
 
 
 class Job:
-    def __init__(self):
+    def __init__(self, project=""):
         self.id = secrets.token_hex(12)
+        self.project = project
         self.started = monotonic()
         self.resume = Event()
         self.resume.set()
@@ -183,7 +184,7 @@ class Studio:
         self.projects.mkdir(parents=True, exist_ok=True)
         self.default = project
         self.chat_mcp_port: int | None = None
-        self.token = secrets.token_urlsafe(32)
+        self._chat_grants: dict[str, tuple[str, str]] = {}
         self.lock = Lock()
         self.jobs = {}
         self.active = {}
@@ -319,11 +320,11 @@ class Studio:
                                for n in workflow.V2_STAGES],
                     "live": {"project": "", "version": 0, "manifest": "", "draft": None,
                              "messages": [], "actions": [], "job": None}}
-        data["live"].update(token=self.token, projects=choices, chatMcp=self.chat_mcp_port is not None)
+        data["live"].update(projects=choices, chatMcp=self.chat_mcp_port is not None)
         return data
 
     def _start(self, root, execute, *, manifest=None):
-        job = Job()
+        job = Job(root.parent.name)
         self.jobs[job.id] = job
         self.active[root] = job.id
 
@@ -384,6 +385,21 @@ class Studio:
                 return self.jobs[body["id"]].control(operation == "pause")
         project = body["project"]
         root = self.root(project)
+        if operation == "chat-mcp":
+            with self.lock:
+                if not self.chat_mcp_port or type(body.get("enabled")) is not bool:
+                    raise ValueError("当前工作台未启用项目查询。")
+                if not body["enabled"]:
+                    grant = body.get("grant")
+                    if self._chat_grants.get(grant, (None,))[0] == project:
+                        del self._chat_grants[grant]
+                    return {"grant": ""}
+                manifest = workflow.hash_file(root / workflow.MANIFEST_NAME)
+                if body.get("manifest") != manifest:
+                    raise ValueError("工作流已发生变化，请刷新")
+                grant = secrets.token_urlsafe(32)
+                self._chat_grants[grant] = (project, manifest)
+                return {"grant": grant}
         if operation == "display":
             message, answer = body.get("message"), body.get("answer")
             if not all(isinstance(x, str) and x.strip() and len(x) <= 4000 for x in (message, answer)):
@@ -493,7 +509,11 @@ class Studio:
         else:
             context = {"includeMatrix": body.get("includeMatrix") is True}
             if mode == "chat" and body.get("conversation") is True:
-                if self.chat_mcp_port and body.get("useMcp") is True:
+                if body.get("useMcp") is True:
+                    with self.lock:
+                        if not self.chat_mcp_port or self._chat_grants.get(body.get("mcpGrant")) != (
+                                live["project"], live["manifest"]):
+                            raise ValueError("项目查询未授权或已失效，请重新勾选。")
                     context["chat_mcp_port"] = self.chat_mcp_port
                 context.update(conversation=True, last_error=str(body.get("issue") or "")[:1500])
                 context["includeMatrix"] = context["includeMatrix"] and stage == 3 and any(

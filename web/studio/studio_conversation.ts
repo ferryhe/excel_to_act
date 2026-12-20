@@ -43,7 +43,8 @@ function conversationNext(r:Report,next:string) {
     const ready=m.review?.decision==="approve";
     if (designPhase(r)!==1) return next;
     return `<div class="guide-next"><h2>${ready?t("情景复核通过","Scenarios reviewed"):m.review?t("请核对复核意见","Check review findings"):t("草稿待复核","Draft ready for review")}</h2>
-      <div class="row">${button(ready?t("确认并提交输入边界","Confirm and submit boundary"):t("复核情景","Review scenarios"),ready?"chat-submit":"chat-review","","primary")}</div></div>`;
+      <div class="row">${button(ready?t("确认并提交输入边界","Confirm and submit boundary"):
+        m.review?t("重新复核情景","Review scenarios again"):t("复核情景","Review scenarios"),ready?"chat-submit":"chat-review","","primary")}</div></div>`;
   }
   if (!r.revision || (r.boundaryOnly && r.guide?.status==="rejected")) {
     return `<div class="guide-next"><h2>${t("说明要验证的输入和输出","Describe the inputs and outputs to test")}</h2>
@@ -65,7 +66,7 @@ function conversationNotes(recent:ChatMessage[]) {
     messages.insertAdjacentHTML("beforeend",`<article class="message plan"><strong>${t("待确认方案","Proposed change")}</strong>
       <p>${esc(p.instruction)}</p>
       ${setup?`<p>${t("输入","Inputs")} · ${esc(p.inputs.join(", ")||t("按要求识别","Identify from instructions"))}<br>${t("输出","Outputs")} · ${esc(p.outputs.join(", ")||t("按要求识别","Identify from instructions"))}</p>`:""}
-      ${setup && m?.revision?`<p>${t("将备份原矩阵并重建草稿。已提交记录不变。","Backs up the matrix and rebuilds the draft. Submitted records stay intact.")}</p>`:""}
+      ${setup && m?.revision?`<p>${t("将备份当前草稿和复核意见，再生成新草稿。","The current draft and review will be backed up before a new draft is saved.")}</p>`:""}
       ${button(action,"chat-apply","","primary")} ${button(t("暂不修改","Not now"),"chat-cancel")}</article>`);
   }
   messages.scrollTop=messages.scrollHeight;
@@ -77,7 +78,7 @@ function applyProposal() {
     matrixJob("diagnose",t("预览情景修订","Preview case changes"),{message:instruction,excel:false});
     return;
   }
-  matrixJob("generate",t("生成矩阵草稿","Generate draft"),{conversation:true,auto:true,inputs,outputs:outputs.join("\n"),message:instruction});
+  matrixJob("generate",t("生成矩阵草稿","Generate draft"),{auto:true,inputs,outputs:outputs.join("\n"),message:instruction});
 }
 function submitChatMatrix() {
   const m=live.matrix;

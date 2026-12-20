@@ -222,7 +222,7 @@ function configureMatrix(message:string) {
     <label>${t("字段范围","Field selection")}<select name="scope">${choices.map((c,i)=>`<option value="${i}">${c.label}</option>`).join("")}</select></label>
     <p id="setup-fields" class="matrix-note"></p>
     <p>${t("将本次要求和相关的公式、标签、源值及校验规则发给 Codex。只保存情景草稿，不改 Excel、不提交或审批。","Send these instructions and relevant formulas, labels, source values and validation rules to Codex. Only the draft is saved. No workbook edits, submission or approval.")}</p>
-    ${m?.revision?`<p class="warning">${t("将重新生成所有测试值和情景，替换手工修改及草稿复核意见。已提交的记录保留。","All test values and cases will be regenerated, replacing manual edits and draft review. Submitted records are kept.")}</p>`:""}`,
+    ${m?.revision?`<p class="warning">${t("将备份原草稿和复核意见。新草稿会替换手工修改及复核意见。","The original draft and review will be backed up. The new draft replaces manual edits and review findings.")}</p>`:""}`,
     t("允许一次并生成草稿","Allow once and generate draft"),form=>{
       const fd=new FormData(form), goal=String(fd.get("goal")).trim();
       if (!goal || goal.length>2000) throw Error(t("请输入 1 至 2000 字的设置要求。","Enter instructions of 1 to 2,000 characters."));
@@ -244,7 +244,7 @@ function autoMatrix(fromExcel:boolean) {
     "Send candidate formulas, labels, related source values and validation rules to Codex to create an editable draft.");
   if (!confirm([scope,t("输入","Inputs")+" · "+(inputs.join(", ")||t("自动识别","Automatic")),
     t("输出","Outputs")+" · "+(outputs.join(", ")||t("自动识别","Automatic")),
-    live.matrix?.revision?t("将替换当前矩阵草稿和复核意见。","This replaces draft cases and their review."):""].join("\n"))) return;
+    live.matrix?.revision?t("将备份当前草稿和复核意见，再生成新草稿。","The current draft and review will be backed up before a new draft is saved."):""].join("\n"))) return;
   generateWithCodex(fromExcel,inputs,outputs,excelPrompt);
 }
 function matrixRange(i:MatrixInput) {
@@ -363,7 +363,7 @@ function promptMatrixOutputs(outputs:string[]) {
     `${inputs.length?`<p>${t("仅改变以下输入","Vary only these inputs")} · ${esc(inputs.join(", "))}</p>`:""}
     <label>${t("输出的 Excel 定义名称或单元格，每行一个")}<textarea name="outputs" rows="4" required>${esc(outputs.join("\n"))}</textarea></label>
     <p>${t("例如 GP 或 Premium!J1。请选择数值公式。","For example, GP or Premium!J1. Choose numeric formulas.")}</p>
-    ${live.matrix?.revision?`<label class="check"><input type="checkbox" required> ${t("此操作会替换当前情景草稿。继续吗？","Replace the current scenario draft?")}</label>`:""}`,
+    ${live.matrix?.revision?`<label class="check"><input type="checkbox" required> ${t("备份当前草稿和复核意见，并替换为新草稿。","Back up the current draft and review and replace them with a new draft.")}</label>`:""}`,
     t("生成矩阵草稿","Generate draft"),form=>matrixJob("generate",t("生成矩阵草稿","Generate draft"),{inputs,outputs:new FormData(form).get("outputs")}));
 }
 function openMatrixEditor() {
@@ -393,7 +393,7 @@ function renderMatrix() {
     recognize:t("仅为已选输入建议取值，经 Excel 实算后重新生成，替换手动修改。","Verify values for selected inputs in Excel. Rebuilding replaces manual edits."),
     inspect:t("查看已提交的情景和费率，原记录保持不变。","View submitted cases and rates without changing the record."),
     review:t("让 Codex 检查情景覆盖和输入组合。不会提交或批准。","Ask Codex to check case coverage and combinations. No submission or approval."),
-    confirm:t("先提交，稍后手动启动复核。","Submit now and start the review later."),
+    confirm:t("提交输入边界，稍后手动启动边界复核。","Submit the input boundary and start its review later."),
     submitReview:t("提交新版本，将这份报告发给 Codex 独立复核并记录结论。","Submit a new revision and send this report to Codex for independent review and recording."),
     add:t("基于原始值添加一个测试情景。","Add a test case based on the saved values."),
     edit:t("修改此情景，保存后需要重新复核。","Edit this case. Saving requires a new review."),
@@ -493,12 +493,12 @@ function renderMatrix() {
       return `<tr><td>${esc(row.id)}</td><td>${tag(kinds[row.kind]||row.kind)}</td><td>${values.join("<br>")||t("工作簿保存值","Saved values")}</td>
         ${!locked?`<td>${n?btn("edit","link",n)+btn("remove","link",n):"—"}</td>`:""}</tr>`;
     });
-    const verdictReady=review && review.decision!=="reject";
+    const verdictReady=review?.decision==="approve";
     const note=locked?t("已提交的矩阵只读。","The submitted matrix is read-only."):
       submitted?t("修改后会生成草稿，已提交的记录保持不变。","Edits create a draft and keep the submitted record intact."):
       incomplete?t("请展开「定义输入」补充测试值。","Open Define inputs to add test values."):
       review?.decision==="reject"?t("请按复核意见修改，再复核。","Resolve the findings and review again."):
-      review?.decision==="uncertain"?t("请人工核对下方待确认项。若接受本次测试范围，可提交输入边界，之后仍需独立复核。","Check the open items below. If the test scope is acceptable, submit the boundary for independent review."):
+      review?.decision==="uncertain"?t("请核对下方待确认项，按需修改，再点击「复核情景矩阵」。复核通过后可提交。","Check the open items below, make any needed changes, and select Review scenarios again. You can submit after the review passes."):
       verdictReady?t("核对复核意见后可提交。提交后还需审核输入边界。","Check the findings, then submit for input boundary review."):
       t("将字段、测试值和情景发送给 Codex，检查覆盖范围和输入组合。","Send fields, test values and cases to Codex to check coverage and combinations.");
     const ready=!submitted && !locked && !incomplete && verdictReady;

@@ -1,9 +1,12 @@
+from base64 import b64encode
 from http.client import HTTPConnection
+from io import BytesIO
 import json
 from pathlib import Path
 from threading import Thread
 import time
 
+from openpyxl import Workbook
 import pytest
 
 from excel_to_act.steps import conversion_workflow as workflow
@@ -194,7 +197,26 @@ def test_studio_receipt_is_bound_to_reviewed_revision(live, monkeypatch):
     assert "变化" in result["error"]
 
 
-def test_studio_transport_enforces_local_session_and_serves_reports(live):
+def test_unattended_studio_requires_password_without_echoing_it(tmp_path, monkeypatch):
+    from http.server import ThreadingHTTPServer
+    from typer.testing import CliRunner
+
+    from excel_to_act.interfaces.cli import app
+
+    started = []
+    monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", lambda server: started.append(server.password))
+    args = ["views", "serve", "--projects", str(tmp_path), "--port", "0"]
+    runner = CliRunner()
+    assert runner.invoke(app, args).exit_code == 1
+    args.append("--password-stdin")
+    assert runner.invoke(app, args, input="short\n").exit_code == 1
+    password = "test-only-unattended-login"
+    result = runner.invoke(app, args, input=password + "\n")
+    assert result.exit_code == 0 and started == [password]
+    assert password not in result.output
+
+
+def test_studio_transport_enforces_local_session_and_serves_reports(live, tmp_path):
     with make_server(live.projects, live.default) as server:
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
@@ -206,20 +228,58 @@ def test_studio_transport_enforces_local_session_and_serves_reports(live):
                 result = client.getresponse()
                 return result.status, result.read().decode()
 
-            status, html = request("GET", "/")
-            assert status == 200 and "connect-src 'self'" in html
-            data = json.loads(html.split('id="studio-data" type="application/json">')[1].split("</script>")[0])
-            token = {"X-Studio-Token": data["live"]["token"]}
-            assert request("GET", "/?project=..")[0] == 400
-            assert request("GET", "/", headers={"Host": "wrong.example"})[0] == 403
-            assert request("POST", "/api/save", "{}")[0] == 403
-            assert request("POST", "/api/save", "{}", {**token, "Origin": "https://wrong.example"})[0] == 403
+            login = {"Authorization": "Basic " + b64encode(f"studio:{server.password}".encode()).decode()}
+            origin = {"Origin": f"http://127.0.0.1:{server.server_port}"}
             path = "/api/report?stage=3&kind=md&project=" + live.default
-            assert request("GET", path) == (200, "Test")
-            assert request("GET", path + "&sha=obsolete")[0] == 400
+            for url in ("/", "/?project=" + live.default, path, "/api/input-evidence", "/api/job"):
+                status, response = request("GET", url)
+                assert status == 401 and live.default not in response and "studio-data" not in response
+            assert request("GET", "/", headers={"Authorization": "Basic invalid"})[0] == 401
+            status, html = request("GET", "/", headers=login)
+            assert status == 200 and "connect-src 'self'" in html
+            assert server.password not in html and login["Authorization"] not in html
+            data = json.loads(html.split('id="studio-data" type="application/json">')[1].split("</script>")[0])
+            token = {**login, **origin, "X-Studio-Token": data["live"]["token"]}
+            assert request("GET", "/?project=..", headers=login)[0] == 400
+            assert request("GET", "/", headers={"Host": "wrong.example"})[0] == 403
+            assert request("POST", "/api/decision", "{}", {**origin, "X-Studio-Token": data["live"]["token"]})[0] == 401
+            assert request("POST", "/api/save", "{}", {**login, **origin})[0] == 403
+            assert request("POST", "/api/save", "{}", {**login, "X-Studio-Token": data["live"]["token"]})[0] == 403
+            assert request("POST", "/api/save", "{}", {**token, "Origin": "https://wrong.example"})[0] == 403
+            assert request("GET", path, headers=login) == (200, "Test")
+            assert request("GET", path + "&sha=obsolete", headers=login)[0] == 400
             packet = studio_drafts.empty_packet(data)
             status, body = request("POST", "/api/save", json.dumps(request_body(data, packet=packet)), token)
             assert status == 200 and json.loads(body)["version"] == 1
+
+            # Only the create action returns access to a newly created project's first job.
+            project = tmp_path.name + "-other"
+            upload = f"/api/create?project={project}&filename=example.xlsx"
+            assert request("POST", upload, "x", token)[0] == 403
+            book = Workbook()
+            book.active["A1"] = 5
+            stream = BytesIO()
+            book.save(stream)
+            book.close()
+            status, reply = request("POST", upload, stream.getvalue(),
+                                    {**token, "X-Studio-Token": data["live"]["createToken"]})
+            assert status == 200, reply
+            started = json.loads(reply)
+            other = {**token, "X-Studio-Token": started["jobToken"]}
+            job = "/api/job?id=" + started["id"]
+            assert request("GET", job, headers=token)[0] == 403
+            assert request("POST", "/api/pause", json.dumps({"id": started["id"]}), token)[0] == 403
+            for _ in range(200):
+                status, payload = request("GET", job, headers=other)
+                assert status == 200
+                if json.loads(payload)["status"] != "running":
+                    break
+                time.sleep(0.05)
+            assert json.loads(payload)["status"] == "done", payload
+            for action in ("decision", "save", "agent", "chat-mcp"):
+                assert request("POST", "/api/" + action, json.dumps({"project": project}), token)[0] == 403
+            assert request("GET", path, headers=other)[0] == 403
+            assert request("POST", "/api/history", json.dumps({"project": project, "offset": 0}), other)[0] == 200
         finally:
             server.shutdown()
             worker.join()

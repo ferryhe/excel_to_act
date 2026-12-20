@@ -152,7 +152,7 @@ def _index(root: Path, manifest: dict, log: Log) -> dict:
     return step2_checkpoint.create_checkpoint(index, base, root)
 
 
-def _prepare(root: Path, log: Log, *, scope: Path | None = None) -> dict:
+def _prepare(root: Path, log: Log, *, scope: Path | None = None, initialize_policy: bool = True) -> dict:
     manifest, rev = conversion.require_stage_approved(root, 2)
     report = conversion.read_json(root / rev["artifact"]["json"])
     index = checked_path(report["index"], "第 2 步索引")
@@ -160,7 +160,7 @@ def _prepare(root: Path, log: Log, *, scope: Path | None = None) -> dict:
     out = _new_dir(root, "analysis-")
     log("正在绑定源分析与已确认的索引。")
     _checked(step3.prepare_analysis(index, base, out, source_id=manifest["source"]["source_id"],
-                                    scope_path=scope, workflow_path=root), log)
+                                    scope_path=scope, workflow_path=root, initialize_policy=initialize_policy), log)
     for tool in (step3.build_fields, step3.build_dependencies, step3.build_plan, step3.validate_analysis):
         log(f"正在运行 {tool.__name__}。")
         _checked(tool(out), log)
@@ -175,13 +175,13 @@ def _latest_analysis(root: Path, log: Log) -> Path:
     for result in results:
         try:
             _, analysis, binding, _, _ = step3._load_context(result.parent)
-            input_boundary._require_bound_workflow(analysis, binding, root, manifest)
+            input_boundary._require_bound_workflow(analysis, binding, root, manifest, require_policy=False)
         except (OSError, ValueError, KeyError):
             continue
         if (binding["index_path"] == index["path"] and binding["index_sha256"] == index["sha256"]
                 and conversion.read_json(result).get("status") == "pass"):
             return result.parent
-    return Path(_prepare(root, log)["analysis"])
+    return Path(_prepare(root, log, initialize_policy=False)["analysis"])
 
 
 def _selector_target(workbook: Any, selector: str) -> tuple[str, str]:
