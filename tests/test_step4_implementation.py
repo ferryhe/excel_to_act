@@ -6,11 +6,14 @@ from pathlib import Path
 
 import pytest
 from openpyxl import Workbook
+from openpyxl.styles import PatternFill
 from typer.testing import CliRunner
 from typer.main import get_command
 
 from excel_to_act.interfaces.cli import app
+from excel_to_act.steps.step3 import exact_cases
 from excel_to_act.steps.step3.calculation import CalculationBlocked
+from excel_to_act.steps.step4.discovery import _exact_matrix_baseline
 from excel_to_act.steps.step4.implementation import (
     _active_projection,
     _apply_family_execution_refinements,
@@ -63,6 +66,95 @@ def test_active_projection_recounts_exact_fresh_members(tmp_path: Path) -> None:
     assert projected["coverage"]["array_formula_followers_mapped"] == 0
     assert projected["source_mappings"][0]["source_members"] == ["Main!A1"]
     assert projected_profile["families"][0]["member_count"] == 1
+
+
+def test_saved_exact_case_projection_requires_matching_closure_and_stored_blank(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Main"
+    sheet["A1"], sheet["B1"] = 4, "=A1+C1"
+    sheet["C1"].fill = PatternFill(patternType="solid", fgColor="FFFFFF")
+    workbook.save(source)
+    workbook.close()
+    source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    formula = {"address": "Main!B1", "formula": "=A1+C1", "role": "calculated_formula"}
+    blank = {"address": "Main!C1", "value": None, "role": "source_value"}
+    sealed = {"source_sha256": source_hash, "cells": [formula, blank],
+              "edges": [], "names": [], "lookups": [], "branches": [], "dynamic_ranges": []}
+    target = {"selector": "Result", "shape": [], "result_order": 0, "target_id": "output_1",
+              "start_cells": ["Main!B1"]}
+    fresh = {**sealed, "names": [{"scope": "workbook", "name": "Result",
+                                  "definition": "Main!$B$1", "destination": "Main!B1"}]}
+    first, second = {"public_request": {"sha256": "saved"}}, {"public_request": {"sha256": "sample"}}
+    catalog = {"target_selection": {"targets": [target]}, "sample_boundary": {
+        "matrix_cases": [{"id": "saved", "kind": "baseline"}, {"id": "sample", "kind": "boundary"}],
+        "request_cases": [first["public_request"], second["public_request"]]}}
+    boundary = tmp_path / "boundary.json"
+    boundary.write_text(json.dumps(catalog), encoding="utf-8")
+    candidate = {"source_sha256": source_hash, "cells": [], "unknowns": [
+        {"category": "unrepresented_source_coordinate", "evidence": "Main!C1"}]}
+    candidate_path = tmp_path / "candidate.json"
+    candidate_path.write_text(json.dumps(candidate), encoding="utf-8")
+    static = {"binding_sha256": "analysis", "source": {"source_sha256": source_hash},
+              "evidence": {"source_candidate_trace": {"path": str(candidate_path)}}}
+    plan = {**static, "case_identity": {"case_id": "saved"}, "selection_basis": "exact_case",
+            "variables": {"result": {"role": "derived", "shape": [], "axes": [], "source_extents": [
+                {"ref": "Main!B1", "role": "formula_output", "coordinate_mapping": {"kind": "scalar"}}]}},
+            "source_mappings": [{"source_family_id": "family", "equation_family_id": "equation",
+                                 "variable_id": "result", "module_id": "calc",
+                                 "source_members": ["Main!B1"], "member_count": 1}],
+            "equation_families": [{"family_id": "equation"}], "array_mappings": [],
+            "coverage": {"ordinary_formula_members_mapped": 1, "array_formula_followers_mapped": 0,
+                         "active_formula_members_mapped": 1, "source_family_count": 1,
+                         "semantic_family_count": 1, "array_instance_count": 0},
+            "modules": [{"module_id": "calc"}]}
+    profile = {"source_sha256": source_hash, "inventory": "inventory", "families": [
+        {"family_id": "family", "source_members": ["Main!B1"], "member_count": 1}]}
+    context = {"stage3": {"design": {"targets": [target], "tool_interface": {"support_domain": {
+        "status": "exact_cases", "trace_binding": "post_discovery", "cases": [first, second]}}}},
+        "catalog": catalog, "catalog_path": boundary,
+        "catalog_artifact": {"json_sha256": hashlib.sha256(boundary.read_bytes()).hexdigest()},
+        "source_path": source, "source_sha256": source_hash, "semantic_plan": static,
+        "candidate_profile": {"inventory": "inventory"}, "candidate_trace": candidate, "evidence_paths": {}}
+    override = {"qualified_address": "Main!A1", "value": 4}
+    monkeypatch.setattr(exact_cases, "verify_case_semantic_pair",
+                        lambda *_: (plan, profile, {"case_manifest": tmp_path / "sealed.json"}))
+    monkeypatch.setattr(exact_cases, "load_bound_case", lambda *_: (
+        plan["case_identity"], sealed, {"raw_request": {"input_overrides": [override]}}))
+
+    exact = _exact_matrix_baseline(context, fresh)
+    assert exact["blank_addresses"] == {"main!C1"}
+    implementation = {"execution_plan": {"passes": [
+        {"pass_id": "calc", "module_id": "calc", "order": 0,
+         "source_family_ids": ["family"], "variable_ids": ["result"]}]},
+        "reference_resolution": {"cell_ranges": [
+            {"variable_id": "result", "source_ref": "Main!B1", "role": "formula_output",
+             "coordinate_mapping": {"kind": "scalar"}}],
+            "named_references": [{"name": "Result", "scope": "workbook", "source_ref": "Main!B1",
+                                  "kind": "scalar", "variable_id": "result"}]}}
+    projected, _, counts = _active_projection(static, {}, fresh, implementation, catalog, {}, source, source_hash,
+                                             exact_baseline=exact)
+    assert counts["ordinary_formula_count"] == 1
+    assert projected["adapter_metadata_groups"]["source.verified_empty"]["addresses"] == ["main!C1"]
+
+    with pytest.raises(ValueError, match="exact-case cells closure"):
+        _exact_matrix_baseline(context, {**fresh, "cells": [{**formula, "formula": "=2"}, blank]})
+    with pytest.raises(ValueError, match="exact-case names closure"):
+        _exact_matrix_baseline(context, {**fresh, "names": [{**fresh["names"][0], "destination": "Main!C1"}]})
+    override["value"] = 5
+    with pytest.raises(ValueError, match="differs from the stored input"):
+        _exact_matrix_baseline(context, fresh)
+    override["value"] = 4
+    blank["value"] = 8
+    with pytest.raises(ValueError, match="outside the accepted boundary"):
+        _exact_matrix_baseline(context, fresh)
+    blank["value"] = None
+    blank["address"] = candidate["unknowns"][0]["evidence"] = "Main!D1"
+    with pytest.raises(ValueError, match="not a stored, formula-free blank"):
+        _exact_matrix_baseline(context, fresh)
 
 
 def _schedule_fixture(consumer: str = "Main!A1", prerequisite: str = "Main!B1") -> tuple[dict, dict, dict]:

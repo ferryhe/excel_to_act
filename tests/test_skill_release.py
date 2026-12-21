@@ -49,6 +49,7 @@ def test_bundle_runtime_hashes_and_distribution_scope(tmp_path: Path, with_licen
     root, wheel = _source_and_wheel(tmp_path)
     if with_license:
         (root / "LICENSE").write_bytes(b"Test distribution terms.\n")
+        (root / "NOTICE").write_bytes(b"Test attribution.\n")
     out = tmp_path / "dist"
     result = build_skill(root, wheel, out)
     with ZipFile(result) as archive:
@@ -64,6 +65,7 @@ def test_bundle_runtime_hashes_and_distribution_scope(tmp_path: Path, with_licen
     assert all("client.xlsx" not in name and "unrelated.local" not in name for name in files)
     if with_license:
         assert files["LICENSE"] == files["skills/excel-to-act/LICENSE"]
+        assert files["NOTICE"] == files["skills/excel-to-act/NOTICE"] == b"Test attribution.\n"
     for line in (out / "SHA256SUMS").read_text().splitlines():
         digest, name = line.split("  ")
         assert hashlib.sha256((out / name).read_bytes()).hexdigest() == digest

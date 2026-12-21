@@ -21,6 +21,7 @@ from excel_to_act.steps.conversion_workflow import (
 )
 from excel_to_act.steps.step3.calculation import _parse_reference, capture_excel_oracle
 from excel_to_act.steps.step4.modular_runtime import validate_rate_inputs
+from excel_to_act.steps.native_policy import has_native_macro_policy
 
 
 def validate_same_request_external_data(data: Any, contract: dict[str, Any],
@@ -360,7 +361,7 @@ def _read_source_cut_facts(context: dict[str, Any]) -> tuple[dict[str, dict[str,
 def _validated_oracle_values(oracle: dict[str, Any], boundaries: list[dict[str, Any]],
                              formula_records: dict[str, dict[str, Any]]) -> dict[str, list[Any]]:
     if (oracle.get("schema_version") != "gp.excel_oracle.v1" or oracle.get("status") != "pass"
-            or oracle.get("engine") != "Microsoft Excel" or oracle.get("macros_executed") is not False
+            or oracle.get("engine") != "Microsoft Excel" or not has_native_macro_policy(oracle)
             or oracle.get("input_overrides") != []):
         raise ValueError("external values require a successful macro-disabled native FullRebuild capture")
     ranges = oracle.get("ranges")
@@ -478,7 +479,8 @@ def capture_external_inputs(workflow_dir: Path, rate_file: Path | None = None) -
                 "full_rebuild_seconds": oracle.get("full_rebuild_seconds"),
                 "source_copy_sha256": oracle.get("source_copy_sha256"),
                 "capture_script_path": str(capture_script), "capture_script_sha256": hash_file(capture_script),
-                "macros_executed": False, "input_overrides": [], "formula_cache_inputs": False,
+                **({"macros_executed": oracle["macros_executed"]} if "macros_executed" in oracle else {}),
+                "input_overrides": [], "formula_cache_inputs": False,
                 "upstream_python_translation": False}}
             source_description = f"Native Excel: {oracle.get('engine')} FullRebuild; source copy `{oracle.get('source_copy_sha256')}`."
         if hash_file(source_path) != source_hash:
@@ -526,7 +528,7 @@ def capture_external_inputs(workflow_dir: Path, rate_file: Path | None = None) -
         payload["external_capture_sha256"] = _json_hash(payload)
         artifact_path = attempt_dir / "external_inputs.json"
         artifact_path.write_bytes((json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8"))
-        markdown = ["# Step 4 External Input Capture", "", "Status: **Pass**", "",
+        markdown = ["# External Input Capture", "", "Status: **Pass**", "",
                     f"Source SHA-256: `{source_hash}`",
                     f"Step 3 revision: {stage3_revision['revision']} / `{stage3_revision['artifact']['json_sha256']}`",
                     f"Catalog revision: {context['boundary_reference']['revision']} / `{context['boundary_reference']['boundary_sha256']}`",
@@ -605,8 +607,11 @@ def load_current_external_bundle(
         oracle_path = Path(native.get("path", "")).resolve()
         if (not oracle_path.is_file() or hash_file(oracle_path) != native.get("sha256")
                 or native.get("source_copy_sha256") != context["source_sha256"]
-                or native.get("macros_executed") is not False or native.get("input_overrides") != []):
+                or not has_native_macro_policy(native) or native.get("input_overrides") != []):
             raise ValueError("native external capture file or source identity is stale")
+        oracle = read_json(oracle_path)
+        if not has_native_macro_policy(oracle) or oracle["engine_settings"] != native["engine_settings"]:
+            raise ValueError("native external capture did not confirm the recorded macro policy")
     elif source_mode == "rate_file":
         _require_capture_origin(context, "user_rate_file")
     else:

@@ -132,7 +132,8 @@ def build_ontology(plan, trace, report):
 def ontology_markdown(ontology):
     lines = ["", "## Model ontology", "",
              "The JSON ontology binds the input contract, calculation arguments, Excel formula templates "
-             "and public outputs. Step 4 compiles the operator trees. Business notes and Excel expressions "
+             "and public outputs. Step 4 classifies calculations and identifies optimization opportunities. "
+             "Step 5 compiles the operator trees. Business notes and Excel expressions "
              "are retained for review.",
              "", f"Inputs {len(ontology['inputs'])} · Calculations {len(ontology['calculations'])} · "
              f"Outputs {len(ontology['outputs'])}", ""]

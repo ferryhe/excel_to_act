@@ -9,6 +9,79 @@ $excel = $null
 $book = $null
 $calculationBook = $null
 
+function Read-PackageXml($entry, [string]$root, [string]$namespace) {
+    if ($null -eq $entry) { throw "Missing OOXML $root metadata" }
+    $stream = $entry.Open()
+    try {
+        $reader = [System.Xml.XmlReader]::Create($stream)
+        try {
+            $document = [System.Xml.XmlDocument]::new()
+            $document.Load($reader)
+            if ($document.DocumentElement.LocalName -cne $root -or $document.DocumentElement.NamespaceURI -cne $namespace) {
+                throw "Invalid OOXML $root metadata"
+            }
+            return ,$document.DocumentElement
+        } finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
+}
+
+function Assert-XlmFreeWorkbook([string]$path) {
+    if ([System.IO.Path]::GetExtension($path) -notin @('.xlsx', '.xlsm')) {
+        throw 'Native Excel requires a verifiable .xlsx or .xlsm workbook.'
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $package = [System.IO.Compression.ZipFile]::OpenRead($path)
+    try {
+        $names = @{}
+        foreach ($entry in $package.Entries) {
+            if ($names.ContainsKey($entry.FullName)) { throw 'Duplicate OOXML package entries.' }
+            $names[$entry.FullName] = $true
+            if ($entry.FullName -match '(^|/)macrosheets/') { throw 'Excel 4.0 macro sheets are unsupported.' }
+        }
+        $types = Read-PackageXml ($package.GetEntry('[Content_Types].xml')) 'Types' 'http://schemas.openxmlformats.org/package/2006/content-types'
+        $workbooks = @()
+        foreach ($node in $types.SelectNodes('*')) {
+            $type = $node.GetAttribute('ContentType')
+            if ($type -like '*macrosheet*') { throw 'Excel 4.0 macro sheets are unsupported.' }
+            if ($node.LocalName -ceq 'Override' -and $node.NamespaceURI -ceq $types.NamespaceURI -and $type -in @(
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml',
+                'application/vnd.ms-excel.sheet.macroEnabled.main+xml')) {
+                $workbooks += $node.GetAttribute('PartName').TrimStart('/')
+            }
+        }
+        if ($workbooks.Count -ne 1 -or $null -eq $package.GetEntry($workbooks[0])) {
+            throw 'Missing or ambiguous OOXML workbook part.'
+        }
+        $workbook = $workbooks[0] -replace '(^|/)([^/]+)$', '$1_rels/$2.rels'
+        if ($null -eq $package.GetEntry('_rels/.rels') -or $null -eq $package.GetEntry($workbook)) {
+            throw 'Missing OOXML workbook relationships.'
+        }
+        foreach ($entry in $package.Entries) {
+            if ($entry.FullName -notlike '*.rels') { continue }
+            $rel = Read-PackageXml $entry 'Relationships' 'http://schemas.openxmlformats.org/package/2006/relationships'
+            foreach ($node in $rel.SelectNodes('*')) {
+                if ($node.GetAttribute('Type') -like '*macrosheet*') { throw 'Excel 4.0 macro sheets are unsupported.' }
+            }
+        }
+    } finally { $package.Dispose() }
+}
+
+function Get-MacroSettings($excel) {
+    $security = $excel.AutomationSecurity
+    $events = $excel.EnableEvents
+    if ($security -ne 3 -or $events -isnot [bool] -or $events) {
+        throw 'Excel did not confirm disabled automation macros and events.'
+    }
+    return @{ automation_security = [int]$security; events_enabled = $events }
+}
+
+function Get-TargetRange($book, [string]$name) {
+    if ($name -match '^(.+)!([A-Za-z]{1,3}[1-9][0-9]{0,6})$') {
+        return ,$book.Worksheets.Item($Matches[1]).Range($Matches[2])
+    }
+    return ,$book.Names.Item($name).RefersToRange
+}
+
 function Get-CellRecord($cell) {
     $text = [string]$cell.Text
     $formula = [string]$cell.Formula
@@ -167,6 +240,8 @@ function Get-TargetRecord($namedRange, $shape) {
 }
 
 try {
+    # AutomationSecurity does not cover Excel 4.0 macro sheets.
+    Assert-XlmFreeWorkbook ([string]$request.copy_path)
     $excel = New-Object -ComObject Excel.Application
     $excel.Visible = $false
     $excel.DisplayAlerts = $false
@@ -175,10 +250,12 @@ try {
     $excel.AutomationSecurity = 3
     if ($request.rate_overrides) {
         # Excel takes its calculation mode from the first workbook it opens.
-        $calculationBook = $excel.Workbooks.Add()
+        $calculationBook = $excel.Workbooks.Add(-4167)
         $excel.Calculation = -4135
     }
+    $null = Get-MacroSettings $excel
     $book = $excel.Workbooks.Open([string]$request.copy_path, 0, $false)
+    $null = Get-MacroSettings $excel
 
     $rateBlocks = [System.Collections.Generic.List[object]]::new()
     $rateCoordinates = @{}
@@ -234,7 +311,7 @@ try {
 
     $beforeTargets = @{}
     foreach ($name in $request.targets) {
-        $namedRange = $book.Names.Item([string]$name).RefersToRange
+        $namedRange = Get-TargetRange $book $name
         $shapeProperty = $request.target_shapes.PSObject.Properties[[string]$name]
         $shape = if ($null -ne $shapeProperty) { $shapeProperty.Value } else { @() }
         $beforeTargets[[string]$name] = Get-TargetRecord $namedRange $shape
@@ -271,7 +348,7 @@ try {
     }
     $afterTargets = @{}
     foreach ($name in $request.targets) {
-        $namedRange = $book.Names.Item([string]$name).RefersToRange
+        $namedRange = Get-TargetRange $book $name
         $shapeProperty = $request.target_shapes.PSObject.Properties[[string]$name]
         $shape = if ($null -ne $shapeProperty) { $shapeProperty.Value } else { @() }
         $afterTargets[[string]$name] = Get-TargetRecord $namedRange $shape
@@ -281,7 +358,8 @@ try {
         $afterRanges[[string]$item.qualified_address] = Get-RangeRecord $book $item $rateCoordinates
     }
 
-    $settings = @{
+    $settings = (Get-MacroSettings $excel) + @{
+        xlm_preflight = 'clear'
         iteration = [bool]$excel.Iteration
         max_iterations = [int]$excel.MaxIterations
         max_change = [double]$excel.MaxChange
@@ -323,6 +401,7 @@ try {
         engine_settings = $settings
         full_rebuild_seconds = $timer.Elapsed.TotalSeconds
         calculation_state = [int]$excel.CalculationState
+        # Legacy policy flag. This capture does not monitor macro execution.
         macros_executed = $false
         input_overrides = @($request.input_overrides)
         input_sha256 = [string]$request.input_sha256

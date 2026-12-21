@@ -10,11 +10,11 @@ from collections import defaultdict
 from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile
 
 from openpyxl.utils.cell import get_column_letter, range_boundaries
 
 from excel_to_act.steps.conversion_workflow import hash_file
+from excel_to_act.steps.native_policy import has_native_macro_policy, require_xlm_free_workbook
 
 _MANUAL = -4135
 _A1 = r"\$?[a-zA-Z]{1,3}\$?[1-9]\d*"
@@ -52,6 +52,8 @@ def _assert_literal(cell_range, qualified: str) -> None:
 
 
 def _matches_literal(actual, expected) -> bool:
+    if type(expected) is bool:
+        return actual is expected
     if type(expected) is str:
         return type(actual) is str and actual == expected
     return type(actual) in (float, int) and actual == expected
@@ -84,8 +86,16 @@ def _literal_readback(blocks, expected: dict) -> dict:
     return readback
 
 
+def _macro_settings(excel) -> dict:
+    settings = {"xlm_preflight": "clear", "automation_security": excel.AutomationSecurity,
+                "events_enabled": excel.EnableEvents}
+    if not has_native_macro_policy({"engine_settings": settings}):
+        raise RuntimeError("Excel did not confirm disabled automation macros and events")
+    return settings
+
+
 def _capture_open_book(excel, book, scenarios: list[dict], ranges: list[str],
-                       output: Path, source_sha256: str) -> None:
+                       output: Path, source_sha256: str, *, check_validation=False) -> None:
     def bind(address: str, *, scalar: bool = False):
         sheet, left, top, right, bottom = _coordinates(address, scalar=scalar)
         coordinate = f"{get_column_letter(left)}{top}:{get_column_letter(right)}{bottom}"
@@ -135,7 +145,21 @@ def _capture_open_book(excel, book, scenarios: list[dict], ranges: list[str],
         case_id = scenario["case_id"]
         record = {"case_id": case_id, "source_sha256": source_sha256, "inputs": input_values,
                   "rates": rate_values, "targets": targets, "cells": cell_values,
-                  "macros_executed": False, "calculation_state": state}
+                  "engine_settings": _macro_settings(excel), "calculation_state": state,
+                  "macros_executed": False}  # Legacy policy flag.
+        if check_validation:
+            from pywintypes import com_error
+
+            checks = {}
+            for cell, (address,) in inputs:
+                try:
+                    rule = cell.Validation
+                    if rule.Type:
+                        checks[address] = rule.Value
+                except com_error:
+                    # Excel also raises when the cell has no validation rule.
+                    checks[address] = None
+            record["validation"] = checks
         destination = output / f"{case_id}.json"
         pending = destination.with_suffix(".json.tmp")
         pending.write_text(json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n",
@@ -144,7 +168,7 @@ def _capture_open_book(excel, book, scenarios: list[dict], ranges: list[str],
 
 
 def capture_scenarios(workbook: Path, scenarios: list[dict], ranges: list[str], *,
-                      output: Path) -> None:
+                      output: Path, after_capture=None, check_validation=False) -> None:
     """Write one fresh calculation record per scenario using Windows Excel and pywin32."""
     if not scenarios:
         raise ValueError("At least one Excel scenario is required")
@@ -167,7 +191,7 @@ def capture_scenarios(workbook: Path, scenarios: list[dict], ranges: list[str], 
                     raise ValueError(f"Duplicate Excel input coordinate: {address}")
                 coordinates.add(coordinate)
                 if not (type(value) in (int, float) and math.isfinite(value)
-                        or kind == "inputs" and type(value) is str):
+                        or kind == "inputs" and type(value) in (str, bool)):
                     raise ValueError(f"Expected a finite literal Excel value at {address}")
 
     import pythoncom
@@ -181,9 +205,7 @@ def capture_scenarios(workbook: Path, scenarios: list[dict], ranges: list[str], 
         if hash_file(copy) != source_sha256:
             raise ValueError("The private workbook copy differs from the source")
         # Excel's AutomationSecurity setting does not cover Excel 4.0 macro sheets.
-        with ZipFile(copy) as package:
-            if b"macrosheet" in package.read("[Content_Types].xml").lower():
-                raise ValueError("Excel 4.0 macro sheets are unsupported in scenario capture")
+        require_xlm_free_workbook(copy)
         pythoncom.CoInitialize()
         excel = calculation_book = source_book = None
         try:
@@ -196,9 +218,14 @@ def capture_scenarios(workbook: Path, scenarios: list[dict], ranges: list[str], 
             # Excel inherits the calculation mode of the first workbook opened.
             calculation_book = excel.Workbooks.Add(-4167)
             excel.Calculation = _MANUAL
+            _macro_settings(excel)
             source_book = excel.Workbooks.Open(str(copy), UpdateLinks=0, ReadOnly=True,
                                                IgnoreReadOnlyRecommended=True)
-            _capture_open_book(excel, source_book, scenarios, ranges, output, source_sha256)
+            _macro_settings(excel)
+            _capture_open_book(excel, source_book, scenarios, ranges, output, source_sha256,
+                               check_validation=check_validation)
+            if after_capture is not None:
+                after_capture(excel, source_book)
         finally:
             try:
                 try:
@@ -263,7 +290,7 @@ def compare_scenario(request: dict, native: dict, model: dict, active: list[str]
             or native.get("source_sha256") != source_sha256):
         raise ValueError("Native scenario source SHA-256 differs")
     state = native.get("calculation_state")
-    if type(state) is not int or state != 0 or native.get("macros_executed") is not False:
+    if type(state) is not int or state != 0 or not has_native_macro_policy(native):
         raise ValueError("Scenario requires a completed native rebuild with macros disabled")
 
     active_cells = _scenario_address_map((address, address) for address in (active or ()))

@@ -170,9 +170,9 @@ def step2_agent() -> None:
 def step1_report(
     run: Path = typer.Option(..., "--run", exists=True, file_okay=False, readable=True,
                              help="Finalized Step 1 per-source run directory"),
-    out: Path = typer.Option(..., "--out", help="New native seven-stage workflow directory"),
+    out: Path = typer.Option(..., "--out", help="New native eight-step workflow directory"),
 ) -> None:
-    """Create the first reviewable checkpoint in a native seven-stage workflow."""
+    """Create the first reviewable checkpoint in a native eight-step workflow."""
     result = create_step1_checkpoint(run, out)
     _emit_json(result)
     if result.get("status") != "pass":
@@ -305,6 +305,35 @@ def workflow_status_command(
         raise typer.Exit(code=1) from exc
 
 
+@workflow_app.command("calculate")
+def workflow_calculate(
+    workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+) -> None:
+    """Classify calculations and save the derived ontology and optimization candidates for Step 5."""
+    from excel_to_act.steps.calculation_plan import calculate
+
+    try:
+        _emit_json(calculate(workflow))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        _emit_json({"status": "blocked", "reason": str(exc)})
+        raise typer.Exit(code=1) from exc
+
+
+@workflow_app.command("batch")
+def workflow_batch(
+    workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+    workers: int = typer.Option(1, "--workers", min=1, max=4),
+) -> None:
+    """Compare the approved Python model's CPU batch with independent serial calls."""
+    from excel_to_act.steps.calculation_batch import run_batch_trial
+
+    try:
+        _emit_json(run_batch_trial(workflow, workers))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        _emit_json({"status": "blocked", "reason": str(exc)})
+        raise typer.Exit(code=1) from exc
+
+
 @workflow_app.command("attach")
 def workflow_attach(
     parent: Path = typer.Option(..., "--parent", exists=True, file_okay=False,
@@ -387,12 +416,12 @@ def workflow_typesafe(
 def workflow_confirm(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
     stage: int = typer.Option(..., "--stage", min=1, max=7),
-    reviewer: str = typer.Option(..., "--reviewer", help="agent or human; human requires an explicit response"),
+    reviewer: str = typer.Option(..., "--reviewer", help="agent, human with an explicit response, or delegate with authorization evidence"),
     decision: str = typer.Option(..., "--decision", help="approve; use workflow reject for rejection"),
     message: str = typer.Option(..., "--message", help="Review evidence or the user's explicit response"),
     return_to: int | None = typer.Option(None, "--return-to", min=1, max=7,
                                          help="Required when rejecting; stage to revise"),
-    evidence: Path | None = typer.Option(None, "--evidence", hidden=True),
+    evidence: Path | None = typer.Option(None, "--evidence", help="Authorization JSON required for delegated approval"),
 ) -> None:
     """Record a review receipt for the exact current stage artifact."""
     try:
@@ -467,6 +496,35 @@ def step3_tools() -> None:
     """Print the Step 3 command catalogue and static-analysis limits."""
 
     _emit_json(step3_tool_catalog())
+
+
+@step3_app.command("recommend-inputs")
+def step3_recommend_inputs(
+    workbook: Path = typer.Option(..., "--workbook", exists=True, dir_okay=False, readable=True),
+    out: Path = typer.Option(..., "--out", "-o", help="New evidence directory"),
+    target: str = typer.Option("", "--target", help="Explicit scalar formula name or Sheet!A1. Default: discover one."),
+    goal: str = typer.Option("", "--goal", help="Optional business scope"),
+    language: str = typer.Option("en", "--language", help="en or zh-CN"),
+) -> None:
+    """Independently discover, classify and test inputs with Codex and desktop Excel. No workflow writes."""
+    from excel_to_act.steps.conversion_workflow import hash_file
+    from excel_to_act.views.studio_inputs import recommend
+
+    if workbook.suffix.lower() not in (".xlsx", ".xlsm") or language not in ("en", "zh-CN"):
+        raise typer.BadParameter("Use .xlsx or .xlsm and --language en or zh-CN.")
+    try:
+        out.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as exc:
+        raise typer.BadParameter("--out requires a new directory.") from exc
+    try:
+        result = recommend(workbook.resolve(), hash_file(workbook), [target] if target else [], goal,
+                           language, lambda text: typer.echo(text, err=True), out=out, origin="cli")
+    except (ValueError, OSError, RuntimeError) as exc:
+        _emit_json({"status": "blocked", "error": str(exc), "out": out})
+        raise typer.Exit(code=1) from exc
+    _emit_json({"status": "pass", "targets": result["targets"], "baseline": result["baseline"],
+                "recommended": [i["address"] for i in result["fields"] if i["recommended"]],
+                "report": out / "report.md", "evidence": out / "recommendation.json"})
 
 
 @step3_app.command("prepare")
@@ -909,14 +967,17 @@ def step5_reconcile(
 @step5_app.command("run-variations")
 def step5_run_variations(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+    output_scope: bool = typer.Option(False, "--output-scope",
+                                     help="Verify the approved scalar outputs and probe new combinations. "
+                                          "Runs missing declared fault tests in Excel when no reports are supplied."),
     exception_report: list[Path] | None = typer.Option(
         None, "--exception-report", exists=True, dir_okay=False, readable=True,
-        help="Repeat for each reviewed error-injection test",
+        help="Repeat for each reviewed error-injection test. With --output-scope, supplying reports disables automatic fault tests.",
     ),
 ) -> None:
     """Run every approved case in Excel and Python and prepare formal Step 5 review."""
     _reject_upstream_write(workflow)
-    result = run_variations(workflow, exception_reports=exception_report)
+    result = run_variations(workflow, exception_reports=exception_report, output_scope=output_scope)
     _emit_json(result)
     if result.get("status") != "pass":
         raise typer.Exit(code=1)
@@ -926,14 +987,17 @@ def step5_run_variations(
 def step5_finalize_cases(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
     case_report: list[Path] = typer.Option(..., "--case-report", exists=True, dir_okay=False, readable=True),
+    output_scope: bool = typer.Option(False, "--output-scope",
+                                     help="Verify the approved scalar outputs and probe new combinations. "
+                                          "Runs missing declared fault tests in Excel when no reports are supplied."),
     exception_report: list[Path] | None = typer.Option(
         None, "--exception-report", exists=True, dir_okay=False, readable=True,
-        help="Error-injection probe kept outside the branch coverage denominator",
+        help="Repeat for each reviewed error-injection test. With --output-scope, supplying reports disables automatic fault tests.",
     ),
 ) -> None:
     """Create one formal Stage 5 pair from every current approved exact-case receipt."""
     _reject_upstream_write(workflow)
-    result = finalize_cases(workflow, case_report, exception_reports=exception_report or [])
+    result = finalize_cases(workflow, case_report, exception_reports=exception_report, output_scope=output_scope)
     _emit_json(result)
     if result.get("status") != "pass":
         raise typer.Exit(code=1)
@@ -1029,6 +1093,77 @@ def step7_report(workflow: Path = typer.Option(..., "--workflow", exists=True, f
     result = create_step7_report(workflow)
     _emit_json(result)
     if result.get("status") != "pass":
+        raise typer.Exit(code=1)
+
+
+@app.command("mcp")
+def mcp_serve(
+    project: str = typer.Option(..., "--project", help="Bind this server to one existing Studio project"),
+    projects: Path = typer.Option(Path("output"), "--projects", exists=True, file_okay=False),
+    studio_port: int = typer.Option(8765, "--studio-port", min=1, max=65535, help="Local Studio link port"),
+    expected_manifest: str | None = typer.Option(None, "--expected-manifest", help="Require this workflow hash on each read"),
+    allow_proposals: bool = typer.Option(False, "--allow-proposals", help="Allow pending definition suggestions"),
+) -> None:
+    """Serve project tools over MCP stdio. Read-only by default."""
+    try:
+        from excel_to_act.interfaces.mcp_server import make_mcp
+    except ModuleNotFoundError as exc:
+        if exc.name != "mcp":
+            raise
+        raise typer.BadParameter("Install the optional MCP extra: pip install 'excel-to-act[mcp]'") from exc
+    try:
+        server = make_mcp(projects, project, port=studio_port, allow_proposals=allow_proposals,
+                          expected_manifest=expected_manifest)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    server.run(transport="stdio")
+
+
+@views_app.command("serve")
+def views_serve(
+    projects: Path = typer.Option(Path("output"), "--projects", help="Directory containing PROJECT/workflow folders"),
+    project: str = typer.Option("", "--project", help="Initially selected project"),
+    port: int = typer.Option(8765, "--port", min=0, max=65535),
+    chat_mcp: bool = typer.Option(False, "--chat-mcp", help="Offer read-only project access in Codex chat options"),
+    password_stdin: bool = typer.Option(False, "--password-stdin", help="Read the Studio password from standard input"),
+) -> None:
+    """Run the interactive local workflow and ontology editor."""
+    import sys
+
+    from excel_to_act.views.studio_server import make_server
+
+    try:
+        if not password_stdin and not sys.stderr.isatty():
+            raise ValueError("Start Studio in a terminal or supply a password with --password-stdin.")
+        password = sys.stdin.readline().rstrip("\r\n") if password_stdin else None
+        with make_server(projects, project, port, chat_mcp=chat_mcp, password=password) as server:
+            if not password_stdin:
+                typer.echo(f"Studio login / 本次登录   studio   {server.password}", err=True)
+            typer.echo(f"Excel-to-Act Studio  http://127.0.0.1:{server.server_port}/")
+            server.serve_forever()
+    except (OSError, ValueError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1)
+
+
+@views_app.command("studio")
+def views_studio(
+    workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+    out: Path = typer.Option(..., "--out", "-o", help="New offline HTML file"),
+    ontology: Path | None = typer.Option(None, "--ontology", exists=True, dir_okay=False,
+                                        help="Matching Step 3 preview report or v2 ontology"),
+    suggestions: Path | None = typer.Option(None, "--suggestions", exists=True, dir_okay=False,
+                                           help="Agent suggestions bound to this snapshot"),
+    reports_only: bool = typer.Option(False, "--reports-only",
+                                     help="Verify report pairs only. Leave approval and delivery unverified."),
+) -> None:
+    """Browse workflow reports and edit ontology drafts without changing approvals."""
+    from excel_to_act.views.studio import build_studio
+
+    try:
+        _emit_json(build_studio(workflow, out, ontology, suggestions, reports_only=reports_only))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        _emit_json({"status": "blocked", "reason": str(exc)})
         raise typer.Exit(code=1)
 
 
@@ -1237,3 +1372,7 @@ def step1_finalize(run: Path = typer.Option(..., "--run", help="Per-source run d
     _emit_json(result)
     if result["status"] in {"fail", "error", "blocked"}:
         raise typer.Exit(code=1)
+
+
+if __name__ == "__main__":
+    app()

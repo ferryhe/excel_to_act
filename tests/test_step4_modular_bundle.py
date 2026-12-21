@@ -23,6 +23,7 @@ from excel_to_act.steps.step4.modular_bundle import (
     _canonical_hash,
     _named_bindings,
     _raw_bindings,
+    _target_bindings,
     _variable_contract_layout,
     _model_source,
     add_adapter_metadata,
@@ -219,10 +220,17 @@ def test_post_discovery_support_binds_current_artifacts_and_rejects_stale_files(
     proofs = [{"input_sha256": "i" * 64, "dependency_sha256": "e" * 64}]
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle._verified_case_layout",
                         lambda *_args, **_kwargs: proofs)
-    contract = _variable_contract_layout(bound, bindings, [], trace_hash, {}, saved,
+    lookup_trace = {"lookups": [
+        {"formula_cell": "Main!D1", "function": "VLOOKUP", "table_range": "Main!F1:G3",
+         "lookup_column": 1, "return_column": 2, "matched_row": 1}]}
+    contract = _variable_contract_layout(bound, bindings, [], trace_hash, lookup_trace, saved,
         source_path=source_path, semantic_plan={}, source_profile={}, target_names=["Answer"],
         names={}, capture_artifact_sha256=capture_hash)
     assert contract["support_certificate"]["verified_cases_sha256"] == _canonical_hash(proofs)
+    assert contract["fixed_trace_source_values"] == {}
+    fixed = _variable_contract_layout(_variable_interface(source_hash), bindings, [], "t" * 64,
+                                      lookup_trace, saved)
+    assert fixed["fixed_trace_source_values"] == {"main!F1": 2}
     with pytest.raises(CalculationBlocked, match="certificate"):
         _variable_contract_layout(bound, bindings, [], trace_hash, {}, saved,
             source_path=source_path, semantic_plan={}, source_profile={}, target_names=["Answer"],
@@ -341,7 +349,7 @@ def test_exact_case_replay_rejects_stale_case_reference(
 
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.compile_mapped_families",
                         lambda *_args: {})
-    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_grouped_driver",
+    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_trace_driver",
                         lambda *_args: "driver")
     source = tmp_path / "source.xlsx"
     source.write_bytes(b"synthetic source")
@@ -363,7 +371,7 @@ def test_exact_case_requires_its_own_semantic_pair_before_replay(
 
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.compile_mapped_families",
                         lambda *_args: {})
-    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_grouped_driver",
+    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_trace_driver",
                         lambda *_args: "driver")
     source = tmp_path / "source.xlsx"
     source.write_bytes(b"synthetic source")
@@ -397,7 +405,7 @@ def test_exact_case_rejects_producer_from_another_boundary(
 
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.compile_mapped_families",
                         lambda *_args: {})
-    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_grouped_driver",
+    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_trace_driver",
                         lambda *_args: "driver")
     source = tmp_path / "source.xlsx"
     source.write_bytes(b"synthetic source")
@@ -514,7 +522,7 @@ def test_exact_case_rechecks_execution_refinement_against_its_own_trace(
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle._named_bindings", lambda *_: {})
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle._formula_cell_bindings", lambda *_: {})
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.compile_mapped_families", compile_checked)
-    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_grouped_driver", lambda *_: "driver")
+    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_trace_driver", lambda *_: "driver")
     variants = []
     implementation = {"execution_plan": {"family_execution": [
         {"source_family_id": directive_family, "execution": "vectorized"}]}}
@@ -958,6 +966,12 @@ def test_generated_model_selects_only_exact_distinct_formula_variants(
     assert namespace["run_model"](input_records[1], {})["targets"]["Answer"] == 11
     assert namespace["run_model"](input_records[2], {})["targets"]["Answer"] == 102
     assert namespace["run_model"](input_records[1], {})["cells"] == {"main!B1": 11}
+    manifest_path = tmp_path / "model_manifest.json"
+    missing_driver = json.loads(manifest_path.read_text(encoding="utf-8"))
+    del missing_driver["files"]["pricing_v0001.py"]
+    manifest_path.write_text(json.dumps(missing_driver), encoding="utf-8")
+    with pytest.raises(runtime.CalculationBlocked, match="selected formula variant is invalid or missing"):
+        namespace["run_model"](input_records[1], {})
     (tmp_path / "model_manifest.json").write_text(json.dumps({
         "source_sha256": source_hash, "files": files,
         "variable_input_contract_sha256": _canonical_hash(contract),
@@ -1044,6 +1058,8 @@ def test_modular_bundle_runs_named_table_and_grouped_family_driver_in_isolation(
                                "formula_columns": {"C": "table.value"}}},
             {"name": "Answer", "kind": "scalar", "source_ref": "Main!D1",
              "variable_id": "model.answer", "resolution": "derived_formula_output"},
+            {"name": "SelectedValue", "kind": "variable_coordinate", "source_ref": "Main!C2",
+             "variable_id": "table.value", "indices": [1]},
         ]},
     }
     profile = {"source_sha256": source_hash, "families": [
@@ -1062,7 +1078,8 @@ def test_modular_bundle_runs_named_table_and_grouped_family_driver_in_isolation(
         semantic_plan=plan, source_profile=profile, trace=trace, raw_source_values=raw_values,
         source_path=source_path, semantic_plan_path=tmp_path / "semantic_plan.json",
         source_profile_path=tmp_path / "source_profile.json", semantic_map_path=tmp_path / "semantic_map.json",
-        revision_dir=output, target_names=["Answer"], path_coverage={"implemented_path_ids": []},
+        revision_dir=output, target_names=["Answer", "Main!C2", "SelectedValue"],
+        path_coverage={"implemented_path_ids": []},
         source_sha256=source_hash, design_sha256="d" * 64,
         semantic_plan_sha256="p" * 64, source_profile_sha256="f" * 64,
         trace_sha256="t" * 64, trace_path=tmp_path / "trace.json", trace_source="synthetic_fixture",
@@ -1071,9 +1088,9 @@ def test_modular_bundle_runs_named_table_and_grouped_family_driver_in_isolation(
     )
 
     bundle = Path(built["bundle"])
-    result = _smoke_bundle(bundle, output / "smoke", ["Answer"])
+    result = _smoke_bundle(bundle, output / "smoke", ["Answer", "Main!C2", "SelectedValue"])
     payload = json.loads(Path(result["result_path"]).read_text(encoding="utf-8"))
-    assert payload["targets"]["Answer"] == 12
+    assert payload["targets"] == {"Answer": 12, "Main!C2": 20, "SelectedValue": 20}
     isolated = tmp_path / "isolated"
     shutil.copytree(bundle, isolated)
     assert not list(isolated.glob("*.xlsx"))
@@ -1202,6 +1219,8 @@ def test_modular_bundle_runs_named_table_and_grouped_family_driver_in_isolation(
     assert set(raw_bundle) == {"main!A1", "main!A2", "main!A3", "main!B1", "main!B2", "main!B3", "main!F1"}
     assert raw_bundle["main!A2"] == 2
     layout = json.loads((bundle / "input_layout.json").read_text(encoding="utf-8"))
+    assert layout["target_bindings"]["Answer"] == "model.answer"
+    assert layout["target_indices"] == {"Main!C2": [1], "SelectedValue": [1]}
     assert layout["scenario_guard"]["source_values"]["main!A1"] == 1
     assert built["manifest"]["scenario_guard_coordinate_count"] == 7
     layout_path = bundle / "input_layout.json"
@@ -1232,6 +1251,47 @@ def test_modular_bundle_runs_named_table_and_grouped_family_driver_in_isolation(
     )
     assert changed_configuration.returncode != 0
     assert "saved-scenario source selector changed: main!F1" in changed_configuration.stderr
+
+
+def test_audited_blank_range_can_be_absent_from_the_active_trace(tmp_path: Path) -> None:
+    workbook = Workbook()
+    workbook.active.title = "Main"
+    for address in ("E1", "E2"):
+        workbook.active[address].fill = PatternFill(fill_type="solid", fgColor="FFFFFF")
+    path = tmp_path / "stored-blanks.xlsx"
+    workbook.save(path)
+    workbook.close()
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    blanks = ["Main!E1", "Main!E2"]
+    scope = {"allowed_regions": [{"source_ref": address} for address in blanks]}
+    candidate = {"unknowns": [
+        {"category": "unrepresented_source_coordinate", "evidence": address} for address in blanks]}
+    catalog = {"source_records": [{
+        "record_id": "stored_blanks", "classification": "adapter_metadata",
+        "source_extents": [{"sheet": "Main", "range": "E1:E2", "source_role": "raw_source"}],
+        "provenance": {"source_workbook_sha256": digest},
+    }], "source_scope_notes": {"stored_coordinate_reconciliation": {
+        "source_copy_sha256": digest,
+        "historical_empty_coordinates": [
+            {"address": address, "source_value_status": "stored_blank_no_literal"} for address in blanks],
+    }}}
+    bare_plan = {"variables": []}
+    plan = bare_plan.copy()
+    trace = {"cells": [{"address": "Main!E1", "role": "source_value", "value": None}]}
+    add_adapter_metadata(plan, catalog, scope, trace, path, digest, candidate)
+    assert plan["adapter_metadata_groups"] == {
+        "source.stored_blanks": {"classification": "source_audited_blank", "addresses": ["main!E1", "main!E2"]}}
+    assert _augment_literal_sources(path, digest, plan, trace, {}) == {"main!E1": None, "main!E2": None}
+
+    for role, value in (("source_value", 1), ("calculated_formula", None)):
+        conflicting = {"cells": [*trace["cells"], {"address": "Main!E2", "role": role, "value": value}]}
+        with pytest.raises(CalculationBlocked, match="not a current active-trace blank"):
+            add_adapter_metadata(bare_plan.copy(), catalog, scope, conflicting, path, digest, candidate)
+    with pytest.raises(CalculationBlocked, match="not a current active-trace blank"):
+        add_adapter_metadata(bare_plan.copy(), {}, scope, trace, path, digest, candidate)
+    with pytest.raises(CalculationBlocked, match="absent from the source candidate trace"):
+        add_adapter_metadata(bare_plan.copy(), catalog, scope, trace, path, digest,
+                             {"unknowns": candidate["unknowns"][:1]})
 
 
 def test_approved_stored_empty_adapter_metadata_reaches_bundle_and_unapproved_blank_blocks(tmp_path: Path) -> None:
@@ -1542,6 +1602,15 @@ def test_named_scalar_can_bind_external_coordinate_or_declared_source_literal() 
     assert runtime.lookup_name(values, "SelectedRate") == 0.25
     assert runtime.lookup_name(values, "SelectedRateDirect") == 0.25
     assert runtime.lookup_name(values, "RateLabel") == "CI_2017_M"
+    variables = {item["variable_id"]: item for item in plan["variables"]}
+    assert _target_bindings(["Rates!W5", "SelectedRate", "SelectedRateDirect"], index, variables, names) == {
+        "Rates!W5": ("external.rate", (0,)),
+        "SelectedRate": ("external.rate", (0,)),
+        "SelectedRateDirect": ("external.rate", (0,)),
+    }
+    names["allrates"] = {"kind": "variable", "variable_id": "external.rate"}
+    with pytest.raises(CalculationBlocked, match="not a scalar logical output"):
+        _target_bindings(["AllRates"], index, variables, names)
     values["__source_values__"].clear()
     with pytest.raises(runtime.CalculationBlocked, match="missing"):
         runtime.lookup_name(values, "RateLabel")

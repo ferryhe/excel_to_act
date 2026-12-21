@@ -6,6 +6,7 @@ import hashlib
 import itertools
 import json
 import math
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from openpyxl import load_workbook
 from excel_to_act.steps.conversion_workflow import hash_file, load_workflow, read_json
 from excel_to_act.steps.step3.calculation import FormulaEvaluator, _parse_reference, _verify_oracle_rate_readback
 from excel_to_act.steps.step3.input_boundary import confirmed_boundary_reference
+from excel_to_act.steps.native_policy import has_native_macro_policy
 
 
 def _digest(value: Any) -> str:
@@ -199,8 +201,8 @@ def _oracle_cuts(boundary: dict[str, Any], oracle: dict[str, Any], public: dict[
 def _verify_fixed_literals(boundary: dict[str, Any], workbook: Any, source_hash: str) -> None:
     sample = boundary["sample_boundary"]
     sheets = {name.casefold(): name for name in workbook.sheetnames}
-    contract = sample["fixed_literal_contract"]
-    _ref(contract, "fixed source literal contract")
+    if "matrix_cases" not in sample:
+        _ref(sample["fixed_literal_contract"], "fixed source literal contract")
     literals = sample["fixed_source_literals"]
     if len(literals) != sample["fixed_source_literal_count"]:
         raise ValueError("fixed source literal set is incomplete")
@@ -257,7 +259,7 @@ def verify_native_case_producer(producer: dict[str, Any], case: dict[str, Any],
             or oracle.get("engine_settings", {}).get("version") is None
             or oracle.get("engine_settings", {}).get("calculation") != (
                 -4135 if boundary["sample_boundary"].get("external_source_mode") == "rate_file" else -4105)
-            or oracle.get("calculation_state") != 0 or oracle.get("macros_executed") is not False
+            or oracle.get("calculation_state") != 0 or not has_native_macro_policy(oracle)
             or type(oracle.get("full_rebuild_seconds")) not in {int, float}
             or not math.isfinite(oracle["full_rebuild_seconds"])
             or oracle["full_rebuild_seconds"] < 0
@@ -395,7 +397,7 @@ def _produce_case(case: dict[str, Any], boundary: dict[str, Any], source: Path,
             or oracle.get("schema_version") != "gp.excel_oracle.v1"
             or oracle.get("tool") != "step5.oracle"
             or oracle.get("status") != "pass" or oracle.get("engine") != "Microsoft Excel"
-            or oracle.get("macros_executed") is not False
+            or not has_native_macro_policy(oracle)
             or oracle.get("engine_settings", {}).get("version") is None
             or oracle.get("engine_settings", {}).get("calculation") != (
                 -4135 if boundary["sample_boundary"].get("external_source_mode") == "rate_file" else -4105)
@@ -474,7 +476,8 @@ def _produce_case(case: dict[str, Any], boundary: dict[str, Any], source: Path,
             "native_oracle": refs["native_oracle"], "representation_only_count": normalized}
 
 
-def produce_exact_cases(workflow_dir: Path, manifest_path: Path, out_dir: Path) -> dict[str, Any]:
+def produce_exact_cases(workflow_dir: Path, manifest_path: Path, out_dir: Path, *,
+                        on_traced: Callable[[int], None] | None = None) -> dict[str, Any]:
     """Verify an explicit finite manifest and seal native cuts before tracing formulas."""
     try:
         root, workflow = load_workflow(workflow_dir)
@@ -505,6 +508,10 @@ def produce_exact_cases(workflow_dir: Path, manifest_path: Path, out_dir: Path) 
         if len(set(ids)) != len(ids) or any(not isinstance(name, str) or not name
                                           or Path(name).name != name for name in ids):
             raise ValueError("exact-case IDs must be unique safe directory names")
+        if "matrix_cases" in sample and (
+                ids != [row["id"] for row in sample["matrix_cases"]]
+                or [case["public_request"] for case in cases] != sample["request_cases"]):
+            raise ValueError("exact-case requests must follow the confirmed matrix order")
         # Validate the approved case set before producing any output.
         tuples = [_case_axes(boundary, read_json(_ref(case["public_request"],
                                                 "public request")[0])) for case in cases]
@@ -516,8 +523,11 @@ def produce_exact_cases(workflow_dir: Path, manifest_path: Path, out_dir: Path) 
         workbook = load_workbook(source, data_only=False, read_only=False, keep_vba=False)
         try:
             _verify_fixed_literals(boundary, workbook, source_hash)
-            results = [_produce_case(case, boundary, source, source_hash, out, workbook)
-                       for case in cases]
+            results = []
+            for case in cases:
+                results.append(_produce_case(case, boundary, source, source_hash, out, workbook))
+                if on_traced:
+                    on_traced(len(results))
         finally:
             workbook.close()
         payload = {"schema_version": "step3.exact_cases.v1", "status": "pass",

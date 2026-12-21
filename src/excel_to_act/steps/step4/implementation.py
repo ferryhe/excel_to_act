@@ -12,6 +12,7 @@ from excel_to_act.steps import conversion_workflow as conversion
 from excel_to_act.steps.conversion_workflow import hash_file, load_workflow, read_json, require_stage_approved
 from excel_to_act.steps.step3.calculation import CalculationBlocked, _parse_reference
 from excel_to_act.steps.step3.operators import branch_catalog
+from excel_to_act.steps.step4.discovery import _exact_matrix_baseline
 from excel_to_act.steps.step4.external_inputs import _evidence_binding, load_current_external_bundle
 from excel_to_act.steps.step4.modular_bundle import (
     _raw_bindings,
@@ -23,7 +24,7 @@ from excel_to_act.steps.step4.modular_compiler import (
     bind_ontology,
     build_source_cell_index,
     compile_mapped_families,
-    render_grouped_driver,
+    render_trace_driver,
     validate_family_coverage,
 )
 
@@ -195,7 +196,7 @@ def _current_trace(root: Path, stage3_revision: dict[str, Any], source_sha256: s
 def _active_projection(
     semantic_plan: dict[str, Any], source_profile: dict[str, Any], trace: dict[str, Any],
     implementation: dict[str, Any], catalog: dict[str, Any], model_scope: dict[str, Any],
-    source_path: Path, source_sha256: str,
+    source_path: Path, source_sha256: str, *, exact_baseline: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, int]]:
     cells = trace.get("cells")
     if not isinstance(cells, list):
@@ -211,9 +212,12 @@ def _active_projection(
     }
     active_followers.pop(None, None)
     candidate_trace = read_json(Path(semantic_plan["evidence"]["source_candidate_trace"]["path"]))
+    if exact_baseline is not None:
+        semantic_plan, source_profile = exact_baseline["plan"], exact_baseline["profile"]
     candidates = {
         _canonical_reference(item.get("address")): item.get("formula")
-        for item in candidate_trace.get("cells", []) if isinstance(item, dict)
+        for item in (candidate_trace if exact_baseline is None else exact_baseline["trace"]).get("cells", [])
+        if isinstance(item, dict)
         and item.get("role") == "calculated_formula"
     }
     candidates.pop(None, None)
@@ -347,7 +351,9 @@ def _active_projection(
         raise CalculationBlocked("implementation has no source reference-resolution map")
     _validate_reference_resolution(projected, projected["reference_resolution"], trace)
     metadata_summary = add_adapter_metadata(projected, catalog, model_scope, trace,
-                                            source_path, source_sha256, candidate_trace)
+                                            source_path, source_sha256, candidate_trace,
+                                            exact_blanks=exact_baseline["blank_addresses"]
+                                            if exact_baseline is not None else None)
 
     counts = validate_family_coverage(projected, projected_profile, trace)
     return projected, projected_profile, {**counts, **metadata_summary}
@@ -478,10 +484,11 @@ def _preflight_context(workflow_dir: Path, implementation_path: Path) -> dict[st
 def validate_implementation(workflow_dir: Path, implementation_path: Path) -> dict[str, Any]:
     """Run the full source-bound compiler/scheduler preflight in memory."""
     context = _preflight_context(workflow_dir, implementation_path)
+    exact_baseline = _exact_matrix_baseline(context["context"], context["trace"], include_ontology=True)
     plan, profile, counts = _active_projection(
         context["semantic_plan"], context["source_profile"], context["trace"],
         context["implementation"], context["catalog"], context["model_scope"],
-        context["source_path"], context["source_sha256"],
+        context["source_path"], context["source_sha256"], exact_baseline=exact_baseline,
     )
     index, variables = _source_index(plan)
     raw_addresses = {_item["address"].casefold() for _item in _raw_bindings(plan, index, variables)}
@@ -497,11 +504,14 @@ def validate_implementation(workflow_dir: Path, implementation_path: Path) -> di
     catalog = None
     if definition is not None and definition.get("schema_version") != "step3.ontology.v1":
         model = ModelOntology.model_validate(definition)
-        programs = bind_ontology(model, context["semantic_plan"], hash_file(context["semantic_plan_path"]))
+        programs = bind_ontology(
+            model, exact_baseline["ontology_plan"] if exact_baseline else context["semantic_plan"],
+            hash_file(context["semantic_plan_path"]),
+            observed_formulas=exact_baseline["observed_formulas"] if exact_baseline else None)
         policy = context["stage3"]["design"].get("object_model", {})
         catalog = branch_catalog(model, policy.get("branch_exclusions"), policy.get("exception_tests"))
     compiled = compile_mapped_families(plan, context["trace"], resolve_name, programs)
-    generated_source = render_grouped_driver(plan, compiled)
+    generated_source = render_trace_driver(plan, compiled, context["trace"])
     compile(generated_source, "pricing.py", "exec")
     if compiled["compiled_member_count"] != counts["ordinary_formula_count"]:
         raise CalculationBlocked("preflight compiler member count differs from the active trace")
@@ -586,7 +596,7 @@ def create_implementation_plan(workflow_dir: Path, implementation_path: Path) ->
         json_path = revision_dir / "implementation_plan.json"
         json_path.write_text(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
                              encoding="utf-8")
-        lines = ["# Step 4 Implementation Preflight", "", "Status: **Pass**", "",
+        lines = ["# Implementation Preflight", "", "Status: **Pass**", "",
                  f"Source SHA-256: `{payload['source_sha256']}`",
                  f"Approved Stage 3 revision: {payload['stage3']['revision']}",
                  f"Fresh active trace SHA-256: `{payload['active_trace']['sha256']}`", "",

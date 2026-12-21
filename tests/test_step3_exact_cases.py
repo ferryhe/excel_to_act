@@ -182,7 +182,8 @@ def _fixture(tmp_path: Path, monkeypatch):
     raw = {"source_sha256": source_hash, "scenario_id": "synthetic-case-1",
            "input_overrides": records, "input_sha256": exact_cases._digest(records)}
     native = {"schema_version": "gp.excel_oracle.v1", "tool": "step5.oracle", "status": "pass",
-              "engine": "Microsoft Excel", "engine_settings": {"version": "16.0", "calculation": -4105},
+              "engine": "Microsoft Excel", "engine_settings": {"version": "16.0", "calculation": -4105,
+                  "xlm_preflight": "clear", "automation_security": 3, "events_enabled": False},
               "calculation_state": 0, "full_rebuild_seconds": 1.0, "macros_executed": False,
               "source_sha256": source_hash, "source_copy_sha256": source_hash,
               "scenario_id": "synthetic-case-1", "input_sha256": exact_cases._digest(records),
@@ -233,8 +234,10 @@ def test_recheck_reads_new_formulas_after_source_replacement(tmp_path: Path, mon
 
 def test_synthetic_exact_case_produces_sealed_native_and_trace(tmp_path: Path, monkeypatch) -> None:
     source, case, manifest, boundary_ref = _fixture(tmp_path, monkeypatch)
-    result = exact_cases.produce_exact_cases(tmp_path, manifest, tmp_path / "cases")
+    traced = []
+    result = exact_cases.produce_exact_cases(tmp_path, manifest, tmp_path / "cases", on_traced=traced.append)
     assert result["status"] == "pass", result
+    assert traced == [1]
     output = json.loads(Path(result["artifact"]).read_text())
     item = output["cases"][0]
     trace = json.loads(Path(item["trace"]["path"]).read_text())

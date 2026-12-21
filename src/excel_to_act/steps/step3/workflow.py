@@ -156,6 +156,7 @@ def prepare_analysis(
     source_id: str | None = None,
     scope_path: Path | None = None,
     workflow_path: Path | None = None,
+    initialize_policy: bool = True,
 ) -> dict[str, Any]:
     """Validate Step 2, bind one source and optional source-bound scope."""
     try:
@@ -227,14 +228,13 @@ def prepare_analysis(
                     or workflow_source.get("workbook_sha256") != entry.source_sha256):
                 raise ValueError("selected Step 2 source does not match the approved workflow source")
             binding["workflow_path"] = str(workflow_root)
-            workflow_manifest["input_boundary_required"] = True
-            workflow_manifest["input_boundary_policy"] = {
-                "schema_version": "step3.input_boundary.policy.v1",
-                "required_before_semantic_design": True,
-                "catalog_confirmation_releases_stage": 3,
-                "catalog_confirmation_releases_step4": False,
-            }
-            conversion_workflow._write_manifest(workflow_root, workflow_manifest)
+            # Studio drafts defer policy registration to input boundary submission.
+            if initialize_policy and any(workflow_manifest.get(key) != value
+                                         for key, value in conversion_workflow._INPUT_BOUNDARY_POLICY.items()):
+                if conversion_workflow.load_workflow(workflow_root)[1] != workflow_manifest:
+                    raise ValueError("工作流已发生变化，请刷新")
+                workflow_manifest.update(conversion_workflow._INPUT_BOUNDARY_POLICY)
+                conversion_workflow._write_manifest(workflow_root, workflow_manifest)
         manifest_value = {
             "schema_version": "step3.analysis.v1",
             "binding": binding,
@@ -251,7 +251,7 @@ def prepare_analysis(
         return _tool_result("step3.prepare", out_dir, source_id=entry.source_id, run_id=entry.run_id,
                             scope=scope, index_validation=checked,
                             workflow=str(workflow_root) if workflow_root else None,
-                            input_boundary_required=workflow_root is not None)
+                            input_boundary_required=(workflow_manifest or {}).get("input_boundary_required") is True)
     except Exception as exc:
         return _blocked("step3.prepare", exc)
 

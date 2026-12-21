@@ -1,6 +1,8 @@
 # Step 4 Agent Contract: Generate the Approved Python Model
 
-A native seven-stage workflow has writable checkpoints with Agent and actual-human review. Attached workflows inherit approved Stage 1–5 evidence as read-only input and review their own Stages 6–7.
+The native workflow has eight displayed steps and seven review stages. This generator is displayed as Step 5. Attached workflows inherit approved Stage 1–5 evidence as read-only input and review their own Stages 6–7.
+
+Inspect the Step 4 plan from `workflow calculate --workflow DIR` for the current approved design. Review the policy, scenario and projection-period axes, unresolved objects and reuse candidates separately. Check `classified_ontology.json` for v2 designs. Preserve the source programs and recurrence order. Report emitted implementations, shared modules and source bytes separately from measured speed. Do not reclassify a valid revision during generation. After the generated model is approved, `workflow batch --workflow DIR --workers 2` can verify full batch results against serial calls. Keep the independent Excel comparison in displayed Step 6.
 
 Step 4 emits code for the source-bound design accepted at Stage 3 and runs a bounded standalone smoke check. It does not compare results with Excel. It requires both current Stage 3 confirmations under the active workflow's review policy.
 
@@ -30,9 +32,9 @@ The modular emitter keeps business input variables, accepted external vectors, a
 
 The no-argument entry retains the saved Step 3 guards, including every declared raw input coordinate. A saved-scenario bundle using a supplied rate file also accepts `model.py --rates RATES.json` or `run_model(rates=...)` with the same schema. Direct rate overrides record their own input hash. The Stage 4 smoke covers the bound defaults. A separate `model.py --inputs REQUEST.json` route requires a complete Step 3 interface and an approved fixed-trace support domain. It validates logical input values, axes, ranges, source bindings, same-request external values, and bundle files before calculation. The request contains `inputs` and `external_data`. A different source or unsupported trace requires a reviewed design and bindings.
 
-Do not alter the source workbook or earlier stage artifacts. The smoke does not prove Excel equivalence; Stage 5 separately validates the generated code and a fresh native Excel result. Review the exact Stage 4 report pair and bundle, then record Agent approval with `workflow confirm --workflow DIR --stage 4 --reviewer agent --decision approve --message TEXT`. Record actual-human approval only after an explicit response. The CLI disables TypeSafe delegation and live TypeSafe review. Stage 5 cannot start until both required decisions are current.
+Do not alter the source workbook or earlier stage artifacts. The smoke does not prove Excel equivalence; Stage 5 separately validates the generated code and a fresh native Excel result. Review the exact Stage 4 report pair and bundle, then record Agent approval with `workflow confirm --workflow DIR --stage 4 --reviewer agent --decision approve --message TEXT`. The second reviewer is an actual human by default. Record human approval only after an explicit response. With explicit user authorization for this native production workflow and Stage 4, use `workflow confirm --workflow DIR --stage 4 --reviewer delegate --decision approve --evidence AUTHORIZATION.json --message TEXT`. Stage 5 requires both current approvals.
 
-A rejection from any reviewer makes that revision ineligible for later approvals; create a replacement artifact and obtain fresh Agent and actual-human decisions.
+A rejection from any reviewer makes that revision ineligible for later approvals. Create a replacement artifact and obtain both approvals again.
 
 ## Shared workflow and decision order
 
@@ -42,8 +44,8 @@ Read `stepN tools` and choose the existing actions that answer this case's open 
 
 Before entering a stage, run `workflow status` and verify that the stage is currently permitted and every required upstream decision and artifact is current. A successful tool check, report creation, draft CLI action, or clarification does not itself approve a stage or advance the workflow. Use standalone source-exploration APIs for discovery; record workflow approvals through the source-bound ledger.
 
-The current review order is Agent first, then the actual human on the exact current JSON/Markdown pair. `workflow confirm` records approvals; use `workflow reject` with an explicit `--return-to` route for rejection. Record the human decision only after an explicit response. TypeSafe delegation and live review commands are disabled. The Step 3 input-boundary checkpoint always requires an actual human decision.
+Review the exact current JSON/Markdown pair with the Agent first, then obtain the second approval. `workflow confirm` records approvals. Use `workflow reject` with an explicit `--return-to` route for rejection. TypeSafe delegation and live review commands are disabled. The Step 3 input-boundary checkpoint always requires an actual human decision.
 
 Ask the user when target, scope, input kind, axis, units, or business interpretation is materially unresolved. Keep unknown facts marked as unknown; do not turn planning into measured execution or claim checks that did not run.
 
-When a reviewer rejects a report at Stage 4, route it to the responsible current or earlier stage with `workflow reject --workflow DIR --stage 4 --reviewer agent|human --return-to 1|2|3|4 --message TEXT`. Keep rejected history, revise affected reports, rerun checks, and obtain fresh Agent and actual-human reviews before advancing. Inspect `workflow status` after each decision.
+When a reviewer rejects a report at Stage 4, route it to the responsible current or earlier stage with `workflow reject --workflow DIR --stage 4 --reviewer agent|human --return-to 1|2|3|4 --message TEXT`. Keep rejected history, revise affected reports, rerun checks, and obtain both approvals again before advancing. Inspect `workflow status` after each decision.

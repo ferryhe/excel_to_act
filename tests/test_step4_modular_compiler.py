@@ -6,7 +6,9 @@ import pytest
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 
+from excel_to_act.schemas.step3_ontology import Formula
 from excel_to_act.steps.step3.calculation import CalculationBlocked, FormulaEvaluator, _parse_reference
+from excel_to_act.steps.step3.operators import formula_program, lower_program
 from excel_to_act.steps.step4 import modular_runtime as runtime
 from excel_to_act.steps.step4.modular_bundle import _raw_literal
 from excel_to_act.steps.step4.modular_compiler import (
@@ -457,10 +459,16 @@ def test_offset_range_in_a_single_payment_case_keeps_the_scalar_anchor() -> None
         assert namespace["calculate_preflight"]({"loading": 0.18, "term": term}, refs) == expected
 
 
-def test_offset_range_joins_metadata_to_the_mapped_column() -> None:
-    plan, trace = _unsupported_preflight_plan("=SUM(A1:OFFSET(A1,Term-1,0))")
-    plan["adapter_metadata_cells"] = [
-        {"address": "Main!A1", "group_id": "seeds", "indices": [1], "axes": [None]}]
+@pytest.mark.parametrize("raw_seed", [False, True])
+def test_offset_range_joins_seed_to_the_mapped_column(raw_seed: bool) -> None:
+    plan, trace = _unsupported_preflight_plan("=SUM(A1:OFFSET(A1,PremPayPeriod-1,0))")
+    if raw_seed:
+        plan["variables"].append({"variable_id": "seed", "role": "raw", "shape": [],
+            "axes": [], "source_extents": [{"ref": "Main!A1", "role": "raw_input",
+                "coordinate_mapping": {"kind": "scalar", "axes": []}}]})
+    else:
+        plan["adapter_metadata_cells"] = [
+            {"address": "Main!A1", "group_id": "seeds", "indices": [1], "axes": [None]}]
     plan["variables"].append({"variable_id": "model.series", "role": "derived", "shape": [2],
         "axes": [{"name": "year"}], "dependencies": [], "source_extents": [
             {"ref": "Main!A2:A3", "role": "formula_output",
@@ -476,20 +484,28 @@ def test_offset_range_joins_metadata_to_the_mapped_column() -> None:
     def resolve_name(*_: str) -> str:
         return "values['term']"
 
-    compilation = compile_mapped_families(plan, trace, resolve_name)
+    programs = {}
+    for cell in trace["cells"]:
+        address, expression = cell["address"], cell["formula"]
+        sheet, coordinate = address.split("!")
+        program = Formula(family_id="test", origin=address, fill=address, expression=expression,
+                          program=formula_program(expression, address, projection=False)).program
+        programs[f"{sheet.casefold()}!{coordinate}"] = lower_program(
+            program, _parse_reference(address, "").min_row)
+    compilation = compile_mapped_families(plan, trace, resolve_name, programs)
     source = compilation["functions"]["calculate_preflight"]
     assert "runtime.range_to_row_offset" in source
     namespace = {"runtime": runtime}
     exec(compile(source, "formula_families.py", "exec"), namespace)
     refs = compilation["source_family_bindings"]["preflight"]
-    values = {"__adapter_metadata__": {"seeds": [100, 1, 200]}, "model.series": [2, 4]}
+    values = {"__adapter_metadata__": {"seeds": [100, 1, 200]}, "seed": 1, "model.series": [2, 4]}
     for term, expected in ((1, 1), (2, 3), (3, 7), (0, runtime.ExcelError("#REF!")),
                            (4, runtime.ExcelError("#REF!"))):
         assert namespace["calculate_preflight"]({**values, "term": term}, refs) == expected
 
     members.pop(0)
     assert "runtime.range_to_row_offset" not in compile_mapped_families(
-        plan, trace, resolve_name)["functions"]["calculate_preflight"]
+        plan, trace, resolve_name, programs)["functions"]["calculate_preflight"]
 
 
 def test_compiler_preflight_blocks_unsupported_active_reference_and_name() -> None:
@@ -636,6 +652,35 @@ def test_approved_adapter_metadata_reference_lowers_to_grouped_logical_slot() ->
     for value, expected in ((None, 0), ("", ""), ({"excel_error": "#N/A"}, runtime.ExcelError("#N/A"))):
         result = _execute(transpose, {"__adapter_metadata__": {"premium.labels": [value]}})
         assert result == ([[expected]] if not isinstance(expected, runtime.ExcelError) else expected)
+
+
+def test_vlookup_reads_a_subtable_of_flat_adapter_metadata() -> None:
+    addresses = ["Main!A1", "Main!B2", "Main!C2", "Main!B3", "Main!C3", "Main!A4"]
+    plan = {
+        "variables": [{"variable_id": "model.answer", "shape": [], "axes": [], "dependencies": []}],
+        "adapter_metadata_groups": {"factors": {"addresses": addresses}},
+        "adapter_metadata_cells": [
+            {"address": address, "group_id": "factors", "indices": [index], "axes": [None]}
+            for index, address in enumerate(addresses)],
+    }
+    reference = _parse_reference("Main!B2:C3", "Main")
+    assert reference is not None
+    expression = lower_mapped_reference(
+        reference, owner_variable_id="model.answer", owner_indices=(), owner_axes=(),
+        semantic_plan=plan, source_index=build_source_cell_index(plan),
+    )
+    source = _compile("=VLOOKUP(Key,B2:C3,2,FALSE)", resolver=lambda _: expression,
+                      names=lambda _: "values['key']")
+    missing = runtime.MissingSourceValue("Main!C3")
+    for result in (0.75, None, {"excel_error": "#DIV/0!"}):
+        groups = {"factors": [missing, "first", result, "second", missing, missing]}
+        values = {"__adapter_metadata__": groups, "key": "FIRST"}
+        actual = _execute(source, values)
+        if isinstance(result, dict):
+            assert actual.code == "#DIV/0!"
+        else:
+            assert actual == (0 if result is None else result)
+        assert _execute(source, {**values, "key": "absent"}).code == "#N/A"
 
 
 def test_translated_formula_rows_share_metadata_axis_reference_body() -> None:

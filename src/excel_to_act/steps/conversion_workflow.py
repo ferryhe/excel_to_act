@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import cache
 import hashlib
@@ -18,6 +20,15 @@ from typing import Any
 MANIFEST_NAME = "workflow.json"
 STAGES = (1, 2, 3, 4, 5, 6)
 V2_STAGES = (1, 2, 3, 4, 5, 6, 7)
+_INPUT_BOUNDARY_POLICY = {
+    "input_boundary_required": True,
+    "input_boundary_policy": {
+        "schema_version": "step3.input_boundary.policy.v1",
+        "required_before_semantic_design": True,
+        "catalog_confirmation_releases_stage": 3,
+        "catalog_confirmation_releases_step4": False,
+    },
+}
 REJECTION_ROUTES = {
     1: {1},
     2: {1, 2},
@@ -166,6 +177,11 @@ def review_tool_entries(stage: int) -> list[dict[str, Any]]:
                         "outputs": ["blocked; no TypeSafe review is recorded"],
                         "next": ["workflow.confirm", "workflow.reject"]})
     for entry in entries:
+        if entry["name"] == "workflow.confirm" and stage in (4, 5):
+            entry.update(
+                delegated_command=f"workflow confirm --workflow DIR --stage {stage} --reviewer delegate --decision approve --evidence AUTHORIZATION.json --message TEXT",
+                delegated_availability="native production only, after Agent approval and with explicit user authorization",
+            )
         entry["availability"] = (
             "current status for native workflows, attached workflows, and saved parent evidence"
             if entry["name"] == "workflow.status" else
@@ -183,7 +199,53 @@ def hash_bytes(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
+_verification_digest = ContextVar("verification_digest", default=None)
+_verification_log = ContextVar("verification_log", default=None)
+
+
+def verification_progress(message: str) -> None:
+    log = _verification_log.get()
+    if log is not None:
+        log(message)
+
+
+@contextmanager
+def report_verification_to(progress):
+    token = _verification_log.set(progress)
+    try:
+        yield
+    finally:
+        _verification_log.reset(token)
+
+
+@contextmanager
+def verification_session(progress):
+    """Share repeated file reads only within one read-only status check."""
+    seen = {}
+
+    def digest(path: Path) -> str:
+        stat = path.stat()
+        stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        previous = seen.get(path)
+        if previous is None or previous[0] != stamp:
+            if not seen or len(seen) % 100 == 0:
+                progress(f"已核验 {len(seen)} 个文件，正在检查 {path.name}")
+            seen[path] = stamp, _file_digest(path)
+        return seen[path][1]
+
+    token = _verification_digest.set(digest)
+    try:
+        yield
+        progress(f"已核验 {len(seen)} 个文件")
+    finally:
+        _verification_digest.reset(token)
+
+
 def hash_file(path: Path) -> str:
+    return (_verification_digest.get() or _file_digest)(path)
+
+
+def _file_digest(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
@@ -291,6 +353,86 @@ def _source_sha256(manifest: dict[str, Any]) -> str | None:
     source = manifest.get("source", {})
     value = source.get("workbook_sha256") or source.get("source_sha256")
     return value if isinstance(value, str) and value else None
+
+
+def _artifact_binding(revision: dict[str, Any]) -> dict[str, Any]:
+    return {"revision": revision["revision"], **{
+        kind: revision["artifact"][kind] for kind in ("json_sha256", "md_sha256")
+    }}
+
+
+def _validate_delegated_authorization(
+    root: Path, manifest: dict[str, Any], stage: int, path: Path,
+) -> dict[str, str]:
+    if (workflow_origin(manifest) != "native" or manifest.get("mode") != "production"
+            or stage not in {4, 5, 6, 7} or "review_delegation" in manifest):
+        raise ValueError("delegated approval requires an eligible native production stage (4–7)")
+    path = path.expanduser().resolve()
+    content = path.read_bytes()
+    authorization = json.loads(content)
+    if (not isinstance(authorization, dict)
+            or authorization.get("schema_version") != "workflow.delegated_approval.authorization.v1"
+            or authorization.get("authorized_by") != "human"):
+        raise ValueError("delegated approval authorization has an unsupported schema or authorizer")
+    authorized_root = authorization.get("workflow")
+    if (not isinstance(authorized_root, str) or not Path(authorized_root).is_absolute()
+            or os.path.normcase(str(Path(authorized_root).resolve())) != os.path.normcase(str(root.resolve()))):
+        raise ValueError("delegated approval authorization is for a different workflow directory")
+    for key, expected in {
+        "source_sha256": _source_sha256(manifest), "source_id": manifest["source"].get("source_id"),
+        "run_id": manifest["source"].get("run_id"), "workflow_created_at": manifest.get("created_at"),
+    }.items():
+        if not isinstance(expected, str) or not expected.strip() or authorization.get(key) != expected:
+            raise ValueError(f"delegated approval authorization does not match this workflow: {key}")
+    if not isinstance(authorization.get("user_instruction"), str) or not authorization["user_instruction"].strip():
+        raise ValueError("delegated approval authorization requires the user's instruction")
+    try:
+        authorized_at = datetime.fromisoformat(authorization.get("authorized_at", ""))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("delegated approval authorization requires an ISO-8601 timestamp") from exc
+    if authorized_at.tzinfo is None:
+        raise ValueError("delegated approval authorization timestamp must include a time zone")
+    stages = authorization.get("stages")
+    if (not isinstance(stages, list) or stage not in stages
+            or any(type(value) is not int or value not in {4, 5, 6, 7} for value in stages)
+            or len(stages) != len(set(stages))):
+        raise ValueError("delegated approval authorization does not permit this stage or has an invalid stage list")
+    for key, bound_stage in (("design", 3), ("model", 4)):
+        revision = current_revision(manifest, bound_stage)
+        binding = authorization.get(key)
+        if (revision is None or binding != _artifact_binding(revision) or type(binding["revision"]) is not int
+                or any(hash_file(root / revision["artifact"][kind]) != binding[f"{kind}_sha256"]
+                       for kind in ("json", "md"))):
+            raise ValueError(f"delegated approval authorization does not match the current {key} artifact pair")
+    return {"path": str(path), "sha256": hash_bytes(content)}
+
+
+def _is_bound_approval(item: dict[str, Any], stage: int, revision: dict[str, Any], reviewer: str) -> bool:
+    return (item.get("reviewer") == reviewer and item.get("decision") == "approve"
+            and item.get("stage") == stage and item.get("revision") == revision["revision"]
+            and item.get("artifact_sha256") == revision["artifact"]["json_sha256"]
+            and item.get("artifact_md_sha256") == revision["artifact"]["md_sha256"]
+            and item.get("input_files", {}) == revision.get("input_files", {})
+            and item.get("input_stages", {}) == revision.get("input_stages", {}))
+
+
+def _validate_delegated_receipt(
+    root: Path, manifest: dict[str, Any], stage: int, revision: dict[str, Any], item: dict[str, Any],
+) -> None:
+    if (revision != current_revision(manifest, stage) or not _is_bound_approval(item, stage, revision, "delegate")
+            or any(hash_file(root / revision["artifact"][kind]) != revision["artifact"][f"{kind}_sha256"]
+                   for kind in ("json", "md"))):
+        raise ValueError("delegated approval does not bind the current artifact pair and inputs")
+    decisions = revision.get("decisions", [])
+    if sum(previous.get("reviewer") == "delegate" for previous in decisions) != 1 or item not in decisions or not any(
+        _is_bound_approval(previous, stage, revision, "agent") for previous in decisions[:decisions.index(item)]
+    ):
+        raise ValueError("delegated approval has no preceding Agent approval for this artifact")
+    evidence = item.get("delegated_authorization")
+    if not isinstance(evidence, dict) or not isinstance(evidence.get("path"), str):
+        raise ValueError("delegated approval has no authorization evidence")
+    if _validate_delegated_authorization(root, manifest, stage, Path(evidence["path"])) != evidence:
+        raise ValueError("delegated approval authorization evidence changed")
 
 
 def _validate_delegation(root: Path, manifest: dict[str, Any], authorization: Any) -> dict[str, Any]:
@@ -405,6 +547,7 @@ def append_stage_artifact(
     *,
     input_files: dict[str, Path] | None = None,
     input_stages: dict[int, str | dict[str, Any]] | None = None,
+    initialize_input_boundary_policy: bool = False,
 ) -> dict[str, Any]:
     root, manifest = load_workflow(root)
     _require_writable(manifest)
@@ -460,6 +603,8 @@ def append_stage_artifact(
     if manifest["schema_version"] == "conversion.workflow.v2" and stage == 6:
         manifest["delivery"] = None
     if stage == 3 and payload.get("schema_version") == "step3.input_boundary.v1" and payload.get("phase") == "input_boundary":
+        if initialize_input_boundary_policy:
+            manifest.update(_INPUT_BOUNDARY_POLICY)
         manifest["input_boundary"] = {
             "schema_version": "step3.input_boundary.pointer.v1",
             "revision": revision_number,
@@ -480,6 +625,30 @@ def _revision_staleness(root: Path, manifest: dict[str, Any], stage: int, revisi
         path = Path(item["path"])
         if not path.is_file() or digest(path) != item.get("sha256"):
             reasons.append(f"input file changed or missing: {key}")
+    reasons.extend(upstream_revision_changes(manifest, revision))
+    if workflow_origin(manifest) == "attached":
+        try:
+            from excel_to_act.steps.seven_stage import require_parent
+            require_parent(root, manifest)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            reasons.append(f"pinned parent is stale: {exc}")
+    artifact = revision.get("artifact", {})
+    for kind in ("json", "md"):
+        path = root / artifact.get(kind, "")
+        expected = artifact.get(f"{kind}_sha256")
+        if not path.is_file() or hash_file(path) != expected:
+            reasons.append(f"stage {stage} {kind} artifact changed")
+    return reasons
+
+
+def upstream_revision_changes(manifest: dict, revision: dict) -> list[str]:
+    reasons = []
+    plan = manifest.get("calculation_plan") or {}
+    for kind in ("json", "md", "ontology"):
+        bound = revision.get("input_files", {}).get("calculation_plan_" + kind)
+        if bound and bound["sha256"] != plan.get("artifact", {}).get(kind + "_sha256"):
+            reasons.append("calculation plan changed since model generation")
+            break
     for key, expected in revision.get("input_stages", {}).items():
         try:
             prior = current_revision(manifest, int(key))
@@ -500,18 +669,6 @@ def _revision_staleness(root: Path, manifest: dict[str, Any], stage: int, revisi
                        and actual.get("md_sha256") == expected.get("md_sha256"))
         if not matches:
             reasons.append(f"stage {key} artifact changed")
-    if workflow_origin(manifest) == "attached":
-        try:
-            from excel_to_act.steps.seven_stage import require_parent
-            require_parent(root, manifest)
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            reasons.append(f"pinned parent is stale: {exc}")
-    artifact = revision.get("artifact", {})
-    for kind in ("json", "md"):
-        path = root / artifact.get(kind, "")
-        expected = artifact.get(f"{kind}_sha256")
-        if not path.is_file() or hash_file(path) != expected:
-            reasons.append(f"stage {stage} {kind} artifact changed")
     return reasons
 
 
@@ -909,6 +1066,16 @@ def _variation_gap(manifest: dict[str, Any], report: dict[str, Any]) -> str | No
     return None
 
 
+def routed_rejections(manifest, stage, revision):
+    revision_tokens = set(revision.get("resolves_rejections", []))
+    for rejected_stage, rejected_revision, receipt in _rejection_receipts(manifest):
+        return_to = receipt.get("return_to")
+        if isinstance(return_to, int) and return_to <= stage and rejected_stage > stage:
+            token = _rejection_token(rejected_stage, rejected_revision, receipt)
+            if token not in revision_tokens:
+                yield f"stage {rejected_stage} rejection routes to stage {return_to}; a revised checkpoint is required"
+
+
 def stage_status(
     root: Path, manifest: dict[str, Any], stage: int,
     *, revision_override: dict[str, Any] | None = None,
@@ -942,13 +1109,7 @@ def stage_status(
             stale.append(delegation_error)
         elif delegation is not None and stage in delegation.get("stages", []):
             delegated = True
-    revision_tokens = set(revision.get("resolves_rejections", []))
-    for rejected_stage, rejected_revision, receipt in _rejection_receipts(manifest):
-        return_to = receipt.get("return_to")
-        if isinstance(return_to, int) and return_to <= stage and rejected_stage > stage:
-            token = _rejection_token(rejected_stage, rejected_revision, receipt)
-            if token not in revision_tokens:
-                stale.append(f"stage {rejected_stage} rejection routes to stage {return_to}; a revised checkpoint is required")
+    stale.extend(routed_rejections(manifest, stage, revision))
     for prior_stage in revision.get("input_stages", {}):
         prior_status = stage_status(root, manifest, int(prior_stage))["status"]
         allowed = {"approved"}
@@ -987,7 +1148,16 @@ def stage_status(
     )
     reviewer_pair = ("agent", "human") if is_input_boundary or not delegated or human_pair_override else ("agent", "typesafe")
     advisory_typesafe_summary: dict[str, Any] | None = None
+    delegated_proof_error = None
     for item in revision.get("decisions", []):
+        if item.get("reviewer") == "delegate":
+            try:
+                _validate_delegated_receipt(root, manifest, stage, revision, item)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                delegated_proof_error = f"Delegated approval is invalid: {exc}"
+            else:
+                decisions["delegate"] = item
+            continue
         if (item.get("artifact_sha256") == revision["artifact"]["json_sha256"]
                 and item.get("artifact_md_sha256", revision["artifact"]["md_sha256"]) == revision["artifact"]["md_sha256"]):
             reviewer = item.get("reviewer", "")
@@ -1030,6 +1200,12 @@ def stage_status(
     if rejected:
         return {"stage": stage, "status": "rejected", "revision": revision["revision"],
                 "return_to": rejected.get("return_to"), "reasons": [rejected.get("message", "rejected")]}
+    if "human" not in decisions:
+        if delegated_proof_error:
+            return {"stage": stage, "status": "stale", "revision": revision["revision"],
+                    "reasons": [delegated_proof_error]}
+        if "delegate" in decisions:
+            reviewer_pair = ("agent", "delegate")
     approved = all(decisions.get(role, {}).get("decision") == "approve" for role in reviewer_pair)
     status = "approved" if approved else "awaiting_confirmation"
     reasons = []
@@ -1057,6 +1233,7 @@ def stage_status(
             "reviewer_pair": list(reviewer_pair),
             "agent": _receipt_summary(decisions.get("agent")),
             "human": _receipt_summary(decisions.get("human")),
+            **({"delegate": _receipt_summary(decisions["delegate"])} if "delegate" in decisions else {}),
             "typesafe": advisory_typesafe_summary if is_input_boundary else _receipt_summary(decisions.get("typesafe")),
             "reasons": reasons}
 
@@ -1157,14 +1334,16 @@ def record_decision(
     v2 = manifest["schema_version"] == "conversion.workflow.v2"
     allowed = (V2_STAGES if workflow_origin(manifest) == "native" else
                (6, 7) if v2 else STAGES)
-    if stage not in allowed or reviewer not in {"agent", "human", "typesafe"} or decision not in {"approve", "reject"}:
-        raise ValueError("use an allowed stage, reviewer agent|human|typesafe, and decision approve|reject")
+    if stage not in allowed or reviewer not in {"agent", "human", "typesafe", "delegate"} or decision not in {"approve", "reject"}:
+        raise ValueError("use an allowed stage, reviewer agent|human|typesafe|delegate, and decision approve|reject")
     if v2 and stage == 6 and reviewer == "typesafe":
         raise ValueError("Step 6 TypeSafe review needs a new publication-scoped authorization")
     if reviewer == "typesafe" and (stage < 3 or manifest.get("mode") == "synthetic_fixture"):
         raise ValueError("TypeSafe review is only available for delegated production stages 3..6")
-    if reviewer != "typesafe" and evidence_path is not None:
-        raise ValueError("--evidence is only valid for a TypeSafe reviewer")
+    if reviewer not in {"typesafe", "delegate"} and evidence_path is not None:
+        raise ValueError("--evidence is only valid for TypeSafe review or delegated approval")
+    if reviewer == "delegate" and (decision != "approve" or evidence_path is None or return_to is not None):
+        raise ValueError("delegated review requires approval with --evidence AUTHORIZATION.json")
     if not message.strip():
         raise ValueError("a review message or explicit user response is required")
     revision = current_revision(manifest, stage)
@@ -1178,6 +1357,7 @@ def record_decision(
         raise ValueError("cannot review stale stage artifact: " + "; ".join(stale))
     delegation: dict[str, Any] | None = None
     typesafe_evidence: dict[str, Any] | None = None
+    delegated_authorization: dict[str, str] | None = None
     if reviewer == "typesafe":
         delegation, delegation_error = _delegation_state(root, manifest)
         if delegation_error or delegation is None or stage not in delegation.get("stages", []):
@@ -1187,6 +1367,13 @@ def record_decision(
         typesafe_evidence = _validate_typesafe_evidence(root, manifest, stage, revision, evidence_path, delegation)
         if typesafe_evidence["decision"] != decision:
             raise ValueError("requested decision does not match the TypeSafe response")
+    elif reviewer == "delegate" and evidence_path is not None:
+        delegated_authorization = _validate_delegated_authorization(root, manifest, stage, evidence_path)
+        if any(item.get("reviewer") == "delegate" or _is_bound_approval(item, stage, revision, "human")
+               for item in revision.get("decisions", [])):
+            raise ValueError("this artifact already has a delegated or human approval")
+        if any(routed_rejections(manifest, stage, revision)):
+            raise ValueError("cannot record delegated approval while a routed rejection is unresolved")
     elif reviewer == "human" and stage >= 3:
         delegation, delegation_error = _delegation_state(root, manifest)
         if delegation_error or delegation is None or stage not in delegation.get("stages", []):
@@ -1217,18 +1404,10 @@ def record_decision(
                                 revision["input_stages"]["4"]["json_sha256"])
         if any(item.get("decision") == "reject" for item in revision.get("decisions", [])):
             raise ValueError("cannot approve an artifact revision that already has a rejection; create a replacement revision")
-        if reviewer in {"human", "typesafe"} and not any(
-            item.get("reviewer") == "agent"
-            and item.get("decision") == "approve"
-            and item.get("stage") == stage
-            and item.get("revision") == revision["revision"]
-            and item.get("artifact_sha256") == revision["artifact"]["json_sha256"]
-            and item.get("artifact_md_sha256") == revision["artifact"]["md_sha256"]
-            and item.get("input_files", {}) == revision.get("input_files", {})
-            and item.get("input_stages", {}) == revision.get("input_stages", {})
-            for item in revision.get("decisions", [])
+        if reviewer in {"human", "typesafe", "delegate"} and not any(
+            _is_bound_approval(item, stage, revision, "agent") for item in revision.get("decisions", [])
         ):
-            raise ValueError("Agent must approve this current JSON/Markdown revision before human or TypeSafe approval")
+            raise ValueError("Agent must approve this current JSON/Markdown revision before a second approval")
     receipt = {"stage": stage, "revision": revision["revision"],
                "artifact_sha256": revision["artifact"]["json_sha256"],
                "artifact_md_sha256": revision["artifact"]["md_sha256"],
@@ -1239,6 +1418,8 @@ def record_decision(
                "simulation": manifest.get("mode") == "synthetic_fixture"}
     if typesafe_evidence is not None:
         receipt["typesafe_evidence"] = typesafe_evidence
+    if delegated_authorization is not None:
+        receipt["delegated_authorization"] = delegated_authorization
     if (reviewer == "human" and decision == "approve" and delegation is not None
             and not (stage == 3 and isinstance(artifact_payload, dict)
                     and artifact_payload.get("schema_version") == "step3.input_boundary.v1"
@@ -1275,6 +1456,8 @@ def _receipt_summary(receipt: dict[str, Any] | None) -> dict[str, Any] | None:
                "input_stages": receipt.get("input_stages", {})}
     if "reviewer_pair_override" in receipt:
         summary["reviewer_pair_override"] = receipt["reviewer_pair_override"]
+    if "delegated_authorization" in receipt:
+        summary["delegated_authorization"] = receipt["delegated_authorization"]
     return summary
 
 

@@ -80,7 +80,9 @@ def test_ontology_connects_inputs_calculations_and_named_results():
     assert calc["output"]["unit"] == "currency"
     assert calc["business_formula"] == "amount * 0.1"
     assert calc["formulas"][0]["expression"] == "=A1*0.1"
-    assert "S!B1" in "\n".join(ontology_markdown(model))
+    report = "\n".join(ontology_markdown(model))
+    assert "S!B1" in report
+    assert "Step 4 classifies calculations" in report and "Step 5 compiles" in report
     assert ModelOntology.model_validate_json(json.dumps(model)).model_dump() == model
 
 
@@ -139,3 +141,7 @@ def test_operator_binding_is_complete_and_rejects_stale_or_invalid_rules():
     formula["program"] = {"op": "unsupported", "value": "unavailable"}
     with pytest.raises(ValueError, match="unavailable"):
         bind_ontology(ModelOntology.model_validate(raw), plan, "b"*64)
+    assert bind_ontology(ModelOntology.model_validate(raw), plan, "b"*64, observed_formulas=set()) == {}
+    formula["family_id"] = "different"
+    with pytest.raises(ValueError, match="duplicate ontology binding"):
+        bind_ontology(ModelOntology.model_validate(raw), plan, "b"*64, observed_formulas=set())

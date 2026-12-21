@@ -5,7 +5,13 @@ description: Benchmark and speed up generated Excel-to-Act Python models, includ
 
 # Excel model performance
 
-Keep the original standalone folder, source workbook and workflow approvals intact. Build candidates in new directories from the generator in the checkout. Check the model's documented public interface before using these helpers. They expect the exploratory Excel-to-Act model with `run_model(inputs, external_data)` and optionally `run_batch(requests, include_cells=..., workers=...)`.
+Keep the original standalone folder, source workbook and workflow approvals intact. Build candidates in new directories from the generator in the checkout. Check the model's documented public interface before using these helpers. They support generated modular and exploratory models with `run_model(inputs, external_data)` and optionally `run_batch(requests, include_cells=..., workers=...)`.
+
+## Classify in Step 4 and measure generated code in Step 5
+
+Run `workflow calculate --workflow DIR` after design approval. For a v2 design inspect the bound `classified_ontology.json` and its per-Calculation `classification`. Record formula families, templates, structure and P/S/T classifications with separate denominators. Step 4 identifies candidates. Step 5 generates code and reports actual binding and implementation counts, module sharing and source bytes. P varies by policy, S by scenario and T by projection period. Distinguish shared constants, per-policy and per-scenario calculations, mixed axes, unresolved objects and trace-only evidence. An axis label alone cannot authorize reuse. Preserve the formula order within a request. Split independent requests across CPU processes.
+
+After the modular model is generated and approved, Studio Step 5 and `workflow batch --workflow DIR --workers 2` compare its full batch with serial calls. This optional trial does not grant approval or replace independent Step 6 Excel reconciliation. Use a main guard for multiprocessing. When available, pass a fresh `stats={}` to `run_batch` and report actual workers, formula hits by axis and identical-request hits. Keep experimental inputs in a separate engineering copy.
 
 ## Establish the comparison
 
@@ -14,14 +20,14 @@ Freeze one JSON list of full requests. Each row contains exactly `case_id`, `inp
 From this skill directory run the benchmark in separate processes on the same machine, Python and ordered input list. Use a fresh directory per run. The benchmark times model execution including asset checks, worker startup and result transfer. Input file reading, module imports in the parent and writing the output JSON are outside the timer.
 
 ```powershell
-python -B -E -s -S scripts/benchmark.py OLD REQUESTS.json before --mode single
-python -B -E -s -S scripts/benchmark.py NEW REQUESTS.json serial --mode batch
-python -B -E -s -S scripts/benchmark.py NEW REQUESTS.json parallel --mode batch --workers 4
+python -B -E -s -S scripts/benchmark.py OLD REQUESTS.json before --mode batch --workers 1 --repeat 4
+python -B -E -s -S scripts/benchmark.py NEW REQUESTS.json serial --mode batch --workers 1 --repeat 4
+python -B -E -s -S scripts/benchmark.py NEW REQUESTS.json parallel --mode batch --workers 4 --repeat 4
 python -B -E -s -S scripts/compare_runs.py before serial
 python -B -E -s -S scripts/compare_runs.py before parallel
 ```
 
-Time each variant at least three times for the final comparison. Report medians and ranges. Keep the evidence level equal. `--mode compact` only checks the summary projection and is useful for estimating output overhead. For a fair user-facing comparison, also time the CLI separately when file loading or writing matters.
+Use `--mode single` for an old model with no batch API. `timing.json` records the first call and warm range and median, with actual reuse and workers when supported. Compare `first_speedup` and `warm_speedup` separately. Use distinct policies crossed with distinct scenarios to measure shared work. Run each variant at least four times in one fresh process. Separate the first call from the subsequent three or more calls. Include worker creation on first use. Report medians and ranges. Keep the evidence level equal. `--mode compact` only checks the summary projection and is useful for estimating output overhead. For a fair user-facing comparison, also time the CLI separately when file loading or writing matters.
 
 ## Find and remove measured costs
 

@@ -80,6 +80,22 @@ def test_stage_catalogs_expose_native_and_inherited_review_scopes() -> None:
     assert "--return-to 1|2|3|4|5|6|7" in (source_root / "step7" / "agent.md").read_text(encoding="utf-8")
 
 
+def test_later_catalogs_advertise_the_authorized_delegate_approval() -> None:
+    runner = CliRunner()
+    for stage in range(1, 8):
+        result = runner.invoke(app, [f"step{stage}", "tools"])
+        assert result.exit_code == 0, result.stdout
+        commands = {entry["name"]: entry for entry in json.loads(result.stdout)["tools"]}
+        confirm = commands["workflow.confirm"]
+        assert "--reviewer agent|human" in confirm["command"]
+        assert "delegated_command" not in commands["workflow.reject"]
+        if stage < 4:
+            assert "delegated_command" not in confirm
+        else:
+            assert f"--stage {stage} --reviewer delegate --decision approve --evidence AUTHORIZATION.json" in confirm["delegated_command"]
+            assert "native production only" in confirm["delegated_availability"]
+
+
 def test_workflow_guide_describes_native_and_attached_review_routes() -> None:
     guide = (Path(__file__).resolve().parents[1] / "docs" / "workflow.md").read_text(encoding="utf-8")
     assert "step1 report --run RUN_DIR --out WORKFLOW_DIR" in guide

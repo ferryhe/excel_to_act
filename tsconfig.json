@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "none",
+    "outFile": "src/excel_to_act/views/studio.js",
+    "noImplicitAny": true,
+    "noEmitOnError": true
+  },
+  "files": ["web/studio/studio_i18n.ts", "web/studio/studio.ts",
+    "web/studio/studio_matrix.ts", "web/studio/studio_excel.ts",
+    "web/studio/studio_conversation.ts", "web/studio/studio_artifacts.ts"]
+}

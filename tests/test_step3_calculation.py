@@ -69,6 +69,7 @@ def _baseline_for(path: Path) -> Path:
         "source_sha256": source_hash,
         "source_copy_sha256": source_hash,
         "macros_executed": False,
+        "engine_settings": {"xlm_preflight": "clear", "automation_security": 3, "events_enabled": False},
         "input_overrides": [],
         "primary_inputs": {
             "C3": {"value": 0}, "C4": {"value": "Male"}, "C6": {"value": 30},
@@ -471,7 +472,8 @@ def test_native_oracle_resolves_requested_sheet_names_case_insensitively(
             }
         output_path.write_text(json.dumps({
             "engine": "Microsoft Excel",
-            "engine_settings": {"version": "16.0"},
+            "engine_settings": {"version": "16.0", "xlm_preflight": "clear", "automation_security": 3,
+                                "events_enabled": False},
             "full_rebuild_seconds": 0.1,
             "named_targets": {},
             "after_full_rebuild": {},
@@ -494,6 +496,7 @@ def test_native_oracle_resolves_requested_sheet_names_case_insensitively(
 
     assert result["status"] == "pass", result
     saved = json.loads(Path(result["artifacts"][0]).read_text(encoding="utf-8"))
+    assert "macros_executed" not in saved and "macros_executed" not in result
     assert saved["requested_ranges"] == ["AMR_Table!A1:B2", "Premium!C3", "Qtable!D5:D6"]
     assert set(saved["ranges"]) == set(saved["requested_ranges"])
     assert requests[0]["target_shapes"] == target_shapes
@@ -531,7 +534,9 @@ def test_native_oracle_rate_replacement_requires_source_formula_and_literal_read
         request = json.loads(Path(args[args.index("-RequestPath") + 1]).read_bytes())
         requests.append(request)
         Path(args[args.index("-OutputPath") + 1]).write_text(json.dumps({
-            "engine": "Microsoft Excel", "engine_settings": {"version": "16"},
+            "engine": "Microsoft Excel",
+            "engine_settings": {"version": "16", "xlm_preflight": "clear", "automation_security": 3,
+                                "events_enabled": False},
             "full_rebuild_seconds": 0.1, "calculation_state": 0,
             "rate_overrides": request["rate_overrides"],
             "rate_readback": {"Rates!A1": readback},
@@ -590,7 +595,9 @@ def test_varied_native_oracle_rejects_formula_and_readback_mismatch(
         request = json.loads(Path(args[args.index("-RequestPath") + 1]).read_text(encoding="utf-8"))
         requested.append(request)
         Path(args[args.index("-OutputPath") + 1]).write_text(json.dumps({
-            "engine": "Microsoft Excel", "engine_settings": {"version": "16"},
+            "engine": "Microsoft Excel",
+            "engine_settings": {"version": "16", "xlm_preflight": "clear", "automation_security": 3,
+                                "events_enabled": False},
             "full_rebuild_seconds": 0.1, "calculation_state": 0,
             "named_targets": {}, "after_full_rebuild": {},
             "ranges": {"Inputs!B1": {"values": [[10]], "formulas": [["=A1*2"]],

@@ -22,6 +22,8 @@ from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.utils.cell import column_index_from_string, get_column_letter, range_boundaries
 
+from excel_to_act.steps.native_policy import has_native_macro_policy, require_xlm_free_workbook
+
 _FORMULA_CACHE_POLICY = "Formula cells are evaluated from formula text; data_only formula caches are never loaded."
 _ERRORS = {"#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#GETTING_DATA"}
 _CELL = re.compile(r"^\$?([A-Z]{1,3})\$?([1-9][0-9]*)$", re.IGNORECASE)
@@ -81,7 +83,7 @@ class _Parser:
     _PRECEDENCE = {"=": 10, "<>": 10, "<": 10, ">": 10, "<=": 10, ">=": 10,
                    "&": 20, "+": 30, "-": 30, "*": 40, "/": 40, "^": 50}
 
-    def __init__(self, formula: str, sheet: str, *, keep_anchors: bool = False):
+    def __init__(self, formula: str, sheet: str, *, keep_anchors: bool = False, branch_sites=None):
         try:
             self.tokens = [token for token in Tokenizer(formula).items if token.type not in {"WSPACE", "WHITE-SPACE"}]
         except (TokenizerError, IndexError) as exc:
@@ -89,6 +91,7 @@ class _Parser:
         self.position = 0
         self.sheet = sheet
         self.keep_anchors = keep_anchors
+        self.branch_sites = branch_sites
 
     def _reference_node(self, reference: CellRange, token: str) -> tuple:
         if self.keep_anchors:
@@ -146,7 +149,12 @@ class _Parser:
         elif token.type == "FUNC" and token.subtype == "OPEN":
             raw_name = token.value[:-1]
             range_left, separator, function_name = raw_name.partition(":")
+            name = (function_name if separator else raw_name).upper()
             args: list[Any] = []
+            if self.branch_sites is not None:
+                operation = name.lower().removeprefix("_xlfn.")
+                if operation in {"if", "iferror", "ifna"}:
+                    self.branch_sites[id(args)] = f"{len(self.branch_sites) + 1}:{operation}"
             if self._peek() and self._peek().type != "FUNC" or self._peek() and self._peek().subtype != "CLOSE":
                 while True:
                     next_token = self._peek()
@@ -169,8 +177,7 @@ class _Parser:
             close = self._take()
             if close.type != "FUNC" or close.subtype != "CLOSE":
                 raise CalculationBlocked(f"unclosed function {raw_name}")
-            name = function_name if separator else raw_name
-            left_node = ("call", name.upper(), args)
+            left_node = ("call", name, args)
             if separator:
                 reference = _parse_reference(range_left, self.sheet)
                 if reference is None or not reference.single:
@@ -201,7 +208,7 @@ class FormulaEvaluator:
     """Evaluate only cells reached from a requested formula, without loading caches."""
 
     def __init__(self, workbook_path: Path,
-                 external_overrides: dict[str, dict[str, Any]] | None = None):
+                 external_overrides: dict[str, dict[str, Any]] | None = None, *, track_branch_sites=False):
         self.workbook_path = workbook_path.resolve()
         self.workbook = load_workbook(self.workbook_path, data_only=False, read_only=False, keep_vba=False)
         self.sheet_names = {sheet.casefold(): sheet for sheet in self.workbook.sheetnames}
@@ -210,6 +217,7 @@ class FormulaEvaluator:
         self.cells: dict[str, dict[str, Any]] = {}
         self.edges: dict[tuple[str, str], dict[str, Any]] = {}
         self.branches: list[dict[str, Any]] = []
+        self._branch_sites = {} if track_branch_sites else None
         self.lookups: list[dict[str, Any]] = []
         self.names: dict[str, dict[str, Any]] = {}
         self.dynamic_ranges: list[dict[str, Any]] = []
@@ -362,14 +370,18 @@ class FormulaEvaluator:
         return value
 
     def evaluate_formula(self, formula: str, sheet: str, owner: str) -> Any:
+        previous = self._branch_sites
+        sites = {} if previous is not None else None
         try:
-            tree = _Parser(formula, sheet).parse()
+            tree = _Parser(formula, sheet, branch_sites=sites).parse()
         except CalculationBlocked as exc:
             raise CalculationBlocked(f"{owner} {formula}: {exc}") from exc
-        value = self._evaluate(tree, sheet, owner)
-        if isinstance(value, CellRange):
-            return self._scalar(value)
-        return value
+        self._branch_sites = sites
+        try:
+            value = self._evaluate(tree, sheet, owner)
+            return self._scalar(value) if isinstance(value, CellRange) else value
+        finally:
+            self._branch_sites = previous
 
     def _scalar(self, value: Any) -> Any:
         if isinstance(value, CellRange):
@@ -461,6 +473,12 @@ class FormulaEvaluator:
     def _arguments(self, args: list[Any], sheet: str, owner: str) -> list[Any]:
         return [self._evaluate(arg, sheet, owner) for arg in args]
 
+    def _record_branch(self, owner, name, args, selected, **detail):
+        record = {"formula_cell": owner, "function": name, "selected_argument": selected, **detail}
+        if self._branch_sites is not None:
+            record["site"] = self._branch_sites[id(args)]
+        self.branches.append(record)
+
     def _call(self, name: str, args: list[Any], sheet: str, owner: str) -> Any:
         if name == "PV" and len(args) == 3:
             values = [self._scalar(self._evaluate(a, sheet, owner)) for a in args]
@@ -479,10 +497,10 @@ class FormulaEvaluator:
                 raise CalculationBlocked(f"IF requires two or three arguments at {owner}")
             condition = self._scalar(self._evaluate(args[0], sheet, owner))
             if isinstance(condition, ExcelError):
+                self._record_branch(owner, "IF", args, None, condition_error=condition.code)
                 return condition
             selected = 1 if _truthy(condition) else (2 if len(args) == 3 else None)
-            self.branches.append({"formula_cell": owner, "function": "IF", "condition": _json_value(condition),
-                                  "selected_argument": selected})
+            self._record_branch(owner, "IF", args, selected, condition=_json_value(condition))
             return False if selected is None else self._evaluate(args[selected], sheet, owner)
         if name == "IFERROR":
             if len(args) != 2:
@@ -490,11 +508,9 @@ class FormulaEvaluator:
             value = self._evaluate(args[0], sheet, owner)
             tested = self._scalar(value) if isinstance(value, CellRange) and value.single else value
             if isinstance(tested, ExcelError):
-                self.branches.append({"formula_cell": owner, "function": "IFERROR", "caught_error": tested.code,
-                                      "selected_argument": 2})
+                self._record_branch(owner, "IFERROR", args, 2, caught_error=tested.code)
                 return self._evaluate(args[1], sheet, owner)
-            self.branches.append({"formula_cell": owner, "function": "IFERROR", "caught_error": None,
-                                  "selected_argument": 1})
+            self._record_branch(owner, "IFERROR", args, 1, caught_error=None)
             return value
         if name in {"IFNA", "_XLFN.IFNA"}:
             if len(args) != 2:
@@ -502,12 +518,10 @@ class FormulaEvaluator:
             value = self._evaluate(args[0], sheet, owner)
             tested = self._scalar(value) if isinstance(value, CellRange) and value.single else value
             if isinstance(tested, ExcelError) and tested.code == "#N/A":
-                self.branches.append({"formula_cell": owner, "function": "IFNA", "caught_error": tested.code,
-                                      "selected_argument": 2})
+                self._record_branch(owner, "IFNA", args, 2, caught_error=tested.code)
                 return self._evaluate(args[1], sheet, owner)
-            self.branches.append({"formula_cell": owner, "function": "IFNA",
-                                  "caught_error": tested.code if isinstance(tested, ExcelError) else None,
-                                  "selected_argument": 1})
+            self._record_branch(owner, "IFNA", args, 1,
+                                caught_error=tested.code if isinstance(tested, ExcelError) else None)
             return value
         if name in {"AND", "OR"}:
             values = []
@@ -1054,7 +1068,7 @@ def calculate_gp(workbook_path: Path, baseline_path: Path, out_dir: Path, *, tar
     if baseline.get("source_sha256") != source_hash or baseline.get("source_copy_sha256") != source_hash:
         return {"schema_version": "gp.calculation_result.v1", "tool": "step3.gp", "status": "blocked",
                 "reason": "native Excel baseline source hash and source-copy hash must both match the workbook"}
-    if baseline.get("macros_executed") is not False or baseline.get("input_overrides") != []:
+    if not has_native_macro_policy(baseline) or baseline.get("input_overrides") != []:
         return {"schema_version": "gp.calculation_result.v1", "tool": "step3.gp", "status": "blocked",
                 "reason": "baseline must use a macro-disabled full rebuild with no input overrides"}
     expected_inputs = baseline.get("primary_inputs")
@@ -1213,7 +1227,8 @@ def _oracle_markdown(result: dict[str, Any]) -> str:
         rows = len(record.get("values", []))
         columns = len(record["values"][0]) if rows else 0
         lines.append(f"- `{address}`: {rows} rows by {columns} columns, with values and formulas in JSON.")
-    lines.extend(["", f"Macros executed: `false`; input overrides: `{len(result.get('input_overrides', []))}`; "
+    lines.extend(["", "Excel 4.0 macro-sheet preflight passed. Force-disable automation security and disabled events were confirmed.",
+                  f"Input overrides: `{len(result.get('input_overrides', []))}`; "
                   "workbook saved: `false`."])
     if result.get("rate_overrides"):
         lines.append(f"Excel received {len(result['rate_overrides'])} literal rate inputs before recalculation. "
@@ -1308,6 +1323,7 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
     canonical_rates: list[dict[str, Any]] = []
     total_cells = 0
     try:
+        require_xlm_free_workbook(source)
         # A streaming sheet reparses all preceding rows for every rate coordinate.
         workbook = load_workbook(source, data_only=False, read_only=not rate_overrides, keep_vba=False)
         try:
@@ -1349,7 +1365,14 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
                                          "qualified_address": f"{sheet_title}!{address}"})
             available_names = set(workbook.defined_names)
             available_names.update(name for sheet in workbook.worksheets for name in sheet.defined_names)
-            unknown = [name for name in canonical_targets if name not in available_names]
+            unknown = []
+            for name in canonical_targets:
+                if name in available_names:
+                    continue
+                cell = _parse_reference(name, "")
+                if (not cell or not cell.single or cell.sheet.casefold() not in sheet_titles
+                        or canonical_shapes[name] or not re.fullmatch(r".+![A-Za-z]{1,3}[1-9][0-9]{0,6}", name)):
+                    unknown.append(name)
             if unknown:
                 raise ValueError(f"unknown defined name(s): {', '.join(unknown)}")
             if input_overrides is not None and not isinstance(input_overrides, list):
@@ -1423,6 +1446,8 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
             output_path = temp_dir / "oracle.json"
             shutil.copy2(source, copy_path)
             copy_hash = _hash_file(copy_path)
+            if copy_hash != source_hash:
+                raise CalculationBlocked("private oracle copy differs from the source workbook")
             request = {"source_path": str(source), "source_sha256": source_hash, "copy_path": str(copy_path),
                        "targets": canonical_targets, "target_shapes": canonical_shapes, "ranges": canonical_ranges,
                        "primary_input_addresses": canonical_primary,
@@ -1443,6 +1468,8 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
                 detail = (completed.stderr or completed.stdout).strip()
                 raise CalculationBlocked(f"native Excel oracle failed: {detail[-2000:]}")
             payload = json.loads(output_path.read_text(encoding="utf-8"))
+            if not has_native_macro_policy(payload):
+                raise CalculationBlocked("native Excel oracle did not confirm the required macro policy")
             if canonical_rates:
                 requested_rates = payload.get("rate_overrides", [])
                 readback_rates = payload.get("rate_readback", {})
@@ -1488,7 +1515,6 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
     payload["input_overrides"] = canonical_overrides
     payload["input_sha256"] = input_sha256
     payload["scenario_id"] = scenario_id
-    payload["macros_executed"] = False
     target_cells = {"AnnuityDue": "H1", "PVLoading": "H2", "PVFB": "H3", "GP": "J1"}
     for name, cell in target_cells.items():
         if name in named_targets:
@@ -1511,7 +1537,8 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
             "source_path": payload["source_path"], "source_sha256": payload["source_sha256"],
             "engine": payload["engine"], "engine_settings": payload["engine_settings"],
             "full_rebuild_seconds": payload["full_rebuild_seconds"],
-            "macros_executed": payload["macros_executed"], "input_overrides": payload["input_overrides"],
+            **({"macros_executed": payload["macros_executed"]} if "macros_executed" in payload else {}),
+            "input_overrides": payload["input_overrides"],
             **({"rate_override_count": len(canonical_rates)} if canonical_rates else {}),
             "named_targets": payload.get("named_targets", {}), "ranges": range_summaries,
             "artifacts": [str(result_path), str(out / "excel_oracle.md")]}

@@ -15,7 +15,7 @@ from typing import Any
 from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter, range_boundaries
 
-from excel_to_act.steps import conversion_workflow as conversion
+from excel_to_act.steps import calculation_plan, conversion_workflow as conversion
 from excel_to_act.steps.conversion_workflow import (
     append_stage_artifact,
     design_question_lines,
@@ -77,15 +77,18 @@ def _bind_current_support_domain(
                    or receipts[name].get("artifact_sha256") != design_sha256
                    for name in ("agent", "human"))):
         raise CalculationBlocked("post-discovery support lacks approved exact-case design evidence")
+    needs_capture = domain.get("external_policy") != {} or capture_path is not None or capture_sha256 is not None
     if (discovery_path is None or not discovery_path.is_file() or not trace_path.is_file()
-            or capture_path is None or not capture_path.is_file() or hash_file(capture_path) != capture_sha256):
+            or (needs_capture and (capture_path is None or not capture_path.is_file()
+                                   or hash_file(capture_path) != capture_sha256))):
         raise CalculationBlocked("post-discovery support has a missing or stale current capture or trace")
     trace_sha256 = hash_file(trace_path)
     try:
         discovery = read_json(discovery_path)
         if discovery.get("active_trace_sha256") != trace_sha256:
             raise CalculationBlocked("post-discovery support differs from the current discovery trace")
-        capture, trace = read_json(capture_path), read_json(trace_path)
+        capture = read_json(capture_path) if capture_path else None
+        trace = read_json(trace_path)
     except (OSError, ValueError) as exc:
         raise CalculationBlocked("post-discovery support has malformed current evidence") from exc
     if trace.get("external_capture_sha256") != capture_sha256:
@@ -98,10 +101,10 @@ def _bind_current_support_domain(
             or discovery.get("active_trace_sha256") != trace_sha256
             or trace.get("source_sha256") != source_sha256
             or trace.get("design_sha256") != design_sha256
-            or capture.get("schema_version") != "step4.external_inputs.v1"
-            or capture.get("status") != "pass"
-            or capture.get("source_sha256") != source_sha256
-            or capture.get("stage3", {}).get("artifact_json_sha256") != design_sha256):
+            or (capture is not None and (capture.get("schema_version") != "step4.external_inputs.v1"
+                                        or capture.get("status") != "pass"
+                                        or capture.get("source_sha256") != source_sha256
+                                        or capture.get("stage3", {}).get("artifact_json_sha256") != design_sha256))):
         raise CalculationBlocked("post-discovery support differs from the current design, capture, or trace")
     bound = copy.deepcopy(definition)
     bound["support_domain"]["active_trace_sha256"] = trace_sha256
@@ -132,7 +135,7 @@ def _require_modular_design(stage3_payload: dict[str, Any]) -> None:
             or not plan.get("path") or not plan.get("sha256")
             or not check.get("path") or not check.get("sha256")):
         raise ValueError(
-            "Step 4 generates modular bundles only. Return to Step 3 and finish the semantic mapping and check, "
+            "The generator produces modular bundles only. Return to Step 3 and finish the semantic mapping and check, "
             "then run `step4 plan` with the current implementation input before `step4 generate`."
         )
 
@@ -283,12 +286,12 @@ def _modular_oracle_ranges(manifest: dict[str, Any]) -> list[str]:
             for column in range(parsed.min_col, parsed.max_col + 1):
                 requested_cells.add((parsed.sheet.casefold(), row, column))
                 if len(requested_cells) > 50_000:
-                    raise ValueError("required Step 5 oracle ranges exceed the 50,000-cell capture limit")
+                    raise ValueError("required Excel oracle ranges exceed the 50,000-cell capture limit")
     return ranges
 
 
 def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
-                  revision_dir: Path, workflow_root: Path | None = None) -> dict[str, Any]:
+                  revision_dir: Path, workflow_root: Path | None = None, *, plan=None) -> dict[str, Any]:
     source = stage3_payload["source"]
     source_path = Path(source["workbook_path"]).expanduser().resolve()
     source_hash = source["workbook_sha256"]
@@ -329,8 +332,10 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
         if isinstance(item, dict):
             target_names.update(value for value in item.get("compare", []) if isinstance(value, str) and "!" not in value and ":" not in value)
     trace_names = {(item.get("scope", "workbook"), item.get("name")) for item in trace.get("names", [])}
-    target_names = {name for name in target_names
-                    if any(record_name and record_name.casefold() == name.casefold() for _, record_name in trace_names)}
+    direct = {row["selector"] for row in trace.get("targets", {}).values()
+              if isinstance(row, dict) and "!" in row.get("selector", "") and row.get("shape") == []}
+    target_names = {name for name in target_names if name in direct
+                    or any(record_name and record_name.casefold() == name.casefold() for _, record_name in trace_names)}
     if not target_names:
         raise ValueError("approved design does not identify a target name present in the active trace")
 
@@ -493,6 +498,7 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
         elif exact_cases:
             raise CalculationBlocked("current approved exact-case interface cannot be exported")
     built = build_modular_bundle_files(
+        calculation_plan=plan,
         semantic_plan=semantic_plan, source_profile=source_profile, trace=trace,
         raw_source_values=raw_values, source_path=source_path,
         semantic_plan_path=semantic_plan_path, source_profile_path=source_profile_path,
@@ -525,6 +531,7 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
         built["input_files"]["external_rate_file"] = Path(external_capture["rate_file"]["path"])
     if variable_interface_path is not None:
         built["input_files"]["tool_interface"] = variable_interface_path
+        built["interface_artifact"] = exported["artifact"]
     built["oracle_ranges"] = _modular_oracle_ranges(built["manifest"])
     return built
 
@@ -547,7 +554,7 @@ def _latest_discovery_trace(root: Path, stage3_revision: dict[str, Any], source_
 
 
 def generate_model(workflow_dir: Path, trace_path: Path | None = None) -> dict[str, Any]:
-    """Create Step 4 code only after an approved Step 3 design artifact."""
+    """Generate the Step 5 model from the approved design and its calculation plan."""
     bundle_revision_dir: Path | None = None
     created_bundle_dir = False
     stage4_root: Path | None = None
@@ -569,15 +576,26 @@ def generate_model(workflow_dir: Path, trace_path: Path | None = None) -> dict[s
         bundle_revision_dir = stage4_root / "bundles" / revision_name
         if (not report_revision_dir.resolve().is_relative_to(stage4_root)
                 or not bundle_revision_dir.resolve().is_relative_to(stage4_root)):
-            raise ValueError("Step 4 output path resolves outside this workflow's Stage 4 folder")
+            raise ValueError("Generation output path resolves outside this workflow's stage4 folder")
         if report_revision_dir.exists() or bundle_revision_dir.exists():
-            raise ValueError("Step 4 output directory already exists; preserve it and use a new workflow root")
+            raise ValueError("Generation output directory already exists. Preserve it and use a new workflow root")
         bundle_revision_dir.mkdir(parents=True)
         created_bundle_dir = True
-        built = _bundle_files(stage3_payload, trace_path, bundle_revision_dir, root)
+        plan, pointer = calculation_plan.for_generation(root, _manifest, stage3_revision, stage3_payload)
+        built = _bundle_files(stage3_payload, trace_path, bundle_revision_dir, root, plan=plan)
         smoke = _smoke_bundle(Path(built["bundle"]), bundle_revision_dir / "smoke", built["manifest"]["target_names"])
+        if pointer is None:
+            # A first CLI generation can register its own exact-case interface during the build.
+            if "interface_artifact" in built:
+                previous = _manifest.get("tool_interfaces", [])
+                current = load_workflow(root)[1].get("tool_interfaces", [])
+                if len(current) == len(previous) + 1 and current[-1]["artifact"] == built["interface_artifact"]:
+                    _manifest = {**_manifest, "tool_interfaces": [*previous, current[-1]]}
+            pointer = calculation_plan.save_plan(root, _manifest, plan, stage3_payload.get("ontology"))
         manifest_path = Path(built["bundle"]) / "model_manifest.json"
         payload = {"schema_version": "step4.generation_report.v1", "tool": "step4.generate",
+                   "calculation_plan": pointer,
+                   "code_statistics": built["manifest"].get("code_statistics"),
                    "status": "ready_for_review", "workflow": str(root),
                    "source_sha256": built["source_hash"], "design_sha256": stage3_revision["artifact"]["json_sha256"],
                    "scenario_ids": built["manifest"]["scenario_ids"],
@@ -628,6 +646,8 @@ def generate_model(workflow_dir: Path, trace_path: Path | None = None) -> dict[s
             manifest_link=(Path("..") / "bundles" / revision_name / "bundle" / "model_manifest.json").as_posix(),
         )
         inputs = {"step3_design": stage3_json, "source_workbook": Path(built["source_path"]),
+                  **{"calculation_plan_" + kind: root / pointer["artifact"][kind]
+                     for kind in calculation_plan.artifact_kinds(pointer)},
                   "active_trace": built["trace_path"],
                   "generation_smoke": Path(smoke["summary_path"]),
                   "generation_smoke_result": Path(smoke["result_path"])}
@@ -635,6 +655,10 @@ def generate_model(workflow_dir: Path, trace_path: Path | None = None) -> dict[s
             inputs["stage4_discovery"] = built["discovery_path"]
         inputs.update(built.get("input_files", {}))
         inputs.update({f"generated:{name}": Path(built["bundle"]) / name for name in built["bundle_hashes"]})
+        if (load_workflow(root)[1].get("calculation_plan") != pointer
+                or any(hash_file(inputs["calculation_plan_" + ext]) != pointer["artifact"][ext + "_sha256"]
+                       for ext in calculation_plan.artifact_kinds(pointer))):
+            raise ValueError("Calculation plan changed during generation.")
         revision = append_stage_artifact(root, 4, "generation_report.json", payload, markdown,
                                          input_files=inputs,
                                          input_stages={3: stage3_revision["artifact"]["json_sha256"]})
@@ -657,7 +681,7 @@ def _generation_evidence_markdown(payload: dict[str, Any]) -> str:
     smoke = payload.get("smoke", {})
     coverage = payload.get("path_coverage", {})
     external = payload.get("external_capture")
-    lines = ["# Step 4 Python Generation", "", "Status: **Ready for review**", "",
+    lines = ["# Python Model Generation", "", "Status: **Ready for review**", "",
              f"Source SHA-256: `{payload['source_sha256']}`",
              f"Approved design SHA-256: `{payload['design_sha256']}`",
              f"Active trace source: `{payload['active_trace']['source']}`; SHA-256: `{payload['active_trace']['sha256']}`", "",
@@ -801,9 +825,9 @@ def _generation_markdown(
     entry_point = entry_point_link or (bundle / "model.py").as_posix()
     bundle_manifest = manifest_link or (Path(entry_point).parent / "model_manifest.json").as_posix()
     lines = [
-        "# Step 4 Python Generation", "",
+        "# Python Model Generation", "",
         "## What this report asks you to accept", "",
-        "The generated standalone Python bundle and its source-bound implementation evidence. This accepts the Step 4 code candidate only; Step 5 performs the separate native Excel reconciliation.", "",
+        "Review the generated standalone Python bundle and its source-bound implementation evidence. Native Excel reconciliation follows in a separate step.", "",
         "## Requested targets", "",
     ]
     has_array_values = False
@@ -879,13 +903,35 @@ def _generation_markdown(
                      "The standalone smoke uses the bound defaults. Replacing the rates requires its own verification.")
     if design_link:
         lines.append(f"- Bound Step 3 design: [analysis_design.json](<{Path(design_link).as_posix()}>).")
+    if plan := payload.get("calculation_plan"):
+        summary = plan["summary"]
+        report = Path(plan["artifact"]["md"]).as_posix()
+        lines.append(f"- [Calculation plan](<../../{report}>) · "
+                     f"{summary['classified']} of {summary['total']} structures identified. "
+                     "The generator keeps the verified formula order.")
+        if path := plan["artifact"].get("ontology"):
+            lines.append(f"- [Classified ontology](<../../{Path(path).as_posix()}>) · "
+                         f"revision {plan['revision']}, SHA-256 `{plan['artifact']['ontology_sha256']}`.")
+        if stats := payload.get("code_statistics"):
+            lines.append(f"- {stats['formula_bindings']} formula bindings use "
+                         f"{stats['formula_implementations']} generated formula implementations. "
+                         f"Formula and driver modules occupy {stats['generated_python_bytes']:,} bytes.")
+            lines.append(f"- Module sharing leaves {stats['unique_formula_modules']} distinct formula modules "
+                         f"out of {stats['formula_modules']} and {stats['unique_pricing_modules']} distinct "
+                         f"pricing drivers out of {stats['pricing_modules']}.")
+        if payload.get("variable_input_contract_sha256"):
+            lines.append("- Use `model.run_batch(requests, workers=1, stats=stats)` with an empty stats dictionary "
+                         "to inspect actual formula and request reuse. Increase workers for independent CPU batches "
+                         "under a main guard. Each full result retains calculation and branch evidence.")
     lines.extend([
-        "- Next: Agent reviews this exact JSON/Markdown pair first, then the actual human reviews it after an explicit response. TypeSafe delegation and live TypeSafe review commands are disabled. A successful compile/smoke is technical evidence; it is not Agent PASS or human acceptance.",
+        "- The Agent reviews this exact JSON/Markdown pair first. By default, the actual human reviews it after an explicit response. "
+        "A delegate may give the second approval only with explicit user authorization for this native production run and Stage 4. "
+        "TypeSafe delegation and live TypeSafe review commands are disabled. Compilation and smoke tests alone cannot approve the report.",
         "- To reject: route the decision to the responsible current or earlier Step, retain this revision, refresh affected reports, and check the ledger before continuing.",
         "- Report status `ready_for_review` describes generated evidence. Current formal acceptance is read from the linked workflow ledger.", "",
         "## Detailed generation evidence", "",
         re.sub(r"(?m)^## ", "#### ", _generation_evidence_markdown(payload).replace(
-            "# Step 4 Python Generation", "### Original generation details", 1)), "",
+            "# Python Model Generation", "### Original generation details", 1)), "",
     ])
     return "\n".join(lines)
 

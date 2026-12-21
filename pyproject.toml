@@ -5,10 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "excel-to-act"
 version = "0.1.0"
-description = "Seven-stage Excel-to-Python conversion with reviewed evidence and internal delivery."
+description = "Eight-step Excel-to-Python conversion with calculation planning, reviewed evidence and internal delivery."
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
 dependencies = [
   "openpyxl>=3.1",
@@ -19,6 +19,8 @@ dependencies = [
 # License-sensitive extras are kept separate: never bundle EUPL/GPL-ish packages
 # with permissive ones behind a single opt-in (see docs/design/decision_default_dependency_licenses.md).
 [project.optional-dependencies]
+mcp = ["mcp>=1.27,<2"]
+excel = ["pywin32>=306; sys_platform == 'win32'"]
 vba = [
   "oletools>=0.60.2",  # BSD-3; olevba extracts xl/vbaProject.bin, XLM, DDE
 ]
@@ -45,6 +47,7 @@ excel-to-act = "excel_to_act.interfaces.cli:app"
 where = ["src"]
 
 [tool.setuptools.package-data]
+"excel_to_act.views" = ["studio.html", "studio.css", "studio.js"]
 "excel_to_act.steps.step1" = ["agent.md"]
 "excel_to_act.steps.step2" = ["agent.md"]
 "excel_to_act.steps.step3" = ["agent.md"]

@@ -96,7 +96,7 @@ jobs:
           cache: pip
 
       - name: Install package and dev dependencies
-        run: python -m pip install -e '.[dev]' build
+        run: python -m pip install -e '.[dev,mcp]' build
 
       - name: Compile Python sources
         run: python -m compileall src
@@ -122,3 +122,53 @@ jobs:
           name: excel-to-act-distribution
           path: dist/*
           retention-days: 14
+
+  studio:
+    name: Studio build and Chromium tests
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Check the committed Studio bundle
+        run: |
+          npm ci
+          npm run build
+          git diff --exit-code HEAD -- src/excel_to_act/views/studio.js
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install Studio test dependencies and Chromium
+        run: |
+          python -m pip install -e '.[dev,mcp]' 'playwright==1.59.0'
+          python -m playwright install --with-deps chromium
+
+      - name: Run the Studio browser regressions
+        run: |
+          python -m pytest --junitxml="$RUNNER_TEMP/studio-browser.xml" \
+            tests/test_studio_browser.py::test_studio_round_trip \
+            tests/test_live_ui.py::test_live_browser_saves_previews_and_adopts_suggestions \
+            tests/test_studio_approvals.py::test_approval_lifecycle_in_browser \
+            tests/test_studio_locale.py::test_studio_locale_and_theme \
+            tests/test_studio_matrix.py::test_conversation_configures_and_repairs_only_after_confirmation \
+            tests/test_studio_matrix.py::test_baseline_guide_preserves_reviewed_draft_in_browser \
+            tests/test_studio_matrix.py::test_matrix_in_browser
+          python - "$RUNNER_TEMP/studio-browser.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse(sys.argv[1])
+          if report.findall('.//skipped'):
+              sys.exit('Studio browser regressions must run without skips.')
+          PY

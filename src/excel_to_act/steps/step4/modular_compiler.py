@@ -406,7 +406,8 @@ def _ast_skeleton(node: Any) -> Any:
 _ReferenceAlignment = dict[tuple[str, int, int, int, str, int], dict[tuple[tuple[int, ...], int], int]]
 
 
-def bind_ontology(model: ModelOntology, plan: dict, plan_sha256: str) -> dict[str, tuple]:
+def bind_ontology(model: ModelOntology, plan: dict, plan_sha256: str, *,
+                  observed_formulas: set[str] | None = None) -> dict[str, tuple]:
     """Check the complete design once, before projecting any active case subset."""
     if (model.source_sha256 != plan["source"]["source_sha256"]
             or model.semantic_plan_sha256 != plan_sha256):
@@ -421,6 +422,8 @@ def bind_ontology(model: ModelOntology, plan: dict, plan_sha256: str) -> dict[st
             raise CalculationBlocked(f"Ontology shape differs for {key}")
     expected = {_address_key(addr): (item["variable_id"], item["equation_family_id"])
                 for item in plan["source_mappings"] for addr in item["source_members"]}
+    if observed_formulas is not None and not observed_formulas <= expected.keys():
+        raise CalculationBlocked("Observed exact-case formulas are outside the ontology")
     programs = {}
     for key, calc in model.calculations.items():
         for formula, sites in decision_sites(key, calc):
@@ -433,6 +436,8 @@ def bind_ontology(model: ModelOntology, plan: dict, plan_sha256: str) -> dict[st
                 address = f"{fill.sheet.casefold()}!{column}{row}"
                 if expected.pop(address, None) != (key, formula.family_id):
                     raise CalculationBlocked(f"Unexpected or duplicate ontology binding at {address}")
+                if observed_formulas is not None and address not in observed_formulas:
+                    continue
                 try:
                     programs[address] = lower_program(formula.program, row, iter(sites))
                 except CalculationBlocked as exc:
@@ -614,18 +619,23 @@ def _row_offset_column(
             and variables[anchor[0].variable_id]["shape"] == []):
         return f"[values[{anchor[0].variable_id!r}]]"
     below = source_index.get((sheet, row + 1, col), [])
-    if (len(anchor) != 1 or anchor[0].role != "adapter_metadata"
-            or len(below) != 1 or below[0].role != "formula_output" or len(below[0].indices) != 1):
+    if (len(anchor) != 1 or len(below) != 1
+            or below[0].role != "formula_output" or len(below[0].indices) != 1):
         return None
-    metadata, series = anchor[0], below[0]
+    seed, series = anchor[0], below[0]
+    if seed.role == "adapter_metadata":
+        prefix = f"runtime.adapter_metadata(values, {seed.metadata_group!r}, {seed.indices!r})"
+    elif seed.role == "raw_input" and variables[seed.variable_id]["shape"] == [] and not seed.indices:
+        prefix = f"values[{seed.variable_id!r}]"
+    else:
+        return None
     start = series.indices[0]
     stop = variables[series.variable_id]["shape"][0]
     for index in range(start, stop):
         expected = SourceCell(series.variable_id, (index,), series.axes, series.role)
         if source_index.get((sheet, row + 1 + index - start, col)) != [expected]:
             return None
-    return (f"[runtime.adapter_metadata(values, {metadata.metadata_group!r}, {metadata.indices!r}), "
-            f"*values[{series.variable_id!r}][{start}:{stop}]]")
+    return f"[{prefix}, *values[{series.variable_id!r}][{start}:{stop}]]"
 
 
 def compile_mapped_families(
@@ -804,6 +814,8 @@ def compile_mapped_families(
 
     schedule = _build_execution_schedule(semantic_plan, trace, source_index)
     return {"functions": functions, "source_family_to_function": mapping_to_function,
+            "source_family_owners": {item["source_family_id"]: item["variable_id"]
+                                     for item in semantic_plan.get("source_mappings", [])},
             "source_family_bindings": source_bindings,
             "source_family_variants": family_variants, "member_function_exceptions": family_exceptions,
             "deferred_unsupported_references": unsupported_references,
@@ -1619,6 +1631,17 @@ def _render_single_family(
                          f"(values, {list(call['bindings'])!r})")
         return lines
     raise CalculationBlocked(f"non-scalar family lacks a schedulable logical axis: {family_id}")
+
+
+def render_trace_driver(semantic_plan: dict[str, Any], compilation: dict[str, Any],
+                        trace: dict[str, Any]) -> str:
+    try:
+        return render_grouped_driver(semantic_plan, compilation)
+    except CalculationBlocked as exc:
+        if (semantic_plan.get("selection_basis") != "exact_case"
+                or "same-pass execution-cluster cycle" not in str(exc)):
+            raise
+        return render_cell_ordered_driver(semantic_plan, compilation, trace)
 
 
 def render_cell_ordered_driver(semantic_plan: dict[str, Any], compilation: dict[str, Any],

@@ -45,9 +45,9 @@ def build_skill(root: Path, wheel: Path, out: Path) -> Path:
               "name": "excel-to-act", "version": version,
               "description": project["project"]["description"]}
     license_path = root / "LICENSE"
-    if license_path.is_file():
-        payload["LICENSE"] = license_path.read_bytes()
-        payload[f"{skill_path}/LICENSE"] = license_path.read_bytes()
+    for name in ("LICENSE", "NOTICE"):
+        if (root / name).is_file():
+            payload[name] = payload[f"{skill_path}/{name}"] = (root / name).read_bytes()
     payload["plugin.json"] = (json.dumps(plugin, indent=2) + "\n").encode()
     manifest = {"schema_version": "excel-to-act.skill-release.v1", "version": version,
                 "status": "packaged", "license_recorded": license_path.is_file(),

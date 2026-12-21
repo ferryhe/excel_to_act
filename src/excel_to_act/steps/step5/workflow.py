@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 from collections import defaultdict
+from collections.abc import Callable
+from functools import lru_cache
 from graphlib import CycleError, TopologicalSorter
 import hashlib
 import json
@@ -31,6 +33,7 @@ from excel_to_act.steps.conversion_workflow import (
     require_stage_approved,
 )
 from excel_to_act.steps.step3.calculation import (
+    CellRange,
     _formula_signature,
     _parse_reference,
     _verify_oracle_rate_readback,
@@ -40,13 +43,19 @@ from excel_to_act.steps.step3.exact_cases import verify_case_semantic_pair
 from excel_to_act.steps.step4.external_inputs import validate_same_request_external_data
 from excel_to_act.steps.step4.modular_bundle import _canonical_hash
 from excel_to_act.steps.step5.variations import variation_coverage
-from excel_to_act.steps.step5.branches import verify_branch_acceptance
+from excel_to_act.steps.step5.branches import BranchCoverageGaps, verify_branch_acceptance
+from excel_to_act.steps.native_policy import has_native_macro_policy
 
 
 _LEGACY_GP_PRIMARY = {"C3", "C4", "C6", "C7", "C8", "J48", "O26"}
 _STDLIB = {"__future__", "argparse", "collections", "copy", "dataclasses", "datetime", "functools",
-           "hashlib", "importlib", "itertools", "json", "math", "operator", "pathlib", "re",
+           "hashlib", "itertools", "json", "math", "operator", "pathlib", "re",
            "statistics", "sys", "typing"}
+_VARIANT_IMPORTS = {
+    ast.dump(ast.parse(f'importlib.import_module(f"{prefix}_{{variant_id}}")', mode="eval").body)
+    for prefix in ("formula_families", "pricing")
+}
+_PythonChecks = set[tuple[str, Path, bytes, bool, frozenset[str], frozenset[str], frozenset[str]]]
 
 
 def _inside(path: Path, parent: Path) -> bool:
@@ -251,16 +260,29 @@ def capture_oracle(workflow_dir: Path, targets: list[str] | None = None,
             overrides = [{"address": address, "value": value} for address, value in sorted(raw.items())]
         source = Path(workflow["source"]["workbook_path"]).resolve()
         requested_targets = list(dict.fromkeys(targets if targets is not None else report.get("target_names", [])))
+        manifest_path = bundle / "model_manifest.json"
+        manifest = read_json(manifest_path) if manifest_path.is_file() else None
         if ranges is not None:
             planned_ranges = ranges
+        elif validation_path is not None and contract.get("support_domain", {}).get("status") == "exact_cases":
+            if manifest is None:
+                raise ValueError("exact-case oracle requires the generated model manifest")
+            _case_id, _case_refs, _variant, case_trace = _current_exact_case(
+                contract, validation, workflow["source"]["workbook_sha256"])
+            planned_ranges = _case_formula_ranges(case_trace)
+            planned_ranges.extend(manifest.get("external_input_ranges", []))
+            age_axis = manifest.get("external_age_axis")
+            if isinstance(age_axis, dict) and isinstance(age_axis.get("source_range"), str):
+                planned_ranges.append(age_axis["source_range"])
         else:
             planned_ranges = (report.get("oracle_ranges") or report.get("comparison_ranges")
                               or (["Premium!B9:CD115"] if "GP" in requested_targets else []))
-            if validation_path is not None and contract.get("support_domain", {}).get("status") == "exact_cases":
-                _case_id, _case_refs, _variant, case_trace = _current_exact_case(
-                    contract, validation, workflow["source"]["workbook_sha256"])
-                planned_ranges = [*planned_ranges, *_case_formula_ranges(case_trace)]
-        requested_ranges = list(dict.fromkeys(planned_ranges))
+        unique_ranges = {}
+        for requested in planned_ranges:
+            reference = _parse_reference(requested, "")
+            key = reference.address.casefold() if reference is not None and reference.sheet else requested
+            unique_ranges.setdefault(key, requested)
+        requested_ranges = list(unique_ranges.values())
         if not requested_targets and not requested_ranges:
             raise ValueError("request a target name or a finite range")
         output_dir = _reserve_evidence_dir(root / "stage5", "oracle-attempt-")
@@ -268,8 +290,7 @@ def capture_oracle(workflow_dir: Path, targets: list[str] | None = None,
         declared_shapes = _target_shapes(design)
         oracle_options = ({"input_overrides": overrides, "input_sha256": input_sha256,
                            "scenario_id": input_sha256} if overrides is not None else {})
-        if (bundle / "model_manifest.json").is_file():
-            manifest = read_json(bundle / "model_manifest.json")
+        if manifest is not None:
             if overrides is None:
                 primary = _saved_primary_inputs(bundle, manifest, report)
                 if primary is not None:
@@ -303,7 +324,8 @@ def capture_oracle(workflow_dir: Path, targets: list[str] | None = None,
                 "reason": str(exc), "stage_advanced": False}
 
 
-def _verify_python(bundle: Path, manifest: dict[str, Any]) -> list[str]:
+def _verify_python(bundle: Path, manifest: dict[str, Any],
+                   python_checks: _PythonChecks | None = None) -> list[str]:
     failures: list[str] = []
     try:
         files = _bundle_file_paths(bundle, manifest.get("files"))
@@ -312,31 +334,63 @@ def _verify_python(bundle: Path, manifest: dict[str, Any]) -> list[str]:
     python_files = [(name, path) for name, path in files if path.suffix == ".py"]
     if not any(name == "model.py" for name, _path in python_files):
         failures.append("generated bundle is missing model.py")
-    local_modules = {PurePosixPath(name.replace("\\", "/")).stem for name, _path in python_files}
+    local_modules = frozenset(PurePosixPath(name.replace("\\", "/")).stem for name, _path in python_files)
+    modular_bundle = (manifest.get("execution_kind") == "modular"
+                      or manifest.get("schema_version") == "step4.modular_model.v1")
+    stdlib = frozenset(_STDLIB)
+    variant_imports = frozenset(_VARIANT_IMPORTS)
     for name, path in python_files:
-        source = path.read_text(encoding="utf-8")
+        source_bytes = path.read_bytes()
+        if python_checks is not None:
+            source_hash = hashlib.sha256(source_bytes).digest()
+            if source_hash.hex() != manifest["files"][name]:
+                failures.append(f"generated bundle file changed or is missing: {name}")
+                continue
+            check = (name, path, source_hash, modular_bundle,
+                     local_modules, stdlib, variant_imports)
+            if check in python_checks:
+                continue
+        source = source_bytes.decode("utf-8")
+        failure_count = len(failures)
         try:
             compile(source, name, "exec")
             tree = ast.parse(source, filename=name)
         except (SyntaxError, UnicodeError) as exc:
             failures.append(f"{name} does not compile: {exc}")
             continue
-        for node in ast.walk(tree):
+        variant_loader = modular_bundle and name == "model.py" and "importlib" not in local_modules
+        allowed = stdlib
+        if modular_bundle and name == "model.py":
+            allowed = allowed | {"concurrent", "multiprocessing", "os"}
+        if modular_bundle and name == "modular_runtime.py":
+            allowed = allowed | {"ast"}
+        nodes = list(ast.walk(tree))
+        variant_loaders = {node.func.value for node in nodes
+                           if variant_loader and isinstance(node, ast.Call)
+                           and isinstance(node.func, ast.Attribute) and ast.dump(node) in variant_imports}
+        for node in nodes:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     root_name = alias.name.split(".", 1)[0]
-                    if root_name not in _STDLIB and root_name not in local_modules:
+                    if root_name == "importlib":
+                        if not (variant_loader and alias.name == "importlib" and alias.asname is None):
+                            failures.append(f"{name} imports unsupported module {alias.name}")
+                    elif root_name not in allowed and root_name not in local_modules:
                         failures.append(f"{name} imports unsupported module {root_name}")
             elif isinstance(node, ast.ImportFrom) and node.module:
                 root_name = node.module.split(".", 1)[0]
-                if node.level or (root_name not in _STDLIB and root_name not in local_modules):
+                if (node.level or root_name == "importlib"
+                        or (root_name not in allowed and root_name not in local_modules)):
                     failures.append(f"{name} imports unsupported module {root_name}")
+            elif (isinstance(node, ast.Name) and node.id in {"importlib", "__import__"}
+                  and node not in variant_loaders):
+                failures.append(f"{name} uses an unsupported dynamic import at line {node.lineno}")
+        if python_checks is not None and len(failures) == failure_count:
+            python_checks.add(check)
     for name, _path in files:
         if Path(name).suffix.casefold() in {".xls", ".xlsx", ".xlsm"}:
             failures.append(f"source workbook must not be included in the generated bundle: {name}")
     python_names = {name for name, _path in python_files}
-    modular_bundle = (manifest.get("execution_kind") == "modular"
-                      or manifest.get("schema_version") == "step4.modular_model.v1")
     runtime_name = "modular_runtime.py" if modular_bundle else "runtime.py"
     if runtime_name not in python_names:
         failures.append(f"generated bundle is missing {runtime_name}")
@@ -353,6 +407,20 @@ def _verify_python(bundle: Path, manifest: dict[str, Any]) -> list[str]:
     if modular_bundle:
         layout_path = bundle / "input_layout.json"
         layout = read_json(layout_path) if layout_path.is_file() else {}
+        contract = layout.get("variable_contract") if isinstance(layout, dict) else None
+        cases = contract.get("verified_cases") if isinstance(contract, dict) else None
+        if cases is not None:
+            if not isinstance(cases, list) or "input_layout.json" not in manifest["files"]:
+                failures.append("verified formula variants must be declared in the hashed input layout")
+            else:
+                for case in cases:
+                    if not isinstance(case, dict) or "variant_id" not in case:
+                        continue
+                    variant_id = case["variant_id"]
+                    if (not isinstance(variant_id, str) or re.fullmatch(r"v[0-9]{4,}", variant_id) is None
+                            or not {f"formula_families_{variant_id}.py", f"pricing_{variant_id}.py",
+                                    f"variant_{variant_id}.json"} <= manifest["files"].keys()):
+                        failures.append(f"generated bundle has an invalid or incomplete formula variant: {variant_id!r}")
         bindings = layout.get("external_bindings", []) if isinstance(layout, dict) else None
         if not isinstance(bindings, list):
             failures.append("modular input_layout.json has no external-binding list")
@@ -442,14 +510,15 @@ def _verify_python(bundle: Path, manifest: dict[str, Any]) -> list[str]:
     return failures
 
 
-def validate_generated(workflow_dir: Path, request_path: Path | None = None) -> dict[str, Any]:
+def validate_generated(workflow_dir: Path, request_path: Path | None = None, *,
+                       python_checks: _PythonChecks | None = None) -> dict[str, Any]:
     """Compile and run the generated bundle in an isolated directory with no workbook."""
     try:
         root, workflow = load_workflow(workflow_dir)
         conversion._require_upstream_writable(workflow)
         _workflow, stage4_revision, report, bundle = _stage4(root)
         manifest = read_json(bundle / "model_manifest.json")
-        failures = _verify_python(bundle, manifest)
+        failures = _verify_python(bundle, manifest, python_checks)
         if failures:
             raise ValueError("generated-code checks failed: " + "; ".join(failures[:12]))
         attempt_dir = _reserve_evidence_dir(root / "stage5" / "execution", "attempt-")
@@ -503,9 +572,9 @@ def validate_generated(workflow_dir: Path, request_path: Path | None = None) -> 
         evidence_path = attempt_dir / "execution_validation.json"
         evidence_path.write_text(json.dumps(evidence, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
         markdown_path = attempt_dir / "execution_validation.md"
-        markdown_path.write_text("\n".join(["# Step 5 Generated-Code Validation", "", "Status: **Pass**", "",
+        markdown_path.write_text("\n".join(["# Generated-Code Validation", "", "Status: **Pass**", "",
                                               f"Source SHA-256: `{evidence['source_sha256']}`",
-                                              f"Step 4 report SHA-256: `{evidence['stage4_artifact_sha256']}`",
+                                              f"Generation report SHA-256: `{evidence['stage4_artifact_sha256']}`",
                                               f"Generated cells: {result.get('cell_count')}; formulas: {result.get('formula_count')}.",
                                               "The generated model compiled and ran in an isolated folder without the source workbook or project package.",
                                               "This report contains no native Excel comparison; run `step5 reconcile` separately.", ""]), encoding="utf-8")
@@ -620,8 +689,8 @@ def _preflight_oracle(oracle: Any, source_hash: str, stage4_hash: str,
         raise ValueError("oracle source and private-copy hashes must match the approved workbook")
     if oracle.get("stage4_artifact_sha256") != stage4_hash:
         raise ValueError("oracle was captured for a different approved Step 4 artifact")
-    if oracle.get("macros_executed") is not False:
-        raise ValueError("oracle must disable macros")
+    if not has_native_macro_policy(oracle):
+        raise ValueError("oracle must confirm the required macro policy")
     if input_sha256 is not None:
         if (oracle.get("input_sha256") != input_sha256 or oracle.get("scenario_id") != input_sha256
                 or not isinstance(oracle.get("input_overrides"), list) or not oracle["input_overrides"]
@@ -633,6 +702,7 @@ def _preflight_oracle(oracle: Any, source_hash: str, stage4_hash: str,
     return oracle
 
 
+@lru_cache(maxsize=131072)
 def _address_key(address: str) -> str:
     reference = _parse_reference(address, "")
     if (reference is None or not reference.single or not reference.sheet):
@@ -826,6 +896,30 @@ def _read_active_trace(report: dict[str, Any], trace_ref: dict[str, Any]) -> dic
             or not isinstance(trace.get("cells"), list)):
         raise ValueError("approved Step 4 active trace has the wrong source or cell list")
     return trace
+
+
+def _reconciliation_targets(report: dict[str, Any], design: dict[str, Any]) -> tuple[set[str], dict[str, Any]]:
+    names = report.get("target_names")
+    if not isinstance(names, list) or not names or any(not isinstance(name, str) or not name for name in names):
+        raise ValueError("Stage 4 must report a non-empty list of target names")
+    reported = set(names)
+    if "targets" not in design:
+        return reported, {}
+    specs = {item["selector"]: item for item in design["targets"]
+             if isinstance(item, dict) and isinstance(item.get("selector"), str)}
+    expected = set(specs)
+    # Validation-plan names are calculated outputs only when the active trace resolves them.
+    plan_names = {name for item in design.get("validation_plan", []) if isinstance(item, dict)
+                  for name in item.get("compare", []) if isinstance(name, str) and "!" not in name and ":" not in name}
+    if plan_names - expected:
+        trace = _read_active_trace(report, report.get("active_trace", {}))
+        trace_names = {item["name"].casefold() for item in trace.get("names", [])
+                       if isinstance(item, dict) and isinstance(item.get("name"), str)}
+        expected.update(name for name in plan_names if name.casefold() in trace_names)
+    if expected != reported:
+        raise ValueError("Stage 4 target names differ from the bound Stage 3 design "
+                         f"(missing: {sorted(expected - reported)}, unexpected: {sorted(reported - expected)})")
+    return expected, specs
 
 
 def _active_formula_details(report: dict[str, Any], manifest: dict[str, Any],
@@ -1073,7 +1167,7 @@ def _active_dependency_graph(
                     consumers.add(f"{sheet}!{get_column_letter(column)}{row}")
         else:
             raise ValueError("unsupported active dependency relationship")
-    if any(inputs - cells.keys() for inputs in graph.values()):
+    if any(addr not in cells for inputs in graph.values() for addr in inputs):
         raise ValueError("active dependency is missing from the cell ledger")
     return graph
 
@@ -1164,17 +1258,28 @@ def _first_divergence(
     }
 
 
+_LiteralAxisCache = dict[tuple[Path, str, CellRange, bytes], list[Any]]
+
+
 def _read_literal_source_axis(source_path: Path, expected_source_sha256: Any,
-                              axis_ref: Any, expected_values: list[Any]
+                              axis_ref: CellRange, expected_values: list[Any], *,
+                              cache: _LiteralAxisCache | None = None,
                               ) -> tuple[list[Any], list[dict[str, Any]]]:
     """Verify the captured age axis is a literal source range, without using cached formula values."""
     mismatches: list[dict[str, Any]] = []
     if not source_path.is_file():
         return [], [{"kind": "external_age_axis_source_missing", "path": str(source_path)}]
-    source_before = hash_file(source_path)
+    # Verify the source bytes again after every pause between case receipts.
+    source_before = conversion._file_digest(source_path)
+    if source_before != hash_file(source_path):
+        raise ValueError("Source changed during literal-axis verification")
     if source_before != expected_source_sha256:
         return [], [{"kind": "external_age_axis_source_binding",
                      "expected": expected_source_sha256, "actual": source_before}]
+    if cache is not None:
+        cache_key = (source_path.resolve(), source_before, axis_ref, conversion.json_bytes(expected_values))
+        if cache_key in cache:
+            return cache[cache_key], []
     try:
         # This workbook is inspected only; VBA parts are neither executed nor saved.
         workbook = load_workbook(source_path, data_only=False, read_only=False)
@@ -1206,10 +1311,12 @@ def _read_literal_source_axis(source_path: Path, expected_source_sha256: Any,
                                    "expected": len(expected_values), "actual": len(source_values)})
     finally:
         workbook.close()
-    source_after = hash_file(source_path)
+    source_after = conversion._file_digest(source_path)
     if source_after != expected_source_sha256:
         mismatches.append({"kind": "external_age_axis_source_binding",
                            "expected": expected_source_sha256, "actual": source_after})
+    if cache is not None and not mismatches:
+        cache[cache_key] = source_values
     return source_values, mismatches
 
 
@@ -1218,6 +1325,7 @@ def _compare_external_boundary(manifest: dict[str, Any], bundle: Path,
                                abs_tol: float, rel_tol: float,
                                source_path: Path, variable_mode: bool = False, *,
                                rate_readback: dict[str, dict[str, Any]] | None = None,
+                               literal_axis_cache: _LiteralAxisCache | None = None,
                                ) -> tuple[dict[str, int], list[dict[str, Any]]]:
     """Compare external rate values, source formula cuts and the age axis."""
     layout_path = bundle / "input_layout.json"
@@ -1388,7 +1496,7 @@ def _compare_external_boundary(manifest: dict[str, Any], bundle: Path,
                 mismatches.append({"kind": "external_age_axis_bundle_value",
                                    "reason": "captured age keys differ from bundled source metadata"})
             source_values, source_errors = _read_literal_source_axis(
-                source_path, manifest.get("source_sha256"), axis_ref, age_values)
+                source_path, manifest.get("source_sha256"), axis_ref, age_values, cache=literal_axis_cache)
             mismatches.extend(source_errors)
             for index, row in enumerate(range(axis_ref.min_row, axis_ref.max_row + 1)):
                 address = f"{axis_ref.sheet}!{get_column_letter(axis_ref.min_col)}{row}"
@@ -1460,9 +1568,7 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
         mismatches: list[dict[str, Any]] = []
         compared_targets = 0
         design = _bound_stage3_design(root, workflow_manifest, stage4_revision)
-        target_specs = {item["selector"]: item for item in design.get("targets", [])
-                        if isinstance(item, dict) and isinstance(item.get("selector"), str)}
-        expected_targets = set(report.get("target_names", []))
+        expected_targets, target_specs = _reconciliation_targets(report, design)
         target_results, target_mismatches, compared_targets = _compare_named_targets(
             expected_targets, model_result.get("targets"), oracle.get("named_targets"),
             target_specs, abs_tol, rel_tol)
@@ -1613,7 +1719,8 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
                    "oracle": {"path": str(oracle_path), "sha256": hash_file(oracle_path),
                               "engine": oracle.get("engine"), "engine_settings": oracle.get("engine_settings"),
                               "source_copy_sha256": oracle.get("source_copy_sha256"),
-                              "macros_executed": oracle.get("macros_executed"),
+                              **({"macros_executed": oracle["macros_executed"]}
+                                 if "macros_executed" in oracle else {}),
                               "input_overrides": oracle.get("input_overrides"),
                               **({"external_source_mode": "rate_file", "rate_override_count": len(rate_readback)}
                                  if rate_readback is not None else {})},
@@ -1697,7 +1804,7 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
 
 def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any],
                           source_sha: str, stage4_sha: str, manifest_sha: str,
-                          target_names: list[str], bundle_files: dict[str, str]
+                          target_names: list[str], bundle_files: dict[str, str], *, scope=None
                           ) -> tuple[list[dict[str, Any]], dict[str, Path]]:
     """Recheck every exact-case receipt and its live native, package and source lineage."""
     cases, variants = _exact_case_matrix(contract)
@@ -1722,7 +1829,9 @@ def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any
     inputs: dict[str, Path] = {}
     observed: set[str] = set()
     stage5_root = root / "stage5"
-    for path in paths:
+    literal_axis_cache: _LiteralAxisCache = {}
+    for index, path in enumerate(paths, start=1):
+        conversion.verification_progress(f"正在核验第 5 步场景 {index}/{len(paths)}")
         path = path.resolve()
         if not _inside(path, stage5_root / "cases") or path.name != "case_report.json" or not path.is_file():
             raise ValueError("case receipt must be an existing Stage 5 case_report.json")
@@ -1795,7 +1904,7 @@ def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any
         if (oracle.get("validation_sha256") != validation_ref["sha256"]
                 or oracle.get("engine") != "Microsoft Excel"
                 or oracle.get("source_copy_sha256") != source_sha
-                or oracle.get("macros_executed") is not False):
+                or not has_native_macro_policy(oracle)):
             raise ValueError(f"{case_id}: native oracle does not bind this exact execution")
         raw = model.get("raw_inputs")
         try:
@@ -1822,7 +1931,8 @@ def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any
             rate_readback = _check_direct_rates(bundle, manifest, oracle, model, True)
             _metrics, external_mismatches = _compare_external_boundary(
                 manifest, bundle, model, native_cells, tolerances["absolute"], tolerances["relative"],
-                Path(oracle["source_path"]), True, rate_readback=rate_readback)
+                Path(oracle["source_path"]), True, rate_readback=rate_readback,
+                literal_axis_cache=literal_axis_cache)
             if external_mismatches:
                 raise ValueError(f"{case_id}: external inputs did not reconcile: {external_mismatches[0]}")
         model_cells = model.get("cells")
@@ -1844,6 +1954,8 @@ def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any
                 or any(model.get("target_axes", {}).get(name) != spec["axes"]
                        for name, spec in target_specs.items() if name in target_names)):
             raise ValueError(f"{case_id}: current native/model formula or target values do not reconcile")
+        if scope is not None:
+            scope.check_case(trace, model.get("branch_hits"))
         record = {"case_id": case_id, "input_sha256": variant["input_sha256"],
                   "request_sha256": case["public_request"]["sha256"],
                   "trace_sha256": case["trace"]["sha256"],
@@ -1877,33 +1989,67 @@ def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any
 
 
 def finalize_cases(workflow_dir: Path, case_reports: list[Path],
-                   exception_reports: list[Path] | None = None) -> dict[str, Any]:
+                   exception_reports: list[Path] | None = None, *, output_scope=False, progress=None) -> dict[str, Any]:
     """Append one formal Stage 5 pair after every approved exact-case receipt passes."""
     try:
         root, workflow = load_workflow(workflow_dir)
         conversion._require_upstream_writable(workflow)
-        _manifest, stage4_revision, stage4, bundle = _stage4(root)
+        workflow_manifest, stage4_revision, stage4, bundle = _stage4(root)
         model_manifest = read_json(bundle / "model_manifest.json")
         contract = _exact_case_contract(bundle)
         coverage = variation_coverage(contract)
         source_sha = workflow["source"]["workbook_sha256"]
         stage4_sha = stage4_revision["artifact"]["json_sha256"]
         manifest_sha = hash_file(bundle / "model_manifest.json")
-        targets = stage4.get("target_names", [])
+        design = _bound_stage3_design(root, workflow_manifest, stage4_revision)
+        targets, _target_specs = _reconciliation_targets(stage4, design)
+        scope = None
+        if output_scope:
+            from .output_scope import load_scope
+            scope = load_scope(root, contract, targets)
         records, input_files = _verify_case_receipts(
             root, case_reports, contract, source_sha, stage4_sha, manifest_sha,
-            targets, stage4["bundle"]["files"])
+            sorted(targets), stage4["bundle"]["files"], **({"scope": scope} if scope else {}))
         layout = read_json(bundle / "input_layout.json")
-        acceptance = verify_branch_acceptance(layout, records, exception_reports or [], source_sha, manifest_sha)
+        source_workbook = Path(workflow["source"]["workbook_path"])
+        if hash_file(source_workbook) != source_sha:
+            raise ValueError("source workbook changed before formal Stage 5 finalization")
+        if output_scope and exception_reports is None:
+            from excel_to_act.views.studio_probes import prepare_exception_reports
+
+            exception_reports = prepare_exception_reports(root, workflow, stage4, progress or (lambda _: None))
+        try:
+            acceptance = verify_branch_acceptance(layout, records, exception_reports or [], source_sha, manifest_sha, scope=scope)
+        except BranchCoverageGaps as exc:
+            branches = exc.coverage
+            sites = layout["branch_catalog"]["sites"]
+            diagnostic = {
+                "schema_version": "step5.branch_gaps.v1", "stage4_artifact_sha256": stage4_sha,
+                "source_sha256": source_sha, "cases": len(records), "outputs": len(targets) * len(records),
+                "formulas": sum(record["formula_member_count"] for record in records), "differences": 0,
+                "covered": branches["covered"], "outcomes": branches["outcomes"],
+                "exceptions": len(branches["exception_verified"]),
+                "gaps": [{"arm": arm, "cell": sites[arm.rsplit("/", 1)[0]].get("origin")}
+                         for arm in branches["gaps"]],
+            }
+            stage_dir = root / "stage5"
+            try:
+                stage_dir.mkdir(exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=stage_dir, prefix=".branch-gaps-") as temporary:
+                    pending = Path(temporary) / "branch-gaps.json"
+                    pending.write_text(json.dumps(diagnostic, ensure_ascii=False, separators=(",", ":")) + "\n",
+                                       encoding="utf-8")
+                    pending.replace(stage_dir / pending.name)
+            except OSError as write_error:
+                raise ValueError(f"{exc}\nCould not write branch-gap diagnostic: {write_error}") from write_error
+            raise
         exceptions = acceptance["exception_branch_tests"]
         branches = acceptance["branch_coverage"]
-        input_files.update({"source_workbook": Path(workflow["source"]["workbook_path"]),
+        input_files.update({"source_workbook": source_workbook,
                             "bundle_manifest": bundle / "model_manifest.json",
                             **{f"generated:{name}": bundle / name for name in stage4["bundle"]["files"]},
                             **{f"exception:{probe['arm']}": Path(probe["path"])
                                for probe in exceptions["probes"]}})
-        if hash_file(input_files["source_workbook"]) != source_sha:
-            raise ValueError("source workbook changed before formal Stage 5 finalization")
         payload = {"schema_version": "step5.validation_report.v1", "tool": "step5.finalize-cases",
                    "status": "ready_for_review", "execution_mode": "exact_cases",
                    "source_sha256": source_sha, "stage4_artifact_sha256": stage4_sha,
@@ -1974,6 +2120,16 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path],
                                                      coverage["single_input_pairs"].keys())) or "none"), ""]
                                 if "single_input_pairs" in coverage else []),
                               "No Agent or human decision is recorded by this report.", ""])
+        if scope:
+            from .output_scope import supplemental_summary, scope_markdown
+            from .supplement import run_supplement
+
+            summary = scope.summary(branches)
+            extra = run_supplement(root, layout, progress or (lambda _: None), output_targets=scope.targets)
+            summary["supplement"] = supplemental_summary(extra, source_sha, stage4_sha)
+            payload["output_scope"] = summary
+            payload["supplemental_evidence"] = extra
+            markdown += scope_markdown(summary)
         revision = append_stage_artifact(root, 5, "validation_report.json", payload, markdown,
                                          input_files=input_files, input_stages={4: stage4_sha})
         return {"schema_version": payload["schema_version"], "tool": payload["tool"],
@@ -1985,7 +2141,12 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path],
                 "status": "blocked", "reason": str(exc)}
 
 
-def run_variations(workflow_dir: Path, exception_reports: list[Path] | None = None) -> dict[str, Any]:
+def run_variations(
+    workflow_dir: Path,
+    exception_reports: list[Path] | None = None,
+    *,
+    progress: Callable[[str], None] | None = None, output_scope=False,
+) -> dict[str, Any]:
     """Run every currently approved Step 3/4 exact case through formal Step 5 validation."""
     tool = "step5.run-variations"
     stage = "preflight"
@@ -2001,16 +2162,20 @@ def run_variations(workflow_dir: Path, exception_reports: list[Path] | None = No
         coverage = variation_coverage(contract)
         domain = contract["support_domain"]
         tolerances = domain["tolerances"]
-        for case, covered in zip(domain["cases"], coverage["cases"], strict=True):
+        pairs = zip(domain["cases"], coverage["cases"], strict=True)
+        python_checks: _PythonChecks = set()
+        for index, (case, covered) in enumerate(pairs, start=1):
             case_id = covered["case_id"]
             stage = "validate"
             evidence = {}
             result = {}
+            if progress is not None:
+                progress(f"Step 5 · {index}/{len(domain['cases'])} · {case_id}")
             request = Path(case["public_request"]["path"])
             if not request.is_file() or hash_file(request) != case["public_request"]["sha256"]:
                 raise ValueError("approved public request is missing or changed")
             evidence["request"] = str(request)
-            result = validate_generated(root, request_path=request)
+            result = validate_generated(root, request_path=request, python_checks=python_checks)
             if result.get("status") != "pass":
                 break
             evidence["validation"] = result["validation"]
@@ -2030,7 +2195,10 @@ def run_variations(workflow_dir: Path, exception_reports: list[Path] | None = No
             reports.append(Path(result["artifact"]))
         else:
             stage, case_id, evidence = "finalize", None, {}
-            result = finalize_cases(root, reports, exception_reports=exception_reports)
+            if progress is not None:
+                progress("Step 5 · Finalizing the variation report")
+            result = finalize_cases(root, reports, exception_reports=exception_reports,
+                                    **({"output_scope": True, "progress": progress} if output_scope else {}))
             if result.get("status") == "pass":
                 return {**result, "tool": tool}
         reason = (result.get("reason") or (result.get("first_divergence") or {}).get("reason")
@@ -2045,15 +2213,16 @@ def run_variations(workflow_dir: Path, exception_reports: list[Path] | None = No
 
 def _reconciliation_evidence_markdown(value: dict[str, Any], design: dict[str, Any] | None = None) -> str:
     compared = value["compared"]
-    lines = ["# Step 5 Validation and Reconciliation", "",
+    lines = ["# Validation and Reconciliation", "",
              f"Status: **{'Ready for review' if value['status'] == 'ready_for_review' else 'Not ready'}**", "",
              f"Source SHA-256: `{value['source_sha256']}`",
-             f"Approved Step 4 artifact: `{value['stage4_artifact_sha256']}`", "",
+             f"Approved generation report: `{value['stage4_artifact_sha256']}`", "",
              "## Standalone execution and native Excel comparison", "",
              "- Generated code compile and isolated execution: passed.",
              f"- Microsoft Excel engine: `{value['oracle']['engine']}`",
              f"- Private copy SHA-256: `{value['oracle']['source_copy_sha256']}`",
-             f"- Macros executed: `{value['oracle']['macros_executed']}`; input overrides: `{value['oracle']['input_overrides']}`",
+             f"- Native macro policy verified: `{has_native_macro_policy(value['oracle'])}`; "
+             f"input overrides: `{value['oracle']['input_overrides']}`",
              f"- Primary inputs matched: {compared['primary_inputs']} / {compared.get('required_primary_inputs')}",
              f"- Named targets matched: {compared['named_targets']} / {compared['required_targets']}",
              f"- Active source formula members compared: {compared['active_formula_members']} / {compared['required_active_formula_members']}",
@@ -2208,7 +2377,7 @@ def _reconciliation_markdown(
     required_reviewers = review_policy.get("required_reviewer_pair", ["agent", "human"])
     if baseline_only:
         next_review = (
-            "- For formal Step 5 acceptance, approve the variation matrix in Steps 3 and 4, then run "
+            "- For formal reconciliation, approve the scenario matrix and the generated model, then run "
             "`step5 run-variations --workflow DIR`. This saved-scenario result covers the baseline only."
         )
     elif required_reviewers == ["agent", "typesafe"]:
@@ -2218,15 +2387,16 @@ def _reconciliation_markdown(
         )
     else:
         next_review = (
-            "- Next: the Agent reviews this exact JSON/Markdown pair first. After Agent PASS, the actual human reviews. "
+            "- The Agent reviews this exact JSON/Markdown pair first. A human reviews it next by default. "
+            "A delegate may give the second approval only with explicit user authorization for this native production run and Stage 5. "
             "Technical reconciliation readiness and Agent PASS are not human acceptance."
         )
     lines = [
-        "# Step 5 Validation and Reconciliation", "",
+        "# Validation and Reconciliation", "",
         "## Baseline evidence only" if baseline_only else "## What this report asks you to accept", "",
         "The standalone model's comparison with the bound native Excel calculation for the declared source and scenario, including the reported input, formula and result checks.", "",
         "## Purpose and scope", "",
-        *(["Formal Step 5 acceptance requires passing variation coverage."] if baseline_only else []),
+        *(["Formal acceptance requires passing variation coverage."] if baseline_only else []),
         f"Technical reconciliation: **{readiness}**. "
         f"Mismatch count: {cell(value.get('mismatch_count'))}.",
         "The Excel oracle used a private copy, disabled macros, and recorded its calculation settings and input overrides in the evidence appendix.", "",
@@ -2381,7 +2551,7 @@ def _reconciliation_markdown(
         "- The linked ledger records current formal acceptance separately from `ready_for_review` technical status.", "",
         "## Detailed comparison evidence", "",
         re.sub(r"(?m)^## ", "#### ", _reconciliation_evidence_markdown(value, design).replace(
-            "# Step 5 Validation and Reconciliation", "### Original reconciliation details", 1)), "",
+            "# Validation and Reconciliation", "### Original reconciliation details", 1)), "",
     ])
     return "\n".join(lines)
 

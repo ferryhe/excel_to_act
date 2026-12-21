@@ -25,6 +25,6 @@ State material extraction limits, comparison differences, and unresolved busines
 
 Use input-catalog facts only after the accepted source binding and every recorded catalog digest match. If a required source digest or artifact is absent, invalid, or stale, report those facts as unavailable. Preserve source values, identifiers, formulas, and provenance exactly; write new instructions and narrative in English.
 
-Include practical bundle and run links, then point readers to the current workflow acceptance ledger for later Agent or human decisions. The report is generated ready for review and remains immutable after decisions are recorded; do not edit it to add approval state. Follow the current Step 7 Agent and actual-human review contract for any decision or revision.
+Include practical bundle and run links, then point readers to the current workflow acceptance ledger for recorded decisions. The report is generated ready for review and remains immutable after decisions are recorded. Record Agent review on the exact report pair, then obtain an actual human decision by default. With explicit user authorization for this native production workflow and Stage 7, use `workflow confirm --workflow DIR --stage 7 --reviewer delegate --decision approve --evidence AUTHORIZATION.json --message TEXT` for the second approval.
 
 For the fuller section checklist and example table structure, read [the conversion report scaffold](assets/conversion_report.md). The CLI renderer remains the source of the final report structure and evidence.

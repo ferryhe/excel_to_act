@@ -24,6 +24,7 @@ from excel_to_act.steps.conversion_workflow import (
 from excel_to_act.steps.step5.workflow import _bundle_file_paths, _stage4, _verify_case_receipts
 from excel_to_act.steps.step5.variations import variation_coverage
 from excel_to_act.steps.step5.branches import verify_branch_acceptance
+from excel_to_act.steps.native_policy import has_native_macro_policy
 
 
 def _has_test_fixture(value: Any) -> bool:
@@ -173,10 +174,11 @@ def v2_status(root: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     stages[5]["meaning"] = "package candidate and internal delivery"
     stages[6]["meaning"] = "final conversion report"
     effective = None
-    try:
-        effective = require_delivery(root)
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
+    if manifest.get("delivery") and stages[5]["status"] == "approved":
+        try:
+            effective = require_delivery(root)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
     approved = {"approved"}
     if manifest.get("mode") == "synthetic_fixture":
         approved.add("simulated_approved")
@@ -199,8 +201,14 @@ def v2_status(root: Path, manifest: dict[str, Any]) -> dict[str, Any]:
               "origin": workflow_origin(manifest), "parent": manifest.get("parent"), "stages": stages,
               "active_delivery": effective, "next_permitted_stage": next_stage}
     if workflow_origin(manifest) == "native":
+        from excel_to_act.steps.calculation_plan import ordered_steps, plan_status
         from excel_to_act.steps.conversion_workflow import _tool_interface_status
 
+        calculation = plan_status(root, manifest, stages[2]["status"])
+        result["steps"] = ordered_steps(stages, calculation)
+        result["next_step"] = next_stage
+        if next_stage and next_stage >= 4:
+            result["next_step"] = 4 if next_stage == 4 and calculation["status"] != "pass" else next_stage + 1
         result["input_boundary"] = input_boundary_status(root, manifest)
         result["tool_interface"] = _tool_interface_status(root, manifest, stages[2])
     return result
@@ -298,21 +306,62 @@ def _candidate_comparison(manifest: dict[str, Any], comparison_path: Path,
     return pinned_sha
 
 
-def recheck_branch_acceptance(stage5, layout, records, source_sha, manifest_sha):
+def recheck_branch_acceptance(stage5, layout, records, source_sha, manifest_sha, *, scope=None):
     stored = stage5.get("exception_branch_tests")
     probes = stored.get("probes") if isinstance(stored, dict) else []
     if not isinstance(probes, list) or any(not isinstance(p, dict) or not isinstance(p.get("path"), str)
                                            for p in probes):
         raise ValueError("Invalid Step 5 exception evidence")
     verified = verify_branch_acceptance(layout, records, [Path(p["path"]) for p in probes],
-                                        source_sha, manifest_sha)
+                                        source_sha, manifest_sha, scope=scope)
+    if scope is not None:
+        from .step5.output_scope import supplemental_summary
+
+        expected = scope.summary(verified["branch_coverage"])
+        expected["supplement"] = supplemental_summary(stage5.get("supplemental_evidence") or {}, source_sha, stage5["stage4_artifact_sha256"])
+        if expected != stage5["output_scope"]:
+            raise ValueError("Output-scoped validation differs from current evidence")
     if stored is not None and verified["exception_branch_tests"] != stored:
         raise ValueError("Step 5 exception evidence differs from the current files")
     if verified["branch_coverage"] != stage5.get("branch_coverage"):
         raise ValueError("formal Step 5 branch coverage differs from current evidence")
 
 
+# Only reuse a successful finite replay while the report and every checked input still match.
+_last_replay = None
+
+
 def _require_stage5(stage5: dict[str, Any], source_sha: str, stage4_sha: str) -> None:
+    global _last_replay
+    from . import conversion_workflow as workflow
+
+    if not isinstance(stage5, dict) or not stage5.get("output_scope"):
+        return _replay_stage5(stage5, source_sha, stage4_sha)
+    key = (_canonical_hash(stage5), source_sha, stage4_sha)
+    previous = _last_replay
+    if previous and previous[0] == key and all(
+            path.is_file() and hash_file(path) == digest for path, digest in previous[1].items()):
+        return
+
+    inputs = {}
+    digest = workflow._verification_digest.get() or workflow._file_digest
+
+    def checked(path):
+        value = digest(path)
+        if inputs.setdefault(path, value) != value:
+            raise ValueError("Evidence changed during exact-case verification")
+        return value
+
+    token = workflow._verification_digest.set(checked)
+    try:
+        _replay_stage5(stage5, source_sha, stage4_sha)
+    finally:
+        workflow._verification_digest.reset(token)
+    if inputs:
+        _last_replay = key, inputs
+
+
+def _replay_stage5(stage5: dict[str, Any], source_sha: str, stage4_sha: str) -> None:
     if (not isinstance(stage5, dict)
             or stage5.get("schema_version") != "step5.validation_report.v1"
             or stage5.get("status") != "ready_for_review"
@@ -351,14 +400,19 @@ def _require_stage5(stage5: dict[str, Any], source_sha: str, stage4_sha: str) ->
             raise ValueError("formal exact-case Step 5 does not contain every currently approved case")
         if recorded != coverage:
             raise ValueError("formal Step 5 variation coverage differs from the currently approved cases")
+        scope = None
+        if "output_scope" in stage5:
+            from .step5.output_scope import load_scope
+            scope = load_scope(root, contract, model_manifest.get("target_names", []))
         records, _inputs = _verify_case_receipts(
             root, [Path(item.get("report", {}).get("path", "")) for item in cases],
             contract, source_sha, stage4_sha, hash_file(bundle_manifest_path),
             model_manifest.get("target_names", []),
-            {**model_manifest["files"], "model_manifest.json": hash_file(bundle_manifest_path)})
+            {**model_manifest["files"], "model_manifest.json": hash_file(bundle_manifest_path)},
+            **({"scope": scope} if scope else {}))
         if records != cases:
             raise ValueError("formal exact-case Step 5 receipt ledger differs from current evidence")
-        recheck_branch_acceptance(stage5, read_json(layout_path), records, source_sha, hash_file(bundle_manifest_path))
+        recheck_branch_acceptance(stage5, read_json(layout_path), records, source_sha, hash_file(bundle_manifest_path), scope=scope)
         return
     oracle_record = stage5.get("oracle")
     standalone_record = stage5.get("standalone_validation")
@@ -377,6 +431,7 @@ def _require_stage5(stage5: dict[str, Any], source_sha: str, stage4_sha: str) ->
             or oracle.get("schema_version") != "gp.excel_oracle.v1"
             or oracle.get("status") != "pass"
             or oracle.get("engine") != "Microsoft Excel"
+            or not has_native_macro_policy(oracle)
             or oracle.get("source_sha256") != source_sha
             or oracle.get("source_copy_sha256") != source_sha
             or oracle.get("stage4_artifact_sha256") != stage4_sha):
@@ -548,6 +603,9 @@ def _require_comparison(comparison: dict[str, Any], comparison_path: Path, sourc
                 or public.get("interface_sha256") != contract["interface_sha256"]
                 or public.get("support_domain_sha256") != support_domain_sha):
             raise ValueError("native comparison result or source lineage is invalid")
+        if not has_native_macro_policy(native_result):
+            raise ValueError(f"native comparison case {case['case']} lacks verified macro policy. "
+                             "Recapture it with the current Excel oracle.")
         scenario = native_request.get("scenario_id")
         if (not isinstance(scenario, str) or not scenario.endswith(case["case"])
                 or scenario in native_scenarios):
@@ -713,6 +771,11 @@ def candidate_staleness(root: Path, manifest: dict[str, Any], revision: dict[str
     return []
 
 
+def _delivery_revoked(manifest: dict[str, Any], version: str) -> bool:
+    return any(item.get("schema_version") == "step6.delivery_revocation.v1" and item.get("version") == version
+               for item in manifest.get("delivery_history", []))
+
+
 def create_candidate(root: Path, version: str, request: Path, comparison_path: Path,
                      *, permission: str = "internal") -> dict[str, Any]:
     root, manifest = load_workflow(root)
@@ -753,9 +816,7 @@ def create_candidate(root: Path, version: str, request: Path, comparison_path: P
                 and previous_payload.get("comparison_sha256") == hash_file(comparison_path)):
             if any(item.get("decision") == "reject" for item in previous.get("decisions", [])):
                 raise ValueError("this candidate was rejected; create a new version/candidate")
-            if any(item.get("schema_version") == "step6.delivery_revocation.v1"
-                   and item.get("version") == version
-                   for item in manifest.get("delivery_history", [])):
+            if _delivery_revoked(manifest, version):
                 raise ValueError("this acceptance was revoked; create a new version/candidate")
             if stage_status(root, manifest, 6)["status"] != "stale":
                 return {"status": "pass", "workflow": str(root), "revision": previous["revision"],
@@ -782,14 +843,19 @@ def create_candidate(root: Path, version: str, request: Path, comparison_path: P
                "interface_sha256": read_json(bundle_manifest).get("variable_input_contract_sha256"),
                "comparison_sha256": hash_file(comparison_path), "request_sha256": hash_file(request),
                "comparison_case": case["case"], "smoke": smoke}
+    review_text = ("Candidate smoke passed. Agent then actual human review of this exact JSON/Markdown pair "
+                   "is required before internal delivery.")
+    if payload["origin"] == "native":
+        review_text = ("Candidate smoke passed. This exact JSON/Markdown pair needs Agent approval followed "
+                       "by human approval by default. A delegate can provide the second approval if explicit "
+                       "authorization covers this native production workflow and the delivery stage.")
     markdown = (f"# Step 6 internal delivery candidate\n\nVersion: `{version}`; permission: `{permission}`.\n\n"
                 f"Package SHA-256: `{package_hash}`. Entry: `model.py --inputs REQUEST.json --out RESULT.json`.\n\n"
                 f"Current {workflow_origin(manifest)} upstream: "
                 f"`{manifest['parent']['manifest_sha256'] if workflow_origin(manifest) == 'attached' else stage5_revision['artifact']['json_sha256']}`.\n\n"
                 f"Exact scenario: `{case['case']}`; request SHA-256: `{hash_file(request)}`; "
                 f"result SHA-256: `{smoke['result_sha256']}`.\n\n"
-                "Candidate smoke passed. Agent then actual human review of this exact JSON/Markdown pair is required "
-                "before internal delivery. This candidate is not an active registration.\n")
+                f"{review_text} This candidate is not an active registration.\n")
     input_files = {"stage4_report": stage4_path, "stage5_report": stage5_path,
                    "native_comparison": comparison_path, "smoke_request": request,
                    "smoke_result": smoke_result,
@@ -799,6 +865,15 @@ def create_candidate(root: Path, version: str, request: Path, comparison_path: P
                                      input_stages={5: stage5_revision["artifact"]})
     return {"status": "pass", "workflow": str(root), "revision": revision["revision"],
             "artifact": revision["artifact"], "package_sha256": package_hash}
+
+
+def _delivery_acceptance(state: dict[str, Any]) -> dict[str, Any] | None:
+    pair = state.get("reviewer_pair")
+    if pair in (["agent", "human"], ["agent", "typesafe"], ["agent", "delegate"]):
+        receipt = state.get(pair[1])
+        if isinstance(receipt, dict) and receipt.get("decision") == "approve" and receipt.get("receipt_id"):
+            return receipt
+    return None
 
 
 def require_delivery(root: Path) -> dict[str, Any]:
@@ -814,20 +889,23 @@ def require_delivery(root: Path) -> dict[str, Any]:
     record = manifest.get("delivery")
     if not isinstance(record, dict):
         raise ValueError("no effective delivery record")
-    accepted = state.get("human") or state.get("typesafe")
-    if (accepted is None or accepted.get("decision") != "approve"
+    accepted = _delivery_acceptance(state)
+    receipt_ids = [accepted["receipt_id"]] if accepted else []
+    # A later human approval can leave the original, validated delegate receipt effective for delivery.
+    delegate = state.get("delegate")
+    if (state.get("reviewer_pair") == ["agent", "human"] and isinstance(delegate, dict)
+            and delegate.get("decision") == "approve" and delegate.get("receipt_id")):
+        receipt_ids.append(delegate["receipt_id"])
+    if (accepted is None
             or record.get("schema_version") != "step6.delivery_record.v1"
             or record not in manifest.get("delivery_history", [])
-            or record.get("receipt_id") != accepted.get("receipt_id")
+            or record.get("receipt_id") not in receipt_ids
             or record.get("candidate_artifact") != revision["artifact"]
             or record.get("package_sha256") != candidate.get("package_sha256")
             or record.get("version") != candidate.get("version")
             or record.get("permission") != candidate.get("permission")):
         raise ValueError("delivery does not bind the current accepted candidate")
-    if any(item.get("schema_version") == "step6.delivery_revocation.v1"
-           and item.get("receipt_id") == record["receipt_id"]
-           and item.get("version") == record["version"]
-           for item in manifest.get("delivery_history", [])):
+    if _delivery_revoked(manifest, record["version"]):
         raise ValueError("delivery receipt was revoked")
     package = Path(record["path"])
     if package.resolve() != (root / "deliveries" / candidate["version"]).resolve():
@@ -865,16 +943,19 @@ def deliver(root: Path) -> dict[str, Any]:
     require_upstream(root, manifest)
     state = stage_status(root, manifest, 6)
     if state["status"] != "approved":
-        raise ValueError("Step 6 requires current Agent and actual human acceptance")
+        pair = state.get("reviewer_pair")
+        second_reviewer = {("agent", "typesafe"): "TypeSafe", ("agent", "delegate"): "authorized delegate"}.get(
+            tuple(pair or ()), "actual human")
+        raise ValueError(f"Step 6 requires current Agent and {second_reviewer} acceptance")
     if manifest.get("delivery"):
         record = require_delivery(root)
         return {"status": "pass", "idempotent": True, "delivery": record}
     revision = current_revision(manifest, 6)
     candidate = read_json(root / revision["artifact"]["json"])
-    accepted = state.get("human") or state.get("typesafe")
-    if any(item.get("schema_version") == "step6.delivery_revocation.v1"
-           and item.get("receipt_id") == accepted["receipt_id"]
-           for item in manifest.get("delivery_history", [])):
+    accepted = _delivery_acceptance(state)
+    if accepted is None:
+        raise ValueError("delivery does not bind the current accepted candidate")
+    if _delivery_revoked(manifest, candidate["version"]):
         raise ValueError("this acceptance was revoked; create and review a new candidate")
     staging = Path(candidate["package_path"])
     ledger = candidate["files"]

@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from excel_to_act.steps.native_policy import has_native_macro_policy
 from excel_to_act.steps.conversion_workflow import (
     _require_writable,
     append_stage_artifact,
@@ -895,8 +896,8 @@ def _report_markdown(
             oracle_link = _link("native workbook oracle record", oracle_path,
                                 workflow_root, report_directory) if oracle_path else "native workbook oracle"
             method_lines.append(f"Native workbook comparison: {_plain(oracle_engine)} was the recorded oracle; {oracle_link} is linked.")
-            if "macros_executed" in oracle:
-                method_lines.append(f"Macros executed for the oracle run: {_plain(oracle.get('macros_executed'))}.")
+            if has_native_macro_policy(oracle):
+                method_lines.append("The oracle confirmed the native Excel macro policy.")
             overrides = oracle.get("input_overrides")
             if isinstance(overrides, list):
                 method_lines.append("Oracle input overrides: none recorded." if not overrides
