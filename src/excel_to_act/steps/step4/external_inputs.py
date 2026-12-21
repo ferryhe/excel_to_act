@@ -528,7 +528,7 @@ def capture_external_inputs(workflow_dir: Path, rate_file: Path | None = None) -
         payload["external_capture_sha256"] = _json_hash(payload)
         artifact_path = attempt_dir / "external_inputs.json"
         artifact_path.write_bytes((json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8"))
-        markdown = ["# Step 4 External Input Capture", "", "Status: **Pass**", "",
+        markdown = ["# External Input Capture", "", "Status: **Pass**", "",
                     f"Source SHA-256: `{source_hash}`",
                     f"Step 3 revision: {stage3_revision['revision']} / `{stage3_revision['artifact']['json_sha256']}`",
                     f"Catalog revision: {context['boundary_reference']['revision']} / `{context['boundary_reference']['boundary_sha256']}`",

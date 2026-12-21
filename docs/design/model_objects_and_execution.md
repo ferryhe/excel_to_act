@@ -32,6 +32,10 @@ Run the usual report command with `--preview-out NEW_DIR` to exercise the same c
 
 ## Step 3 ontology
 
+In the eight-step Studio workflow, the fourth step is automatic. Subsequent references to the Step 4 compiler below use its original review stage ID, displayed as Step 5. The automatic plan distinguishes formula structure from dependencies on policy (P), scenario (S) and projection period (T). A table indexed by age alone does not establish T. For v2 designs, `step4.ontology.v1` retains each source calculation and adds `classification` with its method, dimensions, optimization candidate and evidence. The original `execution` and `variation_axes` fields describe Step 3 declarations. An observed dependency applies to the tested paths. Unresolved alternatives remain visible in the static plan.
+
+Independent requests can run on separate CPU workers. Within a batch, a worker may reuse a checked scalar formula at the same position when the program, references and typed values match. Each request retains its own branch evidence and full active cells. Mixed dependencies and recurrence order stay intact. Unproven reads follow the normal evaluator. The Step 5 CPU trial compares this batch with individual calls and has no effect on formal Excel acceptance.
+
 The `ontology` member of a semantic design report follows [step3.ontology.v2](../../schemas/step3_ontology.schema.json). Step 4 consumes its `act.operators.v1` programs. The accompanying `object_analysis` contains dependency evidence and optimization candidates. A public result binds to its producer, so exporting a calculated object never repeats its formula.
 
 | Section | Definition |

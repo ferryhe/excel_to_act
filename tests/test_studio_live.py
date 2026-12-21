@@ -1,4 +1,5 @@
 from base64 import b64encode
+from gzip import decompress
 from http.client import HTTPConnection
 from io import BytesIO
 import json
@@ -11,7 +12,7 @@ import pytest
 
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.views import studio_codex, studio_drafts
-from excel_to_act.views.studio_live import Studio
+from excel_to_act.views.studio_live import Studio, excel_names
 from excel_to_act.views.studio_server import make_server
 from test_studio import studio_workflow  # noqa: F401
 
@@ -21,6 +22,23 @@ def live(studio_workflow):  # noqa: F811
     root, _, report, ontology = studio_workflow
     workflow.append_stage_artifact(root, 3, "design.json", {**report, "ontology": ontology}, "Test")
     return Studio(root.parent.parent, root.parent.name)
+
+
+def test_last_branch_gaps_are_read_only_and_bound_to_the_model(tmp_path):
+    from excel_to_act.views.studio_guidance import _branch_gaps
+
+    path = tmp_path / "stage5" / "branch-gaps.json"
+    path.parent.mkdir()
+    gap = dict(schema_version="step5.branch_gaps.v1", source_sha256="workbook", stage4_artifact_sha256="model",
+               cases=32, outputs=128, formulas=900, differences=0, covered=1, outcomes=2, exceptions=0,
+               gaps=[{"cell": "Premium!W9", "arm": "obj:1:ifna/fallback"}])
+    path.write_bytes(workflow.json_bytes(gap))
+    assert _branch_gaps(tmp_path, "workbook", "model") == gap
+    assert _branch_gaps(tmp_path, "new-source", "model") is None
+    assert _branch_gaps(tmp_path, "workbook", "changed") is None
+    for invalid in [dict(gap, differences=1), dict(gap, gaps=[{}]), dict(gap, gaps=[])]:
+        path.write_bytes(workflow.json_bytes(invalid))
+        assert _branch_gaps(tmp_path, "workbook", "model") is None
 
 
 def request_body(data, **fields):
@@ -66,6 +84,24 @@ def test_stage_conversation_respects_matrix_selection(live, monkeypatch, fields,
     result = live._agent(Path(data["workflow"]), data, {
         "mode": "chat", "stage": 3, "conversation": True, "message": "Check", **fields}, print)
     assert result["answer"] == "Checked"
+
+
+def test_calculation_chat_explains_the_plan_without_design_actions(live, monkeypatch):
+    data = live.page()
+    data["calculation"].update(status="pass", markdown="Unresolved recurrence", summary={"classified": 2})
+
+    def invoke(task, *, response_schema):
+        assert task["step"]["display_step"] == 4 and task["step"]["stage"] == 0
+        assert task["calculation"]["excerpt"] == "Unresolved recurrence"
+        assert "current" not in task and "candidates" not in task
+        assert response_schema["properties"]["action"]["enum"] == ["answer"]
+        return {"answer": "Checked", "action": "answer"}
+
+    monkeypatch.setattr(studio_codex, "_invoke", invoke)
+    result = live._agent(Path(data["workflow"]), data, {
+        "mode": "chat", "stage": 0, "conversation": True, "includeMatrix": True,
+        "message": "这一步的输入和输出有哪些风险？"}, print)
+    assert result["answer"] == "Checked" and result["stage"] == 0
 
 
 def test_background_discovery_keeps_batches_and_resumes_without_approval(live, monkeypatch):
@@ -238,11 +274,22 @@ def test_studio_transport_enforces_local_session_and_serves_reports(live, tmp_pa
             status, html = request("GET", "/", headers=login)
             assert status == 200 and "connect-src 'self'" in html
             assert server.password not in html and login["Authorization"] not in html
+            for encodings, compressed in (("GZip; q=0.8, br", True), ("*", True),
+                                          ("gzip;q=0, *;q=1", False), ("gzip;q=0.5, identity;q=1", False)):
+                client.request("GET", "/", headers={**login, "Accept-Encoding": encodings})
+                result = client.getresponse()
+                content = result.read()
+                assert result.status == 200 and result.getheader("Vary") == "Accept-Encoding"
+                assert result.getheader("Cache-Control") == "no-store"
+                assert len(content) == int(result.getheader("Content-Length"))
+                assert result.getheader("Content-Encoding") == ("gzip" if compressed else None)
+                assert (decompress(content) if compressed else content).decode() == html
             data = json.loads(html.split('id="studio-data" type="application/json">')[1].split("</script>")[0])
             token = {**login, **origin, "X-Studio-Token": data["live"]["token"]}
             assert request("GET", "/?project=..", headers=login)[0] == 400
             assert request("GET", "/", headers={"Host": "wrong.example"})[0] == 403
             assert request("POST", "/api/decision", "{}", {**origin, "X-Studio-Token": data["live"]["token"]})[0] == 401
+            assert request("POST", "/api/decision", "{", {**origin, "Content-Length": "100"})[0] == 401
             assert request("POST", "/api/save", "{}", {**login, **origin})[0] == 403
             assert request("POST", "/api/save", "{}", {**login, "X-Studio-Token": data["live"]["token"]})[0] == 403
             assert request("POST", "/api/save", "{}", {**token, "Origin": "https://wrong.example"})[0] == 403
@@ -307,6 +354,71 @@ def test_status_cache_expires_when_workbook_changes(live):
     refreshed = live.page()
     assert refreshed["reportsOnly"] and not refreshed["live"]["verifiedAt"]
     assert refreshed["activeDelivery"] is None
+
+
+def test_cell_names_cache_checks_workbook_and_design_binding(live, monkeypatch, tmp_path):
+    from excel_to_act.views import studio_excel
+
+    root = live.root(live.default)
+    _, manifest = workflow.load_workflow(root)
+    source = tmp_path / "sealed.xlsx"
+    source.write_bytes(b"sealed")
+    manifest["source"].update(step1_source_copy_path=str(source), workbook_sha256=workflow.hash_file(source))
+    workflow._write_manifest(root, manifest)
+    data = {"origin": "native", "ontology": {"calculations": {}, "inputs": {}}, "fingerprint": "first"}
+    names = {"Sheet!A1": ("Premium", None)}
+    calls = []
+
+    def display_names(*args, **kwargs):
+        calls.append(args)
+        return names
+
+    monkeypatch.setattr(studio_excel, "display_names", display_names)
+    cache = {}
+    assert excel_names(root, data, cache=cache) == names
+    excel_names(root, data, cache=cache).clear()
+    assert excel_names(root, data, cache=cache) == names and len(calls) == 1
+    assert excel_names(root, {**data, "fingerprint": "second"}, cache=cache) == names and len(calls) == 2
+    source.write_bytes(b"edited")
+    assert excel_names(root, {**data, "fingerprint": "second"}, cache=cache) == {} and len(calls) == 2
+
+
+def test_preview_validation_cache_keeps_file_checks_and_isolates_snapshots(studio_workflow):  # noqa: F811
+    from excel_to_act.views.studio import _step3_snapshot
+    from excel_to_act.views.studio_design import design_path, load_ontology_preview
+
+    root, boundary, report, ontology = studio_workflow
+    _, manifest = workflow.load_workflow(root)
+    artifact = boundary["artifact"]
+    stage = {"revision": boundary["revision"], "jsonSha256": artifact["json_sha256"],
+             "mdSha256": artifact["md_sha256"]}
+    design = design_path(root, manifest)
+    design.parent.mkdir()
+    design.write_text("{}", encoding="utf-8")
+    preview = design.with_suffix(".report.json")
+    payload = {**report, "status": "preview", "ontology": ontology,
+               "input_boundary_reference": {"revision": stage["revision"], "artifact": artifact}}
+    preview.write_bytes(workflow.json_bytes(payload))
+    pointer = design.with_suffix(".preview.json")
+    reference = {"path": str(preview), "design": workflow.hash_file(design), "sha256": workflow.hash_file(preview)}
+    pointer.write_bytes(workflow.json_bytes(reference))
+    validated = set()
+
+    def snapshot():
+        loaded, ref = load_ontology_preview(root, manifest, stage)
+        view = {"jsonPath": ref["path"], "jsonSha256": ref["sha256"]}
+        return _step3_snapshot(loaded, view, manifest["source"], None, validated=validated)
+
+    snapshot()["ontology"]["review"].clear()
+    assert validated and snapshot()["ontology"]["review"] == ontology["review"]
+    ontology["semantic_plan_sha256"] = "a" * 64
+    preview.write_bytes(workflow.json_bytes(payload))
+    with pytest.raises(ValueError, match="Design preview changed"):
+        snapshot()
+    reference["sha256"] = workflow.hash_file(preview)
+    pointer.write_bytes(workflow.json_bytes(reference))
+    with pytest.raises(ValueError, match="semantic plan hash"):
+        snapshot()
 
 
 def test_status_cache_includes_prior_boundary_inputs_and_delivery_files(live, tmp_path):

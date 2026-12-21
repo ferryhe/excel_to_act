@@ -1,8 +1,8 @@
 # Excel-to-Act 工作台设计与接入步骤
 
-右侧保留对话和当下需要的决定。中间一次显示一个结果，左侧跟踪七步进度。先稳定项目数据接口，再替换会话执行方式，最后按需要升级界面。
+右侧保留对话和当下需要的决定。中间一次显示一个结果，左侧跟踪八步进度。第 4 步自动分类，没有单独的审批编号。第 5 至 8 步沿用审批编号 4 至 7。
 
-## 本轮代码整理
+## 项目目录
 
 | 位置 | 职责 | 处理 |
 | --- | --- | --- |
@@ -11,7 +11,11 @@
 | [workbench/evidence.py](../../src/excel_to_act/workbench/evidence.py) | 核对版本、报告哈希、已提交情景和对应费率请求 | Web 与 MCP 调用同一实现，移除分散的私有实现 |
 | [workbench/ontology.py](../../src/excel_to_act/workbench/ontology.py) | 本体字段、名称、公式证据、依赖和待补定义 | 把对象读取从 Codex 调用中抽出，支持按对象类型检索和分页追踪 |
 | [interfaces/mcp_server.py](../../src/excel_to_act/interfaces/mcp_server.py) | MCP 协议和参数校验，每个进程固定一个项目 | 复用 Studio 的项目快照、工作簿窗口、建议校验与版本保存 |
-| [steps](../../src/excel_to_act/steps) | Excel 采证、转换、对账、审批和交付 | 继续保留现有七步和第 3 步的独立边界确认 |
+| [steps](../../src/excel_to_act/steps) | 采证、分析、生成、对账、审批和交付 | 保留七个审批编号及第 3 步的输入边界确认 |
+| [计算计划](../../src/excel_to_act/steps/calculation_plan.py) | 第 4 步分类与优化建议 | 分类写入派生本体，保留已批准设计和原始本体 |
+| [验收范围](../../src/excel_to_act/steps/step5/output_scope.py) 和 [自动补测](../../src/excel_to_act/steps/step5/supplement.py) | 第 6 步从正式输出倒推分支，单独记录探索情景 | 工作台和命令行共用对账逻辑，补测不改变正式支持范围 |
+| [技能](../../.agents/skills) 和 [打包工具](../../tools/build_skill.py) | 转换技能、性能评估技能及发行构建 | 转换技能的安装包随附同版 Python 运行包 |
+| [tests](../../tests) 和 [examples](../../examples) | 回归测试和可分发示例 | 实际工作簿放在本机 `input/`，项目、审批记录和构建检查保留在 `output/` |
 
 工作台仍使用原生 TypeScript、Python 本地服务和 SQLite。更换 React、HTTP 框架或打包桌面客户端都不影响本轮接口。当前的 Codex 对话仍使用短任务，每次最多带最近六条消息。网页历史与模型原生线程是两种记录。
 
@@ -49,8 +53,8 @@ excel-to-act mcp --projects output --project demo --studio-port 8765 --expected-
 
 | 工具 | 用法和边界 |
 | --- | --- |
-| `workflow_status` | 读取七步、审批记录、当前输入边界和矩阵摘要。`reportsOnly` 为真时只做了报告核对，完整依赖核验仍由工作台执行 |
-| `read_stage_report` | 分页读取第 1 到 7 步或 `boundary` 的 Markdown 或 JSON。续页带上前页的 `sha256` 作为 `expected_sha` |
+| `workflow_status` | 按 `steps` 读取八步进度，按 `approval_stage` 对应审批记录。`reportsOnly` 为真时只做了报告核对，完整依赖核验仍由工作台执行 |
+| `read_stage_report` | 按审批编号 1 至 7 分页读取 Markdown 或 JSON。用 `boundary` 读取输入边界，用 `calculation` 读取第 4 步计算计划。续页带上前页的 `sha256` 作为 `expected_sha` |
 | `inspect_workbook` | 按工作表和从 1 开始的行列读取封存副本，单次最多 16 行 12 列。公式值来自保存时的缓存，工具不会打开 Excel 或执行宏 |
 | `search_ontology` | 用业务名、Excel 名、地址或带类型的键查找对象。优先精确匹配，可限定 `input`、`calc`、`output` |
 | `trace_dependencies` | 用搜索返回的键读取本体中的直接上下游、公式和行偏移。根据需要沿相邻键继续。范围限于已建立的本体 |

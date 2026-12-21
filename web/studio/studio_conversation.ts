@@ -31,7 +31,7 @@ function scopeSummary(index:number) {
     ${outputs?.length?`<div class="focus-scope"><span>${esc(label)} · ${t("输出","Outputs")}</span> ${esc(outputs.join(" · "))}${detail}</div>`:""}
   `;
 }
-function conversationNext(r:Report,next:string) {
+function conversationNext(r:StudioReport,next:string) {
   if (!canConfigureMatrix()) return next;
   if (baselineMode) {
     if (r.revision && r.status!=="stale" && !(r.boundaryOnly && r.guide?.status==="rejected")) return next;
@@ -54,9 +54,9 @@ function conversationNext(r:Report,next:string) {
   return next;
 }
 function conversationNotes(recent:ChatMessage[]) {
-  const index=Number(page), r=data.stages[index], m=index===2 && !baselineMode?live.matrix:undefined;
+  const index=Number(page), r=stageReport(index), m=index===2 && !baselineMode?live.matrix:undefined;
   const review=m?.revision && !m.submitted && !m.published && designPhase(r)===1?m.review?.answer:
-    [r.human,r.agent,r.typesafe].find(x=>x?.decision==="reject")?.message || (r.guide?.approve && r.agent?.message);
+    [r.human,r.delegate,r.agent,r.typesafe].find(x=>x?.decision==="reject")?.message || (r.guide?.approve && r.agent?.message);
   const messages=$("codex-messages");
   if (review && !recent.some(x=>x.content===review))
     messages.insertAdjacentHTML("beforeend",`<article class="message"><strong>${t("需要核对","For review")}</strong>${review===r.human?.message?markdown(review):feedback(review,true)}</article>`);

@@ -170,9 +170,9 @@ def step2_agent() -> None:
 def step1_report(
     run: Path = typer.Option(..., "--run", exists=True, file_okay=False, readable=True,
                              help="Finalized Step 1 per-source run directory"),
-    out: Path = typer.Option(..., "--out", help="New native seven-stage workflow directory"),
+    out: Path = typer.Option(..., "--out", help="New native eight-step workflow directory"),
 ) -> None:
-    """Create the first reviewable checkpoint in a native seven-stage workflow."""
+    """Create the first reviewable checkpoint in a native eight-step workflow."""
     result = create_step1_checkpoint(run, out)
     _emit_json(result)
     if result.get("status") != "pass":
@@ -305,6 +305,35 @@ def workflow_status_command(
         raise typer.Exit(code=1) from exc
 
 
+@workflow_app.command("calculate")
+def workflow_calculate(
+    workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+) -> None:
+    """Classify calculations and save the derived ontology and optimization candidates for Step 5."""
+    from excel_to_act.steps.calculation_plan import calculate
+
+    try:
+        _emit_json(calculate(workflow))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        _emit_json({"status": "blocked", "reason": str(exc)})
+        raise typer.Exit(code=1) from exc
+
+
+@workflow_app.command("batch")
+def workflow_batch(
+    workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+    workers: int = typer.Option(1, "--workers", min=1, max=4),
+) -> None:
+    """Compare the approved Python model's CPU batch with independent serial calls."""
+    from excel_to_act.steps.calculation_batch import run_batch_trial
+
+    try:
+        _emit_json(run_batch_trial(workflow, workers))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        _emit_json({"status": "blocked", "reason": str(exc)})
+        raise typer.Exit(code=1) from exc
+
+
 @workflow_app.command("attach")
 def workflow_attach(
     parent: Path = typer.Option(..., "--parent", exists=True, file_okay=False,
@@ -387,12 +416,12 @@ def workflow_typesafe(
 def workflow_confirm(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
     stage: int = typer.Option(..., "--stage", min=1, max=7),
-    reviewer: str = typer.Option(..., "--reviewer", help="agent or human; human requires an explicit response"),
+    reviewer: str = typer.Option(..., "--reviewer", help="agent, human with an explicit response, or delegate with authorization evidence"),
     decision: str = typer.Option(..., "--decision", help="approve; use workflow reject for rejection"),
     message: str = typer.Option(..., "--message", help="Review evidence or the user's explicit response"),
     return_to: int | None = typer.Option(None, "--return-to", min=1, max=7,
                                          help="Required when rejecting; stage to revise"),
-    evidence: Path | None = typer.Option(None, "--evidence", hidden=True),
+    evidence: Path | None = typer.Option(None, "--evidence", help="Authorization JSON required for delegated approval"),
 ) -> None:
     """Record a review receipt for the exact current stage artifact."""
     try:
@@ -938,6 +967,8 @@ def step5_reconcile(
 @step5_app.command("run-variations")
 def step5_run_variations(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+    output_scope: bool = typer.Option(False, "--output-scope",
+                                     help="Verify every approved scalar output against finite source traces and probe new combinations."),
     exception_report: list[Path] | None = typer.Option(
         None, "--exception-report", exists=True, dir_okay=False, readable=True,
         help="Repeat for each reviewed error-injection test",
@@ -945,7 +976,7 @@ def step5_run_variations(
 ) -> None:
     """Run every approved case in Excel and Python and prepare formal Step 5 review."""
     _reject_upstream_write(workflow)
-    result = run_variations(workflow, exception_reports=exception_report)
+    result = run_variations(workflow, exception_reports=exception_report, output_scope=output_scope)
     _emit_json(result)
     if result.get("status") != "pass":
         raise typer.Exit(code=1)
@@ -955,6 +986,8 @@ def step5_run_variations(
 def step5_finalize_cases(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
     case_report: list[Path] = typer.Option(..., "--case-report", exists=True, dir_okay=False, readable=True),
+    output_scope: bool = typer.Option(False, "--output-scope",
+                                     help="Verify every approved scalar output against finite source traces and probe new combinations."),
     exception_report: list[Path] | None = typer.Option(
         None, "--exception-report", exists=True, dir_okay=False, readable=True,
         help="Error-injection probe kept outside the branch coverage denominator",
@@ -962,7 +995,7 @@ def step5_finalize_cases(
 ) -> None:
     """Create one formal Stage 5 pair from every current approved exact-case receipt."""
     _reject_upstream_write(workflow)
-    result = finalize_cases(workflow, case_report, exception_reports=exception_report or [])
+    result = finalize_cases(workflow, case_report, exception_reports=exception_report or [], output_scope=output_scope)
     _emit_json(result)
     if result.get("status") != "pass":
         raise typer.Exit(code=1)

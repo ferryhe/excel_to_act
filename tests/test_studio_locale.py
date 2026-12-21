@@ -9,10 +9,10 @@ import pytest
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.views.studio import build_studio
 from excel_to_act.views.studio_server import make_server
-from test_studio import studio_workflow  # noqa: F401
+from test_studio import studio_reconciliation, studio_workflow  # noqa: F401
 
 
-def test_studio_locale_and_theme(studio_workflow, tmp_path):  # noqa: F811
+def test_studio_locale_and_theme(studio_workflow, studio_reconciliation, tmp_path):  # noqa: F811
     playwright = pytest.importorskip("playwright.sync_api")
     root, _, report, ontology = studio_workflow
     # The live Studio discovers project/workflow directories.
@@ -26,6 +26,7 @@ def test_studio_locale_and_theme(studio_workflow, tmp_path):  # noqa: F811
     workflow.append_stage_artifact(root, 1, "source.json", {"status": "pass"}, "# 原始源报告")
     workflow.record_decision(root, 1, "agent", "approve", "独立复核原文")
     workflow.append_stage_artifact(root, 3, "design.json", {**report, "ontology": ontology}, "# 原始设计报告")
+    workflow.append_stage_artifact(root, 5, "validation_report.json", studio_reconciliation, "# Validation evidence")
     snapshot = tmp_path / "studio.html"
     build_studio(root, snapshot)
     with make_server(projects, project.name) as server, playwright.sync_playwright() as pw:
@@ -46,6 +47,13 @@ def test_studio_locale_and_theme(studio_workflow, tmp_path):  # noqa: F811
             page.goto(f"http://127.0.0.1:{server.server_port}")
             second = context.new_page()
             second.goto(page.url)
+            page.locator("#steps [data-value='4']").click()
+            scope = page.locator("#output-validation-scope")
+            playwright.expect(scope).to_contain_text("本次合同的验证范围")
+            playwright.expect(scope).to_contain_text("<GP>")
+            playwright.expect(scope).to_contain_text("6 / 6 个情景数值一致")
+            playwright.expect(scope).to_contain_text("新发现的单个分支结果 0")
+            playwright.expect(scope).to_contain_text("此前未见的分支与动态范围组合 6")
             page.locator("#steps [data-value='0']").click()
             playwright.expect(page.locator(".guide-next h2")).to_have_text("待人工确认")
             light = page.locator(".approvals").evaluate("(el) => getComputedStyle(el).backgroundColor")
@@ -57,6 +65,13 @@ def test_studio_locale_and_theme(studio_workflow, tmp_path):  # noqa: F811
             playwright.expect(page.locator(".approvals")).to_contain_text("Approval history")
             playwright.expect(page.locator(".approvals")).to_contain_text("独立复核原文")
             playwright.expect(page.locator("#stage-report")).to_contain_text("原始源报告")
+            page.locator("#steps [data-value='4']").click()
+            playwright.expect(scope).to_contain_text("Validation scope for this contract")
+            playwright.expect(scope).to_contain_text("Branch outcomes matching between the source formula trace and the Python model 8 / 8")
+            playwright.expect(scope).to_contain_text("Excel recalculation checks output and formula values.")
+            playwright.expect(scope).to_contain_text("Previously unobserved combinations of branches and dynamic ranges 6")
+            playwright.expect(page.locator("#comparison-summary")).to_contain_text("32")
+            page.locator("#steps [data-value='0']").click()
             page.click("#open-codex")
             page.get_by_role("button", name="Approve as human").first.click()
             playwright.expect(page.locator("#dialog")).to_contain_text("I reviewed the current report")

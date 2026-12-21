@@ -10,6 +10,7 @@ from typing import Any
 
 from excel_to_act.schemas.step3_ontology import ModelOntology
 from excel_to_act.steps import conversion_workflow as conversion
+from excel_to_act.steps.calculation_plan import classified_ontology, plan_status
 from excel_to_act.steps.step3.tools.interface import _artifact_path
 
 
@@ -80,6 +81,7 @@ def _preview_targets(saved: list[dict], proposed: Any, ontology: ModelOntology) 
 
 def _step3_snapshot(
     report: dict[str, Any], stage: dict[str, Any], source: dict[str, Any], external: Path | None,
+    *, validated: set | None = None,
 ) -> dict[str, Any]:
     view = {"design": None, "designDraft": None, "analysisPath": "",
             "ontology": None, "ontologyProvenance": None}
@@ -124,10 +126,15 @@ def _step3_snapshot(
         provenance = {"kind": "embedded", "path": stage["jsonPath"], "sha256": stage["jsonSha256"]}
 
     if provenance is not None:
-        ontology = ModelOntology.model_validate(model)
-        if (ontology.source_sha256 != identity["workbook_sha256"]
-                or ontology.semantic_plan_sha256 != plan_hash):
-            raise ValueError("Ontology workbook or semantic plan hash differs from the Step 3 design")
+        binding = (provenance["path"], provenance["sha256"], identity["workbook_sha256"], plan_hash)
+        if preview_design is not None or validated is None or binding not in validated:
+            ontology = ModelOntology.model_validate(model)
+            if (ontology.source_sha256 != identity["workbook_sha256"]
+                    or ontology.semantic_plan_sha256 != plan_hash):
+                raise ValueError("Ontology workbook or semantic plan hash differs from the Step 3 design")
+            if validated is not None:
+                validated.clear()
+                validated.add(binding)
         if preview_design is not None:
             targets = _preview_targets(design["targets"], preview_design.get("targets"), ontology)
             design = {**design, "targets": targets}
@@ -187,8 +194,36 @@ def _snapshot(workflow: Path, ontology: Path | None, *, reports_only: bool = Fal
             view["reportStatus"] = report.get("status")
             if stage == 4:
                 view["caseCount"] = report.get("verified_request_variant_count", 0)
+                if report.get("code_statistics"):
+                    view["codeStatistics"] = report["code_statistics"]
+                view["batchModel"] = (view["caseCount"] or 0) >= 2 and (
+                    "axes" in (report.get("calculation_plan") or {}).get("summary", {}))
             if stage == 5 and origin == "native":
                 view["baselineOnly"] = bool(conversion._variation_gap(manifest, report))
+                if report.get("execution_mode") == "exact_cases":
+                    counts = report.get("compared") or {}
+                    coverage = report.get("branch_coverage") or {}
+                    view["comparison"] = {"cases": counts.get("exact_cases"),
+                                          "outputs": counts.get("named_targets"),
+                                          "formulas": counts.get("active_formula_members"),
+                                          "differences": report.get("mismatch_count"),
+                                          "covered": coverage.get("covered"), "outcomes": coverage.get("outcomes")}
+                    scope = report.get("output_scope")
+                    if (view["mdSha256"] and isinstance(scope, dict)
+                            and scope.get("schema_version") == "step5.output_scope.v1"):
+                        summary = {key: scope[key] for key in (
+                            "targets", "calculation_count", "ontology_calculations", "formula_addresses",
+                            "active_sites", "catalog_sites", "required_outcomes", "observed_outcomes",
+                            "verified_fallbacks", "unobserved_outcomes", "supplement",
+                        ) if key in scope}
+                        extra = report.get("supplemental_evidence")
+                        path_count = extra.get("new_branch_path_count") if isinstance(extra, dict) else None
+                        if type(path_count) is int and path_count >= 0:
+                            summary["new_branch_path_count"] = path_count
+                        view["comparison"]["outputScope"] = summary
+            if stage in (6, 7) and origin == "native":
+                package = report if stage == 6 else report.get("delivery") or {}
+                view["packageVersion"] = package.get("version")
             if stage == 3:
                 view["boundaryOnly"] = report.get("schema_version") == "step3.input_boundary.v1"
                 if view["boundaryOnly"]:
@@ -198,6 +233,8 @@ def _snapshot(workflow: Path, ontology: Path | None, *, reports_only: bool = Fal
                 elif report.get("schema_version") == _DESIGN_REPORT:
                     view["boundaryRevision"] = (report.get("input_boundary_reference") or {}).get("revision")
                     view["boundaryOutputs"] = [row["selector"] for row in report["design"]["targets"]]
+                    if isinstance(report.get("case_semantics"), list):
+                        view["caseCount"] = len(report["case_semantics"])
         stages.append(view)
         if stage == 3:
             report3 = report
@@ -237,6 +274,18 @@ def _snapshot(workflow: Path, ontology: Path | None, *, reports_only: bool = Fal
             "stages": stages, "nextPermittedStage": status["next_permitted_stage"],
             "inputBoundary": boundary, "reportsOnly": reports_only,
             "activeDelivery": None if reports_only else status.get("active_delivery") is not None, **design}
+    if origin == "native":
+        state = plan_status(root, manifest, stages[2]["status"])
+        pointer = manifest.get("calculation_plan") if state["status"] == "pass" else None
+        data["calculation"], plan = _stage_snapshot(root, state, pointer)
+        if (data["calculation"]["status"] == "pass" and state["summary"].get("classified_ontology")
+                and (data["ontologyProvenance"] or {}).get("kind") == "embedded"):
+            # Reuse the already validated Step 3 graph instead of decoding another large copy.
+            data["ontology"] = classified_ontology(data["ontology"], plan)
+            data["ontologyProvenance"].update(classificationRevision=pointer["revision"],
+                                              classificationSha256=pointer["artifact"]["ontology_sha256"])
+        if data["nextPermittedStage"] == 4 and state["status"] != "pass":
+            data["nextPermittedStage"] = 0
     if not live:
         data["fingerprint"] = conversion.hash_bytes(conversion.json_bytes([manifest_hash, data]))
     return data
@@ -270,16 +319,19 @@ def build_studio(
     except OSError:
         out.unlink(missing_ok=True)
         raise
-    return {"status": "pass", "path": str(out), "stages": len(data["stages"]), "ontology": data["ontology"] is not None}
+    return {"status": "pass", "path": str(out), "stages": len(data["stages"]) + int("calculation" in data),
+            "ontology": data["ontology"] is not None}
 
 
 def render_studio(data: dict[str, Any]) -> str:
     assets = files("excel_to_act.views")
     template = assets.joinpath("studio.html").read_text(encoding="utf-8")
-    if "live" in data:
+    live = "live" in data
+    if live:
         template = template.replace("default-src 'none'", "default-src 'none'; connect-src 'self'")
     replacements = {
-        "__STUDIO_DATA__": json.dumps(data, ensure_ascii=True, allow_nan=False).replace("<", "\\u003c"),
+        "__STUDIO_DATA__": json.dumps(data, ensure_ascii=not live, allow_nan=False,
+                                      separators=(",", ":") if live else None).replace("<", "\\u003c"),
         "__STUDIO_CSS__": assets.joinpath("studio.css").read_text(encoding="utf-8"),
         "__STUDIO_JS__": assets.joinpath("studio.js").read_text(encoding="utf-8"),
     }

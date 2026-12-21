@@ -17,15 +17,34 @@ from excel_to_act.workbench.evidence import stage_report, submitted_cases
 from excel_to_act.workbench.ontology import BATCH_SIZE, remaining_objects
 
 
-def excel_names(root, data, headers=None):
-    if data["ontology"] and data["origin"] == "native":
-        from excel_to_act.views.studio_excel import display_names
+def excel_names(root, data, headers=None, *, cache=None):
+    if not data["ontology"] or data["origin"] != "native":
+        return {}
+    from excel_to_act.views.studio_excel import display_names
 
-        source = workflow.load_workflow(root)[1]["source"]
-        if source.get("step1_source_copy_path"):
-            return display_names(Path(source["step1_source_copy_path"]), source["workbook_sha256"],
-                                 data["ontology"]["calculations"], inputs=data["ontology"]["inputs"], headers=headers)
-    return {}
+    source = workflow.load_workflow(root)[1]["source"]
+    if not source.get("step1_source_copy_path"):
+        return {}
+    path = Path(source["step1_source_copy_path"])
+    digest = source["workbook_sha256"]
+    if headers is not None:
+        cache = None
+    provenance = data.get("ontologyProvenance") or {}
+    key = (root, path, digest, data.get("fingerprint"), provenance.get("classificationSha256"))
+    cached = cache.get(key) if cache is not None else None
+    names = cached if cached is not None else display_names(
+        path, digest, data["ontology"]["calculations"], inputs=data["ontology"]["inputs"], headers=headers)
+    if cache is None or not names:
+        return names
+    try:
+        if workflow.hash_file(path) != digest:
+            return {}
+    except OSError:
+        return {}
+    if cached is None:
+        cache.clear()
+        cache[key] = names
+    return names.copy()
 
 
 def _saved_discovery(root, data):
@@ -112,6 +131,8 @@ def _input_stamps(manifest):
     for revision in revisions:
         if revision:
             paths.update(ref["path"] for ref in revision.get("input_files", {}).values())
+            paths.update(item["delegated_authorization"]["path"] for item in revision.get("decisions", [])
+                         if (item.get("delegated_authorization") or {}).get("path"))
     delivery = manifest.get("delivery")
     if delivery:
         package = Path(delivery["path"])
@@ -189,6 +210,8 @@ class Studio:
         self.jobs = {}
         self.active = {}
         self.verified = {}
+        self._validated_preview = set()
+        self._cell_names = {}
         if project:
             self.root(project)
 
@@ -204,7 +227,7 @@ class Studio:
         return path
 
     def snapshot(self, project, *, verify=False):
-        from excel_to_act.views.studio_actions import action_catalog
+        from excel_to_act.views.studio_actions import action_catalog, batch_action
 
         root = self.root(project)
         manifest = workflow.hash_file(root / workflow.MANIFEST_NAME)
@@ -224,7 +247,7 @@ class Studio:
                 if draft:
                     report, ref = draft
                     view = _step3_snapshot(report, {"jsonPath": ref["path"], "jsonSha256": ref["sha256"]},
-                                           data["source"], None)
+                                           data["source"], None, validated=self._validated_preview)
                     view["ontologyProvenance"]["kind"] = "draft"
                     data.update(view)
             except (KeyError, ValueError, OSError, TypeError):
@@ -245,6 +268,7 @@ class Studio:
         if quick:
             cached = self.verified.get(root)
             if (cached and cached[0] == manifest and all(s["status"] != "stale" for s in data["stages"])
+                    and (data.get("calculation") or {}).get("status") != "stale"
                     and (data["inputBoundary"] or {}).get("status") != "stale"
                     and cached[2] == _input_stamps(content)
                     and cached[1]["ontologyProvenance"] == data["ontologyProvenance"]):
@@ -278,6 +302,16 @@ class Studio:
                 except (OSError, ValueError, KeyError, TypeError):
                     pass  # An optional engineering comparison never determines approval.
         guide_workflow(root, content, data)
+        if (origin == "native" and data["calculation"]["status"] == "pass"
+                and data["calculation"]["guide"]["status"] == "complete"
+                and data["stages"][3].get("batchModel")
+                and data["stages"][3]["guide"]["status"] in ("approved", "recorded")):
+            from excel_to_act.steps.calculation_batch import saved_trial
+
+            plan = data["calculation"]
+            trial = saved_trial(root, data["stages"][3]["jsonSha256"], plan["jsonSha256"])
+            data["calculation"] = {**plan, "batchEnabled": True, **({"batch": trial} if trial else {})}
+            actions.append(batch_action())
         return data
 
     def page(self, project=None):
@@ -285,10 +319,11 @@ class Studio:
         project = project or self.default or next(iter(choices), "")
         if project:
             data = self.snapshot(project)
-            data["live"]["cellNames"] = excel_names(self.root(project), data)
+            root = self.root(project)
+            data["live"]["cellNames"] = excel_names(root, data, cache=self._cell_names)
             if not data["live"]["job"]:
-                data["live"]["discovery"] = _saved_discovery(self.root(project), data)
-            progress_path = self.root(project).parent / "studio-progress.json"
+                data["live"]["discovery"] = _saved_discovery(root, data)
+            progress_path = root.parent / "studio-progress.json"
             if not data["live"]["job"] and progress_path.is_file():
                 try:
                     previous = workflow.read_json(progress_path)
@@ -308,7 +343,7 @@ class Studio:
             if matrix and matrix.get("submitted"):
                 from excel_to_act.views.studio_matrix_native import mapping_trace
 
-                matrix["hasMappingTrace"] = bool(mapping_trace(self.root(project), matrix["submitted"]))
+                matrix["hasMappingTrace"] = bool(mapping_trace(root, matrix["submitted"]))
             if matrix and len(matrix["inputs"]) > 500:
                 data["live"]["matrix"] = {**matrix, "moreInputs": True,
                                           "inputs": [i for i in matrix["inputs"] if i["enabled"]]}
@@ -316,6 +351,7 @@ class Studio:
             data = {"title": "新建项目", "origin": "native", "source": {}, "mode": "production",
                     "fingerprint": "", "workflow": "", "reportsOnly": True, "inputBoundary": None,
                     "ontology": None, "designDraft": None, "activeDelivery": None, "nextPermittedStage": None,
+                    "calculation": {"stage": 0, "status": "missing", "revision": None, "markdown": ""},
                     "stages": [{"stage": n, "status": "pending", "revision": None, "markdown": ""}
                                for n in workflow.V2_STAGES],
                     "live": {"project": "", "version": 0, "manifest": "", "draft": None,

@@ -174,9 +174,14 @@ function renderReplay(box:HTMLElement) {
   const r=live.replay;
   const title=t("独立实算对账","Independent recalculation");
   const total=r.rows.length*r.outputs.length;
-  const count=t(`${r.rows.length} 个情景 · ${total} 个输出`,`${r.rows.length} cases · ${total} outputs`);
+  const count=t(`${r.rows.length} 个情景 · ${r.outputs.length} 个输出 · ${total} 次输出比较`,
+    `${r.rows.length} cases · ${r.outputs.length} outputs · ${total} output comparisons`);
+  const current=data.inputBoundary?.caseCount;
+  const mismatch=current && current!==r.rows.length ? `<p class="warning">${t(
+    `当前输入边界有 ${current} 个情景。这份独立记录包含 ${r.rows.length} 个情景，不能用作本次对账结果。`,
+    `The input boundary has ${current} cases. This independent record has ${r.rows.length} cases and cannot validate the current selection.`)}</p>`:"";
   box.innerHTML=`<div class="matrix-head"><div><h2>${title}</h2><p>${count} · ${t("仅供参考，不计入审批","For reference only, outside formal approval")}</p></div>
-    ${tag(t("工程复验","Engineering check"))}</div>
+    ${tag(t("工程复验","Engineering check"))}</div>${mismatch}
     <p>${esc(studioLocale==="en"?r.scopeEn:r.scope)}</p>
     <p class="matrix-note">${t("完全相等","Exact matches")} ${esc(r.exact)} / ${total} · ${t("中间公式","Intermediate formulas")} ${Number(r.formulas).toLocaleString(studioLocale)} · ${t("绝对或相对容差","Absolute or relative tolerance")} ${esc(r.tolerance)}</p>
     <p>${esc(studioLocale==="en"?r.noteEn:r.note)}</p>

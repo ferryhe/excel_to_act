@@ -1,6 +1,9 @@
 """Build a design input from a checked continuation and its approved target selection."""
 
+import json
 from pathlib import Path
+
+import pydantic_core
 
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.steps.step3.design import _STATIC_ARTIFACTS, _validate_design_content
@@ -62,10 +65,15 @@ def load_ontology_preview(root: Path, manifest: dict, stage: dict):
         return None
     ref = workflow.read_json(pointer)
     path = Path(ref["path"]).resolve()
-    if (not path.is_relative_to(design.parent) or ref["design"] != workflow.hash_file(design)
-            or ref["sha256"] != workflow.hash_file(path)):
+    if not path.is_relative_to(design.parent) or ref["design"] != workflow.hash_file(design):
         raise ValueError("Design preview changed")
-    report = workflow.read_json(path)
+    content = path.read_bytes()
+    if ref["sha256"] != workflow.hash_bytes(content):
+        raise ValueError("Design preview changed")
+    try:
+        report = pydantic_core.from_json(content)
+    except (AttributeError, ValueError):
+        report = json.loads(content.decode("utf-8"))
     boundary = report["input_boundary_reference"]
     if (report["status"] != "preview" or not report.get("ontology") or boundary["revision"] != stage["revision"]
             or boundary["artifact"]["json_sha256"] != stage["jsonSha256"]

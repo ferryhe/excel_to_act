@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from excel_to_act.steps.conversion_workflow import hash_file
+from excel_to_act.steps.calculation_batch import _requests
 from excel_to_act.steps.step3.exact_cases import _public_digest
 from excel_to_act.steps.step3.tools.interface import _support_domain
 from excel_to_act.steps.step5.variations import variation_coverage
@@ -83,6 +84,18 @@ def test_direct_rate_only_and_simultaneous_changes(tmp_path):
 def test_incomplete_matrix_cannot_pass(tmp_path, entries, reason):
     with pytest.raises(ValueError, match=reason):
         variation_coverage(_contract(tmp_path, entries))
+
+
+def test_trial_verifies_bindings_without_granting_variation_coverage(tmp_path):
+    contract = _contract(tmp_path, [("M", 10, 0.1), ("F", 15, 0.1)])
+    layout = tmp_path / "input_layout.json"
+    layout.write_text(json.dumps({"variable_contract": contract, "branch_catalog": {}}), encoding="utf-8")
+    assert [row["case_id"] for row in _requests(tmp_path)] == ["row0", "row1"]
+    with pytest.raises(ValueError, match="single-input"):
+        variation_coverage(contract)
+    (tmp_path / "r1.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="row1 approved public request"):
+        _requests(tmp_path)
 
 
 def test_random_sample_requires_seed():

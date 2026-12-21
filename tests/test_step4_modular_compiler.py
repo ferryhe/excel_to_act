@@ -6,7 +6,9 @@ import pytest
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 
+from excel_to_act.schemas.step3_ontology import Formula
 from excel_to_act.steps.step3.calculation import CalculationBlocked, FormulaEvaluator, _parse_reference
+from excel_to_act.steps.step3.operators import formula_program, lower_program
 from excel_to_act.steps.step4 import modular_runtime as runtime
 from excel_to_act.steps.step4.modular_bundle import _raw_literal
 from excel_to_act.steps.step4.modular_compiler import (
@@ -457,10 +459,16 @@ def test_offset_range_in_a_single_payment_case_keeps_the_scalar_anchor() -> None
         assert namespace["calculate_preflight"]({"loading": 0.18, "term": term}, refs) == expected
 
 
-def test_offset_range_joins_metadata_to_the_mapped_column() -> None:
-    plan, trace = _unsupported_preflight_plan("=SUM(A1:OFFSET(A1,Term-1,0))")
-    plan["adapter_metadata_cells"] = [
-        {"address": "Main!A1", "group_id": "seeds", "indices": [1], "axes": [None]}]
+@pytest.mark.parametrize("raw_seed", [False, True])
+def test_offset_range_joins_seed_to_the_mapped_column(raw_seed: bool) -> None:
+    plan, trace = _unsupported_preflight_plan("=SUM(A1:OFFSET(A1,PremPayPeriod-1,0))")
+    if raw_seed:
+        plan["variables"].append({"variable_id": "seed", "role": "raw", "shape": [],
+            "axes": [], "source_extents": [{"ref": "Main!A1", "role": "raw_input",
+                "coordinate_mapping": {"kind": "scalar", "axes": []}}]})
+    else:
+        plan["adapter_metadata_cells"] = [
+            {"address": "Main!A1", "group_id": "seeds", "indices": [1], "axes": [None]}]
     plan["variables"].append({"variable_id": "model.series", "role": "derived", "shape": [2],
         "axes": [{"name": "year"}], "dependencies": [], "source_extents": [
             {"ref": "Main!A2:A3", "role": "formula_output",
@@ -476,20 +484,28 @@ def test_offset_range_joins_metadata_to_the_mapped_column() -> None:
     def resolve_name(*_: str) -> str:
         return "values['term']"
 
-    compilation = compile_mapped_families(plan, trace, resolve_name)
+    programs = {}
+    for cell in trace["cells"]:
+        address, expression = cell["address"], cell["formula"]
+        sheet, coordinate = address.split("!")
+        program = Formula(family_id="test", origin=address, fill=address, expression=expression,
+                          program=formula_program(expression, address, projection=False)).program
+        programs[f"{sheet.casefold()}!{coordinate}"] = lower_program(
+            program, _parse_reference(address, "").min_row)
+    compilation = compile_mapped_families(plan, trace, resolve_name, programs)
     source = compilation["functions"]["calculate_preflight"]
     assert "runtime.range_to_row_offset" in source
     namespace = {"runtime": runtime}
     exec(compile(source, "formula_families.py", "exec"), namespace)
     refs = compilation["source_family_bindings"]["preflight"]
-    values = {"__adapter_metadata__": {"seeds": [100, 1, 200]}, "model.series": [2, 4]}
+    values = {"__adapter_metadata__": {"seeds": [100, 1, 200]}, "seed": 1, "model.series": [2, 4]}
     for term, expected in ((1, 1), (2, 3), (3, 7), (0, runtime.ExcelError("#REF!")),
                            (4, runtime.ExcelError("#REF!"))):
         assert namespace["calculate_preflight"]({**values, "term": term}, refs) == expected
 
     members.pop(0)
     assert "runtime.range_to_row_offset" not in compile_mapped_families(
-        plan, trace, resolve_name)["functions"]["calculate_preflight"]
+        plan, trace, resolve_name, programs)["functions"]["calculate_preflight"]
 
 
 def test_compiler_preflight_blocks_unsupported_active_reference_and_name() -> None:

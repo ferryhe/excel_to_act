@@ -1,12 +1,68 @@
 // The selected artifact is independent of workflow approval and draft state.
-function artifactPanels(index:number,r:Report,boundary:boolean) {
+function waitingFor(r:StudioReport) {
+  if (r.branchGaps || data.origin!=="native" || r.guide?.status!=="blocked" || r.guide.next==null ||
+      r.status==="stale" || r.status==="rejected") return "";
+  const number=stageNumber(stagePage(r.guide.next));
+  return t(`等待第 ${number} 步`,`Waiting for Step ${number}`);
+}
+
+function workflowProgress() {
+  const fmt=new Intl.NumberFormat(studioLocale);
+  const active=stageOrder.find(i=>!stageComplete(stageReport(i)));
+  const current=active==null?null:stageReport(active);
+  const boundary=data.inputBoundary;
+  const hint=current?.guide;
+  const title=hint?t(hint.title):t("流程已完成","Workflow complete");
+  const detail=hint?t(hint.detail):t("可查阅最终报告与审批记录。","The final report and decisions are available.");
+  const outputs=boundary?.boundaryOutputs || data.stages[2].boundaryOutputs || [];
+  function evidence(r:StudioReport) {
+    if (r.status==="stale" || r.guide?.status==="stale") return t("上游或证据已变更","Inputs or evidence changed");
+    if (r.stage===3 && boundary?.revision)
+      return [t("输入边界","Input boundary")+" R"+boundary.revision,
+        boundary.caseCount?t(`${boundary.caseCount} 个情景`,`${boundary.caseCount} cases`):"",
+        !r.boundaryOnly && r.revision?t("设计","Design")+" R"+r.revision:""].filter(Boolean).join(" · ");
+    if (r.stage===0 && calculation.summary && r.status==="pass") {
+      const s=calculation.summary;
+      return t(`${s.classified} / ${s.total} 已识别结构`,`${s.classified} / ${s.total} structures identified`)+
+        (s.axes_classified==null?"":` · P/S/T ${s.axes_classified} / ${s.total}`);
+    }
+    if (r.codeStatistics)
+      return t(`${fmt.format(r.codeStatistics.formula_implementations)} 个公式实现`,`${fmt.format(r.codeStatistics.formula_implementations)} formula implementations`);
+    if (r.comparison?.cases!=null) {
+      const c=r.comparison;
+      return t(`${c.cases} 个情景 · ${c.outputs} 次输出比较 · ${c.differences} 项超差`,
+        `${c.cases} cases · ${c.outputs} output comparisons · ${c.differences} mismatches`);
+    }
+    if (r.packageVersion) return t("包版本","Package")+" "+r.packageVersion;
+    if (r.revision) return "R"+r.revision;
+    const action=live.actions.find(a=>a.stage===r.stage && a.id!=="step5-baseline");
+    return action ? t(action.label) : "";
+  }
+  return `<div class="path-context"><strong>${esc(title)}</strong><p>${esc(detail)}</p>
+    ${outputs.length?`<small>${t("输出","Outputs")} · ${outputs.map(esc).join(" · ")}</small>`:""}</div>
+    <ol class="path-list">${stageOrder.map(i=>{
+      const r=stageReport(i),done=stageComplete(r);
+      const state=waitingFor(r) || t(r.guide?guideLabels[r.guide.status]:statuses[r.status] || r.status);
+      return `<li class="${done?"finished":active===i?"in-progress":""}" ${active===i?'aria-current="step"':""}>
+        <b>${stageNumber(i)}</b><div><strong>${esc(t(stageNames[i]))}</strong><small>${esc(evidence(r))}</small></div><span>${esc(state)}</span>
+      </li>`;
+    }).join("")}</ol>`;
+}
+
+function artifactPanels(index:number,r:StudioReport,boundary:boolean) {
+  const automatic=index===calculationPage;
   const design=index===2 && !boundary && canBrowseExcel();
   const graph=design && current && designPhase(r)===3;
   const cases=design && (data.designDraft as Design & {tool_interface?:{support_domain?:{status:string;cases?:unknown[]}}})?.tool_interface?.support_domain;
   const choices:Metadata={};
+  const progress=live.project && data.origin==="native" && !boundary;
+  const progressLabel=t("流程进度","Workflow progress");
+  if (progress && automatic && !r.revision) choices.progress=progressLabel;
   if (graph) choices.overview=t("计算关系","Calculation flow");
   if (design && (!r.revision || designPhase(r)===1)) choices.matrix=t("输入、输出与情景","Inputs, outputs and cases");
-  if (r.revision) {
+  if (r.branchGaps) choices.gaps=t("对账结果与分支缺口","Reconciliation and branch gaps");
+  if (automatic) choices.report=t("分类与优化建议报告");
+  else if (r.revision) {
     choices.report=r.boundaryOnly?t("输入边界","Input boundary"):t("步骤报告");
     choices.json=(r.boundaryOnly?t("输入边界","Input boundary")+" · ":"")+"JSON";
     choices.approvals=t("审批记录");
@@ -16,7 +72,10 @@ function artifactPanels(index:number,r:Report,boundary:boolean) {
     choices.submitted=t("已提交情景","Submitted cases")+" · "+cases.cases.length;
     choices.matrix=outputScope().matrixLabel;
   }
-  if (index===4 && live.replay) choices.replay=t("独立实算对账","Independent recalculation");
+  if (index===4 && live.replay && progress && data.inputBoundary?.caseCount &&
+      live.replay.rows.length!==data.inputBoundary.caseCount) choices.progress=progressLabel;
+  if (index===4 && live.replay) choices.replay=t("独立实算对账","Independent recalculation")+" · "+live.replay.rows.length;
+  if (progress) choices.progress=progressLabel;
   if (design && !choices.matrix) choices.matrix=t("输入、输出与情景","Inputs, outputs and cases");
   if (!Object.keys(choices).length) return live.project?`<p class="screen-empty">${t("这一步还没有生成报告。","No report yet for this step.")}</p>`:"";
   return `<section class="screen-bar"><label>${t("展示","Display")}
@@ -26,10 +85,12 @@ function artifactPanels(index:number,r:Report,boundary:boolean) {
     ${index===2 && canBrowseExcel()?button(t("查看 Excel","View Excel"),"excel-open","","link"):""}
     ${button(t("放大","Expand"),"expand-screen","","link")}</div></section>
     ${graph?'<section data-pane="overview" class="panel screen-flow"></section>':""}
+    ${choices.progress?'<section data-pane="progress" class="panel workflow-path"></section>':""}
     ${choices.submitted?'<section class="panel pad" data-pane="submitted"></section>':""}
+    ${choices.gaps?'<section class="panel pad" data-pane="gaps"></section>':""}
     ${choices.replay?'<section class="panel pad" data-pane="replay"></section>':""}
     ${design?'<section class="panel pad" data-pane="matrix"></section>':""}
-    ${r.revision?`<section data-pane="json" class="panel pad json-tree"></section>
+    ${r.revision && !automatic?`<section data-pane="json" class="panel pad json-tree"></section>
       <div data-pane="approvals">${approvals(r)}</div>`:""}`;
 }
 function setupArtifacts(preferred?:string) {
@@ -54,14 +115,16 @@ function displayPane(kind:string, focus?:GraphNode) {
   const select=$<HTMLSelectElement>("artifact-select");
   if (!select || ![...select.options].some(o=>o.value===kind)) return false;
   select.value=kind;
-  const r=boundaryView?data.inputBoundary:data.stages[Number(page)];
+  const r=boundaryView?data.inputBoundary:stageReport(Number(page));
   for (const el of document.querySelectorAll<HTMLElement>("#main [data-pane]")) {
     el.hidden=el.dataset.pane!==kind;
     if (el.hidden) continue;
     if (kind==="overview") paintDependencies(el,focus);
     if (el.dataset.ready) continue;
     el.dataset.ready="1";
-    if (kind==="report") {
+    if (kind==="progress") el.innerHTML=workflowProgress();
+    else if (kind==="report") {
+      if (r.stage===0) continue;
       if (r.deferred) void loadPagedReport(r,boundaryView);
       else if (r.markdown) {
         $("stage-report").innerHTML=markdown(r.markdown);
@@ -75,10 +138,274 @@ function displayPane(kind:string, focus?:GraphNode) {
       if (m?.revision) renderCases(el,m.inputs.filter(i=>i.enabled),m.cases);
       else el.innerHTML+=`<p>${t("输入","Inputs")} · ${esc(excelInputs().join(" · ")||"—")}</p>`;
     }
+    else if (kind==="gaps") {
+      el.innerHTML=comparisonSummary(r.branchGaps,"gap-counts")+'<article class="report" id="gap-report"></article>';
+      showBranchGaps($("gap-report"),r.branchGaps);
+    }
     else if (kind==="replay") renderReplay(el);
     else if (kind==="submitted") void submittedCases(el);
   }
   return true;
+}
+function classificationMethod(method:string) {
+  const methods:Metadata={row_map:t("逐行计算","Row mapping"),row_recurrence:t("逐行递推","Row recurrence"),
+    reduction:t("聚合","Reduction")};
+  return Object.hasOwn(methods,method)?methods[method]:ontologyTerm(method);
+}
+function classificationOpportunity(name:string) {
+  const opportunities:Metadata={
+    batch_source_rows:t("批量计算源表行","Batch source-row calculations"),
+    reuse_stable_lookup_inputs:t("复用稳定的查表输入","Reuse stable lookup inputs"),
+    ordered_row_evaluation:t("保留逐行递推顺序","Keep recurrence order"),
+    preserve_excel_range_reduction:t("保留 Excel 区域聚合语义","Preserve Excel range reduction semantics"),
+    transpose_block:t("按块转置","Transpose a block"),
+  };
+  return Object.hasOwn(opportunities,name)?opportunities[name]:name;
+}
+function classificationAxis(axis:CalculationAxis) {
+  return axis==="fixed"?t("无 P/S/T 变化","No P/S/T variation"):axis==="review"?ontologyTerm(axis):axis;
+}
+function classificationReview(c:CalculationClassification) {
+  return [c.method,c.axes,c.observed_axes].includes("review") || c.method==="unclassified" ||
+    !!(c.risks?.length || c.axis_risks?.length || c.observed_axis_risks?.length);
+}
+function classificationDetail(c:CalculationClassification) {
+  const fields=[
+    [t("计算方法","Calculation method"),classificationMethod(c.method)],
+    [t("第 3 步方法","Step 3 method"),c.previous_method && classificationMethod(c.previous_method)],
+    [t("静态 P/S/T 维度","Static P/S/T dimensions"),classificationAxis(c.axes)],
+    [t("已测路径维度","Tested-path dimensions"),classificationAxis(c.observed_axes)],
+    [t("已确认维度","Known dimensions"),c.observed_axes==="review" && classificationAxis(c.observed_known_axes)],
+    [t("观察到此计算的情景数","Cases that observed this calculation"),c.observed_cases],
+  ];
+  const candidates=[
+    c.optimization && classificationOpportunity(c.optimization),
+    c.reuse_candidate && t("跨请求复用","Reuse across requests"),
+  ].filter(Boolean);
+  const notes=(title:string,items:string[])=>items.length?`<h4>${esc(title)}</h4><ul>${items.map(item=>`<li>${esc(classificationNote(item))}</li>`).join("")}</ul>`:"";
+  return `${classificationReview(c)?tag(ontologyTerm("review"),"warn"):""}
+    <dl>${fields.filter(([,value])=>value || value===0).map(([label,value])=>`<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join("")}</dl>
+    ${notes(t("优化建议","Optimization opportunities"),candidates)}
+    ${notes(t("分类依据","Classification evidence"),[...new Set([...(c.evidence ?? []),...(c.axis_evidence ?? [])])])}
+    ${notes(t("待复核风险","Risks to review"),[...new Set([...(c.risks ?? []),...(c.axis_risks ?? []),...(c.observed_axis_risks ?? [])])])}`;
+}
+function classificationBrowser() {
+  const rows=[...nodes.values()].filter(n=>n.raw.classification);
+  if (!rows.length) return "";
+  const methods=[...new Set(rows.map(n=>n.raw.classification.method))].sort();
+  const axes=[...new Set(rows.map(n=>n.raw.classification.axes).filter(Boolean))].sort();
+  const options=(keys:string[], label:(key:string)=>string)=>keys.map(key=>`<option value="${esc(key)}">${esc(label(key))}</option>`).join("");
+  return `<section id="classification-browser" aria-labelledby="classification-heading">
+    <h3 id="classification-heading">${t("本体计算对象","Ontology calculations")}</h3>
+    <div class="row">
+      <div><label for="classification-method">${t("计算方法","Calculation method")}</label>
+        <select id="classification-method"><option value="">${t("全部方法","All methods")}</option>${options(methods,classificationMethod)}</select></div>
+      <div><label for="classification-axis">${t("静态 P/S/T 维度","Static P/S/T dimensions")}</label>
+        <select id="classification-axis"><option value="">${t("全部维度","All dimensions")}</option>${options(axes,classificationAxis)}</select></div>
+      <label class="check"><input id="classification-review" type="checkbox"> ${t("只看待复核","Only calculations that need review")}</label>
+    </div>
+    <label for="classification-object">${t("计算对象","Calculation")}</label>
+    <select id="classification-object"></select>
+    <small id="classification-count" role="status"></small>
+    <div id="classification-object-detail"></div>
+  </section>`;
+}
+function setupClassificationBrowser() {
+  const select=$<HTMLSelectElement>("classification-object");
+  if (!select) return;
+  const method=$<HTMLSelectElement>("classification-method"), axis=$<HTMLSelectElement>("classification-axis");
+  const review=$<HTMLInputElement>("classification-review");
+  const showSelected=()=>{
+    const selected=nodes.get(select.value);
+    $("classification-object-detail").innerHTML=selected?
+      button(t("在本体图谱中查看","View in ontology graph"),"select",selected.key,"link")+classificationDetail(selected.raw.classification):"";
+  };
+  const filterCalculations=()=>{
+    const selected=select.value;
+    const matches=[...nodes.values()].filter(({raw:{classification:c}})=>c &&
+      (!method.value || c.method===method.value) && (!axis.value || c.axes===axis.value) &&
+      (!review.checked || classificationReview(c)));
+    select.disabled=!matches.length;
+    select.replaceChildren(...matches.map(n=>{
+      const name=displayName(n);
+      return new Option(name===n.id?name:`${name} · ${n.id}`,n.key);
+    }));
+    if (matches.some(n=>n.key===selected)) select.value=selected;
+    $("classification-count").textContent=t(`${matches.length} 个匹配`,`${matches.length} matching`);
+    showSelected();
+  };
+  select.onchange=showSelected;
+  method.onchange=axis.onchange=review.onchange=filterCalculations;
+  filterCalculations();
+}
+function calculationReport(r:CalculationReport) {
+  const s=r.summary;
+  if (!s && !r.markdown) return `<p>${t("运行后可查看计算分类和优化建议。","Run this step to see calculation classifications and optimization opportunities.")}</p>`;
+  const percent = new Intl.NumberFormat(studioLocale,{style:"percent",maximumFractionDigits:1});
+  const rate = s?.total > 0 ? `${percent.format(s.previously_classified / s.total)} → ${percent.format(s.classified / s.total)}` : "";
+  return `${s?`<h3>${t("分类汇总","Classification summary")}</h3>
+    ${rate?`<p>${t("结构识别率","Structure recognition rate")} <strong>${esc(rate)}</strong></p>`:""}
+    <div class="row">${tag(t(`共 ${s.total} 个计算`, `${s.total} calculations`))}
+    ${tag(t(`已分类 ${s.classified} 个`, `${s.classified} classified`))}
+    ${tag(t(`已有方法 ${s.previously_classified} 个`, `${s.previously_classified} previously classified`))}
+    ${tag(t(`原有分类中 ${s.ready} 个已观察且无已知风险`, `Of those previously classified, ${s.ready} were observed and have no known risks`))}</div>
+    ${s.formula_families!=null?tag(t(`${s.formula_families} 个公式族`,`${s.formula_families} formula families`)):""}
+    ${s.formula_templates!=null?tag(t(`${s.formula_templates} 个公式模板`,`${s.formula_templates} formula templates`)):""}`:""}
+    ${classificationBrowser()}
+    ${s?`${calculationAxes(s,percent)}
+    <details><summary>${t("计算方法分布与优化机会","Calculation methods and optimization opportunities")}</summary>
+    ${Object.keys(s.methods).length?matrixTable([t("计算方法","Calculation method"),t("数量","Count")],
+      Object.entries(s.methods).map(([method,count])=>`<tr><td>${esc(classificationMethod(method))}</td><td>${esc(count)}</td></tr>`)):""}
+    ${Object.keys(s.optimization_candidates ?? {}).length?`<h3>${t("优化建议","Optimization opportunities")}</h3>
+      ${matrixTable([t("优化机会","Opportunity"),t("数量","Count")],Object.entries(s.optimization_candidates).map(([name,count])=>
+        `<tr><td>${esc(classificationOpportunity(name))}</td><td>${esc(count)}</td></tr>`))}`:""}
+    </details>`:""}
+    ${r.markdown?`<details id="calculation-details"><summary>${t("查看完整分类报告","View the full classification report")}</summary></details>`:""}`;
+}
+function calculationAxes(s:CalculationReport["summary"],percent:Intl.NumberFormat) {
+  if (!s.axes) return "";
+  const rate=s.total ? `${percent.format(s.axes_previously_classified / s.total)} → ${percent.format(s.axes_classified / s.total)}` : "—";
+  const pathCount=s.observed_path_axes_classified;
+  const pathRate=s.observed && pathCount!=null ? `${percent.format(pathCount / s.observed)} (${pathCount}/${s.observed})` : "—";
+  const policies=t("跨保单","Across policies"), scenarios=t("跨情景","Across scenarios");
+  const shared=t("跨保单和情景","Across policies and scenarios");
+  const axes: [CalculationAxis,string,string][]=[
+    ["fixed",t("无 P/S/T 变化","No P/S/T variation"),shared],
+    ["P",t("保单","Policy"),scenarios],
+    ["S",t("情景","Scenario"),policies],
+    ["T",t("投影时间","Projection time"),shared],
+    ["PT",t("保单、投影时间","Policy and projection time"),scenarios],
+    ["ST",t("情景、投影时间","Scenario and projection time"),policies],
+    ["PS",t("保单、情景","Policy and scenario"),"—"],
+    ["PST",t("保单、情景、投影时间","Policy, scenario and projection time"),"—"],
+    ["review",t("待复核","Needs review"),"—"],
+  ];
+  return `<h3>${t("P/S/T 维度分类","P/S/T dimension classification")}</h3>
+    <p>${t("维度分类率","Dimension classification rate")} <strong>${esc(rate)}</strong></p>
+    <div class="row">
+    ${tag(t(`已触发对象的静态分类 ${s.axes_observed_classified}/${s.observed}`,`Static classification of observed objects ${s.axes_observed_classified}/${s.observed}`))}
+    ${tag(t(`待复核 ${s.axes.review ?? 0} 个`,`${s.axes.review ?? 0} need review`))}
+    ${tag(t(`复用候选 ${s.reuse_candidates} 个`,`${s.reuse_candidates} reuse candidates`))}</div>
+    ${pathCount==null?"":`<p>${t("已测路径维度分类率","Dimension classification rate on tested paths")} <strong>${esc(pathRate)}</strong> ·
+      ${t("仅覆盖已测路径。复用需要另行核验运行时依赖和对应值。",
+        "Covers tested paths only. Reuse requires separate verification of runtime dependencies and values.")}</p>`}
+    <p>${t("第 5 步的工程批量试算记录实际复用次数。递推保留计算顺序。","Step 5 batch trials report actual reuse counts. Recurrences keep their calculation order.")}</p>
+    <details><summary>${t("维度分布和潜在复用范围","Dimensions and potential reuse scope")}</summary>
+    ${matrixTable([t("维度","Dimension"),t("含义","Meaning"),t("数量","Count"),t("潜在复用范围","Potential reuse scope")],
+      axes.map(([axis,meaning,reuse])=>`<tr><td>${axis==="review"?"—":axis}</td><td>${esc(meaning)}</td><td>${esc(s.axes[axis] ?? 0)}</td><td>${esc(reuse)}</td></tr>`))}
+    <p>${t("T 表示输出保留了投影时间轴。仅当输入和计算条件一致时，才可能在所示范围内复用。",
+      "T means the output retains projection time. Reuse within these scopes requires matching inputs and calculation conditions.")}</p></details>`;
+}
+function codeStatistics(stats:StudioReport["codeStatistics"]) {
+  if (!stats) return "";
+  const format=new Intl.NumberFormat(studioLocale);
+  const bindings=format.format(stats.formula_bindings), bodies=format.format(stats.formula_implementations);
+  const original=format.format(stats.original_python_bytes), generated=format.format(stats.generated_python_bytes);
+  const modules=stats.unique_formula_modules==null || stats.unique_pricing_modules==null?"":t(
+    `独立公式模块 ${stats.unique_formula_modules} / ${stats.formula_modules} · 独立计算驱动 ${stats.unique_pricing_modules} / ${stats.pricing_modules}`,
+    `Distinct formula modules ${stats.unique_formula_modules} / ${stats.formula_modules} · Distinct pricing drivers ${stats.unique_pricing_modules} / ${stats.pricing_modules}`);
+  return `<p class="pad" id="code-statistics">${t(
+    `${bindings} 个公式绑定 · ${bodies} 个生成的公式实现 · 公式与定价文件 ${original} → ${generated} 字节`,
+    `${bindings} formula bindings · ${bodies} generated formula implementations · Formula and pricing files ${original} → ${generated} bytes`)}${modules?"<br>"+esc(modules):""}</p>`;
+}
+function comparisonSummary(c:StudioReport["comparison"],id="comparison-summary") {
+  if (!c || c.cases==null) return "";
+  const fmt=new Intl.NumberFormat(studioLocale);
+  const metrics=[
+    [t("情景","Cases"),c.cases], [t("输出比较次数","Output comparisons"),c.outputs],
+    [t("公式比较次数","Formula comparisons"),c.formulas], [t("超差","Mismatches"),c.differences],
+  ] as const;
+  return `<div class="pad" id="${id}">
+    <div class="row">${metrics.map(([label,n])=>n==null?"":tag(label+" · "+fmt.format(n))).join("")}</div>
+    ${c.outcomes==null || c.covered==null?"":`<p>${t("全本体已观察的分支结果","Observed branch outcomes across the ontology")} · ${fmt.format(c.covered)} / ${fmt.format(c.outcomes)}</p>`}
+  </div>`;
+}
+function outputScopeSummary(comparison:StudioReport["comparison"]) {
+  if (comparison?.cases==null) return "";
+  const scope=comparison.outputScope;
+  const title=t("本次合同的验证范围");
+  const limit=t("数值对账的结论仅适用于已验证的情景和计算路径。本体仍包含其他计算和分支。");
+  if (!scope) return `<section class="pad" id="output-validation-scope"><h3>${title}</h3>
+    <p>${t("此版本的报告未记录按输出追溯的验证范围或独立补测。")}</p><p>${limit}</p></section>`;
+  const fmt=new Intl.NumberFormat(studioLocale);
+  const number=(n:number)=>fmt.format(n);
+  const tested=scope.supplement;
+  const supplemental=!tested ? t("报告未记录补测结果","No supplemental test result is recorded") :
+    tested.status==="not_run" ? t("未运行补测") :
+    (tested.status==="pass"?t("补测通过"):t("补测未通过")) + " · " + t(
+      `${number(tested.matched)} / ${number(tested.cases)} 个情景数值一致 · 新发现的单个分支结果 ${number(tested.new_branches)}`,
+      `${number(tested.matched)} / ${number(tested.cases)} cases with matching values · Newly observed individual branch outcomes ${number(tested.new_branches)}`) +
+    (scope.new_branch_path_count==null?"":" · "+t(
+      `此前未见的分支与动态范围组合 ${number(scope.new_branch_path_count)}`,
+      `Previously unobserved combinations of branches and dynamic ranges ${number(scope.new_branch_path_count)}`));
+  return `<section class="pad" id="output-validation-scope"><h3>${title}</h3>
+    <p><strong>${t("合同输出")}</strong> · ${Object.entries(scope.targets).map(([name,address])=>
+      `${esc(name)} <code>${esc(address)}</code>`).join(" · ")}</p>
+    <p>${t(
+      `涉及的计算 ${number(scope.calculation_count)} / ${number(scope.ontology_calculations)} · 各案合计 ${number(scope.formula_addresses)} 个不同公式单元格`,
+      `Calculations exercised ${number(scope.calculation_count)} / ${number(scope.ontology_calculations)} · ${number(scope.formula_addresses)} distinct formula cells across cases`)}</p>
+    <p>${t(
+      `涉及的分支位置 ${number(scope.active_sites)} / ${number(scope.catalog_sites)} · 源公式追踪与 Python 模型一致的分支结果 ${number(scope.observed_outcomes)} / ${number(scope.required_outcomes)}。Excel 实算核对输出和公式数值。`,
+      `Branch sites exercised ${number(scope.active_sites)} / ${number(scope.catalog_sites)} · Branch outcomes matching between the source formula trace and the Python model ${number(scope.observed_outcomes)} / ${number(scope.required_outcomes)}. Excel recalculation checks output and formula values.`)}</p>
+    <p>${t(
+      `正式情景中未观察到的分支结果 ${number(scope.unobserved_outcomes)} · 独立异常测试验证的回退分支 ${number(scope.verified_fallbacks)}`,
+      `Branch outcomes unobserved in formal cases ${number(scope.unobserved_outcomes)} · Fallback outcomes verified by separate fault tests ${number(scope.verified_fallbacks)}`)}</p>
+    <p><strong>${t("独立探索性补测","Separate exploratory tests")}</strong> · ${supplemental}${t(
+      "。生成包的支持范围以正式情景为准。", ". The generated package supports the formal cases.")}</p><p>${limit}</p>
+  </section>`;
+}
+function showBranchGaps(el:HTMLElement,c:StudioReport["branchGaps"]) {
+  const gaps=c.gaps || [], fmt=new Intl.NumberFormat(studioLocale);
+  const fallback=gaps.filter(g=>g.arm.endsWith("/fallback")).length;
+  el.innerHTML=`<h3>${t("上次逐案对账 · 分支验证未通过","Last case comparison · Branch coverage incomplete")}</h3>
+    <p>${t(`另有 ${c.exceptions} 项异常测试通过，未计入正常分支覆盖。仍有 ${fmt.format(gaps.length)} 个分支结果缺少依据。`,
+           `${c.exceptions} separate fault tests passed. They are excluded from normal coverage. Evidence is missing for ${fmt.format(gaps.length)} outcomes.`)}</p>
+    <p>${t(`回到第 3 步补充情景。涉及异常回退的 ${fallback} 项需要实际触发或单独测试。其他分支若不属于本次范围，需逐项说明原因并复核。`,
+           `Add cases in Step 3. The ${fallback} missing fallbacks require an actual case or a separate fault test. For each other out-of-scope outcome, document and review the reason.`)}</p>
+    <div class="row"><label>${t("查找单元格或公式","Find cell or formula")} <input type="search" id="gap-search"></label>
+      <label><input type="checkbox" id="gap-errors"> ${t("只看异常回退","Fallbacks only")}</label></div>
+    <div class="row"><span role="status"></span><button type="button" id="gap-more"></button></div>
+    <div class="tbl"><table><thead><tr><th>${t("单元格","Cell")}</th>
+      <th>${t("缺少的分支","Missing outcome")}</th><th>${t("公式对象","Formula object")}</th></tr></thead><tbody></tbody></table></div>`;
+  const search=$<HTMLInputElement>("gap-search"), errors=$<HTMLInputElement>("gap-errors");
+  const outcomes:Metadata={true:t("条件成立","True"),false:t("条件不成立","False"),normal:t("正常路径","Normal path"),fallback:t("异常回退","Fallback")};
+  const more=$<HTMLButtonElement>("gap-more");
+  let expanded=false;
+  const draw=()=>{
+    const q=search.value.trim().toLowerCase();
+    const rows=gaps.filter(g=>(!errors.checked || g.arm.endsWith("/fallback")) && (g.cell+" "+g.arm).toLowerCase().includes(q));
+    more.hidden=rows.length<=50;
+    more.textContent=expanded?t("收起","Collapse"):t("展开全部","Show all");
+    el.querySelector('[role="status"]').textContent=t(`匹配 ${rows.length} 项`,`${rows.length} matches`);
+    el.querySelector("tbody").innerHTML=(expanded ? rows : rows.slice(0,50)).map(g=>{
+      const [object,branch]=g.arm.split("/");
+      return `<tr><td>${esc(g.cell)}</td><td>${esc(outcomes[branch] || branch || g.arm)}</td><td class="mono">${esc(object)}</td></tr>`;
+    }).join("");
+  };
+  more.onclick=()=>{ expanded=!expanded; draw(); };
+  search.oninput=errors.onchange=draw;
+  draw();
+}
+function calculationBatch(result:CalculationReport["batch"]) {
+  const action=live?.actions.find(a=>a.id==="calculation-batch" && !a.disabledReason);
+  if (!action && !result) return "";
+  const duration=result && new Intl.NumberFormat(studioLocale,{maximumFractionDigits:3}).format(result.seconds);
+  const reuseByAxes=Object.entries(result?.formulaReusesByAxes ?? {}).filter(([,count])=>count>0)
+    .map(([axis,count])=>`${axis==="exact"?t("依赖相同","Matching dependencies"):axis} ${count}`).join(" · ");
+  return `<section class="pad" id="calculation-batch" aria-labelledby="calculation-batch-heading">
+    <h3 id="calculation-batch-heading">${t("工程批量试算","Engineering batch trial")}</h3>
+    <p>${t("计算已确认的请求，并逐项对照同一模型的串行结果。正式验证仍使用 Excel 逐案对账。",
+      "Run the confirmed requests and compare each result with the same model's serial execution. Formal validation uses case-by-case Excel reconciliation.")}</p>
+    ${action?button(action.label,"run-action",action.id):""}
+    ${result?`<p>${t(`最近一次成功试算中，${result.matched}/${result.cases} 个情景与串行结果一致，共核对 ${result.outputs} 个输出值。`,
+      `In the last successful trial, ${result.matched}/${result.cases} cases matched serial results across ${result.outputs} output values.`)}</p>
+    <div class="row">
+    ${tag(t(`CPU 进程使用 ${result.workersUsed} 个，选择 ${result.workers} 个`,`CPU workers used ${result.workersUsed}, requested ${result.workers}`))}
+    ${tag(t(`公式结果复用 ${result.formulaReuses} 次`,`${result.formulaReuses} formula result reuses`))}
+    ${tag(t(`相同请求复用 ${result.requestReuses} 次`,`${result.requestReuses} repeated request reuses`))}
+    ${tag(t(`批处理含启动用时 ${duration} 秒`,`Batch time including startup ${duration} s`))}</div>
+    ${reuseByAxes?`<p>${t("实际公式复用分布","Actual formula reuse by dimension")} · ${esc(reuseByAxes)}</p>`:""}`:""}
+    </section>`;
 }
 function paintDependencies(panel:HTMLElement,focus?:GraphNode) {
   const outputs=Object.keys(model.outputs).map(id=>nodes.get("output:"+id)).sort((a,b)=>a.raw.result_order-b.raw.result_order);
@@ -89,8 +416,9 @@ function paintDependencies(panel:HTMLElement,focus?:GraphNode) {
     <strong>${esc(displayName(o))}</strong><small>${o.type==="output"?t("输出")+" · ":""}${esc(o.sources[0]||t(types[o.type]))}</small></button>`;
   const column=(label:string,items:GraphNode[])=>`<div class="flow-stack"><small>${label} · ${items.length}</small>
     ${items.slice(0,5).map(card).join("")}${items.length>5?button(t("查看全部","See all"),"select",n.key,"link"):""}</div>`;
+  const embedded=data.ontologyProvenance.kind==="embedded";
   panel.innerHTML=`<div class="bar"><div class="tabs">${outputs.map(o=>`<button data-output="${esc(o.key)}" class="${o===selected?"active":""}">${esc(displayName(o))}</button>`).join("")}</div>
-    ${tag(sourceTitle,data.ontologyProvenance.kind==="embedded"?"good":"warn")}</div>
+    ${tag(embedded?"第 3 步内嵌本体":sourceTitle,embedded?"good":"warn")}</div>
     <div class="flow-map">${column(t("直接上游","Direct inputs"),n.up.map(x=>x.node))}
     <span>→</span><div class="flow-stack focal"><small>${esc(t(types[n.type]))}</small>${card(n)}</div><span>→</span>
     ${column(t("直接下游","Direct uses"),n.down.map(x=>x.node))}</div>
@@ -117,7 +445,7 @@ function renderFlows(parent:HTMLElement) {
     box.insertAdjacentHTML("beforebegin",`<div class="module-flow">${order.map(k=>`<b>${esc(names.get(k))}</b>`).join("<span>→</span>")}</div>`);
   }
 }
-async function showJson(panel:HTMLElement,r:Report,boundary:boolean) {
+async function showJson(panel:HTMLElement,r:StudioReport,boundary:boolean) {
   panel.textContent=t("正在加载报告…","Loading report…");
   const params=new URLSearchParams({stage:boundary?"boundary":String(r.stage),kind:"json",sha:r.jsonSha256});
   try {
@@ -177,22 +505,27 @@ function requestDisplay(message:string) {
   }
   if (/对比|汇总表|差异|比较|区别|分析结果|\b(?:compare|comparison|differences?)\b/i.test(message)
       || (/表格|\btable\b/i.test(message) && !/情景|矩阵|cases|scenarios|matrix/i.test(message))) return false;
-  const stage=message.match(/(?:第\s*([1-7一二三四五六七])\s*步|(?:step|stage)\s*([1-7]))/i);
+  const stage=message.match(/(?:第\s*([1-8一二三四五六七八])\s*步|(?:step|stage)\s*([1-8])\b)/i);
   const token=stage?.[1] || stage?.[2];
-  let index=token?(Number(token)||"一二三四五六七".indexOf(token)+1)-1:typeof page==="number"?page:2;
+  let index=token?stageOrder[(Number(token)||"一二三四五六七八".indexOf(token)+1)-1]:typeof page==="number"?page:2;
   const boundary=/输入边界|input boundary/i.test(message);
   const matrix=/情景|矩阵|输入输出|scenario|matrix|cases/i.test(message);
   const graph=/本体|ontology|依赖|上下游|计算关系|dependencies|dependency|upstream|downstream/i.test(message);
   const flow=/mermaid|流程图/i.test(message);
   const replay=/独立实算|独立对账|independent recalculation/i.test(message);
+  const batchTrial=data.origin==="native" && /批量试算|batch trial/i.test(message);
+  const classification=data.origin==="native" && /计算分类|分类与优化|优化计划|优化建议|classification|optimization (?:plan|opportunities)|P\/S\/T/i.test(message);
   const excel=/excel|工作表/i.test(message);
-  let kind=replay?"replay":/json/i.test(message)?"json":/审批记录|审批历史|approvals?|decisions?/i.test(message)?"approvals":
-    /证据|evidence/i.test(message)?"evidence":boundary || flow || /报告|report/i.test(message)?"report":matrix?"matrix":graph?"overview":"";
+  const progress=data.origin==="native" && /流程进度|全部进度|整体进度|工作流进度|workflow progress|overall progress/i.test(message);
+  let kind=progress?"progress":replay?"replay":/json/i.test(message)?"json":/审批记录|审批历史|approvals?|decisions?/i.test(message)?"approvals":
+    /证据|evidence/i.test(message)?"evidence":boundary || flow || batchTrial || classification || /报告|report/i.test(message)?"report":matrix?"matrix":graph?"overview":"";
   if (!kind && !stage && !excel) return false;
   if (!stage && (boundary || matrix || graph || excel || /设计报告|design report/i.test(message))) index=2;
   if (replay && !stage) index=4;
-  if (index>=data.stages.length) return false;
-  const r=data.stages[index];
+  if (classification && !stage) index=calculationPage;
+  if (batchTrial && !stage) index=3;
+  if (!stageOrder.includes(index)) return false;
+  const r=stageReport(index);
   let title="", found=false;
   if ((r.boundaryOnly || !r.revision) && /设计报告|design report/i.test(message)) {
     tell(t("尚未提交设计报告。可在第 3 步预览。","No submitted design report. Preview it in Step 3."));
@@ -222,8 +555,9 @@ function requestDisplay(message:string) {
       show(index,tab);
       if (kind==="matrix" && !/草稿|未提交|draft|输入输出/i.test(message) && document.querySelector('[data-pane="submitted"]')) kind="submitted";
       found=!kind || displayPane(kind);
+      if (batchTrial) found=found && !!$("calculation-batch");
       if (found && flow) {
-        const r=boundaryView?data.inputBoundary:data.stages[index];
+        const r=boundaryView?data.inputBoundary:stageReport(index);
         const article=$("stage-report");
         const isolate=()=>{
           if (!article?.isConnected) return;
@@ -239,7 +573,11 @@ function requestDisplay(message:string) {
       title=t(stageNames[index])+(kind?" · "+($<HTMLSelectElement>("artifact-select")?.selectedOptions[0]?.textContent||""):"");
     }
   }
-  if (found && !flow) window.scrollTo(0,0);
+  if (found && !flow) {
+    const batch=batchTrial && $("calculation-batch");
+    if (batch) batch.scrollIntoView({block:"start"});
+    else window.scrollTo(0,0);
+  }
   if (found) updateCodexContext();
   const answer=found?t("已展示","Showing")+" · "+title:t("当前没有匹配的产物。请指明步骤、对象名称或单元格地址。","No matching artifact. Specify a step, object name or cell address.");
   live.messages.push({role:"user",content:message},{role:"assistant",content:answer});

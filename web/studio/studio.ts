@@ -20,6 +20,7 @@ interface ObjectRecord extends Value {
   refs?: string[]; inputs?: {ref: string; offsets: number[]}[]; result_order?: number; review?: string[];
   binding?: string; execution?: string; time_origin?: string; index_axis?: string; coverage?: string;
   formulas?: {expression: string; origin: string; fill: string; program: {op: string}}[];
+  classification?: CalculationClassification;
 }
 interface Ontology {
   inputs: Record<string, ObjectRecord>; calculations: Record<string, ObjectRecord>; outputs: Record<string, ObjectRecord>;
@@ -38,15 +39,51 @@ interface GraphNode {
 interface Receipt { decision: string; recorded_at?: string; message?: string }
 interface StageGuide {
   status: "pending" | "blocked" | "stale" | "rejected" | "baseline" | "agent" | "human" | "confirmed"
-    | "approved" | "recorded" | "readonly" | "deliver" | "delivered";
+    | "approved" | "recorded" | "readonly" | "deliver" | "delivered" | "complete";
   title: string; detail: string; action?: string; next?: number; review: boolean; approve: boolean; reject: boolean;
 }
-interface Report {
+interface OutputValidationScope {
+  targets: Record<string,string>;
+  calculation_count: number; ontology_calculations: number; formula_addresses: number;
+  active_sites: number; catalog_sites: number; required_outcomes: number; observed_outcomes: number;
+  verified_fallbacks: number; unobserved_outcomes: number;
+  supplement?: {status: "pass" | "fail" | "not_run"; cases: number; matched: number; new_branches: number};
+  new_branch_path_count?: number;
+}
+interface StudioReport {
   deferred?: boolean;
   stage: number; status: string; revision?: number; schemaVersion: string; reasons: string[]; markdown: string;
   jsonPath?: string; mdPath?: string; jsonSha256?: string; mdSha256?: string;
   boundaryOnly?: boolean; boundaryRevision?: number; caseCount?: number; boundaryOutputs?: string[]; openQuestions?: number;
-  agent?: Receipt; human?: Receipt; typesafe?: Receipt; guide?: StageGuide;
+  codeStatistics?: {formula_bindings: number; formula_implementations: number;
+    original_python_bytes: number; generated_python_bytes: number;
+    formula_modules?: number; unique_formula_modules?: number; pricing_modules?: number; unique_pricing_modules?: number};
+  comparison?: {cases:number; outputs:number; formulas:number; differences:number; covered:number; outcomes:number;
+    outputScope?: OutputValidationScope};
+  branchGaps?: StudioReport["comparison"] & {exceptions:number; gaps: {arm:string;cell:string}[]};
+  packageVersion?: string;
+  agent?: Receipt; human?: Receipt; typesafe?: Receipt; delegate?: Receipt; guide?: StageGuide;
+}
+interface CalculationReport extends StudioReport {
+  summary?: {
+    total: number; classified: number; previously_classified: number; methods: Record<string, number>; ready: number;
+    observed?: number; axes?: Partial<Record<CalculationAxis, number>>; axes_classified?: number;
+    axes_observed_classified?: number; axes_previously_classified?: number; observed_path_axes_classified?: number;
+    reuse_candidates?: number;
+    formula_families?: number; formula_templates?: number; optimization_candidates?: Record<string, number>;
+  };
+  batch?: {
+    cases: number; workers: number; workersUsed: number; formulaReuses: number; requestReuses: number;
+    seconds: number; matched: number; outputs: number; mismatchCount: number; formulaReusesByAxes?: Record<string, number>;
+  };
+}
+type CalculationAxis = "fixed" | "P" | "S" | "T" | "PT" | "ST" | "PS" | "PST" | "review";
+interface CalculationClassification {
+  method: string; previous_method?: string; axes?: CalculationAxis;
+  observed_axes?: CalculationAxis; observed_known_axes?: CalculationAxis; observed_cases?: number;
+  optimization?: string | null; reuse_candidate?: boolean;
+  evidence?: string[]; axis_evidence?: string[];
+  risks?: string[]; axis_risks?: string[]; observed_axis_risks?: string[];
 }
 interface Field {
   name: string; label: string; type: "text" | "number" | "select" | "textarea";
@@ -67,10 +104,10 @@ interface LiveStudio {
 }
 interface Snapshot {
   title: string; fingerprint: string; origin: string; workflow: string; analysisPath: string;
-  stages: Report[]; inputBoundary?: Report; ontology?: Ontology; designDraft?: Design; suggestionPacket?: SuggestionPacket;
+  stages: StudioReport[]; calculation?: CalculationReport; inputBoundary?: StudioReport; ontology?: Ontology; designDraft?: Design; suggestionPacket?: SuggestionPacket;
   source: {workbook_sha256?: string}; mode: string; nextPermittedStage?: number; activeDelivery: boolean | null;
   reportsOnly?: boolean;
-  ontologyProvenance?: {kind: string; path: string}; live?: LiveStudio;
+  ontologyProvenance?: {kind: string; path: string; classificationRevision?: number; classificationSha256?: string}; live?: LiveStudio;
 }
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const data: Snapshot = JSON.parse($("studio-data").textContent);
@@ -81,8 +118,18 @@ const tag = (s: string | number, style="") => `<span class="tag ${style}">${esc(
 const button = (s: string, action: string, value: string | number="", cls="") => `<button type="button" class="${cls}" data-action="${action}" data-value="${esc(value)}"${action === "select" ? "" : ` data-label="${esc(s)}"`}>${esc(action === "select" ? s : trStatus(s))}</button>`;
 const stageNames = ["提取源文件","索引与读取","分析与设计","生成模型","验证与对账","内部交付","最终报告"];
 if (data.origin === "legacy") stageNames[5] = "旧版最终报告";
+// Keep the saved page indices and API stage IDs to preserve existing links and reports.
+const calculationPage = stageNames.length;
+stageNames.push("计算分类与优化建议");
+const stageOrder = data.stages.map((_, index) => index);
+if (data.origin === "native") stageOrder.splice(3, 0, calculationPage);
+const calculation: CalculationReport = data.calculation ?? {stage:0,status:"missing",schemaVersion:"",reasons:[],markdown:""};
+const stageNumber = (index: number) => stageOrder.indexOf(index) + 1;
+const stagePage = (stage: number) => stage === 0 ? calculationPage : stage > data.stages.length ? -1 : stage - 1;
+const stageReport = (index: number) => index === calculationPage ? calculation : data.stages[index];
+const chatStage = () => typeof page === "number" ? stageReport(page).stage : 3;
 const statuses: Metadata = {approved:"已批准",awaiting_confirmation:"待确认",stale:"已失效",blocked:"受阻",rejected:"已退回",unverified:"仅核验报告文件",
-  unavailable:"不适用",not_started:"未开始",pending:"未开始",missing:"待生成",input_boundary_confirmed:"边界已确认",
+  unavailable:"不适用",not_started:"未开始",pending:"未开始",missing:"待生成",pass:"已完成",input_boundary_confirmed:"边界已确认",
   simulated_input_boundary_confirmed:"模拟确认",simulated_approved:"模拟批准",variation_required:"待补场景"};
 const types = {input:"输入",calc:"计算",output:"输出"};
 const fields: Metadata = {label:"业务名称",module:"业务分类",definition:"业务定义",unit:"单位",business_formula:"业务公式说明"};
@@ -111,7 +158,8 @@ const storageKey = "excel-to-act.studio.v1." + data.fingerprint;
 let lastSaved: string | null = null;
 const draftVersion = "studio.draft.v1", aiVersion = "studio.suggestions.v1";
 const draft = data.designDraft;
-const sourceTitle = data.ontologyProvenance?.kind === "embedded" ? "第 3 步内嵌本体" :
+const sourceTitle = data.ontologyProvenance?.kind === "embedded" ?
+  data.ontologyProvenance.classificationRevision ? "含第 4 步计算分类的本体" : "第 3 步内嵌本体" :
   data.ontologyProvenance?.kind==="draft" ? "本体草稿 · 未提交" : "外部候选 · 未审批";
 function indexModel() {
   for (const [type, records] of [["input",model.inputs],["calc",model.calculations],["output",model.outputs]] as const) {
@@ -338,12 +386,13 @@ function markdown(text: string, firstLine?: number) {
   }
   return html.join("")+(table?"</table></div>":"")+(code?"</pre>":"");
 }
-function stageComplete(r:Report) {
+function stageComplete(r:StudioReport) {
+  if (r.stage===0) return r.status==="pass" && r.guide?.status!=="blocked";
   if (r.boundaryOnly) return false;
   return r.guide ? ["approved","recorded","delivered"].includes(r.guide.status)
     : ["approved","simulated_approved"].includes(r.status);
 }
-function designPhase(r:Report) {
+function designPhase(r:StudioReport) {
   if (!r.revision || (r.guide?.status==="blocked" && r.guide.next) || r.status==="stale") return 1;
   if (!r.boundaryOnly) return 3;
   if (r.guide?.status!=="confirmed") return 1;
@@ -360,53 +409,68 @@ function designProgress() {
         '<b>'+(done?"✓":i+1)+'</b><span>'+esc(name)+'</span></li>';
     }).join("")+'</ol>';
 }
-function approvalLabel(r:Report) {
+function approvalLabel(r:StudioReport) {
   if (r.stage!==3 || data.origin!=="native") return t("人工通过");
   return r.boundaryOnly ? t("确认输入边界","Confirm input boundary") : t("批准设计报告，完成第 3 步","Approve design and complete Stage 3");
 }
 function report(index: number, boundary=false, preferred?:string) {
-  const r = boundary ? data.inputBoundary : data.stages[index];
+  const automatic=index===calculationPage;
+  const r = boundary ? data.inputBoundary : stageReport(index);
   const definitions=index===2 && !boundary && canBrowseExcel() && (!r.revision || r.boundaryOnly);
-  const state = r.guide?.status==="confirmed" || r.guide?.status==="deliver" ? guideLabels[r.guide.status] :
+  const state = r.branchGaps ? t("分支待补充","Coverage incomplete") : waitingFor(r) || (r.guide && (automatic || r.guide.status==="confirmed" || r.guide.status==="deliver") ? guideLabels[r.guide.status] :
     r.openQuestions && r.guide?.status==="agent" ? t("待解决的问题","Open questions") + " · " + r.openQuestions :
-    r.status==="unverified" && r.guide ? guideLabels[r.guide.status] : statuses[r.status] || r.status;
+    r.status==="unverified" && r.guide ? guideLabels[r.guide.status] : statuses[r.status] || r.status);
   const scope = r.caseCount ? t(` · ${r.caseCount} 个情景`,` · ${r.caseCount} cases`) :
     r.boundaryOutputs?.length ? " · "+r.boundaryOutputs.join(" · ")+t(" · 不含情景矩阵"," · No scenario matrix") : "";
-  const revision=r.revision ? " · R"+r.revision+(r.boundaryOnly ? scope : "") : "";
+  const revision=r.revision ? " · R"+r.revision+(index===2 && (r.boundaryOnly || r.caseCount) ? scope : "") : "";
   const stageTitle=t(boundary?"输入边界":stageNames[index]);
-  const reviewerNames = {agent: "Agent", human: "人工", typesafe: "TypeSafe"};
+  const step=stageNumber(index);
+  const reportNumber=data.origin==="native" && r.revision && r.stage>=4 ?
+    t(`报告沿用审批编号 ${r.stage}，对应工作台第 ${step} 步。`, `The report uses approval stage ${r.stage}, which corresponds to Studio Step ${step}.`) : "";
+  const reviewerNames = {agent: "Agent", human: "人工", typesafe: "TypeSafe", delegate: "受托审批"};
   const decisionNames: Metadata = {approve: "通过", reject: "退回"};
-  const receipts = live ? "" : (["agent","human","typesafe"] as const).filter(k=>r[k])
+  const receipts = live ? "" : (["agent","human","typesafe","delegate"] as const).filter(k=>r[k])
     .map(k=>tag(t(reviewerNames[k]) + " · " + t(decisionNames[r[k].decision] || r[k].decision))).join(" ");
   const pathLink = (path: string, kind: "md" | "json") => {
     if (live) {
-      const params = new URLSearchParams({stage: boundary ? "boundary" : String(index+1), kind, sha:r[`${kind}Sha256`]});
+      const params = new URLSearchParams({stage: boundary ? "boundary" : String(r.stage), kind, sha:r[`${kind}Sha256`]});
       return button(t(kind === "md" ? "查看报告" : "查看结构化证据"),"open-record",params.toString(),"link");
     }
     const p = path.replaceAll("\\","/");
     const url = "file://" + (p.startsWith("/")?"":"/") + p.split("/").map(s=>encodeURIComponent(s).replace(/%3A/g,":")).join("/");
     return `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(path)}</a>`;
   };
-  $("main").innerHTML = ui`<div class="heading"><div><h1>${index+1} · ${esc(stageTitle)}</h1>
-    <p>${esc(definitions?(r.revision?t("已提交的输入边界","Submitted input boundary"):""):r.schemaVersion)}${esc(revision)}</p></div>
+  $("main").innerHTML = ui`<div class="heading"><div><h1>${step} · ${esc(stageTitle)}</h1>
+    <p>${esc(definitions?(r.revision?t("已提交的输入边界","Submitted input boundary"):""):r.schemaVersion)}${esc(revision)}</p>
+    ${reportNumber?`<p>${esc(reportNumber)}</p>`:""}</div>
     <div class="tags">${live?.verifiedAt ? tag(t("上次核验时间") + " · " + live.verifiedAt) : ""}${index===5&&data.origin!=="legacy"?tag(data.activeDelivery==null?"交付未核验":data.activeDelivery?"交付已生效":"当前无有效交付",data.activeDelivery?"good":"warn"):""}${receipts}${tag(state,stageComplete(r)?"good":"warn")}
       </div></div>
     <div class="stack">${live && !live.project ? reportActions(index,boundary,r,false) : ""}
-    ${r.reasons?.length && live ? ui`<details class="panel pad"><summary>查看流程检查信息</summary>${r.reasons.map(s => `<p>${esc(t(s))}</p>`).join("")}</details>` : (r.reasons||[]).map(s=>`<div class="warning">${esc(t(s))}</div>`).join("")}
+    ${r.reasons?.length && live ? ((waitingFor(r) || r.branchGaps) && !r.revision ? "" : ui`<details class="panel pad"><summary>查看流程检查信息</summary>${r.reasons.map(s => `<p>${esc(t(s))}</p>`).join("")}</details>`) : (r.reasons||[]).map(s=>`<div class="warning">${esc(t(s))}</div>`).join("")}
     ${live?artifactPanels(index,r,boundary):""}
-    <div class="panel" data-pane="report"><div class="bar"><h2>${esc(t(boundary?"输入边界":"步骤报告"))}</h2>
+    <div class="panel" data-pane="report"><div class="bar"><h2>${esc(t(automatic?"分类与优化建议报告":boundary?"输入边界":"步骤报告"))}</h2>
       <div class="row">${!live&&index===2&&!data.stages[2].boundaryOnly&&(data.inputBoundary?.markdown||data.inputBoundary?.deferred)?button(boundary?"分析设计":"输入边界",boundary?"stage":"boundary","2"):""}
       ${!live&&index===2&&current?button("查看本体","page","graph","primary"):""}</div></div>
-      ${live && r.markdown ? reportToolbar() : ""}
-      <article class="report" id="stage-report">${r.deferred?t("正在加载报告…","Loading report…"):r.markdown?(live?"":markdown(r.markdown)) : esc(t("当前没有可核验的步骤报告。"))}</article></div>
-    <div class="panel pad" data-pane="evidence"><h3>报告与证据</h3>
+      ${live && r.stage===5 ? comparisonSummary(r.comparison)+outputScopeSummary(r.comparison) : ""}
+      ${live && !automatic && r.markdown ? reportToolbar() : ""}
+      <article class="report" id="stage-report">${automatic?calculationReport(calculation):r.deferred?t("正在加载报告…","Loading report…"):r.markdown?(live?"":markdown(r.markdown)) : esc(t("当前没有可核验的步骤报告。"))}</article>
+      ${data.origin==="native" && r.stage===4?codeStatistics(r.codeStatistics)+calculationBatch(calculation.batch):""}</div>
+    ${automatic && (live || !(r.jsonPath || r.mdPath))?"":ui`<div class="panel pad" data-pane="evidence"><h3>报告与证据</h3>
     ${(["json","md"] as const).map(k=>r[`${k}Path`]?`<p>${pathLink(r[`${k}Path`], k)}</p><small class="mono">SHA-256 · ${esc(r[`${k}Sha256`])}</small>`:"").join("")}
-    ${live ? "" : ui`<details><summary>步骤状态与审阅记录</summary><pre>${esc(JSON.stringify({...r,markdown:undefined},null,2))}</pre></details>`}</div></div>`;
+    ${live || automatic ? "" : ui`<details><summary>步骤状态与审阅记录</summary><pre>${esc(JSON.stringify({...r,markdown:undefined},null,2))}</pre></details>`}</div>`}</div>`;
+  const details=$<HTMLDetailsElement>("calculation-details");
+  if (details) details.ontoggle=()=>{
+    if (details.open && !details.dataset.ready) {
+      details.dataset.ready="1";
+      details.insertAdjacentHTML("beforeend",markdown(calculation.markdown));
+    }
+  };
+  if (automatic) setupClassificationBrowser();
   if (live) setupArtifacts(preferred);
   else renderFlows($("stage-report"));
 }
 function stageChoices(index:number) {
-  const r=boundaryView?data.inputBoundary:data.stages[index];
+  const r=boundaryView?data.inputBoundary:stageReport(index);
   const prior=index===2 && !boundaryView && canBrowseExcel() && r.boundaryOnly && !baselineMode && !!live.matrix?.revision && !live.matrix.submitted && !live.matrix.published;
   const messages=$("codex-messages");
   messages.insertAdjacentHTML("beforeend",reportActions(index,boundaryView,r,prior));
@@ -421,7 +485,7 @@ function stageChoices(index:number) {
     messages.append(details);
   }
   messages.scrollTop=messages.scrollHeight;
-  if (index===2) {
+  if (index===2 || index===calculationPage) {
     document.querySelectorAll<HTMLButtonElement>("#chat-more [data-action],#codex-messages .report-actions [data-action]").forEach(b=>{
       const action=live.actions.find(a=>a.id===b.dataset.value);
       if (action) b.title=t(action.description);
@@ -433,9 +497,12 @@ function stageChoices(index:number) {
   }
 }
 
-function approvals(r: Report) {
+function approvals(r: StudioReport) {
   const rows = [
-    ["Agent 复核", r.agent], ["人工审核", r.human], ...(r.typesafe ? [["TypeSafe", r.typesafe]] : [])
+    ["Agent 复核", r.agent],
+    ...(!r.delegate || r.human ? [["人工审核", r.human]] : []),
+    ...(r.delegate ? [["受托审批", r.delegate]] : []),
+    ...(r.typesafe ? [["TypeSafe", r.typesafe]] : [])
   ] as [string, Receipt | undefined][];
   if (!r.revision && !rows.some(([, value]) => value)) return "";
   const date = (stamp: string) => {
@@ -486,7 +553,7 @@ async function openRecord(query:string,title:string) {
   try { pre.textContent=await (await fetchRecord(new URLSearchParams(query))).text(); }
   catch (error) { pre.textContent=trStatus((error as Error).message); }
 }
-async function loadPagedReport(r:Report,boundary:boolean) {
+async function loadPagedReport(r:StudioReport,boundary:boolean) {
   const article=$("stage-report");
   const params=new URLSearchParams({stage:boundary?"boundary":String(r.stage),kind:"md",sha:r.mdSha256});
   if (!reportPages.has(r.mdSha256)) {
@@ -672,6 +739,7 @@ function detail(n: GraphNode) {
     <section><h3>业务定义</h3><p>${businessText(n.key,"definition",v.definition||t("尚未填写"))}</p>
     ${n.type==="calc"?`<pre>${businessText(n.key,"business_formula",v.business_formula||t("尚无业务公式说明"))}</pre>`:""}</section>
     <section><h3>对象属性</h3><dl>${pairs.filter(([,s])=>s!=null&&s!=="").map(([k,s])=>`<dt>${esc(t(k))}</dt><dd>${esc(k === "形状" && s === "标量" ? t(s) : ["业务分类","数据类型","输入绑定","执行方式"].includes(k)?ontologyTerm(s):s)}</dd>`).join("")}</dl></section>
+    ${raw.classification?`<section><h3>${t("计算分类与优化建议")}</h3>${classificationDetail(raw.classification)}</section>`:""}
     <section><h3>Excel 来源</h3>${n.sources.map(s=>`<p class="mono">${esc(s)}</p>`).join("")||esc(t("未记录"))}
     ${name?`<p>${esc(name[1]===null?t("按地址命名","Address-based name"):name[1].includes(":")?t("命名区域内编号","Named range index"):t(name[1]?"Excel 列名":"Excel 定义名称"))} · ${esc(name[0])}${name[1]?" · "+esc(name[1]):""}</p>`:""}
     ${(raw.formulas||[]).map(f=>`<pre>${esc(f.expression)}</pre><small>${esc(f.origin)} → ${esc(f.fill)} · ${esc(ontologyTerm(f.program.op))}</small>`).join("")}</section>
@@ -747,7 +815,9 @@ function graphPage() {
   observer.observe($("graph"));
 }
 function settings() {
-  modal("本体设定",ui`<h3>${esc(t(sourceTitle))}</h3><p>${esc(data.ontologyProvenance.path)}</p>
+  const {path,classificationRevision,classificationSha256}=data.ontologyProvenance;
+  modal("本体设定",ui`<h3>${esc(t(sourceTitle))}</h3><p>${esc(path)}</p>
+    ${classificationRevision?`<p>${t("第 4 步分类版本","Step 4 classification revision")} · R${esc(classificationRevision)}${classificationSha256?` · SHA-256 <span class="mono">${esc(classificationSha256)}</span>`:""}</p>`:""}
     <pre>${esc(JSON.stringify({schema_version:model.schema_version,scope:model.scope,formula_language:model.formula_language,
       dependency_basis:model.dependency_basis,source_sha256:model.source_sha256,semantic_plan_sha256:model.semantic_plan_sha256,
       case_ids:model.case_ids,profiles:draft.object_model?.profiles,branch_exclusions:draft.object_model?.branch_exclusions,
@@ -892,7 +962,7 @@ function show(next: Section | number, tab?: string) {
   document.querySelectorAll<HTMLButtonElement>("nav button").forEach(b=>b.classList.toggle("active",b.dataset.value===(next==="review"?"graph":String(next))));
   stageChat=!!live?.project && data.origin==="native" && typeof next==="number" && !boundaryView && !excelView;
   if (excelView) renderExcel();
-  else if (typeof next==="number") report(next,tab==="boundary",priorPane);
+  else if (typeof next==="number") report(next,tab==="boundary",tab==="progress"?"progress":priorPane);
   else if (next==="graph") graphPage();
   else if (next==="history") historyPage();
   else reviewPage(tab ?? reviewTab);
@@ -959,6 +1029,7 @@ document.addEventListener("click", e=>{
       break;
     }
     case "stage": show(Number(value)); if (live) window.scrollTo(0,0); break;
+    case "workflow-progress": show(stageOrder.find(i=>!stageComplete(stageReport(i))) ?? stageOrder.at(-1),"progress"); break;
     case "excel-open": openExcelView(value); break;
     case "mapping-cell":
       $<HTMLDialogElement>("dialog").close();
@@ -1286,6 +1357,8 @@ function reloadLive(project = live.project) {
 }
 function setJobBusy(busy: boolean) {
   jobBusy = busy;
+  const batch=document.querySelector<HTMLButtonElement>('#calculation-batch [data-value="calculation-batch"]');
+  if (batch) batch.disabled=busy;
   $<HTMLSelectElement>("project-select").disabled = busy;
   $("codex-form").querySelectorAll<HTMLButtonElement>("button:not(.guide-blocked button)").forEach(el => el.disabled = busy || (el.id==="verify" && !live.project));
   $("codex-messages").querySelectorAll<HTMLButtonElement>("[data-action=chat-apply],[data-action=chat-cancel],.context-actions button").forEach(el=>el.disabled=busy);
@@ -1369,7 +1442,7 @@ function updateJob(state: JobState) {
     return reloadLive();
   }
   if (state.status === "error") {
-    if (typeof page==="number") issue={stage:page+1,message:state.error || ""};
+    if (typeof page==="number") issue={stage:stageReport(page).stage,message:state.error || ""};
     setJobBusy(false);
     if (jobRequest?.route==="/api/matrix" && !(jobRequest.body instanceof File) && jobRequest.body.op==="confirm" && $("matrix-submit")) {
       const warning=document.createElement("p");
@@ -1393,14 +1466,14 @@ function updateJob(state: JobState) {
     const result=state.result;
     version=result.chatVersion;
     live.messages.push({role:"user",content:result.prompt},{role:"assistant",content:result.answer});
-    proposal=result.proposal;
+    proposal=result.stage===3?result.proposal:undefined;
     const input=$<HTMLTextAreaElement>("codex-input");
     if (input.value.trim()===result.prompt) input.value="";
     setJobBusy(false);
     $("live-job").hidden=$("codex-job").hidden=true;
     chatting=true;
     if (!proposal && !extractStudioLinks(result.answer).links.size &&
-        requestedVisual(result.prompt) && result.stage===(typeof page==="number"?page+1:3))
+        requestedVisual(result.prompt) && result.stage===chatStage())
       projectMessage(live.messages.at(-1));
     else drawMessages();
     if (stageChat && !$("codex").hidden) input.focus({preventScroll:true});
@@ -1463,7 +1536,7 @@ function inputMarkup(field: Field) {
   return `<input type="${field.type === "number" ? "number" : "text"}" ${field.type === "number" ? 'step="any"' : ""} ${attributes} value="${esc(field.value)}">`;
 }
 function workflowAction(action: WorkflowAction, baseline=false):void {
-  if (action.id==="step3-preview" && !action.confirm && !action.fields.length)
+  if (["step3-preview","calculation-plan"].includes(action.id) && !action.confirm && !action.fields.length)
     return void startJob({label:action.label,route:"/api/run",body:{action:action.id,fields:{}}});
   modal(action.label, ui`<form id="action-form"><p>${esc(t(action.description))}</p>
     ${["step3-semantics","step3-preview","step3-submit"].includes(action.id)?outputWarning():""}
@@ -1482,27 +1555,28 @@ function workflowAction(action: WorkflowAction, baseline=false):void {
     void startJob({label: action.label, route: "/api/run", body: {action: action.id, fields}});
   };
 }
-function reportActions(index: number, boundary: boolean, reportState: Report, priorBoundary:boolean) {
-  const stage = index + 1;
+function reportActions(index: number, boundary: boolean, reportState: StudioReport, priorBoundary:boolean) {
+  const stage = reportState.stage;
   const target = boundary ? "boundary" : stage;
   if (!live.project) return ui`<section class="panel pad"><h2>开始新项目</h2><p>上传 Excel 模型后可直接运行各步骤。</p>${button("新建项目","new-project","","primary")}</section>`;
   const guide = reportState.guide;
-  const actions = live.actions.filter(action => action.stage === stage &&
+  const nextPage=guide?.next==null?undefined:stagePage(guide.next);
+  const actions = live.actions.filter(action => action.stage === stage && action.id !== "calculation-batch" &&
     !(action.id==="step3-input" && (live.matrix?.revision && !live.matrix.published || stageChat && baselineMode)));
   const ready = actions.filter(action => !action.disabledReason);
   const blocked = actions.filter(action => action.disabledReason);
   const links = [
     ...ready.map(action => ({label: action.id==="step3-input" ? t("单独提交输入目录（不带草稿）","Submit input catalog without draft") : action.label, action: "run-action", value: action.id})),
-    ...(guide?.review ? [{label: "Codex 独立复核", action: "stage-review", value: target}] : []),
-    ...(guide?.approve ? [{label: approvalLabel(reportState), action: "human-approve", value: target}] : []),
-    ...(guide?.reject ? [{label: "人工退回", action: "human-reject", value: target}] : []),
+    ...(stage && guide?.review ? [{label: "Codex 独立复核", action: "stage-review", value: target}] : []),
+    ...(stage && guide?.approve ? [{label: approvalLabel(reportState), action: "human-approve", value: target}] : []),
+    ...(stage && guide?.reject ? [{label: "人工退回", action: "human-reject", value: target}] : []),
     ...(reportState.status === "unverified" ? [{label: t("核验源文件和依赖","Check source files and dependencies"), action: "verify", value: ""}] : []),
-    ...(guide?.next && guide.next !== stage ? [{
-      label: t(`前往第 ${guide.next} 步 · ${stageNames[guide.next - 1]}`, `Go to Stage ${guide.next} · ${t(stageNames[guide.next - 1])}`), action: "stage", value: guide.next - 1
+    ...(stageOrder.includes(nextPage) && nextPage !== index ? [{
+      label: t(`前往第 ${stageNumber(nextPage)} 步 · ${stageNames[nextPage]}`, `Go to Stage ${stageNumber(nextPage)} · ${t(stageNames[nextPage])}`), action: "stage", value: nextPage
     }] : [])
   ];
   const guidedAction = guide?.status === "agent" ? "stage-review" : guide?.status === "human" ? "human-approve"
-    : guide?.status === "recorded" && !guide.next ? "verify" : undefined;
+    : guide?.status === "recorded" && guide.next==null ? "verify" : undefined;
   const preview=stage===3 && !boundary && !!$("projected-message")?.dataset.preview;
   const submit=preview && links.find(link=>link.value==="step3-submit");
   const primary = submit || links.find(link => link.action === guidedAction)
@@ -1679,7 +1753,7 @@ function agentTask(mode: "chat" | "discover" | "review" | "stage-review", keys: 
   }
   const label = {chat: "Codex 问答", discover: "Codex 识别定义", review: "Codex 复核定义", "stage-review": "Codex 独立复核"}[mode];
   void startJob({label, route: "/api/agent", body: {mode, keys, message, stage, locale: studioLocale,
-    ...(stageChat && mode==="chat"?{conversation:true,independent,issue:issue?.stage===stage?issue.message:undefined}:{}),
+    ...(stageChat && mode==="chat"?{conversation:true,independent,issue:issue?.stage===stageReport(Number(page)).stage?issue.message:undefined}:{}),
     includeMatrix:mode==="chat" && canConfigureMatrix() && !baselineMode}});
 }
 function setupLive(skipDraftRecovery=false) {
@@ -1816,7 +1890,7 @@ function setupLive(skipDraftRecovery=false) {
     if (mode !== "chat" && !keys.length) return tell("请选择至少一个对象。");
     if (keys.length>512) return tell(t("请先缩小筛选范围至 512 个对象以内。","Narrow the selection to 512 objects or fewer."));
     if (keys.length > 8 && !confirm(t(`向 Codex 提交 ${keys.length} 个对象？将分 ${Math.ceil(keys.length / 8)} 批运行，可能需要数分钟。`, `Send ${keys.length} objects to Codex? This runs in ${Math.ceil(keys.length / 8)} batches and may take several minutes.`))) return;
-    agentTask(mode, keys, message, typeof page === "number" ? page+1 : 3);
+    agentTask(mode, keys, message, mode==="chat"?chatStage():3);
   };
   setJobBusy(jobBusy);
   if (jobId) void pollJob();
@@ -1926,26 +2000,41 @@ function drawMessages() {
 }
 const guideLabels: Record<StageGuide["status"], string> = {pending:"待生成", blocked:"受阻", stale:"已失效",
   rejected:"已退回", baseline:"待扩展", agent:"待 Codex 复核", human:"待人工", confirmed:"进行中", approved:"通过",
-  recorded:"审批已记录", readonly:"只读", deliver:"待交付", delivered:"已交付"};
+  recorded:"审批已记录", readonly:"只读", deliver:"待交付", delivered:"已交付", complete:"已完成"};
 function drawNavigation() {
 $("file").textContent=live && !live.project ? t(data.title) : data.title;
 document.title=$("file").textContent+" · Excel-to-Act";
-$("origin").innerHTML=`<b>${esc(t(live ? "本地工作台" : "本地工作流快照"))}</b><br>${esc(ontologyTerm(data.origin))} · ${live && data.mode === "synthetic_fixture" ? esc(t("模拟测试")) : esc(ontologyTerm(data.mode))}<br>${data.activeDelivery==null?esc(t("仅核验报告文件")):data.nextPermittedStage?esc(t("下一步"))+" · "+esc(data.nextPermittedStage):esc(t("暂无下一步"))}${live?.verifiedAt ? "<br>" + esc(t("上次核验时间")) + " · " + esc(live.verifiedAt) : ""}<br><span class="mono">${esc(data.source.workbook_sha256?.slice(0,14))}</span>`;
-$("steps").innerHTML=data.stages.map((s,i)=>{
+const next=data.nextPermittedStage==null?0:stageNumber(stagePage(data.nextPermittedStage));
+$("origin").innerHTML=`<b>${esc(t(live ? "本地工作台" : "本地工作流快照"))}</b><br>${esc(ontologyTerm(data.origin))} · ${live && data.mode === "synthetic_fixture" ? esc(t("模拟测试")) : esc(ontologyTerm(data.mode))}<br>${data.activeDelivery==null?esc(t("仅核验报告文件")):next?esc(t("下一步"))+" · "+next:esc(t("暂无下一步"))}${live?.verifiedAt ? "<br>" + esc(t("上次核验时间")) + " · " + esc(live.verifiedAt) : ""}<br><span class="mono">${esc(data.source.workbook_sha256?.slice(0,14))}</span>`;
+$("steps").innerHTML=stageOrder.map(i=>{
+  const s=stageReport(i);
   const state = s.guide?.status;
-  const label = state==="agent" ? (s.openQuestions ? t("待补充","Incomplete") : t("待复核","Review")) :
+  const waiting=waitingFor(s);
+  const label = s.branchGaps?t("待补充","Incomplete"):waiting?t("待开始","Waiting"):state==="agent" ? (s.openQuestions ? t("待补充","Incomplete") : t("待复核","Review")) :
     t(state==="recorded"?"已记录":state ? guideLabels[state] : statuses[s.status] || s.status);
   const done = stageComplete(s);
-  return `<button data-action="stage" data-value="${i}" title="${esc(label)}">
-    <b class="${done?"done":""}">${i+1}</b><span>${esc(t(stageNames[i]))}</span>
-    <small class="${live ? "step-state" : ""} ${state || ""}">${live ? esc(label) : done?"✓":s.status==="pending"?"—":s.status==="stale"?esc(t("失效")):s.revision?"R"+esc(s.revision):"·"}</small></button>`;
+  const name = i===calculationPage?t("计算分类",t(stageNames[i])):t(stageNames[i]);
+  return `<button data-action="stage" data-value="${i}" title="${esc(waiting||label)}">
+    <b class="${done?"done":""}">${stageNumber(i)}</b><span>${esc(name)}</span>
+    <small class="${live ? "step-state" : ""} ${waiting?"waiting":state || ""}">${live ? esc(label) : done?"✓":s.status==="pending"?"—":s.status==="stale"?esc(t("失效")):s.revision?"R"+esc(s.revision):"·"}</small></button>`;
 }).join("");
 if (live?.project) {
   const simulated = data.mode === "synthetic_fixture";
-  const completed = data.stages.filter(stageComplete).length;
-  $("workflow-progress").textContent = t(data.reportsOnly ? `${completed} / ${data.stages.length} 步有审批记录`
-    : `${completed} / ${data.stages.length} 步已${simulated ? "完成模拟审批" : "通过核验"}`);
+  const completed = stageOrder.filter(i=>stageComplete(stageReport(i))).length;
+  $("workflow-progress").textContent = data.origin==="native" && (data.reportsOnly || simulated) ?
+    t(`${completed} / ${stageOrder.length} 步已完成`, `${completed} / ${stageOrder.length} stages completed`) :
+    t(data.reportsOnly ? `${completed} / ${stageOrder.length} 步有审批记录`
+    : `${completed} / ${stageOrder.length} 步已${simulated ? "完成模拟审批" : "通过核验"}`);
   $("workflow-progress").hidden = false;
+  if (data.origin==="native") {
+    const summary=$("workflow-progress");
+    const trigger=document.createElement("button");
+    trigger.dataset.action="workflow-progress";
+    trigger.textContent=summary.textContent;
+    trigger.title=t("查看流程进度","View workflow progress");
+    summary.replaceChildren(trigger);
+    summary.style.setProperty("--progress",String(completed/stageOrder.length*100)+"%");
+  }
   if (canBrowseExcel()) {
     $("steps").children[2].insertAdjacentHTML("afterend",designProgress());
     const last=live.lastProgress;
@@ -2013,8 +2102,8 @@ function boundStudioLink(params:URLSearchParams) {
   return ["manifest","fingerprint","version","matrixRevision"].some(name=>params.has(name));
 }
 function openStudioLink(params:URLSearchParams, fallback:Section|number, fallbackTab?:string) {
-  const stage=Number(params.get("stage")), view=params.get("view");
-  const validStage=Number.isInteger(stage) && stage>=1 && stage<=data.stages.length;
+  const rawStage=params.get("stage"), stage=Number(rawStage), view=params.get("view");
+  const validStage=!!rawStage?.trim() && stageOrder.includes(stagePage(stage));
   const bound=boundStudioLink(params);
   const graph=view==="graph" || view==="overview";
   const key=graph ? params.get("key") : null;
@@ -2036,7 +2125,7 @@ function openStudioLink(params:URLSearchParams, fallback:Section|number, fallbac
     if (node) current=node;
     show("graph");
   } else {
-    show(stage-1,view==="excel"?"excel":boundary?"boundary":undefined);
+    show(stagePage(stage),view==="excel"?"excel":boundary?"boundary":undefined);
     const artifact=boundary?"report":view;
     if (artifact && studioArtifactViews.has(artifact) && !displayPane(artifact,node))
       error=t("当前项目没有链接所指的内容。","The content requested by this link is unavailable in this project.");
@@ -2063,7 +2152,7 @@ if (current) {
   try {
     if (live) {
       if (live.draft) loadPacket(live.draft,true);
-      setSaved(version ? "已保存 · 版本 " + version : "草稿");
+      setSaved(version ? "已保存 · 版本 " + version : "");
     } else {
       lastSaved=localStorage.getItem(storageKey);
       if (lastSaved) loadPacket(JSON.parse(lastSaved),true);
@@ -2077,10 +2166,9 @@ if (current) {
 } else {
   $<HTMLButtonElement>("import").disabled=$<HTMLButtonElement>("export").disabled=true;
 }
-let initial:Section|number=current?"graph":Math.max(0,data.stages.findLastIndex(s=>s.markdown||s.deferred));
+let initial:Section|number=current?"graph":stageOrder.findLast(i=>stageReport(i).markdown||stageReport(i).deferred) ?? 0;
 if (live?.project && data.origin==="native") {
-  const active=data.stages.findIndex(s=>!stageComplete(s));
-  initial=active<0?data.stages.length-1:active;
+  initial=stageOrder.find(i=>!stageComplete(stageReport(i))) ?? stageOrder.at(-1);
 }
 let tab:string|undefined;
 const params=new URLSearchParams(location.search);
@@ -2093,7 +2181,7 @@ if (live) {
       filter = prior.filter;
       group = prior.group;
       current = nodes.get(prior.key) || current;
-      if (typeof prior.page === "number" || (current && (prior.page==="review" || prior.page in pages))) {
+      if (stageOrder.includes(prior.page) || (current && (prior.page==="review" || prior.page in pages))) {
         initial=prior.page;
         tab=prior.boundaryView && data.inputBoundary ? "boundary" : undefined;
       }

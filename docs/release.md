@@ -1,8 +1,8 @@
 # Excel to Act skill release
 
-The distribution pairs the complete seven-stage `excel-to-act` skill with the Python runtime from the same source. It supports local agent execution and reviewed internal model conversion. Source workbooks, workflow receipts, native Excel captures, and delivered business models stay in their conversion directories.
+The distribution pairs the eight-step `excel-to-act` skill with the Python runtime from the same source. It supports local agent execution and reviewed internal model conversion. Source workbooks, workflow receipts, native Excel captures, and delivered business models stay in their conversion directories.
 
-The repository skill lives at `.agents/skills/excel-to-act/`. The Python package also includes dedicated Step 6 delivery and Step 7 reporting skills. `stepN agent`, `stepN tools`, and `workflow status` define the executable workflow and its human review gates.
+The repository skill lives at `.agents/skills/excel-to-act/`. Automatic calculation planning at Step 4 preserves the seven approval IDs. The Python package includes dedicated delivery and reporting skills under `step6` and `step7`, displayed as Steps 7 and 8. Use `workflow status` for display order and `stepN agent` and `stepN tools` for each review stage.
 
 ## Build the distribution
 

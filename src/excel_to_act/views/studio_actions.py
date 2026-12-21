@@ -11,7 +11,7 @@ from typing import Any
 from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter, range_boundaries
 
-from excel_to_act.steps import conversion_workflow as conversion, seven_stage
+from excel_to_act.steps import calculation_plan, conversion_workflow as conversion, seven_stage
 from excel_to_act.steps.step1 import checkpoint as step1_checkpoint, workflow as step1
 from excel_to_act.steps.step2 import checkpoint as step2_checkpoint, workflow as step2
 from excel_to_act.steps.step3 import (
@@ -19,7 +19,7 @@ from excel_to_act.steps.step3 import (
 )
 from excel_to_act.steps.step3.tools.interface import export_tool_interface
 from excel_to_act.steps.step4 import external_inputs, generator, implementation
-from excel_to_act.steps.step4.discovery import discover_active_trace
+from excel_to_act.steps.step4.discovery import _exact_matrix_baseline, discover_active_trace
 from excel_to_act.steps.step5 import workflow as step5
 from excel_to_act.workbench.evidence import checked_path
 from excel_to_act.steps.step7 import workflow as step7
@@ -29,6 +29,13 @@ Log = Callable[[str | dict], None]
 
 def _field(name: str, label: str, value: str = "", *, kind: str = "text", required: bool = False) -> dict:
     return {"name": name, "label": label, "type": kind, "value": value, "required": required}
+
+
+def batch_action() -> dict:
+    return {"id": "calculation-batch", "stage": 4, "label": "运行 CPU 批量试算",
+            "description": "用当前模型批量计算已确认的请求，逐项对比串行结果。不会写入审批或替代 Excel 对账。",
+            "fields": [{**_field("workers", "CPU 工作进程数", "1", kind="select", required=True),
+                        "options": ["1", "2", "3", "4"]}]}
 
 
 def action_catalog(root: Path, data: dict) -> list[dict]:
@@ -43,6 +50,7 @@ def action_catalog(root: Path, data: dict) -> list[dict]:
         ("step3-semantics", 3, "建立本体", "按已确认的边界追踪公式、检查语义映射并生成可编辑的本体草稿。", [], None),
         ("step3-preview", 3, "预览设计报告", "验证当前设计草稿和已确认输入边界，生成报告预览。", [], None),
         ("step3-submit", 3, "提交设计报告", "用当前设计草稿生成待审核的第 3 步报告。", [], "提交新设计会使下游审批及已生效的交付失效。"),
+        ("calculation-plan", 0, "运行计算分类", "按已批准的设计对本体中的计算对象分类，列出优化建议和未解风险。", [], None),
         ("step4-generate", 4, "生成 Python 模型", "按已确认的设计检查接口、执行计划和独立模型。", [], "新模型需要重新审核和验证。"),
         ("step5-baseline", 5, "用 Excel 对比保存情景", "仅核对工作簿保存情景。正式审核和交付还需要经确认的完整变化场景矩阵。", [], "将打开本机 Microsoft Excel 重新计算私有副本。"),
         ("step5-variations", 5, "用 Excel 验证场景矩阵", "逐一运行已确认的完整场景矩阵，对比 Python 和原生 Excel 的结果。", [], "需要本机 Microsoft Excel。场景较多时可能耗时较长。"),
@@ -52,12 +60,15 @@ def action_catalog(root: Path, data: dict) -> list[dict]:
         ("step6-deliver", 6, "执行内部交付", "交付当前已审核的候选包并核对实际运行结果。", [], "确认执行当前候选包的内部交付。"),
         ("step7-report", 7, "生成最终转换报告", "根据有效的交付、模型和验证记录生成最终报告。", [], None),
     ]
-    return [
+    catalog = [
         {"id": action, "stage": stage, "label": label, "description": detail, "fields": fields,
          **({"confirm": confirmation} if confirmation else {})}
         for action, stage, label, detail, fields, confirmation in actions
         if data["origin"] == "native" or stage == 1 or (data["origin"] == "attached" and stage >= 6)
     ]
+    if data["origin"] == "native" and (data.get("calculation") or {}).get("batchEnabled"):
+        catalog.append(batch_action())
+    return catalog
 
 
 def _checked(result: dict, log: Log, *, allow_partial: bool = False) -> dict:
@@ -375,17 +386,19 @@ def _implementation_input(context: dict, trace: Path, capture_sha: str | None,
     tracked = {"candidate_trace_sha256", "semantic_plan_sha256", "semantic_check_sha256",
                "source_profile_sha256", "source_sha256"}
     prior = (previous or {}).get("binding", {})
-    if previous and all(prior.get(key) == binding[key] for key in tracked):
+    active_trace = conversion.read_json(trace)
+    exact_baseline = _exact_matrix_baseline(context, active_trace)
+    if exact_baseline is None and previous and all(prior.get(key) == binding[key] for key in tracked):
         return {**previous, "binding": binding}
 
-    plan = context["semantic_plan"]
+    plan = exact_baseline["plan"] if exact_baseline is not None else context["semantic_plan"]
     variables = plan["variables"]
     ranges = [{"variable_id": variable_id, "source_ref": extent["ref"], "role": extent["role"],
                "coordinate_mapping": extent["coordinate_mapping"]}
               for variable_id, variable in variables.items() for extent in variable["source_extents"]]
     source_index = implementation.build_source_cell_index(plan)
     names = []
-    for item in conversion.read_json(trace)["names"]:
+    for item in active_trace["names"]:
         name = item["name"]
         source_ref = item.get("destination", item.get("definition"))
         reference = implementation._canonical_reference(source_ref)
@@ -471,7 +484,7 @@ def _variations(root: Path, log: Log) -> dict:
     manifest, revision = conversion.require_stage_approved(root, 4)
     stage4 = conversion.read_json(root / revision["artifact"]["json"])
     if not stage4.get("verified_request_variant_count"):
-        raise ValueError("第 4 步尚未包含已确认的变化场景矩阵。可以先核对保存情景，再回到第 3 步补齐场景。")
+        raise ValueError("第 5 步尚未包含已确认的变化场景矩阵。可以先核对保存情景，再回到第 3 步补齐场景。")
     manifest_sha = conversion.hash_file(Path(stage4["bundle"]["manifest_path"]))
     previous = conversion.current_revision(manifest, 5)
     exceptions = []
@@ -487,7 +500,15 @@ def _variations(root: Path, log: Log) -> dict:
 
     exceptions = ensure_probes(root, stage4, exceptions, log)
     log("正在运行完整 Excel 对照矩阵，所有场景通过后才生成报告。")
-    return step5.run_variations(root, exception_reports=exceptions, progress=log)
+    # A finite scalar-output ontology can reconstruct each required decision independently.
+    scoped = conversion.read_json(root / conversion.current_revision(manifest, 3)["artifact"]["json"])
+    use_scope = ((scoped.get("ontology") or {}).get("schema_version") == "step3.ontology.v2"
+                 and all(not target.get("shape") for target in scoped.get("design", {}).get("targets", [])))
+    result = step5.run_variations(root, exception_reports=exceptions, output_scope=use_scope,
+                                  progress=lambda line: log(line.replace("Step 5 ·", "Step 6 ·", 1)))
+    if (result.get("reason") or "").startswith("Uncovered Step 5 branches"):
+        result["reason"] = "数值对账通过，分支验证未通过。请在第 6 步查看缺口。"
+    return result
 
 
 def _baseline(root: Path, log: Log) -> dict:
@@ -511,7 +532,7 @@ def _candidate(root: Path, version: str, log: Log) -> dict:
         comparison = report_path
         reference = rev["input_files"].get("exact_case_01_public_request")
         if reference is None:
-            raise ValueError("第 5 步报告缺少已确认的基线请求。")
+            raise ValueError("第 6 步报告缺少已确认的基线请求。")
         request = checked_path(reference, "基线请求")
     else:
         comparison, _ = seven_stage._pinned_comparison(manifest)
@@ -559,6 +580,12 @@ def run_action(root: Path, data: dict, action: str, fields: dict, design: dict |
         return prepared
     if action in ("step3-preview", "step3-submit"):
         return _design_report(root, data, design, preview=action == "step3-preview")
+    if action == "calculation-plan":
+        return calculation_plan.calculate(root)
+    if action == "calculation-batch":
+        from excel_to_act.steps.calculation_batch import run_batch_trial
+
+        return run_batch_trial(root, int(values["workers"]), log)
     if action == "step4-generate":
         return _generate(root, log)
     if action == "step5-baseline":

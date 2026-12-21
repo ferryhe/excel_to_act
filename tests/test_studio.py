@@ -29,6 +29,52 @@ def studio_workflow(tmp_path):
     return root, boundary, report, ontology
 
 
+@pytest.fixture
+def studio_reconciliation():
+    return {"schema_version": "step5.validation_report.v1", "execution_mode": "exact_cases",
+            "status": "ready_for_review", "case_count": 32, "mismatch_count": 0,
+            "variation_coverage": {"status": "pass", "case_count": 32},
+            "compared": {"exact_cases": 32, "named_targets": 128, "active_formula_members": 900},
+            "branch_coverage": {"covered": 8, "outcomes": 14},
+            "output_scope": {"schema_version": "step5.output_scope.v1", "calculations": ["calc:example"],
+                             "targets": {"<GP>": "Premium!J1", "PVFB": "Premium!H3",
+                                         "AnnuityDue": "Premium!H1", "PVLoading": "Premium!H2"},
+                             "calculation_count": 27, "ontology_calculations": 58, "formula_addresses": 50,
+                             "active_sites": 5, "catalog_sites": 7, "required_outcomes": 8,
+                             "observed_outcomes": 8, "verified_fallbacks": 1, "unobserved_outcomes": 6,
+                             "supplement": {"status": "pass", "cases": 6, "matched": 6, "new_branches": 0}},
+            "supplemental_evidence": {"new_branch_path_count": 6}}
+
+
+def test_live_reconciliation_scope_uses_the_verified_pair(studio_workflow, studio_reconciliation):
+    root, _, report, ontology = studio_workflow
+    conversion.append_stage_artifact(root, 3, "analysis_design.json", {**report, "ontology": ontology}, "Design")
+    legacy = {key: value for key, value in studio_reconciliation.items()
+              if key not in {"output_scope", "supplemental_evidence"}}
+    conversion.append_stage_artifact(root, 5, "validation_report.json", legacy, "Earlier reconciliation")
+    old = _snapshot(root, None, reports_only=True, live=True)["stages"][4]
+    assert old["comparison"] == {"cases": 32, "outputs": 128, "formulas": 900, "differences": 0,
+                                 "covered": 8, "outcomes": 14}
+
+    expected_scope = {key: value for key, value in studio_reconciliation["output_scope"].items()
+                      if key not in {"schema_version", "calculations"}}
+    conversion.append_stage_artifact(root, 5, "validation_report.json", {
+        **legacy, "output_scope": studio_reconciliation["output_scope"],
+    }, "Reconciliation before path counts")
+    earlier = _snapshot(root, None, reports_only=True, live=True)["stages"][4]
+    assert earlier["comparison"] == {**old["comparison"], "outputScope": expected_scope}
+
+    revision = conversion.append_stage_artifact(root, 5, "validation_report.json", studio_reconciliation, "Reconciliation")
+    current = _snapshot(root, None, reports_only=True, live=True)["stages"][4]
+    assert current["comparison"] == {**old["comparison"],
+                                     "outputScope": {**expected_scope, "new_branch_path_count": 6}}
+
+    (root / revision["artifact"]["md"]).write_text("Unverified replacement", encoding="utf-8")
+    stale = _snapshot(root, None, reports_only=True, live=True)["stages"][4]
+    assert stale["status"] == "stale"
+    assert stale["comparison"] == old["comparison"]
+
+
 def test_build_offline_html_preserves_workflow_and_escapes_data(tmp_path, studio_workflow):
     root, boundary, report, ontology = studio_workflow
     markdown = "# Stage report\n</ScRiPt><script>__STUDIO_JS__</script>"
@@ -39,7 +85,7 @@ def test_build_offline_html_preserves_workflow_and_escapes_data(tmp_path, studio
 
     result = build_studio(root, output)
 
-    assert result == {"status": "pass", "path": str(output), "stages": 7, "ontology": True}
+    assert result == {"status": "pass", "path": str(output), "stages": 8, "ontology": True}
     assert {path: path.read_bytes() for path in root.rglob("*") if path.is_file()} == before
     embedded = output.read_text(encoding="utf-8").split('id="studio-data" type="application/json">')[1]
     payload, _ = embedded.split("</script>", 1)

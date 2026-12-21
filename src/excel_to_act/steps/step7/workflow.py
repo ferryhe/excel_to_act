@@ -16,6 +16,7 @@ from excel_to_act.steps.conversion_workflow import (
     read_json,
     require_stage_approved,
     stage_status,
+    workflow_origin,
 )
 from excel_to_act.steps.seven_stage import require_delivery, require_upstream
 from excel_to_act.steps.native_policy import has_native_macro_policy
@@ -162,6 +163,7 @@ def create_conversion_report(workflow_dir: Path) -> dict[str, Any]:
                                       "agent_receipt": state.get("agent"),
                                       "human_receipt": state.get("human"),
                                       "typesafe_receipt": state.get("typesafe"),
+                                      **({"delegate_receipt": state["delegate"]} if state.get("delegate") else {}),
                                       "json_path": str(json_path),
                                       "json_sha256": revision["artifact"]["json_sha256"],
                                       "markdown_path": str(md_path),
@@ -182,6 +184,7 @@ def create_conversion_report(workflow_dir: Path) -> dict[str, Any]:
                            "agent_receipt": stage6_state.get("agent"),
                            "human_receipt": stage6_state.get("human"),
                            "typesafe_receipt": stage6_state.get("typesafe"),
+                           **({"delegate_receipt": stage6_state["delegate"]} if stage6_state.get("delegate") else {}),
                            "json_path": str(stage6_json),
                            "json_sha256": stage6_revision["artifact"]["json_sha256"],
                            "markdown_path": str(stage6_md),
@@ -286,7 +289,9 @@ def create_conversion_report(workflow_dir: Path) -> dict[str, Any]:
                          "reviewer_pair": stage_refs[str(stage)]["reviewer_pair"],
                          "agent": stage_refs[str(stage)]["agent_receipt"],
                          "human": stage_refs[str(stage)]["human_receipt"],
-                         "typesafe": stage_refs[str(stage)]["typesafe_receipt"]}
+                         "typesafe": stage_refs[str(stage)]["typesafe_receipt"],
+                         **({"delegate": stage_refs[str(stage)]["delegate_receipt"]}
+                            if "delegate_receipt" in stage_refs[str(stage)] else {})}
             for stage in range(1, 7)
         }
         review_policy = {
@@ -296,6 +301,12 @@ def create_conversion_report(workflow_dir: Path) -> dict[str, Any]:
             "accepted_stage_reviews": accepted_reviewers,
             "stage7_required_reviewer_pair": ["agent", "human"],
         }
+        if workflow_origin(report_manifest) == "native":
+            review_policy["stage7_delegated_approval"] = {
+                "reviewer_pair": ["agent", "delegate"],
+                "required_workflow_mode": "production",
+                "required_authorization_stage": 7,
+            }
         payload = {"schema_version": "step7.conversion_report.v1", "tool": "step7.report",
                    "status": "ready_for_review", "source": workflow.get("source"),
                    "stages": stage_refs,
@@ -365,9 +376,18 @@ def create_conversion_report(workflow_dir: Path) -> dict[str, Any]:
                                  "gpu_execution": False}}
         if exact_cases:
             payload["validation_context"]["native_cases"] = native_case_method
+            if "output_scope" in stage5:
+                payload["validation_context"]["output_scope"] = stage5["output_scope"]
+                payload["validation_context"]["supplemental_evidence"] = stage5["supplemental_evidence"]
         revision_number = len(report_manifest["stages"]["7"]["revisions"]) + 1
         report_directory = report_root / "stage7" / f"revision-{revision_number:04d}"
         markdown = _report_markdown(payload, workflow_root=report_root, report_directory=report_directory)
+        if exact_cases and "output_scope" in stage5:
+            from ..step5.output_scope import scope_markdown
+            markdown += scope_markdown(stage5["output_scope"])
+            paths = stage5["supplemental_evidence"].get("new_branch_path_count")
+            if paths is not None:
+                markdown += f"Additional combinations of branch selections and dynamic ranges: {paths}.\n"
         revision = append_stage_artifact(report_root, 7, "conversion_report.json", payload, markdown,
                                          input_files=input_files,
                                          input_stages={6: stage6_revision["artifact"]})
@@ -811,6 +831,13 @@ def _report_markdown(
     stage7_pair = review_policy.get("stage7_required_reviewer_pair", ["agent", "human"])
     stage7_review_text = ("Agent and delegated TypeSafe" if stage7_pair == ["agent", "typesafe"]
                           else "Agent and human")
+    acceptance_text = f"Step 7 requires {stage7_review_text} approval of this exact JSON/Markdown pair."
+    if review_policy.get("stage7_delegated_approval"):
+        acceptance_text = (
+            f"Step 7 requires {stage7_review_text} approval of this exact JSON/Markdown pair by default. "
+            "A delegate can provide the second approval after Agent approval if explicit authorization "
+            "covers this native production workflow and the report stage."
+        )
     catalog_reference = design.get("input_catalog", {})
     catalog = catalog_reference.get("content", {}) if isinstance(catalog_reference, dict) else {}
     execution = design.get("execution_design", {})
@@ -918,7 +945,7 @@ def _report_markdown(
             shape_text = "scalar" if shape == [] else _human_value(shape)
             target_rows.append([target.get("selector", target.get("target_id")),
                                 target.get("result_order"), shape_text,
-                                target.get("units"), target.get("description")])
+                                target.get("units"), target.get("description") or target.get("definition")])
         lines.extend(["", "Requested outputs:", ""])
         lines.extend(_table(["Output", "Order", "Shape", "Units / basis", "Meaning"], target_rows))
     if isinstance(catalog, dict) and catalog:
@@ -1254,7 +1281,7 @@ def _report_markdown(
                       f"`{delivery.get('readback', {}).get('result_sha256')}`.",
                       "- This internal delivery and this draft report do not authorize production activation."])
     lines.extend(["", "## Acceptance", "",
-                  f"This report is generated ready for review. Step 7 requires {stage7_review_text} approval of this exact JSON/Markdown pair. "
+                  f"This report is generated ready for review. {acceptance_text} "
                   "Later acceptance receipts are recorded in the workflow ledger; do not edit this report after acceptance. "
                   "The earlier stages and their review records are listed in Appendix B."])
     if workflow_root is not None:
@@ -1354,7 +1381,7 @@ def _report_markdown(
     lines.extend(["", "### B. Review history", ""])
     review_rows = []
     for stage, record in sorted(report.get("stages", {}).items(), key=lambda item: int(item[0])):
-        for reviewer in ("agent", "human", "typesafe"):
+        for reviewer in ("agent", "human", "typesafe", "delegate"):
             receipt = record.get(f"{reviewer}_receipt")
             if not isinstance(receipt, dict):
                 continue

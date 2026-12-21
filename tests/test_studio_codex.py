@@ -145,6 +145,137 @@ def test_boundary_partition_checks_addresses_without_disclosing_fixed_values():
     assert not result["matches"] and result["missing_count"] == result["duplicate_count"] == 1
 
 
+def test_exact_case_stage_review_reads_all_case_mappings_without_private_inputs(monkeypatch, tmp_path):
+    cases, semantics = [], []
+    coverage = {
+        "ordinary_formula_members": 2, "ordinary_formula_members_mapped": 2,
+        "array_formula_followers": 1, "array_formula_followers_mapped": 1,
+        "active_formula_members": 3, "active_formula_members_mapped": 3,
+        "unmapped_active_formula_members": 0, "duplicate_active_formula_members": 0,
+    }
+    for i in range(32):
+        case_id = f"case_{i}"
+        request = json.dumps({"scenario_id": case_id, "input_overrides": [
+            {"qualified_address": "PrivateInputs!B88", "value": i if i in (2, 3) else 0},
+            {"qualified_address": "PrivateInputs!A77", "value": f"Private scenario value {i if i != 2 else 0}"},
+        ]}).encode()
+        path = tmp_path / f"private_raw_{i}.json"
+        path.write_bytes(request if i != 30 else b"edited after submission")
+        cases.append({"raw_request": {"path": str(path), "sha256": hashlib.sha256(request).hexdigest()},
+                      "plan": {"sha256": f"plan_{i}"}})
+        semantics.append({"case_id": case_id, "plan_sha256": f"plan_{i}", "coverage": dict(coverage)})
+    semantics[-1]["coverage"].update(active_formula_members_mapped=2, unmapped_active_formula_members=1)
+    report = {
+        "status": "ready_for_review", "case_semantics": semantics,
+        "design": {
+            "tool_interface": {"support_domain": {"status": "exact_cases", "cases": cases}},
+            "targets": [{"target_id": "output", "selector": "Total", "shape": [],
+                         "start_cells": ["Model!B1"], "definition": "Gross premium per approved request."}],
+            "scope": {"boundary": "Four scalar results across the listed requests."},
+            "validation_plan": [{"case_id": row["case_id"], "scope": "single"} for row in semantics],
+            "field_groups": [{"id": "Results", "shape": "4 scalars", "meaning": "Scalar totals",
+                              "source_extents": ["Model!B1"]}],
+            "shared_modules": [
+                {"module_id": "Projection", "order": 1, "purpose": "Prepare yearly data",
+                 "missing": ["Row axis verification", "See output/Private/mapping.json",
+                             "Unit scale", "Boundary case", "Dependency", "Timing", "A late entry"]},
+                {"module_id": "Premium", "missing": "Missing discount convention"},
+            ],
+            "open_questions": [
+                {"question_id": "unit", "question": "What unit is applied?", "answer": "Basis supplied",
+                 "disposition": "Awaiting confirmation", "request_value": "Private scenario value"},
+                {"question_id": "branch", "question": "Which branch applies?", "status": "open",
+                 "answer": r"Check C:\Private workspace\branches.json"},
+                "Legacy unresolved question",
+                "A" * 301, "Fourth detail", "Fifth detail", "Sixth detail", "Seventh detail", "A late question",
+            ],
+            "execution_design": {"ordering": "Resolve Model!A1 before Model!B1",
+                                 "preserve_formulas": [
+                                     "Preserve division errors", r"Attached at C:\Private workspace\model.xlsx",
+                                     'Read "/home/private/data file.xlsx"', "Read output/private/case.json",
+                                 ]},
+            "paths": [
+                {"path_id": f"route_{i}", "scenario_id": "case_0", "target_id": "output",
+                 "source_formula": "=A1/(B2-C2)", "ordered_steps": ["Bind request", "Calculate premium"],
+                 "request_value": "Private scenario value"}
+                for i in range(11)
+            ],
+            "coverage": {"known_path_ids": [f"route_{i}" for i in range(11)],
+                         "principal_numerical_path_ids": [f"route_{i}" for i in range(7, 11)],
+                         "principal_design_coverage": {"numerator": 4, "denominator": 4}},
+        },
+        "ontology": {"outputs": {"output": {"unit": "USD", "axes": [], "refs": ["total"]}},
+                     "calculations": {"total": {"review": ["Unsupported template"]}}},
+        "object_analysis": {"objects": {"total": {"issues": ["unmapped source read"]}},
+                            "methods": {"review": 1}, "unmapped_targets": []},
+        "branch_catalog": {"sites": {"item": {"arms": ["left", "right"]}}},
+    }
+    view = {"stage": 3, "revision": 8, "status": "unverified"}
+    for kind, content in {"json": json.dumps(report).encode(), "md": b"Private report content"}.items():
+        path = tmp_path / f"design.{kind}"
+        path.write_bytes(content)
+        view[f"{kind}Path"] = str(path)
+        view[f"{kind}Sha256"] = hashlib.sha256(content).hexdigest()
+    tasks = []
+    monkeypatch.setattr(codex, "_invoke", lambda task: tasks.append(task) or {
+        "answer": "Needs review", "decision": "reject", "suggestions": [],
+    })
+    result = codex.run_codex({"stages": [view]}, "stage-review", "", [], [], 3, lambda _: None)
+    assert result["decision"] == "reject"
+    task = tasks[0]
+    assert (
+        "第 4 步分类与优化探索，第 5 步生成与独立运行，第 6 步对账与分支验证，第 7 步包与隔离测试"
+        in task["criteria"]
+    )
+    assert "不能把未知、脱敏或省略的信息视为已解决" in task["criteria"]
+    assert "Private" not in repr(task) and "private_raw_" not in repr(task) and not task["report_excerpt"]
+    evidence = task["checks"]["design_evidence"]
+    target = evidence["targets"][0]
+    assert (target["shape"], target["unit"], target["start_cells"]) == ([], "USD", ["Model!B1"])
+    assert target["definition"] == "Gross premium per approved request."
+    formal = evidence["formal_design"]
+    assert formal["scope"] == "Four scalar results across the listed requests."
+    assert formal["execution_plan"] == {
+        "ordering": "Resolve Model!A1 before Model!B1",
+        "preserve_formulas": ["Preserve division errors", "[路径已省略]", "[路径已省略]", "[路径已省略]"],
+    }
+    assert formal["field_groups"][0]["source_extents"] == ["Model!B1"]
+    assert formal["modules"][0]["purpose"] == "Prepare yearly data"
+    assert formal["modules"][0]["missing_count"] == 7
+    assert formal["modules"][0]["missing"] == [
+        "Row axis verification", "[路径已省略]", "Unit scale", "Boundary case", "Dependency", "Timing",
+    ]
+    assert formal["modules"][1]["missing"] == "Missing discount convention"
+    assert formal["recorded_question_count"] == 9 and len(formal["open_questions"]) == 8
+    assert formal["open_questions"][:4] == [
+        {"question_id": "unit", "question": "What unit is applied?", "answer": "Basis supplied",
+         "disposition": "Awaiting confirmation"},
+        {"question_id": "branch", "question": "Which branch applies?", "answer": "[路径已省略]", "status": "open"},
+        {"question": "Legacy unresolved question"},
+        {"question": "A" * 299 + "…"},
+    ]
+    assert formal["recorded_route_count"] == 11 and len(formal["routes"]) == 8
+    numerical = [route for route in formal["routes"] if route["declared_numerical_route"]]
+    assert [route["path_id"] for route in numerical] == [f"route_{i}" for i in range(7, 11)]
+    assert numerical[0]["source_formula"] == "=A1/(B2-C2)"
+    assert numerical[0]["ordered_steps"] == ["Bind request", "Calculate premium"]
+    assert formal["principal_design_coverage"] == {"numerator": 4, "denominator": 4}
+    assert evidence["ontology"]["calculation_review_count"] == 1
+    assert evidence["object_analysis"]["issue_counts"] == {"unmapped source read": 1}
+    assert evidence["branch_catalog"]["declared_arm_count"] == 2
+    assert evidence["branch_catalog"]["executed_arm_coverage"] is None
+    exact = evidence["exact_cases"]
+    rows = [dict(zip(exact["columns"], row, strict=True)) for row in exact["rows"]]
+    assert exact["reported_count"] == exact["request_reference_count"] == len(rows) == 32
+    assert exact["mapping_anomalies"] == ["case_31"]
+    assert exact["unknown_input_change_case_count"] == 1
+    assert [rows[i]["changed_raw_cell_count_vs_baseline"] for i in (0, 29, 30, 31)] == [0, 1, None, 1]
+    assert [rows[i]["changed_input_dimension_ids_vs_baseline"] for i in (0, 1, 2, 3, 29, 30, 31)] == [
+        [], [1], [2], [1, 2], [1], None, [1],
+    ]
+    assert rows[-1]["unmapped_active_formula_members"] == 1
+
+
 def test_cli_invocation_is_read_only_and_ephemeral(monkeypatch):
     monkeypatch.setattr(codex, "_executable", lambda: "fake-codex")
 

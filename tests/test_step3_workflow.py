@@ -2160,7 +2160,8 @@ def test_step3_design_reader_front_shows_field_groups_order_and_question_disposi
                  "implementation_status": "Planned.", "verification_status": "Not runtime verified."},
             ],
             "execution_design": {"ordering": "Inputs -> state recurrence -> reductions.",
-                                 "preserve_formulas": ["Prior H leads the I recurrence; T9 is year zero."]},
+                                 "preserve_formulas": ["Prior H leads the I recurrence; T9 is year zero.",
+                                                       "Align the first loading with the opening balance."]},
             "open_questions": [{"question_id": "Q_AXIS", "question": "Which axis is used?",
                                 "disposition": "Step 4 discovery must resolve or block."}],
         },
@@ -2195,6 +2196,7 @@ def test_step3_design_reader_front_shows_field_groups_order_and_question_disposi
     assert "Ordered recurrence and snapshots from Premium H:Q." in front
     assert front.index("| 0 | input_adapter") < front.index("| 3 | state_projection")
     assert "Prior H leads the I recurrence; T9 is year zero." in front
+    assert "Align the first loading with the opening balance." in front
     assert "**Q_AXIS** — Which axis is used? Recorded answer: Not recorded; recorded disposition/status: Step 4 discovery must resolve or block." in front
     assert "{'question_id'" not in front
 

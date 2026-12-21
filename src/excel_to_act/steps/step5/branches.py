@@ -7,6 +7,13 @@ from excel_to_act.steps.conversion_workflow import hash_bytes, hash_file, read_j
 from excel_to_act.steps.step3.calculation import _parse_reference
 
 
+class BranchCoverageGaps(ValueError):
+    def __init__(self, coverage):
+        self.coverage = coverage
+        super().__init__("Uncovered Step 5 branches need cases or a reviewed Step 3 exclusion: "
+                         + ", ".join(coverage["gaps"]))
+
+
 def branch_coverage(catalog, evidence, *, verified_exceptions=None):
     sites = catalog["sites"]
     exceptions = catalog["exclusions"]
@@ -120,7 +127,10 @@ def verified_exception_tests(catalog, reports, *, source_sha256, bundle_manifest
             key = (ref.address if ref and ref.single and ref.sheet else cell).casefold()
             if cell not in control or key not in values or not _same_value(control[cell], values[key]):
                 raise ValueError(f"{arm}: control differs from {control_id} at {cell}")
-        probes[arm] = {"arm": arm, "path": str(path), "sha256": hash_bytes(raw), **expected}
+        digest = hash_file(path)
+        if digest != hash_bytes(raw):
+            raise ValueError(f"{arm}: fault evidence changed during verification")
+        probes[arm] = {"arm": arm, "path": str(path), "sha256": digest, **expected}
     missing = tests.keys() - probes.keys()
     if missing:
         raise ValueError("Exception branch tests missing for: " + ", ".join(sorted(missing)))
@@ -128,21 +138,28 @@ def verified_exception_tests(catalog, reports, *, source_sha256, bundle_manifest
             "probes": [probes[key] for key in sorted(probes)], "verified_arms": sorted(probes)}
 
 
-def verified_branch_coverage(layout, records, verified_exceptions=None):
+def verified_branch_coverage(layout, records, verified_exceptions=None, *, scope=None):
     if "branch_catalog" not in layout:
         return None  # Historical bundles predate conditional evidence.
 
     evidence = ((record["case_id"], _model_result(record).get("branch_hits")) for record in records)
     coverage = branch_coverage(layout["branch_catalog"], evidence, verified_exceptions=verified_exceptions)
-    if coverage["gaps"]:
-        raise ValueError("Uncovered Step 5 branches need cases or a reviewed Step 3 exclusion: "
-                         + ", ".join(coverage["gaps"]))
+    if scope is not None:
+        # Preserve the full catalog and distinguish finite-domain absence from a failed test.
+        missing = [arm for arm in coverage["gaps"]
+                   if arm.endswith("/fallback") and arm.rsplit("/", 1)[0] in scope.expected]
+        if missing:
+            raise BranchCoverageGaps({**coverage, "gaps": missing})
+        coverage["outside_exact_cases"] = coverage["gaps"]
+        coverage.update(status="pass", gaps=[], basis="verified_output_traces")
+    elif coverage["gaps"]:
+        raise BranchCoverageGaps(coverage)
     return coverage
 
 
-def verify_branch_acceptance(layout, records, reports, source_sha256, manifest_sha256):
+def verify_branch_acceptance(layout, records, reports, source_sha256, manifest_sha256, *, scope=None):
     exceptions = verified_exception_tests(layout.get("branch_catalog", {}), reports, records=records,
                                           source_sha256=source_sha256, bundle_manifest_sha256=manifest_sha256,
                                           external_bindings=layout.get("external_bindings", ()))
-    coverage = verified_branch_coverage(layout, records, exceptions["verified_arms"])
+    coverage = verified_branch_coverage(layout, records, exceptions["verified_arms"], scope=scope)
     return {"branch_coverage": coverage, "exception_branch_tests": exceptions}

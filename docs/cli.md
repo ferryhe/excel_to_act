@@ -1,6 +1,6 @@
-# CLI guide for the seven-stage conversion workflow
+# CLI guide for the eight-step conversion workflow
 
-Start a seven-stage workflow with `step1 report --run FINAL_RUN_DIR --out WORKFLOW_DIR`. Each stage produces a JSON artifact and a Markdown handoff for Agent review followed by an explicit human decision. `workflow attach` requires a parent `workflow.json` with `schema_version: conversion.workflow.v1`, stage keys `1`–`6`, and `mode: production`. Its source, artifacts, and Stage 1–5 approvals must be current. Attach that evidence to a separate root:
+Start a native workflow with `step1 report --run FINAL_RUN_DIR --out WORKFLOW_DIR`. Each review stage produces a JSON artifact and a Markdown handoff for Agent review followed by an explicit human decision by default. An eligible native production stage can use [delegated approval](#delegated-review) with explicit user authorization. `workflow attach` requires a parent `workflow.json` with `schema_version: conversion.workflow.v1`, stage keys `1`–`6`, and `mode: production`. Its source, artifacts, and Stage 1–5 approvals must be current. Attach that evidence to a separate root:
 
 ```powershell
 excel-to-act workflow attach --parent PARENT_DIR --out NEW_DIR --comparison COMPARISON.json --comparison-sha256 APPROVED_SHA256
@@ -9,13 +9,13 @@ excel-to-act workflow status --workflow NEW_DIR
 
 Supply `APPROVED_SHA256` from a separate comparison approval or verification record, independently of the file being attached. The attached root pins the exact parent manifest and comparison identity. Its inherited Stages 1–5 are read-only; its own Stages 6–7 require separate reviews.
 
-Review the exact current JSON/Markdown pair as Agent first, then record the human decision only after an explicit user response. The Step 3 input catalog has its own review pair before the final design. TypeSafe delegation and live TypeSafe review commands are disabled. Do not create a receipt from an assumption, another report's approval, or a synthetic test.
+Review the exact current JSON/Markdown pair as Agent first. Record a human decision only after an explicit user response. The Step 3 input catalog has its own review pair before the final design. TypeSafe delegation and live TypeSafe review commands are disabled. Do not create a receipt from an assumption, another report's approval, or a synthetic test.
 
 Use a new workflow directory for a new conversion. The workflow manifest binds source files, stage reports, report revisions, and decisions. When an upstream report or input changes, later approvals become stale and must be reviewed again. `workflow status` shows the next permitted stage.
 
 ## 1. Review the source checkpoint
 
-Complete and finalize Step 1 using the existing `step1` workflow. Then create a native seven-stage workflow with its first reviewable checkpoint over the final per-source run:
+Complete and finalize Step 1 using the existing `step1` workflow. Start the eight-step workflow from the completed source run. It has seven review stages and an automatic calculation plan at Step 4.
 
 ```powershell
 excel-to-act step1 report --run FINAL_RUN_DIR --out WORKFLOW_DIR
@@ -29,6 +29,16 @@ After review, record the Agent decision. Record the human decision only after th
 ```powershell
 excel-to-act workflow confirm --workflow WORKFLOW_DIR --stage 1 --reviewer agent --decision approve --message "Checked the source identity, complete promotion ledger, measured quality, and stated limits."
 excel-to-act workflow confirm --workflow WORKFLOW_DIR --stage 1 --reviewer human --decision approve --message "<explicit user response>"
+```
+
+### Delegated review
+
+Use only after verifying the user's explicit instruction to delegate approval of a particular native production run. Keep the original instruction in a local authorization JSON file. This file records the instruction and scope. It cannot authenticate the speaker. The CLI accepts this role after independent Agent approval for each eligible report. The user can still reject a report.
+
+Use `schema_version` equal to `workflow.delegated_approval.authorization.v1`, `authorized_by` equal to `human`, the absolute `workflow` directory, `workflow_created_at` from the manifest, and `source_id`, `run_id` and `source_sha256` from the workbook source. Copy `source.workbook_sha256` into `source_sha256`. Include the exact `user_instruction`, a time-zone-aware ISO 8601 `authorized_at`, and `stages` listing only permitted internal stage numbers from 4 through 7 (displayed steps 5–8). Bind each of `design` and `model` to its own current `revision`, `json_sha256` and `md_sha256`. Keep the file unchanged and available alongside the workflow.
+
+```powershell
+excel-to-act workflow confirm --workflow WORKFLOW_DIR --stage 4 --reviewer delegate --decision approve --evidence AUTHORIZATION.json --message "<specific checks and scope of this decision>"
 ```
 
 ## 2. Review the saved index checkpoint
@@ -207,6 +217,16 @@ python new-model/model.py
 Only the first command needs the original evidence and workbook. The second needs the installed compiler and one portable JSON. The generated model runs with standard Python. Both commands use new destinations and preserve workflow revisions. The portable document contains the actual input data, including the direct vectors. Treat it as model data. A changed document must be regenerated with a matching content digest. The original request digests describe the base. Extended scenarios need their own comparison.
 
 For operator-based models, inspect `manifest.json` under `execution_plan` for the mandatory slot count, resolved labels and expression cache sizes. In `input_layout.json`, `required_order` indexes the calls that are always needed. Conditional cells and selected lookup rows are evaluated on demand. See [the portable Python plan](design/model_objects_and_execution.md#current-portable-python-plan).
+
+## Calculation classification and optimization candidates
+
+Native Studio step 4 runs `excel-to-act workflow calculate --workflow DIR` after design approval. It writes a versioned `calculation_plan.json` and Markdown summary. A v2 design also produces `classified_ontology.json` with schema `step4.ontology.v1`. Read `calculations[id].classification` for the method, dimensions, candidate, evidence and risks. The original formulas, profiles and result bindings remain unchanged. Use `workflow status` fields `steps` and `next_step` for display order. The numbered command sections below keep their original approval IDs. Native Studio steps 5–8 correspond to CLI groups `step4`–`step7`. Attached workflows retain their original numbering. Direct generation creates a missing plan automatically and blocks if its saved contents have changed.
+
+The plan counts formula structures separately from policy (P), scenario (S) and period (T) dependencies. A fixed calculation has none of these dependencies. PT can vary across policies and periods. Review unresolved objects before broadening the design. A classification based on observed paths applies only to those paths. Neither a label nor equal output values prove that a calculation can be reused.
+
+After approval of the generated exact-case model, run `excel-to-act workflow batch --workflow DIR --workers 2` or use the Step 5 CPU trial in Studio. Choose 1–4 processes. The trial compares all approved cases, including their active cells and branch hits, against independent serial calls. The optional local summary is tied to the model and plan. It leaves approvals unchanged. Step 6 still validates each case separately against native Excel.
+
+Generated modular bundles with a variable contract expose `model.run_batch(requests, include_cells=True, workers=1, stats=None)`. Supply an ordered list of objects with unique `case_id`, `inputs` and `external_data`. Pass an empty dictionary for `stats` to inspect workers used, whole-request hits and formula hits by axis. Reuse is local to a batch and checked against the actual formula and its inputs. Processes handle independent requests and return results in order. Preserve the main guard (`if __name__ == "__main__":`) for multiprocessing. Benchmark the first call and subsequent calls separately because starting workers and returning detailed cells can outweigh the savings.
 
 ## 4. Generate standalone Python
 
@@ -399,7 +419,11 @@ Both `run-variations` and `finalize-cases` accept repeated `--exception-report F
 
 Each JSON report supplies `arm`, `case_id`, `source_sha256`, `bundle_manifest_sha256` (the SHA-256 of the generated manifest file), `cell`, `original_formula`, `forced_cell`, `forced_value`, and `control` with the two ordinary cell values keyed by qualified address. Record the isolated Python `branch_hits` mask of 2 for that site, `excel` and `python` equal to the declared expected result, `match: true` and `included_in_coverage: false`. Missing, duplicate, stale or unrelated probes block acceptance. A dedicated test resolves its gap without changing measured counts. Step 5 records the absolute path and file digest for each arm, even for matching filenames. Step 6 rereads those files and repeats the checks against the current package and reconciled controls.
 
-The returned `validation` from `validate` names the execution evidence file; `oracle.artifact` names the matching Excel capture; `reconcile.artifact` names that case's `case_report.json`. Each case receipt records only that request and does not advance Stage 5. `finalize-cases` requires one distinct current passing receipt per approved case and rechecks their source, request, trace, package, native result, and tolerance bindings. It writes one formal `validation_report.json/.md` pair for Agent review and actual-human acceptance. Saved-scenario evidence, fewer cases, or a successful report command cannot replace those decisions. After the formal checkpoint is approved, a native `exact_cases` workflow passes that report directly to Step 6.
+For scalar outputs and a finite v2 ontology, add `--output-scope` to `step5 run-variations` or `step5 finalize-cases` to use Studio's acceptance policy. The command retains the full ontology and checks every approved request. It follows source dependencies backward from every output and independently reconstructs the branch outcomes. Only exact agreement with the generated decisions and successful active fault tests allow the report. See `output_scope` for the finite denominator and `branch_coverage` for the entire catalog. Unobserved arms remain outside the evidence for this list. Omit the flag for the original full-catalog requirement.
+
+Where input rules are known, the command also runs up to eight new combinations against native Excel and the source interpreter. The separately recorded `supplemental_evidence` does not expand the generated package domain. A failed probe blocks this run. A skipped probe reports its reason. Expanding the supported inputs requires a new design and generated model.
+
+The returned `validation` from `validate` names the execution evidence file; `oracle.artifact` names the matching Excel capture; `reconcile.artifact` names that case's `case_report.json`. Each case receipt records only that request and does not advance Stage 5. `finalize-cases` requires one distinct current passing receipt per approved case and rechecks their source, request, trace, package, native result, and tolerance bindings. It writes one formal `validation_report.json/.md` pair for Agent review followed by actual-human approval by default. A native production workflow with explicit user authorization for this stage can use [delegated approval](#delegated-review). Saved-scenario evidence, fewer cases, or a successful report command cannot replace those decisions. After the formal checkpoint is approved, a native `exact_cases` workflow passes that report directly to Step 6.
 
 Each reconciliation covers only its declared scenario, targets, formulas, and ranges. The workflow is not a general Excel compiler or an all-configuration model; a pass must not be described as broader than the evidence actually compared. Feedback solving or GPU execution requires separate implementation and evidence.
 
@@ -423,11 +447,11 @@ excel-to-act step6 candidate --workflow NEW_DIR --version VERSION --request REQU
 excel-to-act workflow status --workflow NEW_DIR
 ```
 
-Review the exact package JSON/Markdown pair and package ledger. Record an Agent decision, then obtain an explicit human decision on that pair with `workflow confirm --workflow NEW_DIR --stage 6 --reviewer agent|human --decision approve --message TEXT` (one reviewer per call). Smoke success or file presence is not acceptance. After current acceptance, run `excel-to-act step6 deliver --workflow NEW_DIR`. It copies the same package, executes its entry, checks the readback and records a separate effective internal delivery. `step6 revoke --workflow NEW_DIR --reason TEXT` makes it inactive while preserving package files and review records. This command provides internal delivery.
+Review the exact package JSON/Markdown pair and package ledger. Record Agent approval and then explicit human approval by default with `workflow confirm --workflow NEW_DIR --stage 6 --reviewer agent|human --decision approve --message TEXT` (one reviewer per call). A native production workflow with explicit user authorization for this stage can use [delegated approval](#delegated-review). Smoke success or file presence is not acceptance. After current acceptance, run `excel-to-act step6 deliver --workflow NEW_DIR`. It copies the same package, executes its entry, checks the readback and records a separate effective internal delivery. `step6 revoke --workflow NEW_DIR --reason TEXT` makes it inactive while preserving package files and review records. This command provides internal delivery.
 
 ## 7. Create the final report
 
-After current Step 6 acceptance and exact delivery/readback, run `excel-to-act step7 report --workflow NEW_DIR`. The report presents the accepted source, design, validation, provenance, and delivered package record. `step7 skill` and `step7 template` expose its packaged resources. Report generation creates a review pair for Agent and human decisions.
+After current Step 6 acceptance and exact delivery/readback, run `excel-to-act step7 report --workflow NEW_DIR`. The report presents the accepted source, design, validation, provenance, and delivered package record. `step7 skill` and `step7 template` expose its packaged resources. Review the report pair with the Agent first, then obtain explicit human approval by default. A native production workflow with explicit user authorization for this stage can use [delegated approval](#delegated-review).
 
 ## Revisions and rejection
 

@@ -48,7 +48,16 @@ def test_studio_round_trip(tmp_path):
         page.goto(snapshot.as_uri())
         other = context.new_page()
         other.goto(snapshot.as_uri())
-        assert page.locator("#steps button").count() == 7
+        assert page.locator("#steps button").count() == 8
+        page.locator("#steps button").nth(3).click()
+        assert page.locator("#main h1").inner_text() == "4 · 计算分类与优化建议"
+        assert not page.locator("#main .approvals").count()
+        assert not page.locator("#classification-browser").count()
+        assert not page.locator("#calculation-batch").count()
+        page.locator("#steps button").nth(4).click()
+        assert page.locator("#main h1").inner_text() == "5 · 生成模型"
+        assert not page.locator("#calculation-batch").count()
+        page.click("[data-value=graph]")
         page.fill("#keyword", "'Projection Detail'!$B$5")
         assert page.locator(".record").count() == 1
         page.click("#records .record")

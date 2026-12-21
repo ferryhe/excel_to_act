@@ -23,6 +23,24 @@ def _values(records: dict) -> dict:
     return {name: _value_key(item["values"]) for name, item in records.items()}
 
 
+def approved_cases(cases, verified):
+    """Verify identities and hashes independently of formal variation coverage."""
+    identifiers = set()
+    for index, (case, variant) in enumerate(zip(cases, verified, strict=True)):
+        trace = read_json(_ref(case["trace"], f"approved case {index + 1} trace")[0])
+        case_id = trace.get("case_id")
+        if not isinstance(case_id, str) or not case_id or case_id in identifiers:
+            raise ValueError("Missing or duplicate variation case ID")
+        identifiers.add(case_id)
+        public = read_json(_ref(case["public_request"], f"{case_id} approved public request")[0])
+        if (set(public) != {"inputs", "external_data"}
+                or variant.get("input_sha256") != _public_digest(public["inputs"])
+                or variant.get("dependency_sha256") != _public_digest(public["external_data"])
+                or variant.get("trace_sha256") != case["trace"]["sha256"]):
+            raise ValueError(f"{case_id}: approved inputs, vectors or formula trace changed")
+        yield trace, public
+
+
 def variation_coverage(contract: dict) -> dict:
     """The first approved request is the reference, even if it ran last."""
     domain = contract.get("support_domain", {})
@@ -39,17 +57,9 @@ def variation_coverage(contract: dict) -> dict:
     roles = {"source_value": "literals", "external_boundary_input": "vector_positions",
              "calculated_formula": "formulas", "calculated_array_formula": "formulas"}
     union = {kind: set() for kind in roles.values()}
-    for index, (case, variant) in enumerate(zip(cases, verified, strict=True)):
-        trace = read_json(_ref(case["trace"], f"approved case {index + 1} trace")[0])
-        case_id = trace.get("case_id")
-        if not isinstance(case_id, str) or not case_id or case_id in identifiers:
-            raise ValueError("Missing or duplicate variation case ID")
+    for index, (trace, public) in enumerate(approved_cases(cases, verified)):
+        case_id = trace["case_id"]
         identifiers.add(case_id)
-        public = read_json(_ref(case["public_request"], f"{case_id} approved public request")[0])
-        if (variant.get("input_sha256") != _public_digest(public["inputs"])
-                or variant.get("dependency_sha256") != _public_digest(public["external_data"])
-                or variant.get("trace_sha256") != case["trace"]["sha256"]):
-            raise ValueError(f"{case_id}: approved inputs, vectors or formula trace changed")
         inputs = _values(public["inputs"])
         vectors = _values(public["external_data"])
         signature = (tuple(sorted(inputs.items())), tuple(sorted(vectors.items())))

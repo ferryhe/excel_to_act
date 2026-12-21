@@ -6,8 +6,10 @@ import copy
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
-from typing import Any, Callable
+import re
+from typing import Any, Callable, Iterable
 
 from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter, range_boundaries
@@ -17,13 +19,13 @@ from excel_to_act.steps.step3.calculation import (
     CalculationBlocked, FormulaEvaluator, _excel_compare, _parse_reference,
 )
 from excel_to_act.steps.step3.exact_cases import verify_case_semantic_pair, verify_native_case_producer
+from excel_to_act.steps.step4 import modular_runtime
 from excel_to_act.steps.step4.execution_plan import execution_plan
 from excel_to_act.steps.step4.modular_compiler import (
     SourceCell,
     build_source_cell_index,
     compile_mapped_families,
-    render_grouped_driver,
-    render_cell_ordered_driver,
+    render_trace_driver,
     validate_family_coverage,
 )
 
@@ -172,7 +174,8 @@ def _source_axis_name(plan: dict[str, Any], addresses: list[str]) -> str | None:
 def add_adapter_metadata(plan: dict[str, Any], catalog: dict[str, Any],
                          model_scope: dict[str, Any], trace: dict[str, Any],
                          source_path: Path, source_sha256: str,
-                         candidate_trace: dict[str, Any]) -> dict[str, Any]:
+                         candidate_trace: dict[str, Any], *,
+                         exact_blanks: set[str] | None = None) -> dict[str, Any]:
     """Bind catalog metadata coordinates to stable group slots for the private adapter."""
     if plan.get("adapter_metadata_cells") or plan.get("adapter_metadata_groups"):
         raise CalculationBlocked("semantic plan already has adapter metadata bindings")
@@ -270,7 +273,8 @@ def add_adapter_metadata(plan: dict[str, Any], catalog: dict[str, Any],
         raise CalculationBlocked(str(exc)) from exc
     if verified_catalog_blanks != catalog_blanks:
         raise CalculationBlocked("catalog blank is absent from the source candidate trace")
-    approved_blank_addresses = scoped_blanks | verified_catalog_blanks
+    active_blanks = scoped_blanks | (exact_blanks or set())
+    approved_blank_addresses = active_blanks | verified_catalog_blanks
     trace_cells = [item for item in trace.get("cells", [])
                    if isinstance(item, dict) and isinstance(item.get("address"), str)]
     active_trace_blanks = {
@@ -282,10 +286,10 @@ def add_adapter_metadata(plan: dict[str, Any], catalog: dict[str, Any],
         _address_key(item["address"]) for item in trace_cells
         if item.get("role") != "source_value" or "value" not in item or item["value"] is not None
     }
-    if (not scoped_blanks - verified_catalog_blanks <= active_trace_blanks
+    if (not active_blanks - verified_catalog_blanks <= active_trace_blanks
             or approved_blank_addresses & conflicting_trace_cells):
         raise CalculationBlocked("approved stored-empty coordinate is not a current active-trace blank")
-    add_group("source.verified_empty", sorted(scoped_blanks - verified_catalog_blanks),
+    add_group("source.verified_empty", sorted(active_blanks - verified_catalog_blanks),
               None, "source_audited_blank")
     projected_blank_addresses = {
         _address_key(address)
@@ -622,12 +626,7 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                 {**trace, "active_trace_sha256": case["trace"]["sha256"]},
             )
         compiled = compile_mapped_families(case_plan, trace, case_resolve_name, programs)
-        try:
-            driver = render_grouped_driver(case_plan, compiled)
-        except CalculationBlocked as exc:
-            if "same-pass execution-cluster cycle" not in str(exc):
-                raise
-            driver = render_cell_ordered_driver(case_plan, compiled, trace)
+        driver = render_trace_driver(case_plan, compiled, trace)
         driver_sha = hashlib.sha256(driver.encode("utf-8")).hexdigest()
         proof = {"input_sha256": input_digest,
                  "dependency_sha256": _canonical_hash(external_data),
@@ -898,20 +897,21 @@ def _variable_contract_layout(definition: dict[str, Any], raw_bindings: list[dic
     mutable_addresses = {binding["address"] for spec in mutable.values() for binding in spec["bindings"]}
     external_addresses = {address for binding in external_bindings for address in binding["addresses"]}
     fixed_trace_values: dict[str, Any] = {}
-    pending, seen = ([(address, address) for address in selection_cells]
-                     if verified_cases is None else []), set()
+    pending, seen = [], set()
     verified_match_ranges: dict[str, set[str]] = {}
-    for owner, lookups in lookups_by_owner.items():
-        for lookup in lookups:
-            if lookup.get("function") != "VLOOKUP":
-                continue
-            table = _parse_reference(lookup.get("table_range", ""), "Main")
-            column = lookup.get("lookup_column")
-            if (table is None or not table.sheet or type(column) is not int
-                    or not 1 <= column <= table.max_col - table.min_col + 1):
-                raise CalculationBlocked("variable-input lookup has no finite saved key column")
-            pending.extend((_address_key(_address(table.sheet, row, table.min_col + column - 1)), owner)
-                           for row in range(table.min_row, table.max_row + 1))
+    if verified_cases is None:
+        pending.extend((address, address) for address in selection_cells)
+        for owner, lookups in lookups_by_owner.items():
+            for lookup in lookups:
+                if lookup.get("function") != "VLOOKUP":
+                    continue
+                table = _parse_reference(lookup.get("table_range", ""), "Main")
+                column = lookup.get("lookup_column")
+                if (table is None or not table.sheet or type(column) is not int
+                        or not 1 <= column <= table.max_col - table.min_col + 1):
+                    raise CalculationBlocked("variable-input lookup has no finite saved key column")
+                pending.extend((_address_key(_address(table.sheet, row, table.min_col + column - 1)), owner)
+                               for row in range(table.min_row, table.max_row + 1))
     while pending:
         address, owner = pending.pop()
         if (owner, address) in seen:
@@ -1667,11 +1667,15 @@ def _checked_axes(actual, spec, label):
 
 
 def _model_source(scenario_ids: list[str], scenario_guard_sha256: str,
-                  metadata_seed_bindings_sha256: str, variable_contract_sha256: str | None = None) -> str:
+                  metadata_seed_bindings_sha256: str, variable_contract_sha256: str | None = None,
+                  optimization: dict[str, Any] | None = None,
+                  module_aliases: dict[str, str] | None = None) -> str:
     template = '''"""Run the standalone named-variable model through approved input adapters."""
 from __future__ import annotations
 
 import argparse
+from copy import deepcopy
+from functools import lru_cache
 import hashlib
 import importlib
 import json
@@ -1680,41 +1684,47 @@ from pathlib import Path
 import re
 import modular_runtime as runtime
 from input_adapter import build_values, _allocate, _assign, _canonical_hash
-from pricing import run_pricing
-from formula_families import FAMILY_FUNCTIONS
 
 SCENARIO_IDS = __SCENARIO_IDS__
 SCENARIO_GUARD_SHA256 = __SCENARIO_GUARD_SHA256__
 METADATA_SEED_BINDINGS_SHA256 = __METADATA_SEED_BINDINGS_SHA256__
 VARIABLE_CONTRACT_SHA256 = __VARIABLE_CONTRACT_SHA256__
+OPTIMIZATION = __OPTIMIZATION__
 
 ''' + _value_checks_source() + '''
-def _variable_inputs(layout, inputs, external_data):
+def _variable_assets(base, layout, layout_bytes=None):
     contract = layout.get("variable_contract")
     if (not isinstance(contract, dict) or _canonical_hash(contract) != VARIABLE_CONTRACT_SHA256
             or contract.get("source_sha256") != layout.get("source_sha256")):
         raise runtime.CalculationBlocked("variable-input contract is absent or stale")
-    if not isinstance(inputs, dict) or not isinstance(external_data, dict):
-        raise runtime.CalculationBlocked("variable inputs and external data must be objects")
-    specs = contract["mutable"]
-    if set(inputs) - set(specs):
-        raise runtime.CalculationBlocked("unknown or immutable variable input: " + ", ".join(sorted(set(inputs) - set(specs))))
-    base = Path(__file__).resolve().parent
     manifest = json.loads((base / "model_manifest.json").read_text(encoding="utf-8"))
     files = manifest.get("files")
     if (not isinstance(files, dict) or not {"model.py", "input_layout.json", "source_values.json",
                                                "pricing.py", "formula_families.py"} <= set(files)
+            or any(target + ".py" not in files for target in OPTIMIZATION["module_aliases"].values())
             or manifest.get("source_sha256") != contract["source_sha256"]):
         raise runtime.CalculationBlocked("variable-input bundle manifest is incomplete or stale")
+    payloads = {}
     for filename, expected in files.items():
         path = base / filename
-        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        if not path.is_file():
+            raise runtime.CalculationBlocked(f"variable-input bundle asset changed: {filename}")
+        if filename in ("source_values.json", "adapter_metadata.json", "private_fixed_literals.json"):
+            payloads[filename] = path.read_bytes()
+            actual = hashlib.sha256(payloads[filename]).hexdigest()
+        elif filename == "input_layout.json" and layout_bytes is not None:
+            actual = hashlib.sha256(layout_bytes).hexdigest()
+        else:
+            with path.open("rb") as stream:
+                actual = hashlib.file_digest(stream, "sha256").hexdigest()
+        if actual != expected:
             raise runtime.CalculationBlocked(f"variable-input bundle asset changed: {filename}")
     if manifest.get("variable_input_contract_sha256") != VARIABLE_CONTRACT_SHA256:
         raise runtime.CalculationBlocked("variable-input manifest is stale")
     if contract.get("private_fixed_literals"):
         try:
-            fixed = json.loads((base / "private_fixed_literals.json").read_text(encoding="utf-8"))
+            data = payloads.get("private_fixed_literals.json")
+            fixed = json.loads(data if data is not None else (base / "private_fixed_literals.json").read_bytes())
         except (OSError, ValueError) as exc:
             raise runtime.CalculationBlocked("private fixed literal asset is missing or malformed") from exc
         if (fixed.get("schema_version") != "step4.private_fixed_literals.v1"
@@ -1729,7 +1739,19 @@ def _variable_inputs(layout, inputs, external_data):
             or certificate.get("active_trace_sha256") != manifest.get("trace_sha256")
             or certificate.get("capture_artifact_sha256") != manifest.get("external_capture_artifact_sha256")):
         raise runtime.CalculationBlocked("post-discovery support certificate is stale")
-    source_values = json.loads((base / "source_values.json").read_text(encoding="utf-8"))
+    metadata = payloads.get("adapter_metadata.json")
+    return files, json.loads(payloads["source_values.json"]), json.loads(metadata) if metadata is not None else None
+
+def _variable_inputs(layout, inputs, external_data, assets=None):
+    if not isinstance(inputs, dict) or not isinstance(external_data, dict):
+        raise runtime.CalculationBlocked("variable inputs and external data must be objects")
+    if assets is None:
+        assets = _variable_assets(Path(__file__).resolve().parent, layout)
+    files, source_values, _ = assets
+    contract = layout["variable_contract"]
+    specs = contract["mutable"]
+    if set(inputs) - set(specs):
+        raise runtime.CalculationBlocked("unknown or immutable variable input: " + ", ".join(sorted(set(inputs) - set(specs))))
     effective = {}
     overrides = {}
     for name, spec in specs.items():
@@ -1796,17 +1818,54 @@ def _variable_inputs(layout, inputs, external_data):
             contract = {**contract, "selected_variant": selected}
     return overrides, external_values, input_digest, dependency_digest, contract
 
-def run_model(inputs=None, external_data=None, *, rates=None):
-    base = Path(__file__).resolve().parent
-    layout = json.loads((base / "input_layout.json").read_text(encoding="utf-8"))
+def _checked_source(path, digest):
+    source = path.read_bytes()
+    if hashlib.sha256(source).hexdigest() != digest:
+        raise runtime.CalculationBlocked(f"variable-input bundle asset changed: {path.name}")
+    return source
+
+@lru_cache(maxsize=40)
+def _checked_code(path, digest):
+    return compile(_checked_source(path, digest), str(path), "exec", dont_inherit=True)
+
+@lru_cache(maxsize=20)
+def _checked_families(path, digest):
+    if OPTIMIZATION["compact_formula_families"]:
+        namespace = {"__name__": path.stem, "__file__": str(path)}
+        exec(_checked_code(path, digest), namespace)
+        return namespace["FAMILY_FUNCTIONS"]
+    return runtime.checked_families(_checked_source(path, digest), OPTIMIZATION["reuse_axes"])
+
+def _batch_module(base, files, name, modules):
+    name = OPTIMIZATION["module_aliases"].get(name, name)
+    filename = name + ".py"
+    digest = files[filename]
+    if digest not in modules:
+        namespace = {"__name__": name, "__file__": str(base / filename)}
+        families = None
+        if OPTIMIZATION["reuse_shared_formulas"] and name.startswith("formula_families"):
+            families = _checked_families(base / filename, digest)
+        if families is None:
+            exec(_checked_code(base / filename, digest), namespace)
+        else:
+            namespace["FAMILY_FUNCTIONS"] = families
+        modules[digest] = namespace
+    return modules[digest]
+
+def _run_model(base, layout, layout_bytes, inputs, external_data, rates=None,
+               assets=None, modules=None, include_cells=True, checked=None, reuse=None):
     rate_digest = None
-    if inputs is None:
+    if checked is not None:
+        overrides, external_values, input_digest, dependency_digest, contract = checked
+    elif inputs is None:
         if external_data is not None:
             raise runtime.CalculationBlocked("external data requires a variable-input request")
         overrides, external_values, input_digest, dependency_digest, contract = None, None, None, None, None
     else:
+        if assets is None:
+            assets = _variable_assets(base, layout, layout_bytes)
         overrides, external_values, input_digest, dependency_digest, contract = _variable_inputs(
-            layout, inputs, external_data if external_data is not None else {})
+            layout, inputs, external_data if external_data is not None else {}, assets)
     if rates is not None:
         capture = layout.get("external_capture") or {}
         if (inputs is not None or VARIABLE_CONTRACT_SHA256 is not None
@@ -1816,13 +1875,23 @@ def run_model(inputs=None, external_data=None, *, rates=None):
             rates, layout["source_sha256"], capture["scenario_sha256"], capture["age_keys"],
             {item["variable_id"]: item["shape"][0] for item in layout["external_bindings"]})
         rate_digest = _canonical_hash(rates)
-    values = build_values(scenario_guard_sha256=SCENARIO_GUARD_SHA256, scenario_ids=SCENARIO_IDS,
+    values = build_values(layout=layout, source_values=assets[1] if assets is not None else None,
+                          metadata_payload=assets[2] if assets is not None else None,
+                          scenario_guard_sha256=SCENARIO_GUARD_SHA256, scenario_ids=SCENARIO_IDS,
                           metadata_seed_bindings_sha256=METADATA_SEED_BINDINGS_SHA256,
                           raw_overrides=overrides, external_overrides=external_values)
     selected = contract.get("selected_variant") if contract is not None else None
     if "branch_catalog" in layout:
         values["__branches__"] = {}
+    if reuse is not None:
+        values["__reuse__"] = reuse
     if selected is None:
+        if modules is None:
+            from pricing import run_pricing
+            from formula_families import FAMILY_FUNCTIONS
+        else:
+            FAMILY_FUNCTIONS = _batch_module(base, assets[0], "formula_families", modules)["FAMILY_FUNCTIONS"]
+            run_pricing = _batch_module(base, assets[0], "pricing", modules)["run_pricing"]
         values = run_pricing(values, FAMILY_FUNCTIONS)
     else:
         variant_id = selected["variant_id"]
@@ -1834,7 +1903,8 @@ def run_model(inputs=None, external_data=None, *, rates=None):
             raise runtime.CalculationBlocked("selected formula variant metadata is stale")
         if set(metadata["source_literals"]) & set(values["__source_values__"]):
             raise runtime.CalculationBlocked("selected formula variant source literals overlap existing inputs")
-        values["__source_values__"].update(metadata["source_literals"])
+        if metadata["source_literals"]:
+            values["__source_values__"] = {**values["__source_values__"], **metadata["source_literals"]}
         for variable_id, shape in metadata.get("resized_derived_shapes", {}).items():
             if variable_id not in values:
                 raise runtime.CalculationBlocked("selected formula variant has no derived variable to resize")
@@ -1851,29 +1921,40 @@ def run_model(inputs=None, external_data=None, *, rates=None):
                 raise runtime.CalculationBlocked("selected formula variant fixed source literal differs")
             _assign(values, binding["variable_id"], binding["indices"], binding["value"])
         values["__names__"] = metadata["named_bindings"]
-        # The manifest hashes every variant; import only the selected driver for this request.
-        variant_families = importlib.import_module(f"formula_families_{variant_id}")
-        variant_pricing = importlib.import_module(f"pricing_{variant_id}")
-        values = variant_pricing.run_pricing(values, variant_families.FAMILY_FUNCTIONS)
+        if OPTIMIZATION["index_stable_lookups"]:
+            runtime.prepare_lookup_cache(values, metadata["formula_cells"])
+        if modules is None:
+            variant_families = importlib.import_module(f"formula_families_{variant_id}").FAMILY_FUNCTIONS
+            variant_pricing = importlib.import_module(f"pricing_{variant_id}").run_pricing
+        else:
+            files = assets[0]
+            variant_families = _batch_module(base, files, f"formula_families_{variant_id}", modules)["FAMILY_FUNCTIONS"]
+            variant_pricing = _batch_module(base, files, f"pricing_{variant_id}", modules)["run_pricing"]
+        values = variant_pricing(values, variant_families)
         layout = {**layout, "formula_cells": metadata["formula_cells"],
                   "variable_shapes": {**layout["variable_shapes"], **metadata["extra_variable_shapes"],
                                       **metadata.get("resized_derived_shapes", {})}}
     target_indices = layout.get("target_indices", {})
     targets = {name: _json_value(runtime.at(values, variable_id, target_indices.get(name, [])))
                for name, variable_id in layout["target_bindings"].items()}
-    calculated_variables = {}
+    calculated_variables, cells, demanded = {}, {}, set()
     for item in layout["formula_cells"]:
         variable_id = item["variable_id"]
-        record = calculated_variables.setdefault(variable_id, {
-            "shape": layout["variable_shapes"][variable_id], "demanded_values": []})
-        record["demanded_values"].append({
-            "indices": item["indices"],
-            "value": _json_value(runtime.at(values, variable_id, item["indices"])),
-        })
+        value = runtime.at(values, variable_id, item["indices"])
+        cell = _json_value(value)
+        if include_cells:
+            if variable_id not in calculated_variables:
+                calculated_variables[variable_id] = {
+                    "shape": layout["variable_shapes"][variable_id].copy(), "demanded_values": []}
+            calculated_variables[variable_id]["demanded_values"].append({
+                "indices": item["indices"].copy(),
+                "value": _json_value(value) if isinstance(cell, (list, dict)) else cell,
+            })
+            cells[item["address"]] = cell
+        else:
+            demanded.add(variable_id)
     for record in calculated_variables.values():
         record["demanded_values"].sort(key=lambda item: tuple(item["indices"]))
-    cells = {item["address"]: _json_value(runtime.at(values, item["variable_id"], item["indices"]))
-             for item in layout["formula_cells"]}
     external_inputs = {binding["variable_id"]: _json_value(values[binding["variable_id"]])
                        for binding in layout.get("external_bindings", [])}
     age_axis = None
@@ -1891,15 +1972,103 @@ def run_model(inputs=None, external_data=None, *, rates=None):
             "input_sha256": input_digest, "dependency_sha256": dependency_digest,
             "interface_sha256": contract["interface_sha256"] if contract is not None else None,
             "support_domain_sha256": _canonical_hash(contract["support_domain"]) if contract is not None else None,
-            "target_axes": {provenance["selector"]: contract["outputs"]["properties"][name]["x-axes"]
+            "target_axes": {provenance["selector"]: deepcopy(contract["outputs"]["properties"][name]["x-axes"])
                             for name, provenance in contract["output_provenance"].items()
                             if contract is not None and provenance.get("selector") in targets} if contract is not None else {},
-            "calculated_variables": calculated_variables, "cells": cells,
+            **({"calculated_variables": calculated_variables, "cells": cells} if include_cells else {}),
             "external_inputs": external_inputs, "external_age_axis": age_axis,
-            "calculated_variable_count": len(calculated_variables),
-            "calculated_value_count": sum(len(item["demanded_values"])
-                                           for item in calculated_variables.values()),
-            "formula_count": len(cells), "cell_count": len(cells)}
+            "calculated_variable_count": len(calculated_variables) if include_cells else len(demanded),
+            "calculated_value_count": len(layout["formula_cells"]),
+            "formula_count": len(layout["formula_cells"]), "cell_count": len(layout["formula_cells"])}
+
+def run_model(inputs=None, external_data=None, *, rates=None):
+    base = Path(__file__).resolve().parent
+    layout_bytes = (base / "input_layout.json").read_bytes()
+    return _run_model(base, json.loads(layout_bytes), layout_bytes, inputs, external_data, rates)
+
+@lru_cache(maxsize=1)
+def _worker_pool(workers):
+    from concurrent.futures import ProcessPoolExecutor
+    import multiprocessing
+    return ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
+
+@lru_cache(maxsize=1)
+def _worker_layout(path, digest):
+    return json.loads(_checked_source(path, digest))
+
+def _batch_chunk(jobs, assets, include_cells, layout=None):
+    import os
+    base = Path(__file__).resolve().parent
+    if layout is None:
+        layout = _worker_layout(base / "input_layout.json", assets[0]["input_layout.json"])
+    modules = {} if OPTIMIZATION["deduplicate_modules"] or OPTIMIZATION["reuse_shared_formulas"] else None
+    counts = {}
+    reuse = ({}, counts) if OPTIMIZATION["reuse_shared_formulas"] else None
+    rows = [_run_model(base, layout, None, None, None, assets=assets, modules=modules,
+                       include_cells=include_cells, checked=job, reuse=reuse) for job in jobs]
+    return rows, os.getpid(), counts
+
+def run_batch(requests, *, include_cells=True, workers=1, stats=None):
+    """Run named, independent variable requests in their supplied order."""
+    if type(workers) is not int or workers < 1:
+        raise runtime.CalculationBlocked("batch workers must be a positive integer")
+    if stats is not None and not isinstance(stats, dict):
+        raise runtime.CalculationBlocked("batch stats must be a dictionary")
+    if type(include_cells) is not bool or not isinstance(requests, list):
+        raise runtime.CalculationBlocked("batch requires a list of requests and a boolean include_cells")
+    ids = set()
+    for request in requests:
+        if (not isinstance(request, dict) or set(request) != {"case_id", "inputs", "external_data"}
+                or not isinstance(request["case_id"], str) or not request["case_id"].strip()
+                or not isinstance(request["inputs"], dict) or not isinstance(request["external_data"], dict)):
+            raise runtime.CalculationBlocked("batch request must contain case_id, inputs and external_data")
+        case_id = request["case_id"]
+        if case_id in ids:
+            raise runtime.CalculationBlocked(f"duplicate batch case ID: {case_id}")
+        ids.add(case_id)
+    base = Path(__file__).resolve().parent
+    jobs, order, seen = [], [], {}
+    for request in requests:
+        if not jobs or not OPTIMIZATION["reuse_batch_assets"]:
+            layout_bytes = (base / "input_layout.json").read_bytes()
+            layout = json.loads(layout_bytes)
+            assets = _variable_assets(base, layout, layout_bytes)
+        checked = _variable_inputs(layout, request["inputs"], request["external_data"], assets)
+        selected = checked[4].get("selected_variant", {})
+        key = (selected.get("variant_id"), checked[2], checked[3])
+        duplicate = OPTIMIZATION["reuse_identical_requests"] and key in seen
+        if not duplicate:
+            seen[key] = len(jobs)
+            jobs.append(checked)
+        order.append((request["case_id"], seen[key], duplicate))
+    workers = min(workers, len(jobs), 61)
+    chunks = []
+    if workers == 1:
+        chunks = [_batch_chunk(jobs, assets, include_cells, layout)]
+    elif workers > 1:
+        from concurrent.futures.process import BrokenProcessPool
+        pool = _worker_pool(workers)
+        try:
+            parts = [jobs[i * len(jobs) // workers:(i + 1) * len(jobs) // workers] for i in range(workers)]
+            futures = [pool.submit(_batch_chunk, part, assets, include_cells) for part in parts]
+            chunks = [future.result() for future in futures]
+        except BrokenProcessPool:
+            _worker_pool.cache_clear()
+            raise
+    rows = [row for chunk, _, _ in chunks for row in chunk]
+    if stats is not None:
+        pids = sorted({pid for _, pid, _ in chunks})
+        counts = {}
+        for _, _, hits in chunks:
+            for axis, count in hits.items():
+                counts[axis] = counts.get(axis, 0) + count
+        stats.update(worker_pids=pids, workers_used=len(pids), request_reuses=len(order) - len(jobs),
+                     formula_reuses=sum(counts.values()), formula_reuses_by_axes=counts)
+    results = []
+    for case_id, index, duplicate in order:
+        row = deepcopy(rows[index]) if duplicate else rows[index]
+        results.append({"case_id": case_id, **row})
+    return results
 
 def main():
     parser = argparse.ArgumentParser(description="Run the standalone logical-variable model")
@@ -1925,10 +2094,111 @@ def main():
 if __name__ == "__main__":
     main()
 '''
+    enabled = {key: (optimization or {}).get(key) is True for key in
+               ("reuse_batch_assets", "deduplicate_modules", "index_stable_lookups",
+                "reuse_shared_formulas", "reuse_identical_requests",
+                "compact_formula_families", "share_identical_modules")}
+    enabled["reuse_axes"] = (optimization or {}).get("reuse_axes")
+    enabled["module_aliases"] = (module_aliases or {}) if enabled["share_identical_modules"] else {}
     return (template.replace("__SCENARIO_IDS__", repr(scenario_ids))
             .replace("__SCENARIO_GUARD_SHA256__", repr(scenario_guard_sha256))
             .replace("__METADATA_SEED_BINDINGS_SHA256__", repr(metadata_seed_bindings_sha256))
-            .replace("__VARIABLE_CONTRACT_SHA256__", repr(variable_contract_sha256)))
+            .replace("__VARIABLE_CONTRACT_SHA256__", repr(variable_contract_sha256))
+            .replace("__OPTIMIZATION__", repr(enabled)))
+
+
+def _family_source(functions: dict[str, str]) -> str:
+    names = sorted(functions)
+    return ("import modular_runtime as runtime\n\n" + "\n\n".join(functions[name] for name in names)
+            + "\n\nFAMILY_FUNCTIONS = {\n" + "\n".join(f"    {name!r}: {name}," for name in names) + "\n}\n")
+
+
+def _function_family(name: str) -> str:
+    return re.sub(r"_variant_\d+$", "", name)
+
+
+def _function_optimization(optimization: dict, *compilations: dict) -> dict:
+    """Translate ontology IDs to generated function names across all verified cases."""
+    axes = optimization.get("reuse_axes")
+    if not axes:
+        return optimization
+    owners: dict[str, set[str]] = {}
+    for compiled in compilations:
+        for source, names in compiled["source_family_variants"].items():
+            owner = compiled["source_family_owners"][source]
+            for name in names:
+                owners.setdefault(_function_family(name), set()).add(owner)
+    mapped = axes.copy()
+    for family, variables in owners.items():
+        owner = next(iter(variables))
+        if len(variables) == 1 and owner in axes:
+            mapped[family] = axes[owner]
+        else:
+            mapped.pop(family, None)
+    return {**optimization, "reuse_axes": mapped}
+
+
+def _compact_family_source(functions: dict[str, str], optimization: dict) -> tuple[str, int]:
+    definitions = ["import modular_runtime as runtime"]
+    bindings = []
+    implementations = {}
+    axes = optimization.get("reuse_axes")
+    for name in sorted(functions):
+        family = _function_family(name)
+        body, shifts = modular_runtime._family_parameters(
+            functions[name].removeprefix(f"def {name}("), metadata=True)
+        key = family, body
+        if key not in implementations:
+            number = len(implementations)
+            function = f"_formula{number}"
+            implementations[key] = function
+            definitions.append(f"def {function}(_shift, {body}")
+            arguments = function
+            axis = "exact" if axes is None else axes.get(family)
+            if axis and optimization.get("reuse_shared_formulas") is True:
+                reader = modular_runtime._family_reader(body, f"_read{number}")
+                if reader:
+                    definitions.append(reader)
+                    arguments += f", _read{number}, {axis!r}, {_canonical_hash(key)!r}"
+            definitions.append(f"{function} = runtime.family_bindings({arguments})")
+        bindings.append(f"    {name!r}: {implementations[key]}{shifts!r},")
+    source = "\n\n".join(definitions) + "\n\nFAMILY_FUNCTIONS = {\n" + "\n".join(bindings) + "\n}\n"
+    return source, len(implementations)
+
+
+def _write_programs(bundle: Path, programs: Iterable[tuple[str, dict[str, str], str]],
+                    optimization: dict) -> tuple[dict[str, str], dict[str, int]]:
+    """Preserve every variant's import path and its independently hashed source evidence."""
+    seen, aliases = {}, {}
+    stats = dict(formula_bindings=0, formula_implementations=0, formula_modules=0,
+                 unique_formula_modules=0, pricing_modules=0, unique_pricing_modules=0,
+                 original_python_bytes=0, generated_python_bytes=0)
+    for suffix, functions, pricing in programs:
+        stats["formula_bindings"] += len(functions)
+        for kind, module, export, source in (
+            ("formula", "formula_families" + suffix, "FAMILY_FUNCTIONS", _family_source(functions)),
+            ("pricing", "pricing" + suffix, "run_pricing", pricing),
+        ):
+            original = source.replace("\n", os.linesep).encode()
+            stats["original_python_bytes"] += len(original)
+            stats[kind + "_modules"] += 1
+            target = module
+            if optimization.get("share_identical_modules") is True:
+                target = seen.setdefault((kind, hash_bytes(original)), module)
+            if target != module:
+                aliases[module] = target
+                source = f"from {target} import {export}\n"
+            else:
+                stats["unique_" + kind + "_modules"] += 1
+                if kind == "formula":
+                    count = len(functions)
+                    if optimization.get("compact_formula_families") is True:
+                        source, count = _compact_family_source(functions, optimization)
+                    stats["formula_implementations"] += count
+            path = bundle / (module + ".py")
+            path.write_text(source, encoding="utf-8")
+            stats["generated_python_bytes"] += path.stat().st_size
+    return aliases, stats
 
 
 def build_modular_bundle_files(
@@ -1961,6 +2231,7 @@ def build_modular_bundle_files(
     variable_interface: dict[str, Any] | None = None,
     programs: dict[str, tuple] | None = None,
     branch_catalog: dict[str, Any] | None = None,
+    calculation_plan: dict[str, Any] | None = None,
     execution_refiner: Callable[[dict[str, Any], dict[str, Any], dict[str, Any]],
                                 list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
@@ -2090,7 +2361,7 @@ def build_modular_bundle_files(
         return f"runtime.lookup_name(values, {name.casefold()!r})"
 
     compiled = compile_mapped_families(semantic_plan, trace, resolve_name, programs)
-    driver = render_grouped_driver(semantic_plan, compiled)
+    driver = render_trace_driver(semantic_plan, compiled, trace)
     if programs and branch_catalog and {item["address"] for item in formula_cells} == programs.keys():
         calls = [(item["address"], item["variable_id"]) for item in formula_cells]
         _, conflicts = execution_plan(programs, calls, names, targets)
@@ -2193,32 +2464,24 @@ def build_modular_bundle_files(
                     "source_mappings": semantic_plan.get("source_mappings", []),
                     "array_mappings": semantic_plan.get("array_mappings", [])},
                    indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
-    family_source = "import modular_runtime as runtime\n\n" + "\n\n".join(
-        compiled["functions"][name] for name in sorted(compiled["functions"]))
-    family_source += "\n\nFAMILY_FUNCTIONS = {\n" + "\n".join(
-        f"    {name!r}: {name}," for name in sorted(compiled["functions"])) + "\n}\n"
-    (bundle / "formula_families.py").write_text(family_source, encoding="utf-8")
     pricing_source = ("from formula_families import FAMILY_FUNCTIONS\n\n" + driver +
                       "\ndef run(values):\n    return run_pricing(values, FAMILY_FUNCTIONS)\n")
-    (bundle / "pricing.py").write_text(pricing_source, encoding="utf-8")
+    optimization = _function_optimization((calculation_plan or {}).get("optimization") or {},
+                                          compiled, *(variant["compiled"] for variant in variant_sources))
+    modules = [("", compiled["functions"], pricing_source)]
     for variant in variant_sources:
         variant_id = variant["variant_id"]
-        functions = variant["compiled"]["functions"]
-        variant_family_source = "import modular_runtime as runtime\n\n" + "\n\n".join(
-            functions[name] for name in sorted(functions))
-        variant_family_source += "\n\nFAMILY_FUNCTIONS = {\n" + "\n".join(
-            f"    {name!r}: {name}," for name in sorted(functions)) + "\n}\n"
-        (bundle / f"formula_families_{variant_id}.py").write_text(
-            variant_family_source, encoding="utf-8")
-        (bundle / f"pricing_{variant_id}.py").write_text(variant["driver"], encoding="utf-8")
+        modules.append((f"_{variant_id}", variant["compiled"]["functions"], variant["driver"]))
         (bundle / f"variant_{variant_id}.json").write_text(
             json.dumps(variant["metadata"], indent=2, sort_keys=True, ensure_ascii=False) + "\n",
             encoding="utf-8")
+    aliases, code_statistics = _write_programs(bundle, modules, optimization)
     metadata_seed_bindings_sha256 = _canonical_hash(metadata_seed_bindings)
     (bundle / "model.py").write_text(
         _model_source(scenario_ids, _canonical_hash(scenario_guard),
                       metadata_seed_bindings_sha256,
-                      _canonical_hash(variable_contract) if variable_contract is not None else None), encoding="utf-8")
+                      _canonical_hash(variable_contract) if variable_contract is not None else None,
+                      optimization, aliases), encoding="utf-8")
     (bundle / "family_manifest.json").write_text(
         json.dumps(family_manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
     files = {path.name: hash_file(path) for path in sorted(bundle.iterdir()) if path.is_file()}
@@ -2246,6 +2509,7 @@ def build_modular_bundle_files(
         "source_family_count": compiled["source_family_count"],
         "semantic_equation_group_count": family_manifest["semantic_equation_group_count"],
         "compiled_variant_count": compiled["function_count"],
+        "code_statistics": code_statistics,
         "verified_request_variant_count": len(variant_sources),
         "business_input_count": raw_business_input_count + external_business_input_count,
         "raw_business_input_count": raw_business_input_count,

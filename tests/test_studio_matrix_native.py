@@ -7,9 +7,12 @@ import pytest
 from openpyxl import Workbook
 from openpyxl.workbook.defined_name import DefinedName
 
-from excel_to_act.steps import conversion_workflow as workflow
+from excel_to_act.steps import calculation_batch, conversion_workflow as workflow, seven_stage
+from excel_to_act.steps.native_policy import has_native_macro_policy
 from excel_to_act.steps.step3 import calculation
+from excel_to_act.steps.step7 import workflow as final_report
 from excel_to_act.views import studio_actions, studio_matrix, studio_matrix_native
+from excel_to_act.views.studio_live import Studio
 
 
 @pytest.fixture
@@ -206,12 +209,21 @@ def test_scalar_matrix_reports_that_an_excel_output_must_be_numeric(scalar_model
 @pytest.mark.skipif(os.environ.get("EXCEL_TO_ACT_TEST_NATIVE") != "1",
                     reason="Set EXCEL_TO_ACT_TEST_NATIVE=1 on Windows with Microsoft Excel")
 @pytest.mark.parametrize("scalar_model,selector", [(True, "Result"), (False, "Model!B1")], indirect=["scalar_model"])
-def test_scalar_matrix_reconciles_full_native_excel(scalar_model, monkeypatch, selector):
-    _reconcile_scalar_matrix(scalar_model, monkeypatch, selector)
+def test_scalar_matrix_runs_all_eight_steps_with_native_excel(scalar_model, monkeypatch, selector):
+    compared = _reconcile_scalar_matrix(scalar_model, monkeypatch, selector)
+    for case in compared["cases"]:
+        oracle = workflow.read_json(Path(case["native_oracle"]["path"]))
+        assert oracle["engine"] == "Microsoft Excel"
+        assert oracle["engine_settings"]["version"] != "synthetic"
+        assert has_native_macro_policy(oracle)
+    _exercise_isolated_delivery(scalar_model, monkeypatch, selector, compared)
 
 
-@pytest.mark.parametrize("scalar_model,selector", [(True, "Result"), (False, "Model!B1")], indirect=["scalar_model"])
-def test_scalar_bundle_generation_and_reconciliation_without_excel(scalar_model, monkeypatch, selector):
+@pytest.mark.parametrize("scalar_model,selector,second_reviewer", [
+    (True, "Result", "human"), (False, "Model!B1", "human"), (True, "Result", "delegate"),
+], indirect=["scalar_model"])
+def test_scalar_bundle_generation_and_reconciliation_without_excel(scalar_model, monkeypatch, selector,
+                                                                   second_reviewer):
     """Exercise the same compiler and standalone model in CI, with fixed Excel responses."""
     observed = []
 
@@ -240,18 +252,22 @@ def test_scalar_bundle_generation_and_reconciliation_without_excel(scalar_model,
     monkeypatch.setattr(calculation, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(calculation, "shutil", SimpleNamespace(copy2=shutil.copy2, which=lambda _: "fixture"))
     monkeypatch.setattr(calculation, "subprocess", SimpleNamespace(run=excel_response))
-    _reconcile_scalar_matrix(scalar_model, monkeypatch, selector)
+    if selector == "Model!B1":
+        # Exercise the CLI path where generation itself first registers the interface.
+        monkeypatch.setattr(studio_actions, "export_tool_interface", lambda root: {"status": "pass"})
+    compared = _reconcile_scalar_matrix(scalar_model, monkeypatch, selector)
     assert observed == [10, 15, 10, 15]
+    _exercise_isolated_delivery(scalar_model, monkeypatch, selector, compared, second_reviewer=second_reviewer)
 
 
 def _reconcile_scalar_matrix(root, monkeypatch, selector):
+    data = {"origin": "native"}
     matrix = _matrix()
     matrix["cases"][1]["id"] = "sealed"
     _assert_pass(_submit(root, matrix, selector))
     _approve(root, 3)
-    _, manifest = workflow.load_workflow(root)
     messages = []
-    prepared = _assert_pass(studio_actions._prepare_semantics(root, manifest, messages.append))
+    prepared = _assert_pass(studio_actions.run_action(root, data, "step3-semantics", {}, None, messages.append))
     progress = [msg for msg in messages if isinstance(msg, dict)]
     assert [(item["phase"], item.get("completed")) for item in progress] == [
         ("boundary", None), ("analysis", None), ("excel", 0), ("excel", 1),
@@ -265,6 +281,14 @@ def _reconcile_scalar_matrix(root, monkeypatch, selector):
                                                       workflow.read_json(path), print))
     assert submitted["revision"] == 2
     _approve(root, 3)
+    classified = _assert_pass(studio_actions.run_action(root, data, "calculation-plan", {}, None, print))
+    assert classified["step"] == 4
+    assert classified["binding"]["design_sha256"] == submitted["artifact"]["json_sha256"]
+    ontology_path = root / classified["artifact"]["ontology"]
+    assert workflow.hash_file(ontology_path) == classified["artifact"]["ontology_sha256"]
+    ontology = workflow.read_json(ontology_path)
+    assert ontology["schema_version"] == "step4.ontology.v1"
+    assert ontology["calculations"] and all("classification" in row for row in ontology["calculations"].values())
     # The exporter bars simulated approval in normal use. Keep the simulation in this fixture.
     boundary_status = workflow.input_boundary_status
 
@@ -277,11 +301,139 @@ def _reconcile_scalar_matrix(root, monkeypatch, selector):
     monkeypatch.setattr(workflow, "input_boundary_status", simulated_boundary)
     generated = _assert_pass(studio_actions.run_action(root, data, "step4-generate", {}, None, print))
     report = workflow.read_json(root / generated["artifact"]["json"])
+    manifest = workflow.load_workflow(root)[1]
+    assert len(manifest["tool_interfaces"]) == 1
+    assert manifest["calculation_plan"] == report["calculation_plan"] == {
+        key: value for key, value in classified.items() if key not in {"status", "step"}
+    }
+    stats = report["code_statistics"]
+    markdown = (root / generated["artifact"]["md"]).read_text(encoding="utf-8")
+    assert f"{stats['unique_formula_modules']} distinct formula modules out of {stats['formula_modules']}" in markdown
+    assert f"{stats['unique_pricing_modules']} distinct pricing drivers out of {stats['pricing_modules']}" in markdown
     assert report["verified_request_variant_count"] == 2
     assert report["target_names"] == [selector]
     _approve(root, 4)
+    app = Studio(root.parent.parent, root.parent.name)
+    snapshot = app.snapshot(root.parent.name)
+    assert snapshot["calculation"]["batchEnabled"]
+    before = workflow.load_workflow(root)[1]
+    result = _assert_pass(studio_actions.run_action(
+        root, snapshot, "calculation-batch", {"workers": "2"}, None, print,
+    ))["calculationBatch"]
+    assert result["matched"] == result["cases"] == result["outputs"] == 2
+    assert result["workers"] == 2 and result["mismatchCount"] == 0
+    assert app.snapshot(root.parent.name)["calculation"]["batch"] == result
+    assert workflow.load_workflow(root)[1] == before
+    assert calculation_batch.saved_trial(root, "new-generation", "new-plan") is None
+    with monkeypatch.context() as patch:
+        patch.setattr(calculation_batch, "_invoke", lambda folder, source, workers: {"hashes": [workers, 1]})
+        with pytest.raises(ValueError, match="differs from serial"):
+            calculation_batch.run_batch_trial(root, 2)
+    assert app.snapshot(root.parent.name)["calculation"]["batch"] == result
     compared = _assert_pass(studio_actions.run_action(root, data, "step5-variations", {}, None, print))
     report = workflow.read_json(root / compared["artifact"]["json"])
     assert report["compared"]["exact_cases"] == 2
     assert report["mismatch_count"] == 0
     assert report["branch_coverage"]["covered"] == 2
+    return report
+
+
+def _exercise_isolated_delivery(root, monkeypatch, selector, compared, *, second_reviewer="human"):
+    def run(action):
+        return studio_actions.run_action(root, {"origin": "native"}, action, {}, None, print)
+
+    _approve(root, 5)
+    with pytest.raises(ValueError, match="is synthetic"):
+        run("step6-candidate")
+    assert run("step7-report")["status"] == "blocked"
+    _, manifest = workflow.load_workflow(root)
+    assert manifest["mode"] == "synthetic_fixture"
+    require_upstream = seven_stage.require_upstream
+    stage_status = seven_stage.stage_status
+    human_supplemented_stage6 = False
+
+    def simulated_upstream(path, manifest):
+        assert path == root and manifest["mode"] == "synthetic_fixture"
+        require_upstream(path, {**manifest, "mode": "production"})
+        return path, manifest
+
+    def simulated_delivery_review(path, manifest, stage):
+        state = stage_status(path, manifest, stage)
+        if second_reviewer == "delegate" and stage in (5, 6) and state["status"] == "simulated_approved":
+            state = {**state, "delegate": {**state["human"], "receipt_id": f"synthetic-delegate-{stage}",
+                                          "reviewer": "delegate", "message": "Synthetic authorized delegate review."}}
+            if stage != 6 or not human_supplemented_stage6:
+                state.update(reviewer_pair=["agent", "delegate"], human=None)
+        if stage == 6 and state["status"] == "simulated_approved":
+            assert path == root and manifest["mode"] == "synthetic_fixture"
+            return {**state, "status": "approved"}
+        return state
+
+    # Exercise the actual package and report paths with fixture-only review receipts.
+    with monkeypatch.context() as patch:
+        patch.setattr(seven_stage, "require_upstream", simulated_upstream)
+        patch.setattr(final_report, "require_upstream", simulated_upstream)
+        patch.setattr(seven_stage, "stage_status", simulated_delivery_review)
+        patch.setattr(final_report, "stage_status", simulated_delivery_review)
+        result = _assert_pass(run("step6-candidate"))
+        candidate = workflow.read_json(root / result["artifact"]["json"])
+        assert candidate["comparison_case"] == compared["cases"][0]["case_id"] == "saved"
+        assert candidate["smoke"]["result_sha256"] == compared["cases"][0]["model_result"]["sha256"]
+        with pytest.raises(ValueError, match="requires current Agent and actual human acceptance"):
+            run("step6-deliver")
+        _approve(root, 6)
+        assert run("step7-report")["reason"] == "no effective delivery record"
+        delivery = _assert_pass(run("step6-deliver"))["delivery"]
+        assert delivery["package_sha256"] == candidate["package_sha256"]
+        assert delivery["readback"]["files"] == candidate["files"]
+        assert delivery["readback"]["result_sha256"] == candidate["smoke"]["result_sha256"]
+        assert _assert_pass(run("step6-deliver"))["idempotent"] is True
+        result = _assert_pass(run("step7-report"))
+        report = workflow.read_json(root / result["artifact"]["json"])
+        assert report["status"] == "ready_for_review" and report["delivery"] == delivery
+        assert report["publication"]["comparison"]["sha256"] == candidate["comparison_sha256"]
+        assert report["publication"]["comparison"]["case_count"] == 2
+        assert [(row["case_id"], row["target_results"][selector]["excel"],
+                 row["target_results"][selector]["model"]) for row in report["case_results"]] == [
+            ("saved", 12, 12), ("sealed", 30, 30),
+        ]
+        markdown = (root / result["artifact"]["md"]).read_text(encoding="utf-8")
+        assert all(f"{selector} / {case}" in markdown for case in ("saved", "sealed"))
+        assert delivery["readback"]["result_sha256"] in markdown
+        policy = report["review_policy"]
+        assert policy["stage7_required_reviewer_pair"] == ["agent", "human"]
+        assert policy["stage7_delegated_approval"] == {
+            "reviewer_pair": ["agent", "delegate"],
+            "required_workflow_mode": "production",
+            "required_authorization_stage": 7,
+        }
+        assert "Agent and human approval of this exact JSON/Markdown pair by default" in markdown
+        assert "authorization covers this native production workflow and the report stage" in markdown
+        if second_reviewer == "delegate":
+            assert delivery["receipt_id"] == "synthetic-delegate-6"
+            for stage in ("5", "6"):
+                record = report["stages"][stage]
+                review = report["review_policy"]["accepted_stage_reviews"][stage]
+                assert record["reviewer_pair"] == review["reviewer_pair"] == ["agent", "delegate"]
+                assert record["delegate_receipt"] == review["delegate"]
+                assert record["human_receipt"] is review["human"] is None
+                assert f"| Step {stage} | Delegate | approve |" in markdown
+        _approve(root, 7)
+        assert workflow.stage_status(root, workflow.load_workflow(root)[1], 7)["status"] == "simulated_approved"
+        if second_reviewer == "delegate":
+            human_supplemented_stage6 = True
+            assert seven_stage.require_delivery(root) == delivery
+            assert workflow.stage_status(root, workflow.load_workflow(root)[1], 7)["status"] == "simulated_approved"
+
+    _, manifest = workflow.load_workflow(root)
+    assert manifest["mode"] == "synthetic_fixture"
+    assert all(receipt["simulation"] for stage in manifest["stages"].values()
+               for revision in stage["revisions"] for receipt in revision["decisions"])
+    with pytest.raises(ValueError, match="is synthetic"):
+        seven_stage.require_delivery(root)
+
+
+@pytest.mark.parametrize("workers", [True, 0, -1, 5, 1.5])
+def test_batch_trial_rejects_invalid_worker_count(tmp_path, workers):
+    with pytest.raises(ValueError, match="CPU workers"):
+        calculation_batch.run_batch_trial(tmp_path, workers)

@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import inspect
 import json
 import platform
 import statistics
@@ -16,7 +17,7 @@ def main():
     parser.add_argument("requests", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--mode", choices=["single", "batch", "compact"], required=True)
-    parser.add_argument("--repeat", type=int, default=3)
+    parser.add_argument("--repeat", type=int, default=4)
     parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
     if args.repeat < 1 or args.workers < 1 or args.out.exists():
@@ -38,11 +39,15 @@ def main():
         parser.error("Duplicate case IDs")
     args.out.mkdir(parents=True)
 
+    options = {}
+    if args.mode != "single" and "stats" in inspect.signature(model.run_batch).parameters:
+        options["stats"] = {}
+
     def run():
         if args.mode == "single":
             return [dict(case_id=q["case_id"], **model.run_model(q["inputs"], q["external_data"]))
                     for q in requests]
-        return model.run_batch(requests, include_cells=args.mode == "batch", workers=args.workers)
+        return model.run_batch(requests, include_cells=args.mode == "batch", workers=args.workers, **options)
 
     times = []
     for iteration in range(args.repeat):
@@ -62,6 +67,11 @@ def main():
     timing = dict(mode=args.mode, workers=args.workers, seconds=times, median=statistics.median(times),
                   cases=len(ids), python=platform.python_version(), inputs_sha256=hashlib.sha256(data).hexdigest(),
                   model_sha256=hashlib.sha256((args.model_dir/"model.py").read_bytes()).hexdigest())
+    if options:
+        timing["stats"] = options["stats"]
+    if len(times) > 1:
+        timing.update(first_seconds=times[0], warm_median=statistics.median(times[1:]),
+                      warm_range=[min(times[1:]), max(times[1:])])
     for name, obj in (("results.json", first), ("timing.json", timing)):
         (args.out/name).write_text(json.dumps(obj, allow_nan=False, separators=(",", ":")), encoding="utf-8")
 

@@ -73,7 +73,7 @@ function leaveExcelUrl(next: Section | number) {
   const url = new URL(location.href);
   if (url.searchParams.get("view") !== "excel") return;
   for (const name of ["view","manifest","fingerprint","version","matrixRevision","key"]) url.searchParams.delete(name);
-  if (typeof next === "number") url.searchParams.set("stage", String(next + 1));
+  if (typeof next === "number") url.searchParams.set("stage", String(stageReport(next).stage));
   else url.searchParams.delete("stage");
   history.replaceState(null,"",url);
 }

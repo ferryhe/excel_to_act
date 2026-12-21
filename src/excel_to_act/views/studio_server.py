@@ -1,17 +1,34 @@
 """Single-operator, loopback-only transport for the Studio web application."""
 
 from base64 import b64encode
+from gzip import compress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
 from pathlib import Path
 import secrets
+from time import monotonic
 from urllib.parse import parse_qsl, urlsplit
 from zipfile import BadZipFile
 
 from excel_to_act.views.studio import render_studio
 from excel_to_act.views.studio_live import Studio
 from excel_to_act.workbench.evidence import report_text, stage_report
+
+
+def _accepts_gzip(headers):
+    weights = {}
+    for header in headers:
+        for entry in header.lower().split(","):
+            coding, _, parameter = entry.partition(";")
+            parameter = parameter.strip()
+            try:
+                weight = float(parameter[2:]) if parameter.startswith("q=") else float(not parameter)
+            except ValueError:
+                weight = 0
+            weights[coding.strip()] = weight if 0 <= weight <= 1 else 0
+    gzip_weight = weights.get("gzip", weights.get("*", 0))
+    return gzip_weight > 0 and gzip_weight >= weights.get("identity", 0)
 
 
 def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: bool = False,
@@ -29,13 +46,46 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
         return tokens.setdefault(name, secrets.token_urlsafe(32))
 
     class Handler(BaseHTTPRequestHandler):
+        _post_body_read = False
+
+        def _discard_rejected_post(self):
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return
+            if not 0 < size <= 64 * 1024:
+                return
+            # Windows can reset the connection when closing with unread request bytes.
+            timeout = self.connection.gettimeout()
+            deadline = monotonic() + 0.1
+            try:
+                while size and (remaining := deadline - monotonic()) > 0:
+                    self.connection.settimeout(remaining)
+                    chunk = self.rfile.read1(size)
+                    if not chunk:
+                        break
+                    size -= len(chunk)
+            except OSError:
+                pass
+            finally:
+                self.connection.settimeout(timeout)
+
         def _send(self, payload, kind="application/json", code=200):
+            if code in (401, 403) and self.command == "POST" and not self._post_body_read:
+                self._discard_rejected_post()
             if kind == "application/json":
                 payload = json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False)
             content = payload.encode("utf-8")
+            gzip = kind == "text/html" and _accepts_gzip(self.headers.get_all("Accept-Encoding", []))
+            if gzip:
+                content = compress(content, compresslevel=1, mtime=0)
             self.send_response(code)
             if code == 401:
                 self.send_header("WWW-Authenticate", 'Basic realm="Excel-to-Act Studio"')
+            if kind == "text/html":
+                self.send_header("Vary", "Accept-Encoding")
+            if gzip:
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Type", kind + "; charset=utf-8")
             self.send_header("Content-Length", str(len(content)))
             self.send_header("Cache-Control", "no-store")
@@ -92,6 +142,7 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
                 if not 0 < size <= (512 if url.path == "/api/create" else 16) * 1024**2:
                     raise ValueError("请求为空或超出大小限制")
                 raw = self.rfile.read(size)
+                self._post_body_read = True
                 if url.path == "/api/create":
                     result = studio.create(params["project"], params["filename"], BytesIO(raw))
                     return self._send({**result, "jobToken": project_token(params["project"])})

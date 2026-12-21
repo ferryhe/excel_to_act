@@ -83,7 +83,7 @@ class _Parser:
     _PRECEDENCE = {"=": 10, "<>": 10, "<": 10, ">": 10, "<=": 10, ">=": 10,
                    "&": 20, "+": 30, "-": 30, "*": 40, "/": 40, "^": 50}
 
-    def __init__(self, formula: str, sheet: str, *, keep_anchors: bool = False):
+    def __init__(self, formula: str, sheet: str, *, keep_anchors: bool = False, branch_sites=None):
         try:
             self.tokens = [token for token in Tokenizer(formula).items if token.type not in {"WSPACE", "WHITE-SPACE"}]
         except (TokenizerError, IndexError) as exc:
@@ -91,6 +91,7 @@ class _Parser:
         self.position = 0
         self.sheet = sheet
         self.keep_anchors = keep_anchors
+        self.branch_sites = branch_sites
 
     def _reference_node(self, reference: CellRange, token: str) -> tuple:
         if self.keep_anchors:
@@ -148,7 +149,12 @@ class _Parser:
         elif token.type == "FUNC" and token.subtype == "OPEN":
             raw_name = token.value[:-1]
             range_left, separator, function_name = raw_name.partition(":")
+            name = (function_name if separator else raw_name).upper()
             args: list[Any] = []
+            if self.branch_sites is not None:
+                operation = name.lower().removeprefix("_xlfn.")
+                if operation in {"if", "iferror", "ifna"}:
+                    self.branch_sites[id(args)] = f"{len(self.branch_sites) + 1}:{operation}"
             if self._peek() and self._peek().type != "FUNC" or self._peek() and self._peek().subtype != "CLOSE":
                 while True:
                     next_token = self._peek()
@@ -171,8 +177,7 @@ class _Parser:
             close = self._take()
             if close.type != "FUNC" or close.subtype != "CLOSE":
                 raise CalculationBlocked(f"unclosed function {raw_name}")
-            name = function_name if separator else raw_name
-            left_node = ("call", name.upper(), args)
+            left_node = ("call", name, args)
             if separator:
                 reference = _parse_reference(range_left, self.sheet)
                 if reference is None or not reference.single:
@@ -203,7 +208,7 @@ class FormulaEvaluator:
     """Evaluate only cells reached from a requested formula, without loading caches."""
 
     def __init__(self, workbook_path: Path,
-                 external_overrides: dict[str, dict[str, Any]] | None = None):
+                 external_overrides: dict[str, dict[str, Any]] | None = None, *, track_branch_sites=False):
         self.workbook_path = workbook_path.resolve()
         self.workbook = load_workbook(self.workbook_path, data_only=False, read_only=False, keep_vba=False)
         self.sheet_names = {sheet.casefold(): sheet for sheet in self.workbook.sheetnames}
@@ -212,6 +217,7 @@ class FormulaEvaluator:
         self.cells: dict[str, dict[str, Any]] = {}
         self.edges: dict[tuple[str, str], dict[str, Any]] = {}
         self.branches: list[dict[str, Any]] = []
+        self._branch_sites = {} if track_branch_sites else None
         self.lookups: list[dict[str, Any]] = []
         self.names: dict[str, dict[str, Any]] = {}
         self.dynamic_ranges: list[dict[str, Any]] = []
@@ -364,14 +370,18 @@ class FormulaEvaluator:
         return value
 
     def evaluate_formula(self, formula: str, sheet: str, owner: str) -> Any:
+        previous = self._branch_sites
+        sites = {} if previous is not None else None
         try:
-            tree = _Parser(formula, sheet).parse()
+            tree = _Parser(formula, sheet, branch_sites=sites).parse()
         except CalculationBlocked as exc:
             raise CalculationBlocked(f"{owner} {formula}: {exc}") from exc
-        value = self._evaluate(tree, sheet, owner)
-        if isinstance(value, CellRange):
-            return self._scalar(value)
-        return value
+        self._branch_sites = sites
+        try:
+            value = self._evaluate(tree, sheet, owner)
+            return self._scalar(value) if isinstance(value, CellRange) else value
+        finally:
+            self._branch_sites = previous
 
     def _scalar(self, value: Any) -> Any:
         if isinstance(value, CellRange):
@@ -463,6 +473,12 @@ class FormulaEvaluator:
     def _arguments(self, args: list[Any], sheet: str, owner: str) -> list[Any]:
         return [self._evaluate(arg, sheet, owner) for arg in args]
 
+    def _record_branch(self, owner, name, args, selected, **detail):
+        record = {"formula_cell": owner, "function": name, "selected_argument": selected, **detail}
+        if self._branch_sites is not None:
+            record["site"] = self._branch_sites[id(args)]
+        self.branches.append(record)
+
     def _call(self, name: str, args: list[Any], sheet: str, owner: str) -> Any:
         if name == "PV" and len(args) == 3:
             values = [self._scalar(self._evaluate(a, sheet, owner)) for a in args]
@@ -481,10 +497,10 @@ class FormulaEvaluator:
                 raise CalculationBlocked(f"IF requires two or three arguments at {owner}")
             condition = self._scalar(self._evaluate(args[0], sheet, owner))
             if isinstance(condition, ExcelError):
+                self._record_branch(owner, "IF", args, None, condition_error=condition.code)
                 return condition
             selected = 1 if _truthy(condition) else (2 if len(args) == 3 else None)
-            self.branches.append({"formula_cell": owner, "function": "IF", "condition": _json_value(condition),
-                                  "selected_argument": selected})
+            self._record_branch(owner, "IF", args, selected, condition=_json_value(condition))
             return False if selected is None else self._evaluate(args[selected], sheet, owner)
         if name == "IFERROR":
             if len(args) != 2:
@@ -492,11 +508,9 @@ class FormulaEvaluator:
             value = self._evaluate(args[0], sheet, owner)
             tested = self._scalar(value) if isinstance(value, CellRange) and value.single else value
             if isinstance(tested, ExcelError):
-                self.branches.append({"formula_cell": owner, "function": "IFERROR", "caught_error": tested.code,
-                                      "selected_argument": 2})
+                self._record_branch(owner, "IFERROR", args, 2, caught_error=tested.code)
                 return self._evaluate(args[1], sheet, owner)
-            self.branches.append({"formula_cell": owner, "function": "IFERROR", "caught_error": None,
-                                  "selected_argument": 1})
+            self._record_branch(owner, "IFERROR", args, 1, caught_error=None)
             return value
         if name in {"IFNA", "_XLFN.IFNA"}:
             if len(args) != 2:
@@ -504,12 +518,10 @@ class FormulaEvaluator:
             value = self._evaluate(args[0], sheet, owner)
             tested = self._scalar(value) if isinstance(value, CellRange) and value.single else value
             if isinstance(tested, ExcelError) and tested.code == "#N/A":
-                self.branches.append({"formula_cell": owner, "function": "IFNA", "caught_error": tested.code,
-                                      "selected_argument": 2})
+                self._record_branch(owner, "IFNA", args, 2, caught_error=tested.code)
                 return self._evaluate(args[1], sheet, owner)
-            self.branches.append({"formula_cell": owner, "function": "IFNA",
-                                  "caught_error": tested.code if isinstance(tested, ExcelError) else None,
-                                  "selected_argument": 1})
+            self._record_branch(owner, "IFNA", args, 1,
+                                caught_error=tested.code if isinstance(tested, ExcelError) else None)
             return value
         if name in {"AND", "OR"}:
             values = []

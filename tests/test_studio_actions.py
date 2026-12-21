@@ -6,7 +6,20 @@ from openpyxl.workbook.defined_name import DefinedName
 
 from excel_to_act.steps import conversion_workflow as conversion
 from excel_to_act.views import studio_actions
+from excel_to_act.views.studio_guidance import guide_workflow
 from excel_to_act.views.studio_live import Studio
+from excel_to_act.workbench.ontology import search_ontology
+
+
+def test_static_classification_is_not_observed_evidence():
+    obj = {"source_role": "derived", "execution": "scalar", "observed_cases": 0}
+    design = {"object_analysis": {"basis": "static", "trace_count": 0, "objects": {"x": obj}}}
+    summary = studio_actions.calculation_plan.build_plan(design, {})["summary"]
+    assert summary["classified"] == 1 and summary["ready"] == 0
+    assert summary["observed"] == summary["observed_classified"] == 0
+    obj["observed_cases"] = 1
+    summary = studio_actions.calculation_plan.build_plan(design, {})["summary"]
+    assert summary["observed"] == summary["observed_classified"] == summary["ready"] == 1
 
 
 def test_selector_resolves_defined_name_on_quoted_sheet(tmp_path):
@@ -28,8 +41,9 @@ def test_selector_resolves_defined_name_on_quoted_sheet(tmp_path):
         book.close()
 
 
+@pytest.mark.parametrize("rejected_stage", [1, 2, 3, 4])
 def test_studio_actions_extract_index_and_submit_input_boundary(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rejected_stage: int,
 ) -> None:
     workbook = Workbook()
     sheet = workbook.active
@@ -45,7 +59,7 @@ def test_studio_actions_extract_index_and_submit_input_boundary(
     root = Path(result["workflow"])
     assert conversion.workflow_status(root)["next_permitted_stage"] == 1
     data = {"origin": "native"}
-    assert {item["stage"] for item in studio_actions.action_catalog(root, data)} == set(range(1, 8))
+    assert {item["stage"] for item in studio_actions.action_catalog(root, data)} == set(range(8))
     with pytest.raises(ValueError, match="approval"):
         studio_actions.run_action(root, data, "step2-index", {}, None, messages.append)
 
@@ -99,12 +113,72 @@ def test_studio_actions_extract_index_and_submit_input_boundary(
     assert studio.snapshot("project")["fingerprint"] == draft["fingerprint"]
     submitted = studio_actions.run_action(root, draft, "step3-submit", {}, draft["designDraft"], messages.append)
     assert submitted["status"] == "pass", submitted
+    with pytest.raises(ValueError, match="stage 3"):
+        studio_actions.run_action(root, draft, "calculation-plan", {}, None, messages.append)
     for role in ("agent", "human"):
         conversion.record_decision(root, 3, role, "approve", "Studio synthetic test")
-    generated = studio_actions.run_action(root, data, "step4-generate", {}, None, messages.append)
+    status = conversion.workflow_status(root)
+    assert status["next_step"] == 4 and len(status["steps"]) == 8
+    assert status["steps"][3]["approval_stage"] is None
+    approvals = conversion.load_workflow(root)[1]["stages"]
+    interrupted = root / "calculation" / "revision-0001"
+    interrupted.mkdir(parents=True)
+    orphan = interrupted / "calculation_plan.json"
+    orphan.write_bytes(b"prior attempt")
+    plan = studio_actions.run_action(root, draft, "calculation-plan", {}, None, messages.append)
+    assert plan["revision"] == 2 and orphan.read_bytes() == b"prior attempt"
+    assert plan["status"] == "pass" and plan["summary"]["total"]
+    stage3 = conversion.current_revision(conversion.load_workflow(root)[1], 3)["artifact"]
+    original = conversion.read_json(root / stage3["json"])["ontology"]
+    classified = conversion.read_json(root / plan["artifact"]["ontology"])
+    assert classified["schema_version"] == "step4.ontology.v1"
+    assert classified["design_sha256"] == stage3["json_sha256"]
+    assert classified["inputs"] == original["inputs"] and classified["outputs"] == original["outputs"]
+    assert classified["calculations"].keys() == original["calculations"].keys()
+    assert plan["summary"]["formula_families"] and plan["summary"]["formula_templates"]
+    for key, obj in classified["calculations"].items():
+        info = obj["classification"]
+        assert info["method"] and info["axes"] and info["optimization_ready"] is False
+        assert obj == {**original["calculations"][key], "classification": info}
+        assert "classification" not in original["calculations"][key]
+    current = studio.snapshot("project")
+    assert current["ontology"] == classified
+    assert current["ontologyProvenance"]["classificationSha256"] == plan["artifact"]["ontology_sha256"]
+    records = search_ontology(current, info["method"], "calc", 0, 10)
+    assert any(row["classification"]["method"] == info["method"] for row in records["items"])
+    assert conversion.load_workflow(root)[1]["stages"] == approvals
+    assert conversion.workflow_status(root)["next_step"] == 5
+    assert studio_actions.calculation_plan.calculate(root) == plan
+    plan_path = root / plan["artifact"]["json"]
+    plan_path.write_text("{}")
+    assert studio.snapshot("project")["calculation"]["status"] == "stale"
+    assert conversion.workflow_status(root)["next_step"] == 4
+    repaired = studio_actions.calculation_plan.calculate(root)
+    assert repaired["revision"] == plan["revision"] + 1
+    (root / repaired["artifact"]["ontology"]).write_text("{}")
+    stale = studio.snapshot("project")
+    assert stale["calculation"]["status"] == "stale" and stale["ontology"] == original
+    assert conversion.workflow_status(root)["next_step"] == 4
+    repaired = studio_actions.calculation_plan.calculate(root)
+    with monkeypatch.context() as patch:
+        patch.setattr(studio_actions.calculation_plan, "build_plan", lambda *_: pytest.fail("reclassified at generation"))
+        generated = studio_actions.run_action(root, data, "step4-generate", {}, None, messages.append)
     assert generated["status"] == "pass", generated
+    bound = conversion.read_json(root / generated["artifact"]["json"])["calculation_plan"]
+    assert bound["artifact"] == repaired["artifact"]
+    revision = conversion.current_revision(conversion.load_workflow(root)[1], 4)
+    assert revision["input_files"]["calculation_plan_ontology"]["sha256"] == repaired["artifact"]["ontology_sha256"]
+    assert conversion.hash_file(root / stage3["json"]) == stage3["json_sha256"]
     for role in ("agent", "human"):
         conversion.record_decision(root, 4, role, "approve", "Studio synthetic test")
+    legacy = studio.snapshot("project")
+    legacy["calculation"]["summary"].pop("axes")
+    guide_workflow(root, conversion.load_workflow(root)[1], legacy)
+    assert legacy["calculation"]["guide"]["status"] == "complete"
+    assert legacy["calculation"]["guide"]["action"] == "calculation-plan"
+    actions = {item["id"]: item for item in legacy["live"]["actions"]}
+    assert "重新分类" in actions["step4-generate"]["disabledReason"]
+    assert not actions["step5-baseline"].get("disabledReason")
     validation = studio_actions.step5.validate_generated(root)
     assert validation["status"] == "pass", validation
     native_capture = root / "stage5" / "synthetic-oracle.json"
@@ -120,6 +194,12 @@ def test_studio_actions_extract_index_and_submit_input_boundary(
     baseline = studio_actions.run_action(root, data, "step5-baseline", {}, None, messages.append)
     assert baseline["acceptance_scope"] == "baseline_only"
     assert messages
+    destination = min(rejected_stage, 3)
+    conversion.record_decision(root, rejected_stage, "agent", "reject", "Revise prerequisite", return_to=destination)
+    status = conversion.workflow_status(root)
+    assert status["next_step"] == destination and status["steps"][3]["status"] == "stale"
+    snapshot = studio.snapshot("project")
+    assert snapshot["calculation"]["status"] == "stale" and snapshot["ontology"] == original
 
 
 def test_variations_reports_progress_for_each_approved_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -135,8 +215,14 @@ def test_variations_reports_progress_for_each_approved_case(tmp_path: Path, monk
     monkeypatch.setattr(workflow, "_stage4", lambda path: ({}, {}, {}, path))
     monkeypatch.setattr(workflow, "_exact_case_contract", lambda bundle: contract)
     monkeypatch.setattr(workflow, "variation_coverage", lambda contract: {"cases": covered})
-    monkeypatch.setattr(workflow, "validate_generated",
-                        lambda path, request_path: {"status": "pass", "validation": str(source)})
+    checks = []
+
+    def validate(path, *, request_path, python_checks):
+        assert path == tmp_path and request_path == source
+        checks.append(python_checks)
+        return {"status": "pass", "validation": str(source)}
+
+    monkeypatch.setattr(workflow, "validate_generated", validate)
     monkeypatch.setattr(workflow, "capture_oracle",
                         lambda path, validation_path: {"status": "pass", "artifact": str(source)})
     monkeypatch.setattr(workflow, "reconcile",
@@ -152,6 +238,12 @@ def test_variations_reports_progress_for_each_approved_case(tmp_path: Path, monk
         "Step 5 · 2/2 · changed",
         "Step 5 · Finalizing the variation report",
     ]
+    result = workflow.run_variations(tmp_path)
+    assert result["count"] == 2
+    first_case, second_case, first_retry, second_retry = checks
+    assert isinstance(first_case, set) and isinstance(first_retry, set)
+    assert first_case is second_case and first_retry is second_retry
+    assert first_case is not first_retry
 
 
 def test_literal_axis_reuses_only_validated_workbook_and_exact_expectations(

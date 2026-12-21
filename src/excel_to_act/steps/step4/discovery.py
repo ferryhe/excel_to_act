@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 import os
 import shutil
@@ -115,26 +116,138 @@ def _approved_stored_empty_addresses(source_path: Path, source_hash: str,
     if before != source_hash:
         raise ValueError("source workbook changed before stored-empty adapter verification")
     workbook = load_workbook(source_path, data_only=False, read_only=False, keep_vba=True)
-    verified: set[str] = set()
     try:
-        sheet_titles = {sheet.title.casefold(): sheet.title for sheet in workbook.worksheets}
-        for address in sorted(traced_candidates):
-            sheet_key, local = address.split("!", 1)
-            title = sheet_titles.get(sheet_key)
-            if title is None:
-                raise ValueError(f"approved stored-empty source sheet is missing: {sheet_key}")
-            reference = _parse_reference(address, "")
-            if reference is None:
-                raise ValueError(f"approved stored-empty source coordinate is malformed: {address}")
-            cell = workbook[title]._cells.get((reference.min_row, reference.min_col))
-            if cell is None or cell.value is not None or cell.data_type == "f":
-                raise ValueError(f"approved adapter blank is not a stored, formula-free blank: {address}")
-            verified.add(address)
+        _verify_stored_blanks(workbook, traced_candidates)
     finally:
         workbook.close()
     if hash_file(source_path) != source_hash:
         raise ValueError("source workbook changed during stored-empty adapter verification")
-    return verified
+    return traced_candidates
+
+
+def _stored_cell(workbook: Any, sheet_titles: dict[str, str], address: str) -> Any:
+    reference = _parse_reference(address, "")
+    if reference is None or not reference.single or reference.sheet.casefold() not in sheet_titles:
+        raise ValueError(f"approved source coordinate is malformed or missing: {address}")
+    return workbook[sheet_titles[reference.sheet.casefold()]]._cells.get(
+        (reference.min_row, reference.min_col))
+
+
+def _verify_stored_blanks(workbook: Any, addresses: set[str]) -> None:
+    titles = {title.casefold(): title for title in workbook.sheetnames}
+    for address in sorted(addresses):
+        cell = _stored_cell(workbook, titles, address)
+        if cell is None or cell.value is not None or cell.data_type == "f":
+            raise ValueError(f"approved adapter blank is not a stored, formula-free blank: {address}")
+
+
+def _match_saved_closure(fresh: dict[str, Any], sealed: dict[str, Any],
+                         targets: list[dict[str, Any]]) -> None:
+    def canonical(item: Any) -> str:
+        return json.dumps(item, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+    target_names = {("workbook", item["selector"].casefold(), _cell_key(item["start_cells"][0]))
+                    for item in targets if len(item["start_cells"]) == 1}
+    for field in ("cells", "edges", "names", "lookups", "branches", "dynamic_ranges"):
+        actual, expected = fresh.get(field), sealed.get(field)
+        if not isinstance(actual, list) or not isinstance(expected, list):
+            raise ValueError(f"saved exact-case trace has malformed {field} closure")
+        if field == "names":
+            known = {(item["scope"].casefold(), item["name"].casefold()) for item in expected}
+            # Discovery also resolves the requested output names. Step 3 starts directly at their cells.
+            actual = [item for item in actual if
+                      (item["scope"].casefold(), item["name"].casefold()) in known
+                      or (item["scope"].casefold(), item["name"].casefold(),
+                          _cell_key(item.get("destination") or item["definition"])) not in target_names]
+        if Counter(map(canonical, actual)) != Counter(map(canonical, expected)):
+            raise ValueError(f"fresh discovery differs from the saved exact-case {field} closure")
+
+
+def _exact_matrix_baseline(context: dict[str, Any], fresh_trace: dict[str, Any], *,
+                           include_ontology: bool = False) -> dict[str, Any] | None:
+    """Bind the saved Studio case to the current formula-text discovery and reviewed artifacts."""
+    from excel_to_act.steps.step3.exact_cases import _digest, _ref, load_bound_case, verify_case_semantic_pair
+    from excel_to_act.steps.step3.objects import ObjectAnalysis
+    from excel_to_act.steps.step4.modular_compiler import validate_family_coverage
+
+    design = context["stage3"]["design"]
+    domain = (design.get("tool_interface") or {}).get("support_domain", {})
+    sample = context["catalog"].get("sample_boundary") or {}
+    matrix = sample.get("matrix_cases")
+    if (domain.get("status") != "exact_cases" or domain.get("trace_binding") != "post_discovery"
+            or not matrix or context.get("boundaries")):
+        return None
+    cases = domain["cases"]
+    if (len(cases) != len(matrix) or [case["public_request"] for case in cases] != sample["request_cases"]
+            or matrix[0] != {"id": "saved", "kind": "baseline"}):
+        raise ValueError("saved exact-case matrix differs from the confirmed request order")
+    case = cases[0]
+    source_path, source_hash = context["source_path"], context["source_sha256"]
+    boundary_path = context["catalog_path"]
+    boundary_hash = hash_file(boundary_path)
+    if boundary_hash != context["catalog_artifact"]["json_sha256"]:
+        raise ValueError("saved exact-case input boundary is stale")
+    plan, profile, nested = verify_case_semantic_pair(case, source_hash, boundary_hash)
+    identity, sealed, evidence = load_bound_case(nested["case_manifest"], "saved", source_path, boundary_path)
+    if (identity != plan["case_identity"] or fresh_trace.get("source_sha256") != source_hash
+            or plan.get("binding_sha256") != context["semantic_plan"].get("binding_sha256")
+            or profile.get("inventory") != context["candidate_profile"].get("inventory")):
+        raise ValueError("saved exact-case plan does not bind the current source, analysis or request")
+    targets = design["targets"]
+    confirmed_targets = context["catalog"]["target_selection"]["targets"]
+    fields = ("selector", "shape", "result_order", "start_cells", "target_id")
+    if ([tuple(item[key] for key in fields) for item in targets]
+            != [tuple(item[key] for key in fields) for item in confirmed_targets]):
+        raise ValueError("saved exact-case targets differ from the confirmed source coordinates")
+    _match_saved_closure(fresh_trace, sealed, confirmed_targets)
+    validate_family_coverage(plan, profile, fresh_trace)
+
+    allowed = _declared_source_addresses(context)
+    candidate = context["candidate_trace"]
+    scope = context["evidence_paths"].get("model_scope")
+    if scope is not None:
+        allowed.update(_approved_stored_empty_addresses(source_path, source_hash, read_json(scope[0]), candidate))
+    unrepresented = {_cell_key(item["evidence"]) for item in candidate.get("unknowns", [])
+                     if item.get("category") == "unrepresented_source_coordinate"}
+    request = {_cell_key(item["qualified_address"]): item["value"]
+               for item in evidence["raw_request"]["input_overrides"]}
+    blanks = set()
+    for cell in fresh_trace["cells"]:
+        if cell["role"] != "source_value":
+            continue
+        key = _cell_key(cell["address"])
+        if key not in allowed:
+            if key not in unrepresented or key in request or "value" not in cell or cell["value"] is not None:
+                raise ValueError(f"active source read is outside the accepted boundary: {cell['address']}")
+            blanks.add(key)
+    workbook = load_workbook(source_path, data_only=False, read_only=False, keep_vba=False)
+    try:
+        titles = {title.casefold(): title for title in workbook.sheetnames}
+        for address, value in request.items():
+            cell = _stored_cell(workbook, titles, address)
+            if cell is None or cell.data_type == "f" or _digest(cell.value) != _digest(value):
+                raise ValueError(f"saved exact-case request differs from the stored input: {address}")
+        _verify_stored_blanks(workbook, blanks)
+    finally:
+        workbook.close()
+    if hash_file(source_path) != source_hash:
+        raise ValueError("source workbook changed during saved exact-case verification")
+
+    result = {"plan": plan, "profile": profile, "trace": sealed, "blank_addresses": blanks}
+    if include_ontology:
+        static_plan = context["semantic_plan"]
+        objects = ObjectAnalysis(static_plan, design)
+        observed = set()
+        for index, entry in enumerate(cases):
+            case_plan, trace = (plan, sealed) if index == 0 else (
+                read_json(_ref(entry["plan"], "exact-case plan")[0]),
+                read_json(_ref(entry["trace"], "exact-case trace")[0]))
+            objects._extend_families(trace, case_plan)
+            observed.update(_cell_key(cell["address"]) for cell in trace["cells"]
+                            if cell["role"] == "calculated_formula")
+        result.update(ontology_plan={**static_plan, "variables": objects.variables,
+                                     "source_mappings": objects.mappings}, observed_formulas=observed)
+    return result
 
 
 def discover_active_trace(workflow_dir: Path) -> dict[str, Any]:
@@ -260,19 +373,6 @@ def discover_active_trace(workflow_dir: Path) -> dict[str, Any]:
         external_cells = [item for item in evaluator.cells.values()
                           if item.get("role") == "external_boundary_input"]
         source_cells = [item for item in evaluator.cells.values() if item.get("role") == "source_value"]
-        if external_context is not None:
-            candidate_keys = set(candidate_formulae)
-            for item in formula_cells:
-                key = _cell_key(item["address"])
-                if key not in candidate_keys:
-                    raise ValueError(f"active formula is outside the approved static candidate set: {item['address']}")
-                if item.get("formula") != candidate_formulae[key]:
-                    raise ValueError(f"active formula text differs from its approved candidate: {item['address']}")
-            unbound_raw = [_cell_key(item["address"]) for item in source_cells
-                           if _cell_key(item["address"]) not in allowed_source_values]
-            if unbound_raw:
-                raise ValueError("active source reads are outside the accepted raw or adapter metadata boundary: "
-                                 + ", ".join(unbound_raw[:8]))
         if set(_cell_key(item["address"]) for item in external_cells) - set(external_overrides):
             raise ValueError("active external boundary read is not in the approved capture")
 
@@ -304,6 +404,20 @@ def discover_active_trace(workflow_dir: Path) -> dict[str, Any]:
                  "active_formula_member_count": len(formula_cells),
                  "external_boundary_cell_count": len(external_cells),
                  "raw_source_cell_count": len(source_cells)}
+        if external_context is not None:
+            exact = _exact_matrix_baseline(external_context, trace)
+            for item in formula_cells:
+                key = _cell_key(item["address"])
+                if key not in candidate_formulae:
+                    if exact is None:
+                        raise ValueError(f"active formula is outside the approved static candidate set: {item['address']}")
+                elif item.get("formula") != candidate_formulae[key]:
+                    raise ValueError(f"active formula text differs from its approved candidate: {item['address']}")
+            unbound_raw = [_cell_key(item["address"]) for item in source_cells
+                           if _cell_key(item["address"]) not in allowed_source_values]
+            if unbound_raw and exact is None:
+                raise ValueError("active source reads are outside the accepted raw or adapter metadata boundary: "
+                                 + ", ".join(unbound_raw[:8]))
         if not trace["cells"]:
             raise ValueError("approved targets did not reach any source cells")
         discovery_root = stage4_root / "discovery"
@@ -340,7 +454,7 @@ def discover_active_trace(workflow_dir: Path) -> dict[str, Any]:
                    "formula_cache_inputs": False, "native_excel_called": False}
         summary_path = out / "discovery.json"
         _write(summary_path, (json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8"))
-        rows = ["# Step 4 Active-Trace Discovery", "", "Status: **Pass**", "",
+        rows = ["# Active-Trace Discovery", "", "Status: **Pass**", "",
                 f"Source SHA-256: `{source_hash}`",
                 f"Approved Stage 3 revision/hash: {stage3_revision['revision']} / `{payload['stage3_artifact_sha256']}`", "",
                 f"Reached cells: {payload['counts']['cells']}; active generated formulas: {payload['counts']['formula_cells']}; external boundary inputs: {payload['counts']['external_boundary_cells']}; raw source cells: {payload['counts']['raw_source_cells']}; edges: {payload['counts']['dependency_edges']}.",

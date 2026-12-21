@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -39,8 +40,19 @@ _CHECKS = {
         "也不单凭缺少后续追踪判定本次证据不足。发现真实遗漏、冲突或本次证据不足时明确指出。"
         "本次不确认动态分支覆盖、业务有效性或最终设计，不放行第 4 步。"
     ),
-    3: "复核目标、场景与设计覆盖，区分静态候选和实际观察到的案例。",
-    4: "复核生成范围、独立运行和缓存/源工作簿依赖。对账由第 5 步完成。",
+    3: (
+        "复核正式目标、已声明的场景范围、可观察的输入变化、映射缺口和对象设计限制。"
+        "shape=[] 表示标量，无需坐标轴；单位或定义缺失应如实报告。"
+        "本体式设计用对象依赖、逐案设计映射和分支目录作证；传统路径台账未提供时不要推断设计覆盖为零。"
+        "正式设计摘要里的路线、计算顺序、约束和覆盖比例是已记录的设计声明。"
+        "复核记录的问题、回答、处置和模块缺项；不能把未知、脱敏或省略的信息视为已解决。"
+        "静态候选、原生案例观察、公式成员映射和运行时分支结果各有不同的证据范围。"
+        "输入变化只表示与基线不同，不能据此推断触发了哪条分支。"
+        "输入维度编号仅在本次摘要内有效，用于比较哪些维度在各案发生变化；null 表示缺少可核对的变化证据。"
+        "第 4 步分类与优化探索，第 5 步生成与独立运行，第 6 步对账与分支验证，第 7 步包与隔离测试均由各自步骤复核；"
+        "这里应指出已知缺陷、证据冲突和未核验的范围。"
+    ),
+    4: "复核生成范围、独立运行和缓存/源工作簿依赖。对账由后续 Excel 验证步骤完成。",
     5: "复核对账数、差异、分支覆盖与覆盖例外。仅接受已执行的案例范围。",
     6: "复核内部包的候选版本、上游绑定与隔离冒烟执行。此处不确认实际交付。",
     7: "复核最终报告的交付依据、验证范围和限制。",
@@ -212,6 +224,221 @@ def _matrix_partition(report: dict) -> dict | None:
     }
 
 
+def _review_case_inputs(case: dict, case_id: str) -> dict | None:
+    from excel_to_act.steps.step3.exact_cases import _address
+
+    try:
+        ref = case["raw_request"]
+        content = Path(ref["path"]).read_bytes()
+        if hashlib.sha256(content).hexdigest() != ref["sha256"]:
+            return None
+        request = json.loads(content)
+        overrides = request["input_overrides"]
+        cells = {_address(item["qualified_address"]): item["value"] for item in overrides}
+        if request["scenario_id"] == case_id and len(cells) == len(overrides):
+            return cells
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None
+
+
+_DESIGN_PATH = re.compile(
+    r"""[A-Za-z]:[\\/]|\\\\|\b(?:https?|file)://|(?:^|[\s('"<=`])(?:/|~/|\.\.?[\\/])"""
+    r"""|(?:[\w.-]+[\\/])+[\w.-]+\.(?:json|xlsx|xlsm|xlsb|xls|csv|md|txt|py)\b""",
+    re.I,
+)
+
+
+def _design_review_text(value: Any) -> str | int | None:
+    if isinstance(value, str):
+        if _DESIGN_PATH.search(value):
+            return "[路径已省略]"
+        return value if len(value) <= 300 else value[:299] + "…"
+    return value if type(value) is int else None
+
+
+def _formal_design_summary(design: dict) -> dict:
+    def selected(row: dict, keys: tuple[str, ...]) -> dict:
+        return {
+            key: ([_design_review_text(item) for item in value[:6]] if isinstance(value, list)
+                  else _design_review_text(value))
+            for key in keys if (value := row.get(key)) is not None
+        }
+
+    execution = design.get("execution_design") or {}
+    ledger = design.get("coverage") or {}
+    numerical_ids = set(ledger.get("principal_numerical_path_ids") or [])
+    paths = design.get("paths") or []
+    ordered = sorted(paths, key=lambda row: row.get("path_id") not in numerical_ids)
+    fields = design.get("field_groups") or []
+    modules = design.get("shared_modules") or []
+    module_details = []
+    for row in modules[:8]:
+        entry = selected(row, ("module_id", "order", "purpose", "implementation_status",
+                               "verification_status", "missing"))
+        missing = row.get("missing")
+        if isinstance(missing, list):
+            entry["missing_count"] = len(missing)
+        elif isinstance(missing, str):
+            entry["missing_count"] = int(bool(missing.strip()))
+        module_details.append(entry)
+    questions = design.get("open_questions")
+    recorded_questions = None
+    if isinstance(questions, list):
+        recorded_questions = [
+            selected(item, ("question_id", "question", "answer", "disposition", "status"))
+            if isinstance(item, dict) else {"question": _design_review_text(item)}
+            for item in questions[:8]
+        ]
+    # shortcut: include eight records per section, expand if reviewers need evidence beyond the visible count.
+    return {
+        "scope": _design_review_text((design.get("scope") or {}).get("boundary")),
+        "execution_plan": selected(execution, ("ordering", "preserve_formulas")),
+        "field_group_count": len(fields),
+        "field_groups": [selected(row, ("id", "group_id", "shape", "meaning", "description", "purpose",
+                                         "source_extents", "execution_constraint")) for row in fields[:8]],
+        "module_count": len(modules),
+        "modules": module_details,
+        "recorded_question_count": len(questions) if recorded_questions is not None else None,
+        "open_questions": recorded_questions,
+        "recorded_route_count": len(paths),
+        "declared_numerical_route_count": len(numerical_ids),
+        "principal_design_coverage": selected(ledger.get("principal_design_coverage") or {},
+                                              ("numerator", "denominator")),
+        "routes": [
+            {**selected(row, ("path_id", "target_id", "scenario_id", "status", "condition",
+                               "ordered_steps", "source_formula")),
+             "declared_numerical_route": row.get("path_id") in numerical_ids}
+            for row in ordered[:8]
+        ],
+    }
+
+
+def _design_review_evidence(report: dict) -> dict:
+    design = report["design"]
+    ontology = report.get("ontology") or {}
+    analysis = report.get("object_analysis") or {}
+    objects = analysis.get("objects") or {}
+    annotations = (design.get("object_model") or {}).get("objects") or {}
+    outputs = ontology.get("outputs") or {}
+    targets = []
+    for target in design.get("targets", []):
+        key = target.get("target_id")
+        output = outputs.get(key, {})
+        refs = output.get("refs", [])
+        definition = target.get("definition") or next((
+            value for ref in refs
+            if (value := annotations.get(ref, {}).get("definition") or objects.get(ref, {}).get("definition"))
+        ), None)
+        targets.append({
+            "target_id": key, "selector": target.get("selector"), "value_type": target.get("value_type"),
+            "shape": target.get("shape", output.get("shape")), "axes": target.get("axes", output.get("axes")),
+            "unit": _design_review_text(target.get("units") or target.get("unit") or output.get("unit")),
+            "start_cells": target.get("start_cells", output.get("start_cells")),
+            "location": _design_review_text(target.get("location")),
+            "definition": _design_review_text(definition),
+            "definition_recorded": bool(definition),
+            "ontology_reference_count": len(refs) if key in outputs else None,
+        })
+    policy = report.get("evidence_policy") or {}
+    result = {
+        "targets": targets,
+        "evidence_policy": {key: value for key, value in policy.items() if type(value) is bool},
+        "formal_design": _formal_design_summary(design),
+    }
+    ledger = design.get("coverage")
+    if isinstance(ledger, dict):
+        result["known_design_path_count"] = len(ledger["known_path_ids"]) if "known_path_ids" in ledger else None
+    static = (report.get("static_semantic") or {}).get("coverage")
+    if isinstance(static, dict):
+        result["static_candidate_coverage"] = {
+            key: value for key, value in static.items()
+            if type(value) is int or value is None or key == "candidate_closure"
+        }
+    if analysis:
+        result["object_analysis"] = {
+            **{key: analysis.get(key) for key in ("basis", "trace_count", "unique_formula_positions",
+                                                   "execution_authorized", "roles", "methods")},
+            "unmapped_target_count": len(analysis["unmapped_targets"]) if "unmapped_targets" in analysis else None,
+            "issue_counts": dict(Counter(issue for obj in objects.values() for issue in obj.get("issues", []))),
+        }
+    if ontology:
+        calculations = ontology.get("calculations") or {}
+        result["ontology"] = {
+            "schema_version": ontology.get("schema_version"), "dependency_basis": ontology.get("dependency_basis"),
+            "calculation_count": len(calculations), "input_count": len(ontology.get("inputs") or {}),
+            "review_item_count": len(ontology.get("review") or []),
+            "calculation_review_count": sum(bool(item.get("review")) for item in calculations.values()),
+        }
+    if (branches := report.get("branch_catalog")) is not None:
+        sites = branches.get("sites") or {}
+        result["branch_catalog"] = {
+            "site_count": len(sites), "declared_arm_count": sum(len(site.get("arms", [])) for site in sites.values()),
+            "excluded_arm_count": len(branches.get("exclusions") or {}),
+            "planned_exception_test_count": len(branches.get("exception_tests") or {}),
+            "executed_arm_coverage": None,
+        }
+
+    domain = (design.get("tool_interface") or {}).get("support_domain") or {}
+    semantics = report.get("case_semantics") or []
+    if not semantics and domain.get("status") != "exact_cases":
+        return result
+    cases = domain.get("cases") or []
+    plan = design.get("validation_plan") or []
+    planned = {item["case_id"]: item.get("scope") for item in plan if "case_id" in item}
+    ids = [item["case_id"] for item in semantics]
+    fields = (
+        "ordinary_formula_members", "ordinary_formula_members_mapped",
+        "array_formula_followers", "array_formula_followers_mapped",
+        "active_formula_members", "active_formula_members_mapped",
+        "unmapped_active_formula_members", "duplicate_active_formula_members",
+    )
+    rows, anomalies = [], []
+    baseline = None
+    absent = object()
+    input_ids = {}
+    for index, row in enumerate(semantics):
+        case_id = row["case_id"]
+        coverage = row.get("coverage") or {}
+        case = cases[index] if index < len(cases) else {}
+        inputs = _review_case_inputs(case, case_id) if (
+            row.get("plan_sha256") and row["plan_sha256"] == (case.get("plan") or {}).get("sha256")
+        ) else None
+        if index == 0:
+            baseline = inputs
+        if inputs is not None:
+            for cell in sorted(inputs.keys() - input_ids.keys()):
+                input_ids[cell] = len(input_ids) + 1
+        changed_ids = None
+        if baseline is not None and inputs is not None:
+            changes = []
+            for cell in baseline.keys() | inputs.keys():
+                before, after = baseline.get(cell, absent), inputs.get(cell, absent)
+                if before != after or isinstance(before, bool) != isinstance(after, bool):
+                    changes.append(input_ids[cell])
+            changed_ids = sorted(changes)
+        counts = [coverage.get(key) for key in fields]
+        if (any(type(value) is not int or value < 0 for value in counts)
+                or counts[:6:2] != counts[1:6:2] or any(counts[6:])
+                or counts[0] + counts[2] != counts[4]):
+            anomalies.append(case_id)
+        rows.append([case_id, planned.get(case_id), len(changed_ids) if changed_ids is not None else None,
+                     *counts, changed_ids])
+    result["exact_cases"] = {
+        "reported_count": len(semantics), "request_reference_count": len(cases),
+        "planned_count": len(plan), "baseline_case": ids[0] if ids else None,
+        "unknown_input_change_case_count": sum(row[2] is None for row in rows),
+        "duplicate_case_ids": [key for key, count in Counter(ids).items() if count > 1],
+        "planned_without_mapping": sorted(planned.keys() - set(ids)),
+        "mapped_without_plan": sorted(set(ids) - planned.keys()),
+        "mapping_anomalies": anomalies,
+        "columns": ["case_id", "planned_scope", "changed_raw_cell_count_vs_baseline", *fields,
+                    "changed_input_dimension_ids_vs_baseline"],
+        "rows": rows,
+    }
+    return result
+
+
 def _review_stage(data: dict, stage: int | str, log: Callable[[str], None]) -> dict:
     if type(stage) not in {int, str} or stage not in _CHECKS:
         raise ValueError("请选择需要复核的工作流步骤。")
@@ -230,7 +457,11 @@ def _review_stage(data: dict, stage: int | str, log: Callable[[str], None]) -> d
             raise ValueError("步骤报告已变化，请刷新后重新复核。")
         files[kind] = content
     report = json.loads(files["json"])
-    markdown = files["md"].decode("utf-8")
+    exact_design = stage == 3 and isinstance(report.get("design"), dict) and (
+        "case_semantics" in report or
+        ((report["design"].get("tool_interface") or {}).get("support_domain") or {}).get("status") == "exact_cases"
+    )
+    markdown = "" if exact_design else files["md"].decode("utf-8")
     preamble = re.split(
         r"^## (?:Handover and review|Detailed |Single-input comparisons)",
         markdown, maxsplit=1, flags=re.M,
@@ -275,6 +506,8 @@ def _review_stage(data: dict, stage: int | str, log: Callable[[str], None]) -> d
         if partition is not None:
             summary["listed_catalog_partition"] = partition
             eligible &= partition["matches"]
+    elif stage == 3 and isinstance(report.get("design"), dict):
+        summary["design_evidence"] = _design_review_evidence(report)
     elif stage == 5:
         eligible &= report.get("case_count", 0) > 0 and report.get("mismatch_count") == 0
     elif stage == 6:
@@ -322,20 +555,28 @@ _DISPLAY_GUIDANCE = (
 
 
 def _conversation(task, data, stage):
-    if type(stage) is not int or stage not in range(1, len(data["stages"]) + 1):
+    automatic = type(stage) is int and stage == 0 and bool(data.get("calculation"))
+    if not automatic and (type(stage) is not int or stage not in range(1, len(data["stages"]) + 1)):
         raise ValueError("请选择步骤")
-    state = data["stages"][stage - 1]
+    state = data["calculation"] if automatic else data["stages"][stage - 1]
     task["step"] = {k: state.get(k) for k in ("stage", "revision", "guide", "boundaryRevision", "boundaryOutputs",
                                              "caseCount", "openQuestions", "reasons")}
     task["step"]["reviews"] = {k: {field: state[k].get(field) for field in ("decision", "message")}
-                               for k in ("agent", "human") if state.get(k)}
+                               for k in ("agent", "human", "delegate") if state.get(k)}
     task["last_error"] = data.get("last_error")
+    if data.get("calculation"):
+        task["step"]["display_step"] = 4 if automatic else stage + (stage >= 4)
+        task["calculation"] = {key: data["calculation"].get(key) for key in ("status", "summary", "guide")}
+        if automatic and state["status"] == "pass":
+            task["calculation"]["excerpt"] = state["markdown"][:6000]
     actions = ["answer"]
     if stage == 3 and data.get("includeMatrix"):
         actions.append("configure")
         if task["current"]["cases"] and not data["live"]["matrix"].get("published"):
             actions.append("repair")
     task["task"] = (
+        "如有 display_step，请以它作为界面的步骤编号。第 4 步为本体里的计算对象分类并探索优化，"
+        "第 5 步生成代码并可在模型获批后试算。分类建议及试算都不能替代第 6 步 Excel 对账。"
         "用简短的业务语言接着对话。先回应用户，结合当前步骤、复核意见和最近错误说明具体问题，"
         "尊重用户提出的解决方法。一次只问一个必要问题。区别报告、矩阵和草稿，已记录和已核验。"
         "普通问答、澄清、信息不足或当前操作不可用时用 answer，instruction 为空，inputs、outputs 为空数组。"

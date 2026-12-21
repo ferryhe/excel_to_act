@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "excel-to-act"
 version = "0.1.0"
-description = "Seven-stage Excel-to-Python conversion with reviewed evidence and internal delivery."
+description = "Eight-step Excel-to-Python conversion with calculation planning, reviewed evidence and internal delivery."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]

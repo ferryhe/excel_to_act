@@ -220,10 +220,17 @@ def test_post_discovery_support_binds_current_artifacts_and_rejects_stale_files(
     proofs = [{"input_sha256": "i" * 64, "dependency_sha256": "e" * 64}]
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle._verified_case_layout",
                         lambda *_args, **_kwargs: proofs)
-    contract = _variable_contract_layout(bound, bindings, [], trace_hash, {}, saved,
+    lookup_trace = {"lookups": [
+        {"formula_cell": "Main!D1", "function": "VLOOKUP", "table_range": "Main!F1:G3",
+         "lookup_column": 1, "return_column": 2, "matched_row": 1}]}
+    contract = _variable_contract_layout(bound, bindings, [], trace_hash, lookup_trace, saved,
         source_path=source_path, semantic_plan={}, source_profile={}, target_names=["Answer"],
         names={}, capture_artifact_sha256=capture_hash)
     assert contract["support_certificate"]["verified_cases_sha256"] == _canonical_hash(proofs)
+    assert contract["fixed_trace_source_values"] == {}
+    fixed = _variable_contract_layout(_variable_interface(source_hash), bindings, [], "t" * 64,
+                                      lookup_trace, saved)
+    assert fixed["fixed_trace_source_values"] == {"main!F1": 2}
     with pytest.raises(CalculationBlocked, match="certificate"):
         _variable_contract_layout(bound, bindings, [], trace_hash, {}, saved,
             source_path=source_path, semantic_plan={}, source_profile={}, target_names=["Answer"],
@@ -342,7 +349,7 @@ def test_exact_case_replay_rejects_stale_case_reference(
 
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.compile_mapped_families",
                         lambda *_args: {})
-    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_grouped_driver",
+    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_trace_driver",
                         lambda *_args: "driver")
     source = tmp_path / "source.xlsx"
     source.write_bytes(b"synthetic source")
@@ -364,7 +371,7 @@ def test_exact_case_requires_its_own_semantic_pair_before_replay(
 
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.compile_mapped_families",
                         lambda *_args: {})
-    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_grouped_driver",
+    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_trace_driver",
                         lambda *_args: "driver")
     source = tmp_path / "source.xlsx"
     source.write_bytes(b"synthetic source")
@@ -398,7 +405,7 @@ def test_exact_case_rejects_producer_from_another_boundary(
 
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.compile_mapped_families",
                         lambda *_args: {})
-    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_grouped_driver",
+    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_trace_driver",
                         lambda *_args: "driver")
     source = tmp_path / "source.xlsx"
     source.write_bytes(b"synthetic source")
@@ -515,7 +522,7 @@ def test_exact_case_rechecks_execution_refinement_against_its_own_trace(
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle._named_bindings", lambda *_: {})
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle._formula_cell_bindings", lambda *_: {})
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.compile_mapped_families", compile_checked)
-    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_grouped_driver", lambda *_: "driver")
+    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_trace_driver", lambda *_: "driver")
     variants = []
     implementation = {"execution_plan": {"family_execution": [
         {"source_family_id": directive_family, "execution": "vectorized"}]}}

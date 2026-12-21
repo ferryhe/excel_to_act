@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, lru_cache, partial
 import math
 import operator as op
+import re
+import sys
 from typing import Any, Callable, Iterable
 
 
@@ -312,10 +315,13 @@ def lookup_name(values: dict[str, Any], name: str) -> Any:
             raise CalculationBlocked(f"dynamic source name has no declared source address: {name!r}")
         source_values = values.get("__source_values__", {})
         return literal(source_values.get(address, MissingSourceValue(address)))
+    index_names = values.get("__lookup_index_names__")
+    index_keys = cache is not None and (index_names is None or key in index_names)
     if kind == "vector":
         result = [_binding_item(values, item) for item in binding.get("items", [])]
-        if cache is not None:
-            result = _IndexedKeys.prepare(result)
+        if not index_keys:
+            return result
+        result = _IndexedKeys.prepare(result)
     elif kind == "table":
         columns = binding.get("columns", {})
         if not isinstance(columns, dict):
@@ -325,13 +331,31 @@ def lookup_name(values: dict[str, Any], name: str) -> Any:
             column_count=binding.get("column_count", 0),
             columns={int(column): items for column, items in columns.items()},
             resolve_item=lambda item: _binding_item(values, item),
-            index_keys=cache is not None,
+            index_keys=index_keys,
         )
     else:
         raise CalculationBlocked(f"dynamic source name is unsupported in the saved scope: {name!r}")
     if cache is not None:
         cache[key] = result
     return result
+
+
+def prepare_lookup_cache(values: dict[str, Any], formula_cells: Iterable[dict[str, Any]]) -> None:
+    """Index only named keys the selected driver cannot change during this request."""
+    written = {cell["variable_id"] for cell in formula_cells}
+    stable = set()
+    for name, binding in values["__names__"].items():
+        kind = binding.get("kind")
+        if kind == "vector":
+            items = binding.get("items", [])
+        elif kind == "table":
+            items = binding.get("columns", {}).get("1", [])
+        else:
+            continue
+        if items and all(item.get("variable_id") not in written for item in items):
+            stable.add(name)
+    values["__lookup_index_names__"] = stable
+    values["__lookup_cache__"] = {}
 
 
 def source_literal(values: dict[str, Any], address: str) -> Any:
@@ -869,3 +893,179 @@ def unsupported_name(name: str) -> Any:
 
 def unsupported_range() -> Any:
     raise CalculationBlocked("active dynamic range was not lowered by the approved semantic plan")
+
+
+_SCALAR_HELPERS = {
+    "reference_value", "logical_reference", "literal", "binary", "unary", "minimum", "maximum",
+    "excel_sum", "pv", "excel_if", "excel_iferror", "excel_ifna", "excel_and", "excel_or",
+    "logical_reference_operand", "lookup_name",
+}
+
+
+def _bound_name(values, name):
+    binding = values["__names__"][name.casefold()]
+    if binding["kind"] != "variable":
+        raise KeyError(name)
+    variable_id = binding["variable_id"]
+    return variable_id, values[variable_id]
+
+
+def _precedents(expression):
+    """Accept only scalar reads and branch writes. Reject unknown and dynamic dependencies."""
+    reads, covered = [], set()
+    nodes = list(ast.walk(expression))
+    for node in nodes:
+        if not isinstance(node, ast.Call):
+            continue
+        if node in covered:
+            continue
+        func = node.func
+        if (not isinstance(func, ast.Attribute) or not isinstance(func.value, ast.Name)
+                or func.value.id != "runtime" or func.attr not in _SCALAR_HELPERS):
+            return None
+        for keyword in node.keywords:
+            if (keyword.arg == "hits" and func.attr in {"excel_if", "excel_iferror", "excel_ifna"}
+                    and ast.unparse(keyword.value) == "values.get('__branches__')"):
+                covered.update((keyword.value, keyword.value.func.value))
+        if func.attr == "lookup_name":
+            if (len(node.args) != 2 or node.keywords
+                    or not isinstance(node.args[0], ast.Name) or node.args[0].id != "values"
+                    or not isinstance(node.args[1], ast.Constant) or not isinstance(node.args[1].value, str)):
+                return None
+            covered.add(node.args[0])
+            reads.append(f"*runtime._bound_name(values, {node.args[1].value!r})")
+        elif func.attr == "logical_reference":
+            if len(node.args) != 3 or node.keywords:
+                return None
+            target, position, shape = node.args
+            if (not isinstance(shape, ast.Tuple) or shape.elts or not isinstance(position, ast.Tuple)
+                    or not isinstance(target, ast.Subscript)
+                    or not re.fullmatch(r"values\[refs\[\d+\]\]", ast.unparse(target))):
+                return None
+            covered.add(target.value)
+            reads.append(ast.unparse(target) + "".join(f"[{ast.unparse(i)}]" for i in position.elts))
+    if any(isinstance(node, ast.Name) and node.id == "values" and node not in covered for node in nodes):
+        return None
+    return tuple(dict.fromkeys(reads))
+
+
+def _family_reader(body, name):
+    reads = _precedents(ast.parse("def formula(_shift, " + body).body[0].body[0].value)
+    if not reads:
+        return ""
+    signature = body.partition("\n")[0]
+    return f"def {name}(_shift, {signature}\n    return (" + ", ".join(reads) + ",)\n"
+
+
+@lru_cache(maxsize=4096)
+def _compile_family(body):
+    source = "def formula(_shift, " + body + "\n" + _family_reader(body, "read")
+    namespace = {"runtime": sys.modules[__name__]}
+    exec(compile(source, "<checked formula family>", "exec"), namespace)
+    return namespace["formula"], namespace.get("read")
+
+
+_INDEX = re.compile(
+    r"'[^']*'|\(i[01] [-+] (\d+)\)"
+    r"|runtime\.adapter_metadata\(values, 'source\.verified_empty', \((\d+),\)\)"
+)
+
+
+def _family_parameters(body, *, metadata=False):
+    # The emitter uses repr for text. Leave escaped and double-quoted literals untouched.
+    if "\\" in body or '"' in body:
+        return body, ()
+    shifts = []
+
+    def parameter(match):
+        if match.lastindex is None or (match.lastindex == 2 and not metadata):
+            return match[0]
+        number = match[match.lastindex]
+        shifts.append(int(number))
+        start = match.start(match.lastindex) - match.start()
+        return match[0][:start] + f"_shift[{len(shifts) - 1}]" + match[0][start + len(number):]
+
+    return _INDEX.sub(parameter, body), tuple(shifts)
+
+
+@lru_cache(maxsize=32768)
+def _bind_family(body):
+    body, shifts = _family_parameters(body)
+    formula, read = _compile_family(body)
+    return partial(formula, shifts), partial(read, shifts) if read else None
+
+
+def family_bindings(formula, read=None, axis=None, identity=None):
+    """Bind a generated family's positional indices without evaluating any Excel operands."""
+    def bind(*shifts):
+        bound = partial(formula, shifts)
+        if read is None:
+            return bound
+        return _share_formula(bound, partial(read, shifts), axis, (identity, shifts))
+    return bind
+
+
+def _share_formula(formula, read, axis, identity=None):
+    def evaluate(values, refs, *indices):
+        if "__reuse__" not in values:
+            return formula(values, refs, *indices)
+        cache, counts = values["__reuse__"]
+        try:
+            operands = read(values, refs, *indices)
+        except (IndexError, KeyError, TypeError):
+            # An inactive branch need not have an initialized reference.
+            return formula(values, refs, *indices)
+        typed = []
+        for item in operands:
+            if type(item) is float:
+                if not math.isfinite(item):
+                    return formula(values, refs, *indices)
+                typed.append((float, item.hex()))
+            elif type(item) in (int, str, bool, type(None)):
+                typed.append((type(item), item))
+            else:
+                return formula(values, refs, *indices)
+        slot = (identity or formula, tuple(refs), indices)
+        previous = cache.get(slot)
+        hits = values.get("__branches__")
+        if previous is not None and previous[0] == typed:
+            _, result, branches = previous
+            counts[axis] = counts.get(axis, 0) + 1
+        else:
+            branches = {}
+            if hits is not None:
+                values["__branches__"] = branches
+            try:
+                result = formula(values, refs, *indices)
+            finally:
+                if hits is not None:
+                    values["__branches__"] = hits
+            if type(result) in (int, float, str, bool, type(None)):
+                cache[slot] = (typed, result, branches)
+        if hits is not None:
+            for site, bits in branches.items():
+                hits[site] = hits.get(site, 0) | bits
+        return result
+    return evaluate
+
+
+def checked_families(source, axes):
+    """Reuse code for the exact generated format. Leave other modules to normal execution."""
+    definitions, _, mapping = source.decode("utf-8").replace("\r\n", "\n").partition("\n\nFAMILY_FUNCTIONS = {\n")
+    header, *chunks = definitions.split("\n\ndef ")
+    if header != "import modular_runtime as runtime" or not chunks:
+        return None
+    families = {}
+    for chunk in chunks:
+        name, _, body = chunk.rstrip("\n").partition("(")
+        if (not name.isidentifier() or name in families or
+                not re.fullmatch(r"values, refs(?:, i0(?:, i1)?)?\):\n    return runtime\.reference_value\(.+\)", body)):
+            return None
+        formula, read = _bind_family(body)
+        axis = "exact" if axes is None else axes.get(re.sub(r"_variant_\d+$", "", name))
+        if read and axis:
+            formula = _share_formula(formula, read, axis)
+        families[name] = formula
+    if mapping != "".join(f"    {name!r}: {name},\n" for name in families) + "}\n":
+        return None
+    return families

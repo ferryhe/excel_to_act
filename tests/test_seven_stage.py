@@ -264,6 +264,17 @@ def test_exact_scenario_comparison_rejects_other_request(tmp_path: Path) -> None
         seven_stage._comparison_case({"cases": ["malformed"]}, request)
 
 
+def test_step7_output_meaning_preserves_descriptions_and_ontology_definitions() -> None:
+    targets = [
+        {"selector": "GP", "definition": "Gross premium"},
+        {"selector": "PVFB", "description": "Benefits", "definition": "Other wording"},
+    ]
+    markdown = step7_markdown({"source": {}, "design_summary": {"targets": targets}, "review_policy": {}})
+    assert "| Gross premium |" in markdown
+    assert "| Benefits |" in markdown
+    assert "Other wording" not in markdown
+
+
 def test_step7_resources_are_copied_and_report_keeps_legacy_sections() -> None:
     package = files("excel_to_act.steps.step7").joinpath("excel-to-act-step7")
     assert "Step 7" in package.joinpath("SKILL.md").read_text(encoding="utf-8")
@@ -824,7 +835,8 @@ def test_revoked_delivery_stays_inactive_if_old_pointer_is_restored(tmp_path: Pa
     workflow._write_manifest(root, manifest)
     monkeypatch.setattr(seven_stage, "require_parent", lambda *_args: (root, manifest))
     monkeypatch.setattr(seven_stage, "stage_status", lambda *_args: {
-        "status": "approved", "human": {"decision": "approve", "receipt_id": "synthetic-receipt"}})
+        "status": "approved", "reviewer_pair": ["agent", "human"],
+        "human": {"decision": "approve", "receipt_id": "synthetic-receipt"}})
     with pytest.raises(ValueError, match="revoked"):
         seven_stage.require_delivery(root)
     assert workflow.workflow_status(root)["active_delivery"] is None
@@ -868,7 +880,8 @@ def test_synthetic_delivery_faults_block_effective_pointer(tmp_path: Path,
             (package / "model.py").write_text("changed", encoding="utf-8")
     monkeypatch.setattr(seven_stage, "require_parent", lambda *_args: (root, manifest))
     monkeypatch.setattr(seven_stage, "stage_status", lambda *_args: {
-        "status": "approved", "human": {"decision": "approve", "receipt_id": "synthetic-receipt"}})
+        "status": "approved", "reviewer_pair": ["agent", "human"],
+        "human": {"decision": "approve", "receipt_id": "synthetic-receipt"}})
     with pytest.raises(ValueError, match="changed|missing|undeclared"):
         seven_stage.require_delivery(root)
     assert workflow.workflow_status(root)["active_delivery"] is None
@@ -920,7 +933,8 @@ def test_synthetic_copy_retry_and_idempotence_are_never_real_registration(
     with monkeypatch.context() as gate:
         gate.setattr(seven_stage, "require_parent", lambda *_args: (root, manifest))
         gate.setattr(seven_stage, "stage_status", lambda *_args: {
-            "status": "approved", "human": {"decision": "approve", "receipt_id": "synthetic-receipt"}})
+            "status": "approved", "reviewer_pair": ["agent", "human"],
+            "human": {"decision": "approve", "receipt_id": "synthetic-receipt"}})
         first = seven_stage.deliver(root)
         assert first["idempotent"] is False and not pending.exists()
         assert seven_stage.deliver(root)["idempotent"] is True
@@ -935,13 +949,44 @@ def test_synthetic_copy_retry_and_idempotence_are_never_real_registration(
     with monkeypatch.context() as gate:
         gate.setattr(seven_stage, "require_parent", lambda *_args: (second_root, second_manifest))
         gate.setattr(seven_stage, "stage_status", lambda *_args: {
-            "status": "approved", "human": {"decision": "approve", "receipt_id": "synthetic-receipt"}})
+            "status": "approved", "reviewer_pair": ["agent", "human"],
+            "human": {"decision": "approve", "receipt_id": "synthetic-receipt"}})
         second = seven_stage.deliver(second_root)
         assert second["delivery"]["version"] == "synthetic-v1"
         assert second["delivery"]["readback"]["files"] == workflow.read_json(
             second_root / workflow.current_revision(second_manifest, 6)["artifact"]["json"])["files"]
         assert not changed.exists()
     assert workflow.workflow_status(second_root)["active_delivery"] is None
+
+
+@pytest.mark.parametrize("reviewer", ["delegate", "typesafe"])
+def test_delivery_binds_the_second_reviewer_in_the_active_pair(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reviewer: str) -> None:
+    root, _request, _other = _synthetic_candidate(tmp_path)
+    _, manifest = workflow.load_workflow(root)
+    state = {
+        "status": "approved", "reviewer_pair": ["agent", reviewer],
+        reviewer: {"decision": "approve", "receipt_id": "second-reviewer"},
+        "human": {"decision": "approve", "receipt_id": "other-reviewer"},
+    }
+    monkeypatch.setattr(seven_stage, "require_parent", lambda *_args: (root, manifest))
+    monkeypatch.setattr(seven_stage, "stage_status", lambda *_args: state)
+
+    delivery = seven_stage.deliver(root)["delivery"]
+    assert delivery["receipt_id"] == "second-reviewer"
+    assert seven_stage.require_delivery(root) == delivery
+
+    state["reviewer_pair"] = ["agent", "human"]
+    if reviewer == "delegate":
+        assert seven_stage.require_delivery(root) == delivery
+        assert seven_stage.deliver(root)["idempotent"] is True
+        state.pop("delegate")
+    with pytest.raises(ValueError, match="does not bind the current accepted candidate"):
+        seven_stage.require_delivery(root)
+    if reviewer == "delegate":
+        seven_stage.revoke_delivery(root, "Synthetic revocation after human approval.")
+        with pytest.raises(ValueError, match="was revoked"):
+            seven_stage.deliver(root)
 
 
 def test_synthetic_final_version_collision_preserves_files_and_history(
@@ -957,7 +1002,8 @@ def test_synthetic_final_version_collision_preserves_files_and_history(
     with monkeypatch.context() as gate:
         gate.setattr(seven_stage, "require_parent", lambda *_args: (root, manifest))
         gate.setattr(seven_stage, "stage_status", lambda *_args: {
-            "status": "approved", "human": {"decision": "approve", "receipt_id": "synthetic-receipt"}})
+            "status": "approved", "reviewer_pair": ["agent", "human"],
+            "human": {"decision": "approve", "receipt_id": "synthetic-receipt"}})
         with pytest.raises(ValueError, match="generated bundle file changed|existing delivery version differs"):
             seven_stage.deliver(root)
     assert {path.relative_to(final): path.read_bytes() for path in final.rglob("*") if path.is_file()} == before_files
@@ -982,14 +1028,16 @@ def test_synthetic_version_suffix_cannot_move_older_delivery(tmp_path: Path, mon
     with monkeypatch.context() as gate:
         gate.setattr(seven_stage, "require_parent", lambda *_args: (root, manifest))
         gate.setattr(seven_stage, "stage_status", lambda *_args: {
-            "status": "approved", "human": {"decision": "approve", "receipt_id": "synthetic-one"}})
+            "status": "approved", "reviewer_pair": ["agent", "human"],
+            "human": {"decision": "approve", "receipt_id": "synthetic-one"}})
         new_version("v1.pending")
         first = seven_stage.deliver(root)["delivery"]
         older = root / "deliveries" / "v1.pending"
         older_files = {p.name: p.read_bytes() for p in older.iterdir() if p.is_file()}
         new_version("v1")
         gate.setattr(seven_stage, "stage_status", lambda *_args: {
-            "status": "approved", "human": {"decision": "approve", "receipt_id": "synthetic-two"}})
+            "status": "approved", "reviewer_pair": ["agent", "human"],
+            "human": {"decision": "approve", "receipt_id": "synthetic-two"}})
         second = seven_stage.deliver(root)["delivery"]
         assert second["version"] == "v1"
         assert older.is_dir()
@@ -997,7 +1045,8 @@ def test_synthetic_version_suffix_cannot_move_older_delivery(tmp_path: Path, mon
         assert first in workflow.load_workflow(root)[1]["delivery_history"]
         new_version("readback")
         gate.setattr(seven_stage, "stage_status", lambda *_args: {
-            "status": "approved", "human": {"decision": "approve", "receipt_id": "synthetic-three"}})
+            "status": "approved", "reviewer_pair": ["agent", "human"],
+            "human": {"decision": "approve", "receipt_id": "synthetic-three"}})
         assert seven_stage.deliver(root)["delivery"]["version"] == "readback"
         assert older.is_dir() and (root / "deliveries" / "v1").is_dir()
         assert (root / "deliveries" / ".readback" / "readback").is_dir()
@@ -1023,7 +1072,8 @@ def test_synthetic_interrupted_partial_delivery_retries_without_pointer(
     with monkeypatch.context() as gate:
         gate.setattr(seven_stage, "require_parent", lambda *_args: (root, manifest))
         gate.setattr(seven_stage, "stage_status", lambda *_args: {
-            "status": "approved", "human": {"decision": "approve", "receipt_id": "synthetic-receipt"}})
+            "status": "approved", "reviewer_pair": ["agent", "human"],
+            "human": {"decision": "approve", "receipt_id": "synthetic-receipt"}})
         gate.setattr(seven_stage.shutil, "copy2", interrupted_copy)
         with pytest.raises(OSError, match="synthetic interrupted copy"):
             seven_stage.deliver(root)

@@ -11,6 +11,13 @@ try {
 }
 catch { /* The controls still work without storage. */ }
 const studioStrings = {
+    "本次合同的验证范围": "Validation scope for this contract",
+    "合同输出": "Contract outputs",
+    "补测通过": "Supplemental tests passed",
+    "补测未通过": "Supplemental tests did not pass",
+    "未运行补测": "Supplemental tests were not run",
+    "此版本的报告未记录按输出追溯的验证范围或独立补测。": "This report version has no output-level validation scope or supplemental test record.",
+    "数值对账的结论仅适用于已验证的情景和计算路径。本体仍包含其他计算和分支。": "The reconciliation conclusions apply to the cases and calculation paths tested. The ontology retains the other calculations and branches.",
     "请选择有效的 Excel 区域。": "Choose a valid Excel range.",
     "请选择有效的 Excel 工作表。": "Choose a valid Excel sheet.",
     "请将选取目标控制在 2000 字以内。": "Describe your goal in up to 2,000 characters.",
@@ -115,6 +122,32 @@ const studioStrings = {
     "索引与读取": "Index source",
     "分析与设计": "Analysis and design",
     "生成模型": "Generate model",
+    "计算分类与优化": "Classify and optimize calculations",
+    "计算分类与优化建议": "Calculation classification and optimization opportunities",
+    "分类与优化报告": "Classification and optimization report",
+    "分类与优化建议报告": "Classification and optimization opportunities report",
+    "运行计算分类与优化": "Run calculation classification and optimization",
+    "运行计算分类": "Run calculation classification",
+    "按已批准的设计识别计算结构，生成优化计划并保留未解风险。": "Identify calculation patterns in the approved design, build an optimization plan, and record unresolved risks.",
+    "按已批准的设计对本体中的计算对象分类，列出优化建议和未解风险。": "Classify calculations in the approved ontology and list optimization opportunities and unresolved risks.",
+    "运行 CPU 批量试算": "Run CPU batch trial",
+    "用当前模型批量计算已确认的请求，逐项对比串行结果。不会写入审批或替代 Excel 对账。": "Run the confirmed requests in a batch using the current model and compare them with serial results. Formal Excel reconciliation and approvals are separate steps.",
+    "CPU 工作进程数": "CPU worker count",
+    "正在核验模型和已确认的请求。": "Checking the model and confirmed requests.",
+    "正在运行逐案对照。": "Running the serial comparison case by case.",
+    "正在运行 CPU 批量试算。": "Running the CPU batch trial.",
+    "请先批准第 3 步设计报告。": "Approve the Step 3 design report first.",
+    "待生成优化计划": "Optimization plan ready to generate",
+    "自动分析计算结构，无需再次审批。": "Analyze calculation patterns automatically using the approved design.",
+    "优化计划已失效": "Optimization plan is out of date",
+    "旧版分类计划": "Earlier classification plan",
+    "生成新模型前，请在第 4 步重新分类。已有模型仍可继续验证。": "Rerun Step 4 before generating a new model. You can still validate the existing model.",
+    "请按当前设计重新生成优化计划。": "Regenerate the optimization plan from the current design.",
+    "计算分类已完成": "Calculation classification complete",
+    "分类已写入本体。第 5 步将使用此版本生成代码。": "Classifications are recorded in the ontology. Step 5 uses this version to generate code.",
+    "生成模型时将使用当前优化计划。": "Model generation uses the current optimization plan.",
+    "请先完成第 4 步计算分类与优化。": "Complete Step 4 calculation classification and optimization first.",
+    "请先完成第 4 步计算分类。": "Complete Step 4 calculation classification first.",
     "验证与对账": "Reconcile results",
     "内部交付": "Internal delivery",
     "最终报告": "Final report",
@@ -145,6 +178,7 @@ const studioStrings = {
     "本体完善（可选）": "Refine ontology (optional)",
     "修订记录": "Revision history",
     "第 3 步内嵌本体": "Stage 3 ontology",
+    "含第 4 步计算分类的本体": "Ontology with Step 4 classifications",
     "外部候选 · 未审批": "External draft · Unapproved",
     "绑定": "Binding",
     "上一行": "Previous row",
@@ -193,6 +227,7 @@ const studioStrings = {
     "步骤状态与审阅记录": "Stage status and reviews",
     "Agent 复核": "Agent review",
     "人工审核": "Human review",
+    "受托审批": "Delegated review",
     "审批记录": "Approval history",
     "无记录": "No record",
     "待审": "Pending review",
@@ -373,6 +408,9 @@ const studioStrings = {
     "指定输出并提交输入边界": "Select outputs and submit the input boundary",
     "每行填写一个 Excel 定义名称。系统会自动准备源分析，并生成输入边界报告。": "Enter one Excel defined name per line. Studio analyzes the source and creates an input boundary report.",
     "待生成报告": "Report pending",
+    "数值对账通过，分支验证未通过": "Values match, branch coverage is incomplete",
+    "查看未覆盖的单元格，回到第 3 步补充情景或验证依据。": "Check the uncovered cells and return to Step 3 to add cases or evidence.",
+    "数值对账通过，分支验证未通过。请在第 6 步查看缺口。": "Values match, but branch coverage is incomplete. Open Step 6 to inspect the gaps.",
     "运行本步后可在这里查看报告和复核记录。": "Run this stage to view its report and review history.",
     "报告已失效": "Report is stale",
     "请检查来源或上游版本，重新生成当前报告。": "Check the source and upstream revisions, then regenerate this report.",
@@ -490,6 +528,7 @@ const studioStrings = {
     "正在生成并试运行独立 Python 模型。": "Generating and test-running the standalone Python model.",
     "当前模型生成器需要至少一个指向结果单元格的 Excel 定义名称。请在第 3 步选择该名称。": "The generator needs an Excel defined name for at least one output cell. Select the name in Stage 3.",
     "第 4 步尚未包含已确认的变化场景矩阵。可以先核对保存情景，再回到第 3 步补齐场景。": "Stage 4 does not have a confirmed matrix yet. Reconcile the saved scenario or return to Stage 3 to finish the matrix.",
+    "第 5 步尚未包含已确认的变化场景矩阵。可以先核对保存情景，再回到第 3 步补齐场景。": "Stage 5 does not have a confirmed matrix yet. Reconcile the saved scenario or return to Stage 3 to finish the matrix.",
     "异常分支验证记录": "Exception branch validation record",
     "正在运行完整 Excel 对照矩阵，所有场景通过后才生成报告。": "Recalculating the full matrix in Excel. A report is generated once all scenarios pass.",
     "当前模型已包含确认的场景矩阵，请运行场景矩阵验证。": "The model includes a confirmed matrix. Run matrix reconciliation.",
@@ -497,6 +536,8 @@ const studioStrings = {
     "正在用 Excel 重新计算工作簿私有副本。": "Recalculating a private workbook copy in Excel.",
     "正在核对保存情景并生成基线报告。": "Reconciling the saved scenario and preparing the baseline report.",
     "第 5 步报告缺少已确认的基线请求。": "The Stage 5 report is missing a confirmed baseline request.",
+    "第 6 步报告缺少已确认的基线请求。": "The Stage 6 report is missing a confirmed baseline request.",
+    "旧版模型缺少分支覆盖记录。请先在第 3 步检查并提交设计，再重新生成第 5 步模型。": "The earlier model is missing branch coverage records. Check and submit the design in Step 3, then regenerate the model in Step 5.",
     "对照请求清单": "Comparison requests",
     "当前对比报告需要已绑定的基线请求。": "The reconciliation report needs its bound baseline request.",
     "正在打包，并用已确认的基线请求试运行。": "Packaging and test-running the model with the confirmed baseline request.",
@@ -626,6 +667,48 @@ const ontologyTerms = {
     "unmapped source read": ["存在未映射的来源", "Unmapped source reference"],
     "unresolved cycle or forward dependency": ["循环或前向依赖待核对", "Unresolved cycle or forward reference"]
 };
+const classificationNotes = {
+    "Retained the Step 3 method.": "沿用第 3 步的计算方法。",
+    "Formula templates apply along the declared source rows.": "公式模板沿声明的源表行应用。",
+    "Direct reads of this object use earlier source rows.": "对该对象的直接引用来自源表的前序行。",
+    "Feedback requires ordered evaluation along source rows.": "存在递推依赖，须按源表行顺序计算。",
+    "A formula program contains a lookup or match operator.": "公式包含查找或匹配运算。",
+    "An Excel reduction consumes a range.": "Excel 聚合运算读取一个单元格区域。",
+    "One formula produces one declared cell.": "一个公式生成一个已声明的单元格。",
+    "Uses declared and statically resolved formula dependencies, including guards.": "依据已声明和静态解析出的公式依赖，包括条件判断。",
+    "Unowned reads are blank in the verified workbook and outside the declared inputs.": "未归属对象的引用在已核验工作簿中为空，且位于已声明输入之外。",
+    "An index axis is declared for the source rows.": "源表行已声明索引轴。",
+    "Step 3 declares the projection time origin.": "第 3 步已声明投影时间起点。",
+    "Same-row formula reads align with a checked projection series.": "公式的同行引用与已核验的投影序列对齐。",
+    "Same-row formula reads align with a checked table index.": "公式的同行引用与已核验的表格索引对齐。",
+    "Verify Excel condition and error behavior before changing evaluation.": "更改计算前须核对 Excel 的条件判断和错误处理。",
+    "Resolve Excel name bindings before changing how dependencies are evaluated.": "更改依赖的计算方式前须确认 Excel 名称绑定。",
+    "Verify runtime reference targets before changing evaluation order.": "更改计算顺序前须核对运行时引用指向的位置。",
+    "No checked case observed this object.": "已核验的情景均未触发该对象。",
+    "A cycle spans multiple objects and needs its full schedule checked.": "循环依赖涉及多个对象，须核对完整计算顺序。",
+    "A single source extent and formula templates are required.": "需要单一来源区域和公式模板。",
+    "A formula has an unsupported operator.": "公式包含暂不支持的运算。",
+    "An upstream object's dimensions or dependencies are unresolved.": "上游对象的维度或依赖关系待确认。",
+    "Feedback ordering is unresolved.": "递推计算顺序待确认。",
+    "A computed reference can select coordinates outside the observed reads.": "计算得到的引用可能指向已观察范围之外的单元格。",
+    "Physical source rows have no verified projection-time alignment.": "源表行与投影时间的对应关系尚未核验。",
+    "An unsupported formula can introduce unresolved dependencies.": "暂不支持的公式可能引入未确认的依赖。",
+    "The checked traces contain a read without a closed object binding.": "已核验的计算轨迹中有引用尚未绑定到明确的对象。",
+    "A traced upstream object has unresolved dimensions or bindings.": "计算轨迹中有上游对象的维度或绑定待确认。",
+    "The observed source rows have no verified projection or index alignment.": "已观察到的源表行与投影时间或索引的对应关系尚未核验。",
+};
+function classificationNote(s) {
+    if (studioLocale === "en")
+        return ontologyTerm(s);
+    if (Object.hasOwn(classificationNotes, s))
+        return classificationNotes[s];
+    const label = (axis) => axis === "projection-period" ? "投影期" : "年龄索引";
+    return ontologyTerm(s)
+        .replace(/^(\d+) formula template\(s\) cover (.+)\.$/, "$1 个公式模板覆盖 $2。")
+        .replace(/^A single TRANSPOSE produces the declared (\d+ × \d+) block\.$/, "一次 TRANSPOSE 运算生成声明的 $1 区域。")
+        .replace(/^A labeled (projection-period|age-index) grid at (.+) aligns to the fills\.$/, (_, axis, cell) => `${cell} 处标明的${label(axis)}网格与公式填充范围对齐。`)
+        .replace(/^The source column shares the labeled (projection-period|age-index) header at (.+)\.$/, (_, axis, cell) => `来源列使用 ${cell} 处标明的${label(axis)}表头。`);
+}
 function ontologyTerm(s) {
     const pair = Object.hasOwn(ontologyTerms, s) ? ontologyTerms[s] : undefined;
     if (pair)
@@ -817,8 +900,19 @@ const button = (s, action, value = "", cls = "") => `<button type="button" class
 const stageNames = ["提取源文件", "索引与读取", "分析与设计", "生成模型", "验证与对账", "内部交付", "最终报告"];
 if (data.origin === "legacy")
     stageNames[5] = "旧版最终报告";
+// Keep the saved page indices and API stage IDs to preserve existing links and reports.
+const calculationPage = stageNames.length;
+stageNames.push("计算分类与优化建议");
+const stageOrder = data.stages.map((_, index) => index);
+if (data.origin === "native")
+    stageOrder.splice(3, 0, calculationPage);
+const calculation = data.calculation ?? { stage: 0, status: "missing", schemaVersion: "", reasons: [], markdown: "" };
+const stageNumber = (index) => stageOrder.indexOf(index) + 1;
+const stagePage = (stage) => stage === 0 ? calculationPage : stage > data.stages.length ? -1 : stage - 1;
+const stageReport = (index) => index === calculationPage ? calculation : data.stages[index];
+const chatStage = () => typeof page === "number" ? stageReport(page).stage : 3;
 const statuses = { approved: "已批准", awaiting_confirmation: "待确认", stale: "已失效", blocked: "受阻", rejected: "已退回", unverified: "仅核验报告文件",
-    unavailable: "不适用", not_started: "未开始", pending: "未开始", missing: "待生成", input_boundary_confirmed: "边界已确认",
+    unavailable: "不适用", not_started: "未开始", pending: "未开始", missing: "待生成", pass: "已完成", input_boundary_confirmed: "边界已确认",
     simulated_input_boundary_confirmed: "模拟确认", simulated_approved: "模拟批准", variation_required: "待补场景" };
 const types = { input: "输入", calc: "计算", output: "输出" };
 const fields = { label: "业务名称", module: "业务分类", definition: "业务定义", unit: "单位", business_formula: "业务公式说明" };
@@ -848,7 +942,8 @@ const storageKey = "excel-to-act.studio.v1." + data.fingerprint;
 let lastSaved = null;
 const draftVersion = "studio.draft.v1", aiVersion = "studio.suggestions.v1";
 const draft = data.designDraft;
-const sourceTitle = data.ontologyProvenance?.kind === "embedded" ? "第 3 步内嵌本体" :
+const sourceTitle = data.ontologyProvenance?.kind === "embedded" ?
+    data.ontologyProvenance.classificationRevision ? "含第 4 步计算分类的本体" : "第 3 步内嵌本体" :
     data.ontologyProvenance?.kind === "draft" ? "本体草稿 · 未提交" : "外部候选 · 未审批";
 function indexModel() {
     for (const [type, records] of [["input", model.inputs], ["calc", model.calculations], ["output", model.outputs]]) {
@@ -1126,6 +1221,8 @@ function markdown(text, firstLine) {
     return html.join("") + (table ? "</table></div>" : "") + (code ? "</pre>" : "");
 }
 function stageComplete(r) {
+    if (r.stage === 0)
+        return r.status === "pass" && r.guide?.status !== "blocked";
     if (r.boundaryOnly)
         return false;
     return r.guide ? ["approved", "recorded", "delivered"].includes(r.guide.status)
@@ -1157,50 +1254,67 @@ function approvalLabel(r) {
     return r.boundaryOnly ? t("确认输入边界", "Confirm input boundary") : t("批准设计报告，完成第 3 步", "Approve design and complete Stage 3");
 }
 function report(index, boundary = false, preferred) {
-    const r = boundary ? data.inputBoundary : data.stages[index];
+    const automatic = index === calculationPage;
+    const r = boundary ? data.inputBoundary : stageReport(index);
     const definitions = index === 2 && !boundary && canBrowseExcel() && (!r.revision || r.boundaryOnly);
-    const state = r.guide?.status === "confirmed" || r.guide?.status === "deliver" ? guideLabels[r.guide.status] :
+    const state = r.branchGaps ? t("分支待补充", "Coverage incomplete") : waitingFor(r) || (r.guide && (automatic || r.guide.status === "confirmed" || r.guide.status === "deliver") ? guideLabels[r.guide.status] :
         r.openQuestions && r.guide?.status === "agent" ? t("待解决的问题", "Open questions") + " · " + r.openQuestions :
-            r.status === "unverified" && r.guide ? guideLabels[r.guide.status] : statuses[r.status] || r.status;
+            r.status === "unverified" && r.guide ? guideLabels[r.guide.status] : statuses[r.status] || r.status);
     const scope = r.caseCount ? t(` · ${r.caseCount} 个情景`, ` · ${r.caseCount} cases`) :
         r.boundaryOutputs?.length ? " · " + r.boundaryOutputs.join(" · ") + t(" · 不含情景矩阵", " · No scenario matrix") : "";
-    const revision = r.revision ? " · R" + r.revision + (r.boundaryOnly ? scope : "") : "";
+    const revision = r.revision ? " · R" + r.revision + (index === 2 && (r.boundaryOnly || r.caseCount) ? scope : "") : "";
     const stageTitle = t(boundary ? "输入边界" : stageNames[index]);
-    const reviewerNames = { agent: "Agent", human: "人工", typesafe: "TypeSafe" };
+    const step = stageNumber(index);
+    const reportNumber = data.origin === "native" && r.revision && r.stage >= 4 ?
+        t(`报告沿用审批编号 ${r.stage}，对应工作台第 ${step} 步。`, `The report uses approval stage ${r.stage}, which corresponds to Studio Step ${step}.`) : "";
+    const reviewerNames = { agent: "Agent", human: "人工", typesafe: "TypeSafe", delegate: "受托审批" };
     const decisionNames = { approve: "通过", reject: "退回" };
-    const receipts = live ? "" : ["agent", "human", "typesafe"].filter(k => r[k])
+    const receipts = live ? "" : ["agent", "human", "typesafe", "delegate"].filter(k => r[k])
         .map(k => tag(t(reviewerNames[k]) + " · " + t(decisionNames[r[k].decision] || r[k].decision))).join(" ");
     const pathLink = (path, kind) => {
         if (live) {
-            const params = new URLSearchParams({ stage: boundary ? "boundary" : String(index + 1), kind, sha: r[`${kind}Sha256`] });
+            const params = new URLSearchParams({ stage: boundary ? "boundary" : String(r.stage), kind, sha: r[`${kind}Sha256`] });
             return button(t(kind === "md" ? "查看报告" : "查看结构化证据"), "open-record", params.toString(), "link");
         }
         const p = path.replaceAll("\\", "/");
         const url = "file://" + (p.startsWith("/") ? "" : "/") + p.split("/").map(s => encodeURIComponent(s).replace(/%3A/g, ":")).join("/");
         return `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(path)}</a>`;
     };
-    $("main").innerHTML = ui `<div class="heading"><div><h1>${index + 1} · ${esc(stageTitle)}</h1>
-    <p>${esc(definitions ? (r.revision ? t("已提交的输入边界", "Submitted input boundary") : "") : r.schemaVersion)}${esc(revision)}</p></div>
+    $("main").innerHTML = ui `<div class="heading"><div><h1>${step} · ${esc(stageTitle)}</h1>
+    <p>${esc(definitions ? (r.revision ? t("已提交的输入边界", "Submitted input boundary") : "") : r.schemaVersion)}${esc(revision)}</p>
+    ${reportNumber ? `<p>${esc(reportNumber)}</p>` : ""}</div>
     <div class="tags">${live?.verifiedAt ? tag(t("上次核验时间") + " · " + live.verifiedAt) : ""}${index === 5 && data.origin !== "legacy" ? tag(data.activeDelivery == null ? "交付未核验" : data.activeDelivery ? "交付已生效" : "当前无有效交付", data.activeDelivery ? "good" : "warn") : ""}${receipts}${tag(state, stageComplete(r) ? "good" : "warn")}
       </div></div>
     <div class="stack">${live && !live.project ? reportActions(index, boundary, r, false) : ""}
-    ${r.reasons?.length && live ? ui `<details class="panel pad"><summary>查看流程检查信息</summary>${r.reasons.map(s => `<p>${esc(t(s))}</p>`).join("")}</details>` : (r.reasons || []).map(s => `<div class="warning">${esc(t(s))}</div>`).join("")}
+    ${r.reasons?.length && live ? ((waitingFor(r) || r.branchGaps) && !r.revision ? "" : ui `<details class="panel pad"><summary>查看流程检查信息</summary>${r.reasons.map(s => `<p>${esc(t(s))}</p>`).join("")}</details>`) : (r.reasons || []).map(s => `<div class="warning">${esc(t(s))}</div>`).join("")}
     ${live ? artifactPanels(index, r, boundary) : ""}
-    <div class="panel" data-pane="report"><div class="bar"><h2>${esc(t(boundary ? "输入边界" : "步骤报告"))}</h2>
+    <div class="panel" data-pane="report"><div class="bar"><h2>${esc(t(automatic ? "分类与优化建议报告" : boundary ? "输入边界" : "步骤报告"))}</h2>
       <div class="row">${!live && index === 2 && !data.stages[2].boundaryOnly && (data.inputBoundary?.markdown || data.inputBoundary?.deferred) ? button(boundary ? "分析设计" : "输入边界", boundary ? "stage" : "boundary", "2") : ""}
       ${!live && index === 2 && current ? button("查看本体", "page", "graph", "primary") : ""}</div></div>
-      ${live && r.markdown ? reportToolbar() : ""}
-      <article class="report" id="stage-report">${r.deferred ? t("正在加载报告…", "Loading report…") : r.markdown ? (live ? "" : markdown(r.markdown)) : esc(t("当前没有可核验的步骤报告。"))}</article></div>
-    <div class="panel pad" data-pane="evidence"><h3>报告与证据</h3>
+      ${live && r.stage === 5 ? comparisonSummary(r.comparison) + outputScopeSummary(r.comparison) : ""}
+      ${live && !automatic && r.markdown ? reportToolbar() : ""}
+      <article class="report" id="stage-report">${automatic ? calculationReport(calculation) : r.deferred ? t("正在加载报告…", "Loading report…") : r.markdown ? (live ? "" : markdown(r.markdown)) : esc(t("当前没有可核验的步骤报告。"))}</article>
+      ${data.origin === "native" && r.stage === 4 ? codeStatistics(r.codeStatistics) + calculationBatch(calculation.batch) : ""}</div>
+    ${automatic && (live || !(r.jsonPath || r.mdPath)) ? "" : ui `<div class="panel pad" data-pane="evidence"><h3>报告与证据</h3>
     ${["json", "md"].map(k => r[`${k}Path`] ? `<p>${pathLink(r[`${k}Path`], k)}</p><small class="mono">SHA-256 · ${esc(r[`${k}Sha256`])}</small>` : "").join("")}
-    ${live ? "" : ui `<details><summary>步骤状态与审阅记录</summary><pre>${esc(JSON.stringify({ ...r, markdown: undefined }, null, 2))}</pre></details>`}</div></div>`;
+    ${live || automatic ? "" : ui `<details><summary>步骤状态与审阅记录</summary><pre>${esc(JSON.stringify({ ...r, markdown: undefined }, null, 2))}</pre></details>`}</div>`}</div>`;
+    const details = $("calculation-details");
+    if (details)
+        details.ontoggle = () => {
+            if (details.open && !details.dataset.ready) {
+                details.dataset.ready = "1";
+                details.insertAdjacentHTML("beforeend", markdown(calculation.markdown));
+            }
+        };
+    if (automatic)
+        setupClassificationBrowser();
     if (live)
         setupArtifacts(preferred);
     else
         renderFlows($("stage-report"));
 }
 function stageChoices(index) {
-    const r = boundaryView ? data.inputBoundary : data.stages[index];
+    const r = boundaryView ? data.inputBoundary : stageReport(index);
     const prior = index === 2 && !boundaryView && canBrowseExcel() && r.boundaryOnly && !baselineMode && !!live.matrix?.revision && !live.matrix.submitted && !live.matrix.published;
     const messages = $("codex-messages");
     messages.insertAdjacentHTML("beforeend", reportActions(index, boundaryView, r, prior));
@@ -1217,7 +1331,7 @@ function stageChoices(index) {
         messages.append(details);
     }
     messages.scrollTop = messages.scrollHeight;
-    if (index === 2) {
+    if (index === 2 || index === calculationPage) {
         document.querySelectorAll("#chat-more [data-action],#codex-messages .report-actions [data-action]").forEach(b => {
             const action = live.actions.find(a => a.id === b.dataset.value);
             if (action)
@@ -1235,7 +1349,10 @@ function stageChoices(index) {
 }
 function approvals(r) {
     const rows = [
-        ["Agent 复核", r.agent], ["人工审核", r.human], ...(r.typesafe ? [["TypeSafe", r.typesafe]] : [])
+        ["Agent 复核", r.agent],
+        ...(!r.delegate || r.human ? [["人工审核", r.human]] : []),
+        ...(r.delegate ? [["受托审批", r.delegate]] : []),
+        ...(r.typesafe ? [["TypeSafe", r.typesafe]] : [])
     ];
     if (!r.revision && !rows.some(([, value]) => value))
         return "";
@@ -1510,6 +1627,7 @@ function detail(n) {
     <section><h3>业务定义</h3><p>${businessText(n.key, "definition", v.definition || t("尚未填写"))}</p>
     ${n.type === "calc" ? `<pre>${businessText(n.key, "business_formula", v.business_formula || t("尚无业务公式说明"))}</pre>` : ""}</section>
     <section><h3>对象属性</h3><dl>${pairs.filter(([, s]) => s != null && s !== "").map(([k, s]) => `<dt>${esc(t(k))}</dt><dd>${esc(k === "形状" && s === "标量" ? t(s) : ["业务分类", "数据类型", "输入绑定", "执行方式"].includes(k) ? ontologyTerm(s) : s)}</dd>`).join("")}</dl></section>
+    ${raw.classification ? `<section><h3>${t("计算分类与优化建议")}</h3>${classificationDetail(raw.classification)}</section>` : ""}
     <section><h3>Excel 来源</h3>${n.sources.map(s => `<p class="mono">${esc(s)}</p>`).join("") || esc(t("未记录"))}
     ${name ? `<p>${esc(name[1] === null ? t("按地址命名", "Address-based name") : name[1].includes(":") ? t("命名区域内编号", "Named range index") : t(name[1] ? "Excel 列名" : "Excel 定义名称"))} · ${esc(name[0])}${name[1] ? " · " + esc(name[1]) : ""}</p>` : ""}
     ${(raw.formulas || []).map(f => `<pre>${esc(f.expression)}</pre><small>${esc(f.origin)} → ${esc(f.fill)} · ${esc(ontologyTerm(f.program.op))}</small>`).join("")}</section>
@@ -1586,7 +1704,9 @@ function graphPage() {
     observer.observe($("graph"));
 }
 function settings() {
-    modal("本体设定", ui `<h3>${esc(t(sourceTitle))}</h3><p>${esc(data.ontologyProvenance.path)}</p>
+    const { path, classificationRevision, classificationSha256 } = data.ontologyProvenance;
+    modal("本体设定", ui `<h3>${esc(t(sourceTitle))}</h3><p>${esc(path)}</p>
+    ${classificationRevision ? `<p>${t("第 4 步分类版本", "Step 4 classification revision")} · R${esc(classificationRevision)}${classificationSha256 ? ` · SHA-256 <span class="mono">${esc(classificationSha256)}</span>` : ""}</p>` : ""}
     <pre>${esc(JSON.stringify({ schema_version: model.schema_version, scope: model.scope, formula_language: model.formula_language,
         dependency_basis: model.dependency_basis, source_sha256: model.source_sha256, semantic_plan_sha256: model.semantic_plan_sha256,
         case_ids: model.case_ids, profiles: draft.object_model?.profiles, branch_exclusions: draft.object_model?.branch_exclusions,
@@ -1754,7 +1874,7 @@ function show(next, tab) {
     if (excelView)
         renderExcel();
     else if (typeof next === "number")
-        report(next, tab === "boundary", priorPane);
+        report(next, tab === "boundary", tab === "progress" ? "progress" : priorPane);
     else if (next === "graph")
         graphPage();
     else if (next === "history")
@@ -1855,6 +1975,9 @@ document.addEventListener("click", e => {
             show(Number(value));
             if (live)
                 window.scrollTo(0, 0);
+            break;
+        case "workflow-progress":
+            show(stageOrder.find(i => !stageComplete(stageReport(i))) ?? stageOrder.at(-1), "progress");
             break;
         case "excel-open":
             openExcelView(value);
@@ -2280,6 +2403,9 @@ function reloadLive(project = live.project) {
 }
 function setJobBusy(busy) {
     jobBusy = busy;
+    const batch = document.querySelector('#calculation-batch [data-value="calculation-batch"]');
+    if (batch)
+        batch.disabled = busy;
     $("project-select").disabled = busy;
     $("codex-form").querySelectorAll("button:not(.guide-blocked button)").forEach(el => el.disabled = busy || (el.id === "verify" && !live.project));
     $("codex-messages").querySelectorAll("[data-action=chat-apply],[data-action=chat-cancel],.context-actions button").forEach(el => el.disabled = busy);
@@ -2370,7 +2496,7 @@ function updateJob(state) {
     }
     if (state.status === "error") {
         if (typeof page === "number")
-            issue = { stage: page + 1, message: state.error || "" };
+            issue = { stage: stageReport(page).stage, message: state.error || "" };
         setJobBusy(false);
         if (jobRequest?.route === "/api/matrix" && !(jobRequest.body instanceof File) && jobRequest.body.op === "confirm" && $("matrix-submit")) {
             const warning = document.createElement("p");
@@ -2394,7 +2520,7 @@ function updateJob(state) {
         const result = state.result;
         version = result.chatVersion;
         live.messages.push({ role: "user", content: result.prompt }, { role: "assistant", content: result.answer });
-        proposal = result.proposal;
+        proposal = result.stage === 3 ? result.proposal : undefined;
         const input = $("codex-input");
         if (input.value.trim() === result.prompt)
             input.value = "";
@@ -2402,7 +2528,7 @@ function updateJob(state) {
         $("live-job").hidden = $("codex-job").hidden = true;
         chatting = true;
         if (!proposal && !extractStudioLinks(result.answer).links.size &&
-            requestedVisual(result.prompt) && result.stage === (typeof page === "number" ? page + 1 : 3))
+            requestedVisual(result.prompt) && result.stage === chatStage())
             projectMessage(live.messages.at(-1));
         else
             drawMessages();
@@ -2475,7 +2601,7 @@ function inputMarkup(field) {
     return `<input type="${field.type === "number" ? "number" : "text"}" ${field.type === "number" ? 'step="any"' : ""} ${attributes} value="${esc(field.value)}">`;
 }
 function workflowAction(action, baseline = false) {
-    if (action.id === "step3-preview" && !action.confirm && !action.fields.length)
+    if (["step3-preview", "calculation-plan"].includes(action.id) && !action.confirm && !action.fields.length)
         return void startJob({ label: action.label, route: "/api/run", body: { action: action.id, fields: {} } });
     modal(action.label, ui `<form id="action-form"><p>${esc(t(action.description))}</p>
     ${["step3-semantics", "step3-preview", "step3-submit"].includes(action.id) ? outputWarning() : ""}
@@ -2496,27 +2622,28 @@ function workflowAction(action, baseline = false) {
     };
 }
 function reportActions(index, boundary, reportState, priorBoundary) {
-    const stage = index + 1;
+    const stage = reportState.stage;
     const target = boundary ? "boundary" : stage;
     if (!live.project)
         return ui `<section class="panel pad"><h2>开始新项目</h2><p>上传 Excel 模型后可直接运行各步骤。</p>${button("新建项目", "new-project", "", "primary")}</section>`;
     const guide = reportState.guide;
-    const actions = live.actions.filter(action => action.stage === stage &&
+    const nextPage = guide?.next == null ? undefined : stagePage(guide.next);
+    const actions = live.actions.filter(action => action.stage === stage && action.id !== "calculation-batch" &&
         !(action.id === "step3-input" && (live.matrix?.revision && !live.matrix.published || stageChat && baselineMode)));
     const ready = actions.filter(action => !action.disabledReason);
     const blocked = actions.filter(action => action.disabledReason);
     const links = [
         ...ready.map(action => ({ label: action.id === "step3-input" ? t("单独提交输入目录（不带草稿）", "Submit input catalog without draft") : action.label, action: "run-action", value: action.id })),
-        ...(guide?.review ? [{ label: "Codex 独立复核", action: "stage-review", value: target }] : []),
-        ...(guide?.approve ? [{ label: approvalLabel(reportState), action: "human-approve", value: target }] : []),
-        ...(guide?.reject ? [{ label: "人工退回", action: "human-reject", value: target }] : []),
+        ...(stage && guide?.review ? [{ label: "Codex 独立复核", action: "stage-review", value: target }] : []),
+        ...(stage && guide?.approve ? [{ label: approvalLabel(reportState), action: "human-approve", value: target }] : []),
+        ...(stage && guide?.reject ? [{ label: "人工退回", action: "human-reject", value: target }] : []),
         ...(reportState.status === "unverified" ? [{ label: t("核验源文件和依赖", "Check source files and dependencies"), action: "verify", value: "" }] : []),
-        ...(guide?.next && guide.next !== stage ? [{
-                label: t(`前往第 ${guide.next} 步 · ${stageNames[guide.next - 1]}`, `Go to Stage ${guide.next} · ${t(stageNames[guide.next - 1])}`), action: "stage", value: guide.next - 1
+        ...(stageOrder.includes(nextPage) && nextPage !== index ? [{
+                label: t(`前往第 ${stageNumber(nextPage)} 步 · ${stageNames[nextPage]}`, `Go to Stage ${stageNumber(nextPage)} · ${t(stageNames[nextPage])}`), action: "stage", value: nextPage
             }] : [])
     ];
     const guidedAction = guide?.status === "agent" ? "stage-review" : guide?.status === "human" ? "human-approve"
-        : guide?.status === "recorded" && !guide.next ? "verify" : undefined;
+        : guide?.status === "recorded" && guide.next == null ? "verify" : undefined;
     const preview = stage === 3 && !boundary && !!$("projected-message")?.dataset.preview;
     const submit = preview && links.find(link => link.value === "step3-submit");
     const primary = submit || links.find(link => link.action === guidedAction)
@@ -2701,7 +2828,7 @@ function agentTask(mode, keys, message, stage, independent = false) {
     }
     const label = { chat: "Codex 问答", discover: "Codex 识别定义", review: "Codex 复核定义", "stage-review": "Codex 独立复核" }[mode];
     void startJob({ label, route: "/api/agent", body: { mode, keys, message, stage, locale: studioLocale,
-            ...(stageChat && mode === "chat" ? { conversation: true, independent, issue: issue?.stage === stage ? issue.message : undefined } : {}),
+            ...(stageChat && mode === "chat" ? { conversation: true, independent, issue: issue?.stage === stageReport(Number(page)).stage ? issue.message : undefined } : {}),
             includeMatrix: mode === "chat" && canConfigureMatrix() && !baselineMode } });
 }
 function setupLive(skipDraftRecovery = false) {
@@ -2872,7 +2999,7 @@ function setupLive(skipDraftRecovery = false) {
             return tell(t("请先缩小筛选范围至 512 个对象以内。", "Narrow the selection to 512 objects or fewer."));
         if (keys.length > 8 && !confirm(t(`向 Codex 提交 ${keys.length} 个对象？将分 ${Math.ceil(keys.length / 8)} 批运行，可能需要数分钟。`, `Send ${keys.length} objects to Codex? This runs in ${Math.ceil(keys.length / 8)} batches and may take several minutes.`)))
             return;
-        agentTask(mode, keys, message, typeof page === "number" ? page + 1 : 3);
+        agentTask(mode, keys, message, mode === "chat" ? chatStage() : 3);
     };
     setJobBusy(jobBusy);
     if (jobId)
@@ -2994,26 +3121,41 @@ function drawMessages() {
 }
 const guideLabels = { pending: "待生成", blocked: "受阻", stale: "已失效",
     rejected: "已退回", baseline: "待扩展", agent: "待 Codex 复核", human: "待人工", confirmed: "进行中", approved: "通过",
-    recorded: "审批已记录", readonly: "只读", deliver: "待交付", delivered: "已交付" };
+    recorded: "审批已记录", readonly: "只读", deliver: "待交付", delivered: "已交付", complete: "已完成" };
 function drawNavigation() {
     $("file").textContent = live && !live.project ? t(data.title) : data.title;
     document.title = $("file").textContent + " · Excel-to-Act";
-    $("origin").innerHTML = `<b>${esc(t(live ? "本地工作台" : "本地工作流快照"))}</b><br>${esc(ontologyTerm(data.origin))} · ${live && data.mode === "synthetic_fixture" ? esc(t("模拟测试")) : esc(ontologyTerm(data.mode))}<br>${data.activeDelivery == null ? esc(t("仅核验报告文件")) : data.nextPermittedStage ? esc(t("下一步")) + " · " + esc(data.nextPermittedStage) : esc(t("暂无下一步"))}${live?.verifiedAt ? "<br>" + esc(t("上次核验时间")) + " · " + esc(live.verifiedAt) : ""}<br><span class="mono">${esc(data.source.workbook_sha256?.slice(0, 14))}</span>`;
-    $("steps").innerHTML = data.stages.map((s, i) => {
+    const next = data.nextPermittedStage == null ? 0 : stageNumber(stagePage(data.nextPermittedStage));
+    $("origin").innerHTML = `<b>${esc(t(live ? "本地工作台" : "本地工作流快照"))}</b><br>${esc(ontologyTerm(data.origin))} · ${live && data.mode === "synthetic_fixture" ? esc(t("模拟测试")) : esc(ontologyTerm(data.mode))}<br>${data.activeDelivery == null ? esc(t("仅核验报告文件")) : next ? esc(t("下一步")) + " · " + next : esc(t("暂无下一步"))}${live?.verifiedAt ? "<br>" + esc(t("上次核验时间")) + " · " + esc(live.verifiedAt) : ""}<br><span class="mono">${esc(data.source.workbook_sha256?.slice(0, 14))}</span>`;
+    $("steps").innerHTML = stageOrder.map(i => {
+        const s = stageReport(i);
         const state = s.guide?.status;
-        const label = state === "agent" ? (s.openQuestions ? t("待补充", "Incomplete") : t("待复核", "Review")) :
+        const waiting = waitingFor(s);
+        const label = s.branchGaps ? t("待补充", "Incomplete") : waiting ? t("待开始", "Waiting") : state === "agent" ? (s.openQuestions ? t("待补充", "Incomplete") : t("待复核", "Review")) :
             t(state === "recorded" ? "已记录" : state ? guideLabels[state] : statuses[s.status] || s.status);
         const done = stageComplete(s);
-        return `<button data-action="stage" data-value="${i}" title="${esc(label)}">
-    <b class="${done ? "done" : ""}">${i + 1}</b><span>${esc(t(stageNames[i]))}</span>
-    <small class="${live ? "step-state" : ""} ${state || ""}">${live ? esc(label) : done ? "✓" : s.status === "pending" ? "—" : s.status === "stale" ? esc(t("失效")) : s.revision ? "R" + esc(s.revision) : "·"}</small></button>`;
+        const name = i === calculationPage ? t("计算分类", t(stageNames[i])) : t(stageNames[i]);
+        return `<button data-action="stage" data-value="${i}" title="${esc(waiting || label)}">
+    <b class="${done ? "done" : ""}">${stageNumber(i)}</b><span>${esc(name)}</span>
+    <small class="${live ? "step-state" : ""} ${waiting ? "waiting" : state || ""}">${live ? esc(label) : done ? "✓" : s.status === "pending" ? "—" : s.status === "stale" ? esc(t("失效")) : s.revision ? "R" + esc(s.revision) : "·"}</small></button>`;
     }).join("");
     if (live?.project) {
         const simulated = data.mode === "synthetic_fixture";
-        const completed = data.stages.filter(stageComplete).length;
-        $("workflow-progress").textContent = t(data.reportsOnly ? `${completed} / ${data.stages.length} 步有审批记录`
-            : `${completed} / ${data.stages.length} 步已${simulated ? "完成模拟审批" : "通过核验"}`);
+        const completed = stageOrder.filter(i => stageComplete(stageReport(i))).length;
+        $("workflow-progress").textContent = data.origin === "native" && (data.reportsOnly || simulated) ?
+            t(`${completed} / ${stageOrder.length} 步已完成`, `${completed} / ${stageOrder.length} stages completed`) :
+            t(data.reportsOnly ? `${completed} / ${stageOrder.length} 步有审批记录`
+                : `${completed} / ${stageOrder.length} 步已${simulated ? "完成模拟审批" : "通过核验"}`);
         $("workflow-progress").hidden = false;
+        if (data.origin === "native") {
+            const summary = $("workflow-progress");
+            const trigger = document.createElement("button");
+            trigger.dataset.action = "workflow-progress";
+            trigger.textContent = summary.textContent;
+            trigger.title = t("查看流程进度", "View workflow progress");
+            summary.replaceChildren(trigger);
+            summary.style.setProperty("--progress", String(completed / stageOrder.length * 100) + "%");
+        }
         if (canBrowseExcel()) {
             $("steps").children[2].insertAdjacentHTML("afterend", designProgress());
             const last = live.lastProgress;
@@ -3086,8 +3228,8 @@ function boundStudioLink(params) {
     return ["manifest", "fingerprint", "version", "matrixRevision"].some(name => params.has(name));
 }
 function openStudioLink(params, fallback, fallbackTab) {
-    const stage = Number(params.get("stage")), view = params.get("view");
-    const validStage = Number.isInteger(stage) && stage >= 1 && stage <= data.stages.length;
+    const rawStage = params.get("stage"), stage = Number(rawStage), view = params.get("view");
+    const validStage = !!rawStage?.trim() && stageOrder.includes(stagePage(stage));
     const bound = boundStudioLink(params);
     const graph = view === "graph" || view === "overview";
     const key = graph ? params.get("key") : null;
@@ -3113,7 +3255,7 @@ function openStudioLink(params, fallback, fallbackTab) {
         show("graph");
     }
     else {
-        show(stage - 1, view === "excel" ? "excel" : boundary ? "boundary" : undefined);
+        show(stagePage(stage), view === "excel" ? "excel" : boundary ? "boundary" : undefined);
         const artifact = boundary ? "report" : view;
         if (artifact && studioArtifactViews.has(artifact) && !displayPane(artifact, node))
             error = t("当前项目没有链接所指的内容。", "The content requested by this link is unavailable in this project.");
@@ -3147,7 +3289,7 @@ document.addEventListener("DOMContentLoaded", () => {
             if (live) {
                 if (live.draft)
                     loadPacket(live.draft, true);
-                setSaved(version ? "已保存 · 版本 " + version : "草稿");
+                setSaved(version ? "已保存 · 版本 " + version : "");
             }
             else {
                 lastSaved = localStorage.getItem(storageKey);
@@ -3171,10 +3313,9 @@ document.addEventListener("DOMContentLoaded", () => {
     else {
         $("import").disabled = $("export").disabled = true;
     }
-    let initial = current ? "graph" : Math.max(0, data.stages.findLastIndex(s => s.markdown || s.deferred));
+    let initial = current ? "graph" : stageOrder.findLast(i => stageReport(i).markdown || stageReport(i).deferred) ?? 0;
     if (live?.project && data.origin === "native") {
-        const active = data.stages.findIndex(s => !stageComplete(s));
-        initial = active < 0 ? data.stages.length - 1 : active;
+        initial = stageOrder.find(i => !stageComplete(stageReport(i))) ?? stageOrder.at(-1);
     }
     let tab;
     const params = new URLSearchParams(location.search);
@@ -3187,7 +3328,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 filter = prior.filter;
                 group = prior.group;
                 current = nodes.get(prior.key) || current;
-                if (typeof prior.page === "number" || (current && (prior.page === "review" || prior.page in pages))) {
+                if (stageOrder.includes(prior.page) || (current && (prior.page === "review" || prior.page in pages))) {
                     initial = prior.page;
                     tab = prior.boundaryView && data.inputBoundary ? "boundary" : undefined;
                 }
@@ -3383,9 +3524,11 @@ function renderReplay(box) {
     const r = live.replay;
     const title = t("独立实算对账", "Independent recalculation");
     const total = r.rows.length * r.outputs.length;
-    const count = t(`${r.rows.length} 个情景 · ${total} 个输出`, `${r.rows.length} cases · ${total} outputs`);
+    const count = t(`${r.rows.length} 个情景 · ${r.outputs.length} 个输出 · ${total} 次输出比较`, `${r.rows.length} cases · ${r.outputs.length} outputs · ${total} output comparisons`);
+    const current = data.inputBoundary?.caseCount;
+    const mismatch = current && current !== r.rows.length ? `<p class="warning">${t(`当前输入边界有 ${current} 个情景。这份独立记录包含 ${r.rows.length} 个情景，不能用作本次对账结果。`, `The input boundary has ${current} cases. This independent record has ${r.rows.length} cases and cannot validate the current selection.`)}</p>` : "";
     box.innerHTML = `<div class="matrix-head"><div><h2>${title}</h2><p>${count} · ${t("仅供参考，不计入审批", "For reference only, outside formal approval")}</p></div>
-    ${tag(t("工程复验", "Engineering check"))}</div>
+    ${tag(t("工程复验", "Engineering check"))}</div>${mismatch}
     <p>${esc(studioLocale === "en" ? r.scopeEn : r.scope)}</p>
     <p class="matrix-note">${t("完全相等", "Exact matches")} ${esc(r.exact)} / ${total} · ${t("中间公式", "Intermediate formulas")} ${Number(r.formulas).toLocaleString(studioLocale)} · ${t("绝对或相对容差", "Absolute or relative tolerance")} ${esc(r.tolerance)}</p>
     <p>${esc(studioLocale === "en" ? r.noteEn : r.note)}</p>
@@ -3883,7 +4026,7 @@ function leaveExcelUrl(next) {
     for (const name of ["view", "manifest", "fingerprint", "version", "matrixRevision", "key"])
         url.searchParams.delete(name);
     if (typeof next === "number")
-        url.searchParams.set("stage", String(next + 1));
+        url.searchParams.set("stage", String(stageReport(next).stage));
     else
         url.searchParams.delete("stage");
     history.replaceState(null, "", url);
@@ -4369,9 +4512,9 @@ function conversationNext(r, next) {
     return next;
 }
 function conversationNotes(recent) {
-    const index = Number(page), r = data.stages[index], m = index === 2 && !baselineMode ? live.matrix : undefined;
+    const index = Number(page), r = stageReport(index), m = index === 2 && !baselineMode ? live.matrix : undefined;
     const review = m?.revision && !m.submitted && !m.published && designPhase(r) === 1 ? m.review?.answer :
-        [r.human, r.agent, r.typesafe].find(x => x?.decision === "reject")?.message || (r.guide?.approve && r.agent?.message);
+        [r.human, r.delegate, r.agent, r.typesafe].find(x => x?.decision === "reject")?.message || (r.guide?.approve && r.agent?.message);
     const messages = $("codex-messages");
     if (review && !recent.some(x => x.content === review))
         messages.insertAdjacentHTML("beforeend", `<article class="message"><strong>${t("需要核对", "For review")}</strong>${review === r.human?.message ? markdown(review) : feedback(review, true)}</article>`);
@@ -4406,16 +4549,76 @@ function submitChatMatrix() {
     <label class="check"><input type="checkbox" required>${t("已核对输入、情景变化和复核意见", "I have checked the inputs, variations and review findings")}</label>`, label, () => matrixJob("confirm", label, { confirmed: true, reviewBoundary: true }));
 }
 // The selected artifact is independent of workflow approval and draft state.
+function waitingFor(r) {
+    if (r.branchGaps || data.origin !== "native" || r.guide?.status !== "blocked" || r.guide.next == null ||
+        r.status === "stale" || r.status === "rejected")
+        return "";
+    const number = stageNumber(stagePage(r.guide.next));
+    return t(`等待第 ${number} 步`, `Waiting for Step ${number}`);
+}
+function workflowProgress() {
+    const fmt = new Intl.NumberFormat(studioLocale);
+    const active = stageOrder.find(i => !stageComplete(stageReport(i)));
+    const current = active == null ? null : stageReport(active);
+    const boundary = data.inputBoundary;
+    const hint = current?.guide;
+    const title = hint ? t(hint.title) : t("流程已完成", "Workflow complete");
+    const detail = hint ? t(hint.detail) : t("可查阅最终报告与审批记录。", "The final report and decisions are available.");
+    const outputs = boundary?.boundaryOutputs || data.stages[2].boundaryOutputs || [];
+    function evidence(r) {
+        if (r.status === "stale" || r.guide?.status === "stale")
+            return t("上游或证据已变更", "Inputs or evidence changed");
+        if (r.stage === 3 && boundary?.revision)
+            return [t("输入边界", "Input boundary") + " R" + boundary.revision,
+                boundary.caseCount ? t(`${boundary.caseCount} 个情景`, `${boundary.caseCount} cases`) : "",
+                !r.boundaryOnly && r.revision ? t("设计", "Design") + " R" + r.revision : ""].filter(Boolean).join(" · ");
+        if (r.stage === 0 && calculation.summary && r.status === "pass") {
+            const s = calculation.summary;
+            return t(`${s.classified} / ${s.total} 已识别结构`, `${s.classified} / ${s.total} structures identified`) +
+                (s.axes_classified == null ? "" : ` · P/S/T ${s.axes_classified} / ${s.total}`);
+        }
+        if (r.codeStatistics)
+            return t(`${fmt.format(r.codeStatistics.formula_implementations)} 个公式实现`, `${fmt.format(r.codeStatistics.formula_implementations)} formula implementations`);
+        if (r.comparison?.cases != null) {
+            const c = r.comparison;
+            return t(`${c.cases} 个情景 · ${c.outputs} 次输出比较 · ${c.differences} 项超差`, `${c.cases} cases · ${c.outputs} output comparisons · ${c.differences} mismatches`);
+        }
+        if (r.packageVersion)
+            return t("包版本", "Package") + " " + r.packageVersion;
+        if (r.revision)
+            return "R" + r.revision;
+        const action = live.actions.find(a => a.stage === r.stage && a.id !== "step5-baseline");
+        return action ? t(action.label) : "";
+    }
+    return `<div class="path-context"><strong>${esc(title)}</strong><p>${esc(detail)}</p>
+    ${outputs.length ? `<small>${t("输出", "Outputs")} · ${outputs.map(esc).join(" · ")}</small>` : ""}</div>
+    <ol class="path-list">${stageOrder.map(i => {
+        const r = stageReport(i), done = stageComplete(r);
+        const state = waitingFor(r) || t(r.guide ? guideLabels[r.guide.status] : statuses[r.status] || r.status);
+        return `<li class="${done ? "finished" : active === i ? "in-progress" : ""}" ${active === i ? 'aria-current="step"' : ""}>
+        <b>${stageNumber(i)}</b><div><strong>${esc(t(stageNames[i]))}</strong><small>${esc(evidence(r))}</small></div><span>${esc(state)}</span>
+      </li>`;
+    }).join("")}</ol>`;
+}
 function artifactPanels(index, r, boundary) {
+    const automatic = index === calculationPage;
     const design = index === 2 && !boundary && canBrowseExcel();
     const graph = design && current && designPhase(r) === 3;
     const cases = design && data.designDraft?.tool_interface?.support_domain;
     const choices = {};
+    const progress = live.project && data.origin === "native" && !boundary;
+    const progressLabel = t("流程进度", "Workflow progress");
+    if (progress && automatic && !r.revision)
+        choices.progress = progressLabel;
     if (graph)
         choices.overview = t("计算关系", "Calculation flow");
     if (design && (!r.revision || designPhase(r) === 1))
         choices.matrix = t("输入、输出与情景", "Inputs, outputs and cases");
-    if (r.revision) {
+    if (r.branchGaps)
+        choices.gaps = t("对账结果与分支缺口", "Reconciliation and branch gaps");
+    if (automatic)
+        choices.report = t("分类与优化建议报告");
+    else if (r.revision) {
         choices.report = r.boundaryOnly ? t("输入边界", "Input boundary") : t("步骤报告");
         choices.json = (r.boundaryOnly ? t("输入边界", "Input boundary") + " · " : "") + "JSON";
         choices.approvals = t("审批记录");
@@ -4425,8 +4628,13 @@ function artifactPanels(index, r, boundary) {
         choices.submitted = t("已提交情景", "Submitted cases") + " · " + cases.cases.length;
         choices.matrix = outputScope().matrixLabel;
     }
+    if (index === 4 && live.replay && progress && data.inputBoundary?.caseCount &&
+        live.replay.rows.length !== data.inputBoundary.caseCount)
+        choices.progress = progressLabel;
     if (index === 4 && live.replay)
-        choices.replay = t("独立实算对账", "Independent recalculation");
+        choices.replay = t("独立实算对账", "Independent recalculation") + " · " + live.replay.rows.length;
+    if (progress)
+        choices.progress = progressLabel;
     if (design && !choices.matrix)
         choices.matrix = t("输入、输出与情景", "Inputs, outputs and cases");
     if (!Object.keys(choices).length)
@@ -4438,10 +4646,12 @@ function artifactPanels(index, r, boundary) {
     ${index === 2 && canBrowseExcel() ? button(t("查看 Excel", "View Excel"), "excel-open", "", "link") : ""}
     ${button(t("放大", "Expand"), "expand-screen", "", "link")}</div></section>
     ${graph ? '<section data-pane="overview" class="panel screen-flow"></section>' : ""}
+    ${choices.progress ? '<section data-pane="progress" class="panel workflow-path"></section>' : ""}
     ${choices.submitted ? '<section class="panel pad" data-pane="submitted"></section>' : ""}
+    ${choices.gaps ? '<section class="panel pad" data-pane="gaps"></section>' : ""}
     ${choices.replay ? '<section class="panel pad" data-pane="replay"></section>' : ""}
     ${design ? '<section class="panel pad" data-pane="matrix"></section>' : ""}
-    ${r.revision ? `<section data-pane="json" class="panel pad json-tree"></section>
+    ${r.revision && !automatic ? `<section data-pane="json" class="panel pad json-tree"></section>
       <div data-pane="approvals">${approvals(r)}</div>` : ""}`;
 }
 function setupArtifacts(preferred) {
@@ -4469,7 +4679,7 @@ function displayPane(kind, focus) {
     if (!select || ![...select.options].some(o => o.value === kind))
         return false;
     select.value = kind;
-    const r = boundaryView ? data.inputBoundary : data.stages[Number(page)];
+    const r = boundaryView ? data.inputBoundary : stageReport(Number(page));
     for (const el of document.querySelectorAll("#main [data-pane]")) {
         el.hidden = el.dataset.pane !== kind;
         if (el.hidden)
@@ -4479,7 +4689,11 @@ function displayPane(kind, focus) {
         if (el.dataset.ready)
             continue;
         el.dataset.ready = "1";
-        if (kind === "report") {
+        if (kind === "progress")
+            el.innerHTML = workflowProgress();
+        else if (kind === "report") {
+            if (r.stage === 0)
+                continue;
             if (r.deferred)
                 void loadPagedReport(r, boundaryView);
             else if (r.markdown) {
@@ -4498,12 +4712,261 @@ function displayPane(kind, focus) {
             else
                 el.innerHTML += `<p>${t("输入", "Inputs")} · ${esc(excelInputs().join(" · ") || "—")}</p>`;
         }
+        else if (kind === "gaps") {
+            el.innerHTML = comparisonSummary(r.branchGaps, "gap-counts") + '<article class="report" id="gap-report"></article>';
+            showBranchGaps($("gap-report"), r.branchGaps);
+        }
         else if (kind === "replay")
             renderReplay(el);
         else if (kind === "submitted")
             void submittedCases(el);
     }
     return true;
+}
+function classificationMethod(method) {
+    const methods = { row_map: t("逐行计算", "Row mapping"), row_recurrence: t("逐行递推", "Row recurrence"),
+        reduction: t("聚合", "Reduction") };
+    return Object.hasOwn(methods, method) ? methods[method] : ontologyTerm(method);
+}
+function classificationOpportunity(name) {
+    const opportunities = {
+        batch_source_rows: t("批量计算源表行", "Batch source-row calculations"),
+        reuse_stable_lookup_inputs: t("复用稳定的查表输入", "Reuse stable lookup inputs"),
+        ordered_row_evaluation: t("保留逐行递推顺序", "Keep recurrence order"),
+        preserve_excel_range_reduction: t("保留 Excel 区域聚合语义", "Preserve Excel range reduction semantics"),
+        transpose_block: t("按块转置", "Transpose a block"),
+    };
+    return Object.hasOwn(opportunities, name) ? opportunities[name] : name;
+}
+function classificationAxis(axis) {
+    return axis === "fixed" ? t("无 P/S/T 变化", "No P/S/T variation") : axis === "review" ? ontologyTerm(axis) : axis;
+}
+function classificationReview(c) {
+    return [c.method, c.axes, c.observed_axes].includes("review") || c.method === "unclassified" ||
+        !!(c.risks?.length || c.axis_risks?.length || c.observed_axis_risks?.length);
+}
+function classificationDetail(c) {
+    const fields = [
+        [t("计算方法", "Calculation method"), classificationMethod(c.method)],
+        [t("第 3 步方法", "Step 3 method"), c.previous_method && classificationMethod(c.previous_method)],
+        [t("静态 P/S/T 维度", "Static P/S/T dimensions"), classificationAxis(c.axes)],
+        [t("已测路径维度", "Tested-path dimensions"), classificationAxis(c.observed_axes)],
+        [t("已确认维度", "Known dimensions"), c.observed_axes === "review" && classificationAxis(c.observed_known_axes)],
+        [t("观察到此计算的情景数", "Cases that observed this calculation"), c.observed_cases],
+    ];
+    const candidates = [
+        c.optimization && classificationOpportunity(c.optimization),
+        c.reuse_candidate && t("跨请求复用", "Reuse across requests"),
+    ].filter(Boolean);
+    const notes = (title, items) => items.length ? `<h4>${esc(title)}</h4><ul>${items.map(item => `<li>${esc(classificationNote(item))}</li>`).join("")}</ul>` : "";
+    return `${classificationReview(c) ? tag(ontologyTerm("review"), "warn") : ""}
+    <dl>${fields.filter(([, value]) => value || value === 0).map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join("")}</dl>
+    ${notes(t("优化建议", "Optimization opportunities"), candidates)}
+    ${notes(t("分类依据", "Classification evidence"), [...new Set([...(c.evidence ?? []), ...(c.axis_evidence ?? [])])])}
+    ${notes(t("待复核风险", "Risks to review"), [...new Set([...(c.risks ?? []), ...(c.axis_risks ?? []), ...(c.observed_axis_risks ?? [])])])}`;
+}
+function classificationBrowser() {
+    const rows = [...nodes.values()].filter(n => n.raw.classification);
+    if (!rows.length)
+        return "";
+    const methods = [...new Set(rows.map(n => n.raw.classification.method))].sort();
+    const axes = [...new Set(rows.map(n => n.raw.classification.axes).filter(Boolean))].sort();
+    const options = (keys, label) => keys.map(key => `<option value="${esc(key)}">${esc(label(key))}</option>`).join("");
+    return `<section id="classification-browser" aria-labelledby="classification-heading">
+    <h3 id="classification-heading">${t("本体计算对象", "Ontology calculations")}</h3>
+    <div class="row">
+      <div><label for="classification-method">${t("计算方法", "Calculation method")}</label>
+        <select id="classification-method"><option value="">${t("全部方法", "All methods")}</option>${options(methods, classificationMethod)}</select></div>
+      <div><label for="classification-axis">${t("静态 P/S/T 维度", "Static P/S/T dimensions")}</label>
+        <select id="classification-axis"><option value="">${t("全部维度", "All dimensions")}</option>${options(axes, classificationAxis)}</select></div>
+      <label class="check"><input id="classification-review" type="checkbox"> ${t("只看待复核", "Only calculations that need review")}</label>
+    </div>
+    <label for="classification-object">${t("计算对象", "Calculation")}</label>
+    <select id="classification-object"></select>
+    <small id="classification-count" role="status"></small>
+    <div id="classification-object-detail"></div>
+  </section>`;
+}
+function setupClassificationBrowser() {
+    const select = $("classification-object");
+    if (!select)
+        return;
+    const method = $("classification-method"), axis = $("classification-axis");
+    const review = $("classification-review");
+    const showSelected = () => {
+        const selected = nodes.get(select.value);
+        $("classification-object-detail").innerHTML = selected ?
+            button(t("在本体图谱中查看", "View in ontology graph"), "select", selected.key, "link") + classificationDetail(selected.raw.classification) : "";
+    };
+    const filterCalculations = () => {
+        const selected = select.value;
+        const matches = [...nodes.values()].filter(({ raw: { classification: c } }) => c &&
+            (!method.value || c.method === method.value) && (!axis.value || c.axes === axis.value) &&
+            (!review.checked || classificationReview(c)));
+        select.disabled = !matches.length;
+        select.replaceChildren(...matches.map(n => {
+            const name = displayName(n);
+            return new Option(name === n.id ? name : `${name} · ${n.id}`, n.key);
+        }));
+        if (matches.some(n => n.key === selected))
+            select.value = selected;
+        $("classification-count").textContent = t(`${matches.length} 个匹配`, `${matches.length} matching`);
+        showSelected();
+    };
+    select.onchange = showSelected;
+    method.onchange = axis.onchange = review.onchange = filterCalculations;
+    filterCalculations();
+}
+function calculationReport(r) {
+    const s = r.summary;
+    if (!s && !r.markdown)
+        return `<p>${t("运行后可查看计算分类和优化建议。", "Run this step to see calculation classifications and optimization opportunities.")}</p>`;
+    const percent = new Intl.NumberFormat(studioLocale, { style: "percent", maximumFractionDigits: 1 });
+    const rate = s?.total > 0 ? `${percent.format(s.previously_classified / s.total)} → ${percent.format(s.classified / s.total)}` : "";
+    return `${s ? `<h3>${t("分类汇总", "Classification summary")}</h3>
+    ${rate ? `<p>${t("结构识别率", "Structure recognition rate")} <strong>${esc(rate)}</strong></p>` : ""}
+    <div class="row">${tag(t(`共 ${s.total} 个计算`, `${s.total} calculations`))}
+    ${tag(t(`已分类 ${s.classified} 个`, `${s.classified} classified`))}
+    ${tag(t(`已有方法 ${s.previously_classified} 个`, `${s.previously_classified} previously classified`))}
+    ${tag(t(`原有分类中 ${s.ready} 个已观察且无已知风险`, `Of those previously classified, ${s.ready} were observed and have no known risks`))}</div>
+    ${s.formula_families != null ? tag(t(`${s.formula_families} 个公式族`, `${s.formula_families} formula families`)) : ""}
+    ${s.formula_templates != null ? tag(t(`${s.formula_templates} 个公式模板`, `${s.formula_templates} formula templates`)) : ""}` : ""}
+    ${classificationBrowser()}
+    ${s ? `${calculationAxes(s, percent)}
+    <details><summary>${t("计算方法分布与优化机会", "Calculation methods and optimization opportunities")}</summary>
+    ${Object.keys(s.methods).length ? matrixTable([t("计算方法", "Calculation method"), t("数量", "Count")], Object.entries(s.methods).map(([method, count]) => `<tr><td>${esc(classificationMethod(method))}</td><td>${esc(count)}</td></tr>`)) : ""}
+    ${Object.keys(s.optimization_candidates ?? {}).length ? `<h3>${t("优化建议", "Optimization opportunities")}</h3>
+      ${matrixTable([t("优化机会", "Opportunity"), t("数量", "Count")], Object.entries(s.optimization_candidates).map(([name, count]) => `<tr><td>${esc(classificationOpportunity(name))}</td><td>${esc(count)}</td></tr>`))}` : ""}
+    </details>` : ""}
+    ${r.markdown ? `<details id="calculation-details"><summary>${t("查看完整分类报告", "View the full classification report")}</summary></details>` : ""}`;
+}
+function calculationAxes(s, percent) {
+    if (!s.axes)
+        return "";
+    const rate = s.total ? `${percent.format(s.axes_previously_classified / s.total)} → ${percent.format(s.axes_classified / s.total)}` : "—";
+    const pathCount = s.observed_path_axes_classified;
+    const pathRate = s.observed && pathCount != null ? `${percent.format(pathCount / s.observed)} (${pathCount}/${s.observed})` : "—";
+    const policies = t("跨保单", "Across policies"), scenarios = t("跨情景", "Across scenarios");
+    const shared = t("跨保单和情景", "Across policies and scenarios");
+    const axes = [
+        ["fixed", t("无 P/S/T 变化", "No P/S/T variation"), shared],
+        ["P", t("保单", "Policy"), scenarios],
+        ["S", t("情景", "Scenario"), policies],
+        ["T", t("投影时间", "Projection time"), shared],
+        ["PT", t("保单、投影时间", "Policy and projection time"), scenarios],
+        ["ST", t("情景、投影时间", "Scenario and projection time"), policies],
+        ["PS", t("保单、情景", "Policy and scenario"), "—"],
+        ["PST", t("保单、情景、投影时间", "Policy, scenario and projection time"), "—"],
+        ["review", t("待复核", "Needs review"), "—"],
+    ];
+    return `<h3>${t("P/S/T 维度分类", "P/S/T dimension classification")}</h3>
+    <p>${t("维度分类率", "Dimension classification rate")} <strong>${esc(rate)}</strong></p>
+    <div class="row">
+    ${tag(t(`已触发对象的静态分类 ${s.axes_observed_classified}/${s.observed}`, `Static classification of observed objects ${s.axes_observed_classified}/${s.observed}`))}
+    ${tag(t(`待复核 ${s.axes.review ?? 0} 个`, `${s.axes.review ?? 0} need review`))}
+    ${tag(t(`复用候选 ${s.reuse_candidates} 个`, `${s.reuse_candidates} reuse candidates`))}</div>
+    ${pathCount == null ? "" : `<p>${t("已测路径维度分类率", "Dimension classification rate on tested paths")} <strong>${esc(pathRate)}</strong> ·
+      ${t("仅覆盖已测路径。复用需要另行核验运行时依赖和对应值。", "Covers tested paths only. Reuse requires separate verification of runtime dependencies and values.")}</p>`}
+    <p>${t("第 5 步的工程批量试算记录实际复用次数。递推保留计算顺序。", "Step 5 batch trials report actual reuse counts. Recurrences keep their calculation order.")}</p>
+    <details><summary>${t("维度分布和潜在复用范围", "Dimensions and potential reuse scope")}</summary>
+    ${matrixTable([t("维度", "Dimension"), t("含义", "Meaning"), t("数量", "Count"), t("潜在复用范围", "Potential reuse scope")], axes.map(([axis, meaning, reuse]) => `<tr><td>${axis === "review" ? "—" : axis}</td><td>${esc(meaning)}</td><td>${esc(s.axes[axis] ?? 0)}</td><td>${esc(reuse)}</td></tr>`))}
+    <p>${t("T 表示输出保留了投影时间轴。仅当输入和计算条件一致时，才可能在所示范围内复用。", "T means the output retains projection time. Reuse within these scopes requires matching inputs and calculation conditions.")}</p></details>`;
+}
+function codeStatistics(stats) {
+    if (!stats)
+        return "";
+    const format = new Intl.NumberFormat(studioLocale);
+    const bindings = format.format(stats.formula_bindings), bodies = format.format(stats.formula_implementations);
+    const original = format.format(stats.original_python_bytes), generated = format.format(stats.generated_python_bytes);
+    const modules = stats.unique_formula_modules == null || stats.unique_pricing_modules == null ? "" : t(`独立公式模块 ${stats.unique_formula_modules} / ${stats.formula_modules} · 独立计算驱动 ${stats.unique_pricing_modules} / ${stats.pricing_modules}`, `Distinct formula modules ${stats.unique_formula_modules} / ${stats.formula_modules} · Distinct pricing drivers ${stats.unique_pricing_modules} / ${stats.pricing_modules}`);
+    return `<p class="pad" id="code-statistics">${t(`${bindings} 个公式绑定 · ${bodies} 个生成的公式实现 · 公式与定价文件 ${original} → ${generated} 字节`, `${bindings} formula bindings · ${bodies} generated formula implementations · Formula and pricing files ${original} → ${generated} bytes`)}${modules ? "<br>" + esc(modules) : ""}</p>`;
+}
+function comparisonSummary(c, id = "comparison-summary") {
+    if (!c || c.cases == null)
+        return "";
+    const fmt = new Intl.NumberFormat(studioLocale);
+    const metrics = [
+        [t("情景", "Cases"), c.cases], [t("输出比较次数", "Output comparisons"), c.outputs],
+        [t("公式比较次数", "Formula comparisons"), c.formulas], [t("超差", "Mismatches"), c.differences],
+    ];
+    return `<div class="pad" id="${id}">
+    <div class="row">${metrics.map(([label, n]) => n == null ? "" : tag(label + " · " + fmt.format(n))).join("")}</div>
+    ${c.outcomes == null || c.covered == null ? "" : `<p>${t("全本体已观察的分支结果", "Observed branch outcomes across the ontology")} · ${fmt.format(c.covered)} / ${fmt.format(c.outcomes)}</p>`}
+  </div>`;
+}
+function outputScopeSummary(comparison) {
+    if (comparison?.cases == null)
+        return "";
+    const scope = comparison.outputScope;
+    const title = t("本次合同的验证范围");
+    const limit = t("数值对账的结论仅适用于已验证的情景和计算路径。本体仍包含其他计算和分支。");
+    if (!scope)
+        return `<section class="pad" id="output-validation-scope"><h3>${title}</h3>
+    <p>${t("此版本的报告未记录按输出追溯的验证范围或独立补测。")}</p><p>${limit}</p></section>`;
+    const fmt = new Intl.NumberFormat(studioLocale);
+    const number = (n) => fmt.format(n);
+    const tested = scope.supplement;
+    const supplemental = !tested ? t("报告未记录补测结果", "No supplemental test result is recorded") :
+        tested.status === "not_run" ? t("未运行补测") :
+            (tested.status === "pass" ? t("补测通过") : t("补测未通过")) + " · " + t(`${number(tested.matched)} / ${number(tested.cases)} 个情景数值一致 · 新发现的单个分支结果 ${number(tested.new_branches)}`, `${number(tested.matched)} / ${number(tested.cases)} cases with matching values · Newly observed individual branch outcomes ${number(tested.new_branches)}`) +
+                (scope.new_branch_path_count == null ? "" : " · " + t(`此前未见的分支与动态范围组合 ${number(scope.new_branch_path_count)}`, `Previously unobserved combinations of branches and dynamic ranges ${number(scope.new_branch_path_count)}`));
+    return `<section class="pad" id="output-validation-scope"><h3>${title}</h3>
+    <p><strong>${t("合同输出")}</strong> · ${Object.entries(scope.targets).map(([name, address]) => `${esc(name)} <code>${esc(address)}</code>`).join(" · ")}</p>
+    <p>${t(`涉及的计算 ${number(scope.calculation_count)} / ${number(scope.ontology_calculations)} · 各案合计 ${number(scope.formula_addresses)} 个不同公式单元格`, `Calculations exercised ${number(scope.calculation_count)} / ${number(scope.ontology_calculations)} · ${number(scope.formula_addresses)} distinct formula cells across cases`)}</p>
+    <p>${t(`涉及的分支位置 ${number(scope.active_sites)} / ${number(scope.catalog_sites)} · 源公式追踪与 Python 模型一致的分支结果 ${number(scope.observed_outcomes)} / ${number(scope.required_outcomes)}。Excel 实算核对输出和公式数值。`, `Branch sites exercised ${number(scope.active_sites)} / ${number(scope.catalog_sites)} · Branch outcomes matching between the source formula trace and the Python model ${number(scope.observed_outcomes)} / ${number(scope.required_outcomes)}. Excel recalculation checks output and formula values.`)}</p>
+    <p>${t(`正式情景中未观察到的分支结果 ${number(scope.unobserved_outcomes)} · 独立异常测试验证的回退分支 ${number(scope.verified_fallbacks)}`, `Branch outcomes unobserved in formal cases ${number(scope.unobserved_outcomes)} · Fallback outcomes verified by separate fault tests ${number(scope.verified_fallbacks)}`)}</p>
+    <p><strong>${t("独立探索性补测", "Separate exploratory tests")}</strong> · ${supplemental}${t("。生成包的支持范围以正式情景为准。", ". The generated package supports the formal cases.")}</p><p>${limit}</p>
+  </section>`;
+}
+function showBranchGaps(el, c) {
+    const gaps = c.gaps || [], fmt = new Intl.NumberFormat(studioLocale);
+    const fallback = gaps.filter(g => g.arm.endsWith("/fallback")).length;
+    el.innerHTML = `<h3>${t("上次逐案对账 · 分支验证未通过", "Last case comparison · Branch coverage incomplete")}</h3>
+    <p>${t(`另有 ${c.exceptions} 项异常测试通过，未计入正常分支覆盖。仍有 ${fmt.format(gaps.length)} 个分支结果缺少依据。`, `${c.exceptions} separate fault tests passed. They are excluded from normal coverage. Evidence is missing for ${fmt.format(gaps.length)} outcomes.`)}</p>
+    <p>${t(`回到第 3 步补充情景。涉及异常回退的 ${fallback} 项需要实际触发或单独测试。其他分支若不属于本次范围，需逐项说明原因并复核。`, `Add cases in Step 3. The ${fallback} missing fallbacks require an actual case or a separate fault test. For each other out-of-scope outcome, document and review the reason.`)}</p>
+    <div class="row"><label>${t("查找单元格或公式", "Find cell or formula")} <input type="search" id="gap-search"></label>
+      <label><input type="checkbox" id="gap-errors"> ${t("只看异常回退", "Fallbacks only")}</label></div>
+    <div class="row"><span role="status"></span><button type="button" id="gap-more"></button></div>
+    <div class="tbl"><table><thead><tr><th>${t("单元格", "Cell")}</th>
+      <th>${t("缺少的分支", "Missing outcome")}</th><th>${t("公式对象", "Formula object")}</th></tr></thead><tbody></tbody></table></div>`;
+    const search = $("gap-search"), errors = $("gap-errors");
+    const outcomes = { true: t("条件成立", "True"), false: t("条件不成立", "False"), normal: t("正常路径", "Normal path"), fallback: t("异常回退", "Fallback") };
+    const more = $("gap-more");
+    let expanded = false;
+    const draw = () => {
+        const q = search.value.trim().toLowerCase();
+        const rows = gaps.filter(g => (!errors.checked || g.arm.endsWith("/fallback")) && (g.cell + " " + g.arm).toLowerCase().includes(q));
+        more.hidden = rows.length <= 50;
+        more.textContent = expanded ? t("收起", "Collapse") : t("展开全部", "Show all");
+        el.querySelector('[role="status"]').textContent = t(`匹配 ${rows.length} 项`, `${rows.length} matches`);
+        el.querySelector("tbody").innerHTML = (expanded ? rows : rows.slice(0, 50)).map(g => {
+            const [object, branch] = g.arm.split("/");
+            return `<tr><td>${esc(g.cell)}</td><td>${esc(outcomes[branch] || branch || g.arm)}</td><td class="mono">${esc(object)}</td></tr>`;
+        }).join("");
+    };
+    more.onclick = () => { expanded = !expanded; draw(); };
+    search.oninput = errors.onchange = draw;
+    draw();
+}
+function calculationBatch(result) {
+    const action = live?.actions.find(a => a.id === "calculation-batch" && !a.disabledReason);
+    if (!action && !result)
+        return "";
+    const duration = result && new Intl.NumberFormat(studioLocale, { maximumFractionDigits: 3 }).format(result.seconds);
+    const reuseByAxes = Object.entries(result?.formulaReusesByAxes ?? {}).filter(([, count]) => count > 0)
+        .map(([axis, count]) => `${axis === "exact" ? t("依赖相同", "Matching dependencies") : axis} ${count}`).join(" · ");
+    return `<section class="pad" id="calculation-batch" aria-labelledby="calculation-batch-heading">
+    <h3 id="calculation-batch-heading">${t("工程批量试算", "Engineering batch trial")}</h3>
+    <p>${t("计算已确认的请求，并逐项对照同一模型的串行结果。正式验证仍使用 Excel 逐案对账。", "Run the confirmed requests and compare each result with the same model's serial execution. Formal validation uses case-by-case Excel reconciliation.")}</p>
+    ${action ? button(action.label, "run-action", action.id) : ""}
+    ${result ? `<p>${t(`最近一次成功试算中，${result.matched}/${result.cases} 个情景与串行结果一致，共核对 ${result.outputs} 个输出值。`, `In the last successful trial, ${result.matched}/${result.cases} cases matched serial results across ${result.outputs} output values.`)}</p>
+    <div class="row">
+    ${tag(t(`CPU 进程使用 ${result.workersUsed} 个，选择 ${result.workers} 个`, `CPU workers used ${result.workersUsed}, requested ${result.workers}`))}
+    ${tag(t(`公式结果复用 ${result.formulaReuses} 次`, `${result.formulaReuses} formula result reuses`))}
+    ${tag(t(`相同请求复用 ${result.requestReuses} 次`, `${result.requestReuses} repeated request reuses`))}
+    ${tag(t(`批处理含启动用时 ${duration} 秒`, `Batch time including startup ${duration} s`))}</div>
+    ${reuseByAxes ? `<p>${t("实际公式复用分布", "Actual formula reuse by dimension")} · ${esc(reuseByAxes)}</p>` : ""}` : ""}
+    </section>`;
 }
 function paintDependencies(panel, focus) {
     const outputs = Object.keys(model.outputs).map(id => nodes.get("output:" + id)).sort((a, b) => a.raw.result_order - b.raw.result_order);
@@ -4515,8 +4978,9 @@ function paintDependencies(panel, focus) {
     <strong>${esc(displayName(o))}</strong><small>${o.type === "output" ? t("输出") + " · " : ""}${esc(o.sources[0] || t(types[o.type]))}</small></button>`;
     const column = (label, items) => `<div class="flow-stack"><small>${label} · ${items.length}</small>
     ${items.slice(0, 5).map(card).join("")}${items.length > 5 ? button(t("查看全部", "See all"), "select", n.key, "link") : ""}</div>`;
+    const embedded = data.ontologyProvenance.kind === "embedded";
     panel.innerHTML = `<div class="bar"><div class="tabs">${outputs.map(o => `<button data-output="${esc(o.key)}" class="${o === selected ? "active" : ""}">${esc(displayName(o))}</button>`).join("")}</div>
-    ${tag(sourceTitle, data.ontologyProvenance.kind === "embedded" ? "good" : "warn")}</div>
+    ${tag(embedded ? "第 3 步内嵌本体" : sourceTitle, embedded ? "good" : "warn")}</div>
     <div class="flow-map">${column(t("直接上游", "Direct inputs"), n.up.map(x => x.node))}
     <span>→</span><div class="flow-stack focal"><small>${esc(t(types[n.type]))}</small>${card(n)}</div><span>→</span>
     ${column(t("直接下游", "Direct uses"), n.down.map(x => x.node))}</div>
@@ -4614,26 +5078,33 @@ function requestDisplay(message) {
     if (/对比|汇总表|差异|比较|区别|分析结果|\b(?:compare|comparison|differences?)\b/i.test(message)
         || (/表格|\btable\b/i.test(message) && !/情景|矩阵|cases|scenarios|matrix/i.test(message)))
         return false;
-    const stage = message.match(/(?:第\s*([1-7一二三四五六七])\s*步|(?:step|stage)\s*([1-7]))/i);
+    const stage = message.match(/(?:第\s*([1-8一二三四五六七八])\s*步|(?:step|stage)\s*([1-8])\b)/i);
     const token = stage?.[1] || stage?.[2];
-    let index = token ? (Number(token) || "一二三四五六七".indexOf(token) + 1) - 1 : typeof page === "number" ? page : 2;
+    let index = token ? stageOrder[(Number(token) || "一二三四五六七八".indexOf(token) + 1) - 1] : typeof page === "number" ? page : 2;
     const boundary = /输入边界|input boundary/i.test(message);
     const matrix = /情景|矩阵|输入输出|scenario|matrix|cases/i.test(message);
     const graph = /本体|ontology|依赖|上下游|计算关系|dependencies|dependency|upstream|downstream/i.test(message);
     const flow = /mermaid|流程图/i.test(message);
     const replay = /独立实算|独立对账|independent recalculation/i.test(message);
+    const batchTrial = data.origin === "native" && /批量试算|batch trial/i.test(message);
+    const classification = data.origin === "native" && /计算分类|分类与优化|优化计划|优化建议|classification|optimization (?:plan|opportunities)|P\/S\/T/i.test(message);
     const excel = /excel|工作表/i.test(message);
-    let kind = replay ? "replay" : /json/i.test(message) ? "json" : /审批记录|审批历史|approvals?|decisions?/i.test(message) ? "approvals" :
-        /证据|evidence/i.test(message) ? "evidence" : boundary || flow || /报告|report/i.test(message) ? "report" : matrix ? "matrix" : graph ? "overview" : "";
+    const progress = data.origin === "native" && /流程进度|全部进度|整体进度|工作流进度|workflow progress|overall progress/i.test(message);
+    let kind = progress ? "progress" : replay ? "replay" : /json/i.test(message) ? "json" : /审批记录|审批历史|approvals?|decisions?/i.test(message) ? "approvals" :
+        /证据|evidence/i.test(message) ? "evidence" : boundary || flow || batchTrial || classification || /报告|report/i.test(message) ? "report" : matrix ? "matrix" : graph ? "overview" : "";
     if (!kind && !stage && !excel)
         return false;
     if (!stage && (boundary || matrix || graph || excel || /设计报告|design report/i.test(message)))
         index = 2;
     if (replay && !stage)
         index = 4;
-    if (index >= data.stages.length)
+    if (classification && !stage)
+        index = calculationPage;
+    if (batchTrial && !stage)
+        index = 3;
+    if (!stageOrder.includes(index))
         return false;
-    const r = data.stages[index];
+    const r = stageReport(index);
     let title = "", found = false;
     if ((r.boundaryOnly || !r.revision) && /设计报告|design report/i.test(message)) {
         tell(t("尚未提交设计报告。可在第 3 步预览。", "No submitted design report. Preview it in Step 3."));
@@ -4678,8 +5149,10 @@ function requestDisplay(message) {
             if (kind === "matrix" && !/草稿|未提交|draft|输入输出/i.test(message) && document.querySelector('[data-pane="submitted"]'))
                 kind = "submitted";
             found = !kind || displayPane(kind);
+            if (batchTrial)
+                found = found && !!$("calculation-batch");
             if (found && flow) {
-                const r = boundaryView ? data.inputBoundary : data.stages[index];
+                const r = boundaryView ? data.inputBoundary : stageReport(index);
                 const article = $("stage-report");
                 const isolate = () => {
                     if (!article?.isConnected)
@@ -4703,8 +5176,13 @@ function requestDisplay(message) {
             title = t(stageNames[index]) + (kind ? " · " + ($("artifact-select")?.selectedOptions[0]?.textContent || "") : "");
         }
     }
-    if (found && !flow)
-        window.scrollTo(0, 0);
+    if (found && !flow) {
+        const batch = batchTrial && $("calculation-batch");
+        if (batch)
+            batch.scrollIntoView({ block: "start" });
+        else
+            window.scrollTo(0, 0);
+    }
     if (found)
         updateCodexContext();
     const answer = found ? t("已展示", "Showing") + " · " + title : t("当前没有匹配的产物。请指明步骤、对象名称或单元格地址。", "No matching artifact. Specify a step, object name or cell address.");

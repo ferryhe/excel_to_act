@@ -624,6 +624,7 @@ def test_matrix_in_browser(scalar_model, monkeypatch):  # noqa: F811
                 page.click('#steps [data-value="4"]')
                 assert title in page.inner_text("#main")
                 assert page.locator("#replay-rows tbody tr").count() == 1
+                assert ("次输出比较" if title == "独立实算对账" else "output comparisons") in page.inner_text("#main")
                 page.click("#studio-language")
             page.click('#steps [data-value="2"]')
 

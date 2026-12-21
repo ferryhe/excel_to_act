@@ -286,9 +286,12 @@ def test_run_variations_uses_approved_cases_and_tolerances(tmp_path: Path, monke
     monkeypatch.setattr(step5_workflow, "_stage4", lambda _root: ({}, {}, {}, bundle))
     events = []
     request_paths = [Path(case["public_request"]["path"]) for case in domain["cases"]]
+    checks = []
 
-    def validate(workflow, *, request_path):
+    def validate(workflow, *, request_path, python_checks):
         assert workflow == root and request_path in request_paths
+        assert python_checks is checks[0] if checks else python_checks == set()
+        checks.append(python_checks)
         case = request_path.parent.name
         events.append((case, "validate"))
         if failure == "validate" and case == "case-01":
@@ -365,7 +368,7 @@ def test_formal_report_and_step6_recheck_variation_coverage(tmp_path: Path, monk
     bundle = root / "stage4" / "bundles" / "revision-0001" / "bundle"
     bundle.mkdir(parents=True)
     layout = bundle / "input_layout.json"
-    catalog = {"sites": {"x:1:if": {"arms": ["true", "false"]}}, "exclusions": {}}
+    catalog = {"sites": {"x:1:if": {"arms": ["true", "false"], "origin": "S!D1"}}, "exclusions": {}}
     handlers = {}
     if with_faults:
         for col in ("B", "C"):
@@ -421,15 +424,29 @@ def test_formal_report_and_step6_recheck_variation_coverage(tmp_path: Path, monk
         return {"revision": 1, "artifact": {"json": str(report_path)}}
 
     report_path = root / "stage5" / "formal.json"
+    gaps_path = root / "stage5" / "branch-gaps.json"
     monkeypatch.setattr(step5_workflow, "_verify_case_receipts", verify)
     monkeypatch.setattr(seven_stage, "_verify_case_receipts", verify)
     monkeypatch.setattr(step5_workflow, "append_stage_artifact", append)
     if with_faults:
         missing = step5_workflow.finalize_cases(root, reports, probes[:1])
         assert missing["status"] == "blocked" and "C:1:iferror/fallback" in missing["reason"]
+        assert not gaps_path.exists()
+    original_source = source.read_bytes()
+    source.write_bytes(b"changed workbook identity")
+    changed = step5_workflow.finalize_cases(root, reports, probes)
+    assert changed["status"] == "blocked" and "source workbook changed" in changed["reason"]
+    assert not gaps_path.exists()
+    source.write_bytes(original_source)
     blocked = step5_workflow.finalize_cases(root, reports, probes)
     assert blocked["status"] == "blocked" and "x:1:if/false" in blocked["reason"]
     assert not report_path.exists()
+    assert json.loads(gaps_path.read_bytes()) == {
+        "schema_version": "step5.branch_gaps.v1", "stage4_artifact_sha256": "stage4",
+        "source_sha256": source_sha, "cases": 3, "outputs": 3, "formulas": 3, "differences": 0,
+        "covered": 1 + len(handlers), "outcomes": 2 + 2 * len(handlers), "exceptions": len(handlers),
+        "gaps": [{"arm": "x:1:if/false", "cell": "S!D1"}],
+    }
     normal["branch_hits"]["x:1:if"] = 2
     evidence.write_text(json.dumps(normal), encoding="utf-8")
     records[-1]["model_result"]["sha256"] = hash_file(evidence)
@@ -640,19 +657,75 @@ def test_step5_capture_passes_bound_design_shapes_to_native_oracle(tmp_path: Pat
         (output_dir / "excel_oracle.json").write_text(json.dumps({"status": "pass"}), encoding="utf-8")
         return {"status": "pass", "tool": "step5.oracle"}
 
+    report = {"target_names": ["Vector"], "oracle_ranges": [
+        "Sheet1!$B$2:B30001", "'SHEET1'!b2:$B$30001", "Sheet1!A1", "sheet1!$A$1:A1",
+        "Sheet1!B2:B2", "Sheet2!A1",
+    ]}
     monkeypatch.setattr(step5_workflow, "_stage4", lambda _root: (
-        manifest, stage4, {"target_names": ["Vector"], "oracle_ranges": []}, root / "stage4" / "bundle"))
+        manifest, stage4, report, root / "stage4" / "bundle"))
     monkeypatch.setattr(step5_workflow, "capture_excel_oracle", fake_capture)
 
     result = step5_workflow.capture_oracle(root)
 
     assert result["status"] == "pass", result
-    assert captured == {"targets": ["Vector"], "ranges": [], "target_shapes": {"Vector": [2]}}
+    assert captured == {"targets": ["Vector"], "target_shapes": {"Vector": [2]}, "ranges": [
+        "Sheet1!$B$2:B30001", "Sheet1!A1", "Sheet1!B2:B2", "Sheet2!A1",
+    ]}
 
 
 def _canonical_hash(value: object) -> str:
     return hashlib.sha256((json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n")
                            .encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize("explicit_ranges", [None, ["Explicit!C5"]])
+def test_capture_exact_case_uses_its_formulas_and_shared_external_ranges(
+    tmp_path: Path, monkeypatch, explicit_ranges,
+) -> None:
+    root = tmp_path / "workflow"
+    source = {"workbook_sha256": "source", "workbook_path": str(tmp_path / "source.xlsx")}
+    create_native_workflow(root, source)
+    bundle = root / "stage4" / "bundle"
+    bundle.mkdir(parents=True)
+    contract = {"support_domain": {"status": "exact_cases"}, "mutable": {
+        "X": {"bindings": [{"address": "Inputs!A1"}]},
+    }}
+    (bundle / "input_layout.json").write_text(json.dumps({"variable_contract": contract}), encoding="utf-8")
+    (bundle / "model_manifest.json").write_text(json.dumps({
+        "external_input_ranges": ["Rates!B2:B30"], "external_age_axis": {"source_range": "Rates!A2:A30"},
+    }), encoding="utf-8")
+    validation_dir = root / "stage5" / "execution"
+    validation_dir.mkdir(parents=True)
+    result, request, validation = (validation_dir / name for name in ("result.json", "input_request.json", "receipt.json"))
+    digest = "a" * 64
+    result.write_text(json.dumps({"input_sha256": digest, "raw_inputs": {"Inputs!A1": 3}, "external_inputs": {}}),
+                      encoding="utf-8")
+    request.write_text('{"external_data": {}}', encoding="utf-8")
+    validation.write_text(json.dumps({"status": "pass", "execution_mode": "variable_input",
+        "stage4_artifact_sha256": "generation", "result_path": str(result), "result_sha256": hash_file(result),
+        "input_sha256": digest, "request_sha256": hash_file(request),
+    }), encoding="utf-8")
+    targets = ["GP", "NP", "PV", "Reserve"]
+    report = {"target_names": targets, "oracle_ranges": ["Baseline!A1:A30000"]}
+    trace = {"cells": [
+        {"role": "calculated_formula", "address": "Variant!A1"},
+        {"role": "calculated_array_formula", "address": "Variant!A30000"},
+    ]}
+    monkeypatch.setattr(step5_workflow, "_stage4", lambda _: (
+        {"source": source}, {"artifact": {"json_sha256": "generation"}}, report, bundle))
+    monkeypatch.setattr(step5_workflow, "_current_exact_case", lambda *_: ("case", {}, {}, trace))
+    monkeypatch.setattr(step5_workflow, "validate_same_request_external_data", lambda *_: {})
+
+    def fake_capture(_source, output_dir, **kwargs):
+        assert kwargs["targets"] == targets
+        assert kwargs["input_overrides"] == [{"address": "Inputs!A1", "value": 3}]
+        assert kwargs["ranges"] == (explicit_ranges or ["Variant!A1:A30000", "Rates!B2:B30", "Rates!A2:A30"])
+        (output_dir / "excel_oracle.json").write_text("{}", encoding="utf-8")
+        return {"status": "pass"}
+
+    monkeypatch.setattr(step5_workflow, "capture_excel_oracle", fake_capture)
+    captured = step5_workflow.capture_oracle(root, ranges=explicit_ranges, validation_path=validation)
+    assert captured["status"] == "pass", captured
 
 
 def test_stage5_compares_every_active_formula_across_ranges_and_preserves_errors() -> None:
@@ -980,6 +1053,7 @@ def test_step5_report_states_all_member_coverage_and_delegated_reviewer_pair() -
                                                 "authorization_sha256": "auth-sha"}}}
 
     markdown = _reconciliation_markdown(payload)
+    assert markdown.startswith("# Validation and Reconciliation\n") and "### Original reconciliation details" in markdown
     assert "Active source formula members compared: 23098 / 23098" in markdown
     assert "Active source formula identities matched: 23098 / 23098" in markdown
     assert "Maximum absolute difference across numeric active formula values: 2.22e-16" in markdown
@@ -1024,6 +1098,7 @@ def test_step5_reader_front_orders_requested_result_before_diagnostics_and_shows
     assert "| PVFB | Diagnostic | Not recorded | Not recorded | Not recorded | Not recorded | 14.7 | 14.7 | True |" in front
     assert front.index("| GP | Requested target") < front.index("| PVFB | Diagnostic")
     assert "absolute=1e-12, relative=2e-12" in front
+    assert "explicit user authorization for this native production run and Stage 5" in _reconciliation_markdown(payload)
 
 
 
@@ -1116,6 +1191,45 @@ def test_step5_accepts_modular_runtime_but_keeps_legacy_runtime_contract(tmp_pat
     legacy_manifest = {**modular_manifest, "schema_version": "step4.generated_model.v1",
                        "execution_kind": "legacy"}
     assert "generated bundle is missing runtime.py" in _verify_python(bundle, legacy_manifest)
+
+
+def test_step5_reuses_only_matching_successful_source_checks(tmp_path: Path, monkeypatch) -> None:
+    model = tmp_path / "model.py"
+    runtime = tmp_path / "runtime.py"
+    values = tmp_path / "source_values.json"
+    model.write_text("import math\n", encoding="utf-8")
+    runtime.touch()
+    values.write_text("{}", encoding="utf-8")
+    files = {path.name: hash_file(path) for path in (model, runtime, values)}
+    manifest = {"files": files, "formula_cache_inputs": False}
+    checks = set()
+    assert _verify_python(tmp_path, manifest, checks) == []
+    assert len(checks) == 2
+    with monkeypatch.context() as context:
+        def unexpected_parse(*args, **kwargs):
+            pytest.fail("unchanged source was parsed again")
+
+        context.setattr(step5_workflow.ast, "parse", unexpected_parse)
+        assert _verify_python(tmp_path, manifest, checks) == []
+
+    model.write_text("import local_helper\n", encoding="utf-8")
+    assert _verify_python(tmp_path, manifest, checks) == ["generated bundle file changed or is missing: model.py"]
+    files[model.name] = hash_file(model)
+    for _ in range(2):
+        assert _verify_python(tmp_path, manifest, checks) == ["model.py imports unsupported module local_helper"]
+        assert len(checks) == 2
+
+    helper = tmp_path / "local_helper.py"
+    helper.touch()
+    files[helper.name] = hash_file(helper)
+    assert _verify_python(tmp_path, manifest, checks) == []
+    files.pop(helper.name)
+    assert _verify_python(tmp_path, manifest, checks) == ["model.py imports unsupported module local_helper"]
+
+    files[helper.name] = hash_file(helper)
+    values.write_text("[]", encoding="utf-8")
+    files[values.name] = hash_file(values)
+    assert _verify_python(tmp_path, manifest, checks) == ["source_values.json is not an object"]
 
 
 def test_step5_allows_only_generated_dynamic_variant_imports(tmp_path: Path) -> None:
@@ -1581,6 +1695,7 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(
     def varied_capture(_source, output_dir, *, targets, ranges, target_shapes,
                        input_overrides, input_sha256, scenario_id):
         assert input_overrides == [{"address": "main!C3", "value": 7}]
+        assert ranges == ["Main!A1"]
         assert scenario_id == input_sha256
         output_dir.mkdir(parents=True, exist_ok=True)
         (output_dir / "excel_oracle.json").write_text(json.dumps({

@@ -10,6 +10,13 @@ try {
 } catch { /* The controls still work without storage. */ }
 
 const studioStrings: Record<string, string> = {
+  "本次合同的验证范围": "Validation scope for this contract",
+  "合同输出": "Contract outputs",
+  "补测通过": "Supplemental tests passed",
+  "补测未通过": "Supplemental tests did not pass",
+  "未运行补测": "Supplemental tests were not run",
+  "此版本的报告未记录按输出追溯的验证范围或独立补测。": "This report version has no output-level validation scope or supplemental test record.",
+  "数值对账的结论仅适用于已验证的情景和计算路径。本体仍包含其他计算和分支。": "The reconciliation conclusions apply to the cases and calculation paths tested. The ontology retains the other calculations and branches.",
   "请选择有效的 Excel 区域。":"Choose a valid Excel range.",
   "请选择有效的 Excel 工作表。":"Choose a valid Excel sheet.",
   "请将选取目标控制在 2000 字以内。":"Describe your goal in up to 2,000 characters.",
@@ -114,6 +121,32 @@ const studioStrings: Record<string, string> = {
   "索引与读取": "Index source",
   "分析与设计": "Analysis and design",
   "生成模型": "Generate model",
+  "计算分类与优化": "Classify and optimize calculations",
+  "计算分类与优化建议": "Calculation classification and optimization opportunities",
+  "分类与优化报告": "Classification and optimization report",
+  "分类与优化建议报告": "Classification and optimization opportunities report",
+  "运行计算分类与优化": "Run calculation classification and optimization",
+  "运行计算分类": "Run calculation classification",
+  "按已批准的设计识别计算结构，生成优化计划并保留未解风险。": "Identify calculation patterns in the approved design, build an optimization plan, and record unresolved risks.",
+  "按已批准的设计对本体中的计算对象分类，列出优化建议和未解风险。": "Classify calculations in the approved ontology and list optimization opportunities and unresolved risks.",
+  "运行 CPU 批量试算": "Run CPU batch trial",
+  "用当前模型批量计算已确认的请求，逐项对比串行结果。不会写入审批或替代 Excel 对账。": "Run the confirmed requests in a batch using the current model and compare them with serial results. Formal Excel reconciliation and approvals are separate steps.",
+  "CPU 工作进程数": "CPU worker count",
+  "正在核验模型和已确认的请求。": "Checking the model and confirmed requests.",
+  "正在运行逐案对照。": "Running the serial comparison case by case.",
+  "正在运行 CPU 批量试算。": "Running the CPU batch trial.",
+  "请先批准第 3 步设计报告。": "Approve the Step 3 design report first.",
+  "待生成优化计划": "Optimization plan ready to generate",
+  "自动分析计算结构，无需再次审批。": "Analyze calculation patterns automatically using the approved design.",
+  "优化计划已失效": "Optimization plan is out of date",
+  "旧版分类计划": "Earlier classification plan",
+  "生成新模型前，请在第 4 步重新分类。已有模型仍可继续验证。": "Rerun Step 4 before generating a new model. You can still validate the existing model.",
+  "请按当前设计重新生成优化计划。": "Regenerate the optimization plan from the current design.",
+  "计算分类已完成": "Calculation classification complete",
+  "分类已写入本体。第 5 步将使用此版本生成代码。": "Classifications are recorded in the ontology. Step 5 uses this version to generate code.",
+  "生成模型时将使用当前优化计划。": "Model generation uses the current optimization plan.",
+  "请先完成第 4 步计算分类与优化。": "Complete Step 4 calculation classification and optimization first.",
+  "请先完成第 4 步计算分类。": "Complete Step 4 calculation classification first.",
   "验证与对账": "Reconcile results",
   "内部交付": "Internal delivery",
   "最终报告": "Final report",
@@ -144,6 +177,7 @@ const studioStrings: Record<string, string> = {
   "本体完善（可选）": "Refine ontology (optional)",
   "修订记录": "Revision history",
   "第 3 步内嵌本体": "Stage 3 ontology",
+  "含第 4 步计算分类的本体": "Ontology with Step 4 classifications",
   "外部候选 · 未审批": "External draft · Unapproved",
   "绑定": "Binding",
   "上一行": "Previous row",
@@ -192,6 +226,7 @@ const studioStrings: Record<string, string> = {
   "步骤状态与审阅记录": "Stage status and reviews",
   "Agent 复核": "Agent review",
   "人工审核": "Human review",
+  "受托审批": "Delegated review",
   "审批记录": "Approval history",
   "无记录": "No record",
   "待审": "Pending review",
@@ -372,6 +407,9 @@ const studioStrings: Record<string, string> = {
   "指定输出并提交输入边界": "Select outputs and submit the input boundary",
   "每行填写一个 Excel 定义名称。系统会自动准备源分析，并生成输入边界报告。": "Enter one Excel defined name per line. Studio analyzes the source and creates an input boundary report.",
   "待生成报告": "Report pending",
+  "数值对账通过，分支验证未通过": "Values match, branch coverage is incomplete",
+  "查看未覆盖的单元格，回到第 3 步补充情景或验证依据。": "Check the uncovered cells and return to Step 3 to add cases or evidence.",
+  "数值对账通过，分支验证未通过。请在第 6 步查看缺口。": "Values match, but branch coverage is incomplete. Open Step 6 to inspect the gaps.",
   "运行本步后可在这里查看报告和复核记录。": "Run this stage to view its report and review history.",
   "报告已失效": "Report is stale",
   "请检查来源或上游版本，重新生成当前报告。": "Check the source and upstream revisions, then regenerate this report.",
@@ -489,6 +527,7 @@ const studioStrings: Record<string, string> = {
   "正在生成并试运行独立 Python 模型。": "Generating and test-running the standalone Python model.",
   "当前模型生成器需要至少一个指向结果单元格的 Excel 定义名称。请在第 3 步选择该名称。": "The generator needs an Excel defined name for at least one output cell. Select the name in Stage 3.",
   "第 4 步尚未包含已确认的变化场景矩阵。可以先核对保存情景，再回到第 3 步补齐场景。": "Stage 4 does not have a confirmed matrix yet. Reconcile the saved scenario or return to Stage 3 to finish the matrix.",
+  "第 5 步尚未包含已确认的变化场景矩阵。可以先核对保存情景，再回到第 3 步补齐场景。": "Stage 5 does not have a confirmed matrix yet. Reconcile the saved scenario or return to Stage 3 to finish the matrix.",
   "异常分支验证记录": "Exception branch validation record",
   "正在运行完整 Excel 对照矩阵，所有场景通过后才生成报告。": "Recalculating the full matrix in Excel. A report is generated once all scenarios pass.",
   "当前模型已包含确认的场景矩阵，请运行场景矩阵验证。": "The model includes a confirmed matrix. Run matrix reconciliation.",
@@ -496,6 +535,8 @@ const studioStrings: Record<string, string> = {
   "正在用 Excel 重新计算工作簿私有副本。": "Recalculating a private workbook copy in Excel.",
   "正在核对保存情景并生成基线报告。": "Reconciling the saved scenario and preparing the baseline report.",
   "第 5 步报告缺少已确认的基线请求。": "The Stage 5 report is missing a confirmed baseline request.",
+  "第 6 步报告缺少已确认的基线请求。": "The Stage 6 report is missing a confirmed baseline request.",
+  "旧版模型缺少分支覆盖记录。请先在第 3 步检查并提交设计，再重新生成第 5 步模型。": "The earlier model is missing branch coverage records. Check and submit the design in Step 3, then regenerate the model in Step 5.",
   "对照请求清单": "Comparison requests",
   "当前对比报告需要已绑定的基线请求。": "The reconciliation report needs its bound baseline request.",
   "正在打包，并用已确认的基线请求试运行。": "Packaging and test-running the model with the confirmed baseline request.",
@@ -624,6 +665,48 @@ const ontologyTerms:Record<string,[string,string]>={
   "unmapped source read":["存在未映射的来源","Unmapped source reference"],
   "unresolved cycle or forward dependency":["循环或前向依赖待核对","Unresolved cycle or forward reference"]
 };
+const classificationNotes:Record<string,string>={
+  "Retained the Step 3 method.":"沿用第 3 步的计算方法。",
+  "Formula templates apply along the declared source rows.":"公式模板沿声明的源表行应用。",
+  "Direct reads of this object use earlier source rows.":"对该对象的直接引用来自源表的前序行。",
+  "Feedback requires ordered evaluation along source rows.":"存在递推依赖，须按源表行顺序计算。",
+  "A formula program contains a lookup or match operator.":"公式包含查找或匹配运算。",
+  "An Excel reduction consumes a range.":"Excel 聚合运算读取一个单元格区域。",
+  "One formula produces one declared cell.":"一个公式生成一个已声明的单元格。",
+  "Uses declared and statically resolved formula dependencies, including guards.":"依据已声明和静态解析出的公式依赖，包括条件判断。",
+  "Unowned reads are blank in the verified workbook and outside the declared inputs.":"未归属对象的引用在已核验工作簿中为空，且位于已声明输入之外。",
+  "An index axis is declared for the source rows.":"源表行已声明索引轴。",
+  "Step 3 declares the projection time origin.":"第 3 步已声明投影时间起点。",
+  "Same-row formula reads align with a checked projection series.":"公式的同行引用与已核验的投影序列对齐。",
+  "Same-row formula reads align with a checked table index.":"公式的同行引用与已核验的表格索引对齐。",
+  "Verify Excel condition and error behavior before changing evaluation.":"更改计算前须核对 Excel 的条件判断和错误处理。",
+  "Resolve Excel name bindings before changing how dependencies are evaluated.":"更改依赖的计算方式前须确认 Excel 名称绑定。",
+  "Verify runtime reference targets before changing evaluation order.":"更改计算顺序前须核对运行时引用指向的位置。",
+  "No checked case observed this object.":"已核验的情景均未触发该对象。",
+  "A cycle spans multiple objects and needs its full schedule checked.":"循环依赖涉及多个对象，须核对完整计算顺序。",
+  "A single source extent and formula templates are required.":"需要单一来源区域和公式模板。",
+  "A formula has an unsupported operator.":"公式包含暂不支持的运算。",
+  "An upstream object's dimensions or dependencies are unresolved.":"上游对象的维度或依赖关系待确认。",
+  "Feedback ordering is unresolved.":"递推计算顺序待确认。",
+  "A computed reference can select coordinates outside the observed reads.":"计算得到的引用可能指向已观察范围之外的单元格。",
+  "Physical source rows have no verified projection-time alignment.":"源表行与投影时间的对应关系尚未核验。",
+  "An unsupported formula can introduce unresolved dependencies.":"暂不支持的公式可能引入未确认的依赖。",
+  "The checked traces contain a read without a closed object binding.":"已核验的计算轨迹中有引用尚未绑定到明确的对象。",
+  "A traced upstream object has unresolved dimensions or bindings.":"计算轨迹中有上游对象的维度或绑定待确认。",
+  "The observed source rows have no verified projection or index alignment.":"已观察到的源表行与投影时间或索引的对应关系尚未核验。",
+};
+function classificationNote(s:string) {
+  if (studioLocale==="en") return ontologyTerm(s);
+  if (Object.hasOwn(classificationNotes,s)) return classificationNotes[s];
+  const label=(axis:string)=>axis==="projection-period"?"投影期":"年龄索引";
+  return ontologyTerm(s)
+    .replace(/^(\d+) formula template\(s\) cover (.+)\.$/,"$1 个公式模板覆盖 $2。")
+    .replace(/^A single TRANSPOSE produces the declared (\d+ × \d+) block\.$/,"一次 TRANSPOSE 运算生成声明的 $1 区域。")
+    .replace(/^A labeled (projection-period|age-index) grid at (.+) aligns to the fills\.$/,
+      (_,axis,cell)=>`${cell} 处标明的${label(axis)}网格与公式填充范围对齐。`)
+    .replace(/^The source column shares the labeled (projection-period|age-index) header at (.+)\.$/,
+      (_,axis,cell)=>`来源列使用 ${cell} 处标明的${label(axis)}表头。`);
+}
 function ontologyTerm(s:string) {
   const pair=Object.hasOwn(ontologyTerms,s)?ontologyTerms[s]:undefined;
   if (pair) return t(...pair);

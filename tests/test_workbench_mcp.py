@@ -55,6 +55,8 @@ def test_mcp_stdio_read_only_and_verified_paging(project):
 
             status = await call("workflow_status")
             assert len(status["stages"]) == 7 and status["reportsOnly"]
+            assert [r["approval_stage"] for r in status["steps"]] == [1, 2, 3, None, 4, 5, 6, 7]
+            assert (await session.call_tool("read_stage_report", {"stage": "calculation"})).isError
             assert "token" not in status and "messages" not in status
             page = await call("read_stage_report", stage=3, limit=6)
             assert page["text"] == "Design"

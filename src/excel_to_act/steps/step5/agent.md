@@ -1,8 +1,10 @@
 # Step 5 Agent Contract: Validate and Reconcile
 
-New exact-case runs require conditional coverage from a current Step 4 bundle. For every IF, IFERROR and IFNA site, check both outcomes over the entire accepted matrix. Each missing outcome needs a targeted case or a specific reason in the reviewed Step 3 design. Never count an exception as an observed branch. Finalization blocks unknown or missing evidence, unmatched gaps and stale exceptions. Previously accepted reports keep their original evidence scope.
+New exact-case runs require conditional coverage from a current Step 4 bundle. For catalog-wide acceptance, check both outcomes of every IF, IFERROR and IFNA site over the entire accepted matrix. Each missing outcome needs a targeted case or a specific reason in the reviewed Step 3 design. Never count an exception as an observed branch. Finalization blocks unknown or missing evidence, unmatched gaps and stale exceptions. Previously accepted reports keep their original evidence scope.
 
-A native seven-stage workflow has writable checkpoints with Agent and actual-human review. Attached workflows inherit approved Stage 1–5 evidence as read-only input and review their own Stages 6–7.
+For an exhaustive finite v2 ontology with scalar outputs use `--output-scope` with `step5 run-variations` or `step5 finalize-cases`, as in Studio. Preserve every ontology object. Independently reconstruct selected condition outcomes from the complete approved source traces rooted at all outputs. Compare per-case masks and retain unobserved catalog outcomes without claiming that they are unreachable. Missing source decisions, mismatches and unverified active error fallbacks block review. Report separately the independent fault checks and new workbook combinations compared to the source interpreter. Workbook probes never count as additional supported model requests.
+
+A native seven-stage workflow has writable checkpoints with Agent and actual-human review by default. Attached workflows inherit approved Stage 1–5 evidence as read-only input and review their own Stages 6–7.
 
 For native seven-stage workflows, Step 5 acceptance requires the full approved variation matrix. A successful saved-scenario comparison is baseline evidence only. Its workflow status is `variation_required`. A missing matrix or newly required values, tables or input vectors belong in the Step 3 boundary and design. Regenerate and review Step 4 before retrying. Preserve existing evidence and approvals.
 
@@ -26,9 +28,9 @@ Use `step5 run-variations --workflow DIR` for an approved `exact_cases` package.
 
 To investigate or resume individual cases, use the request-specific commands above. Each passing case writes a receipt. Supply one current receipt per approved request to `step5 finalize-cases --workflow DIR --case-report FILE`, repeating the option. Both this command and `run-variations` take one `--exception-report FILE` per declared fault test. Bind each probe to the workbook, bundle manifest, control case, exact arm, formula and injected Excel error. Verify the selected fallback and both outputs against the reviewed expectation. Record each file digest under its full arm ID for Step 6. Keep these tests outside ordinary coverage. Only the complete passing aggregate is eligible for formal review.
 
-After the variation matrix passes, review `validation_report.json/.md` and record Agent approval of the current pair. Record actual-human approval only after an explicit response. The CLI disables TypeSafe delegation and live TypeSafe review. If a result changes, rerun affected validation and reconciliation and obtain fresh decisions.
+After the variation matrix passes, review `validation_report.json/.md` and record Agent approval of the current pair. Record actual-human approval only after an explicit response. With explicit user authorization for this native production workflow and Stage 5, use `workflow confirm --workflow DIR --stage 5 --reviewer delegate --decision approve --evidence AUTHORIZATION.json --message TEXT` for the second approval. If a result changes, rerun affected validation and reconciliation and obtain fresh decisions.
 
-A rejection from any reviewer makes that revision ineligible for later approvals; create a replacement artifact and obtain fresh Agent and actual-human decisions.
+A rejection from any reviewer makes that revision ineligible for later approvals. Create a replacement artifact and obtain both approvals again.
 
 ## Shared workflow and decision order
 
@@ -38,8 +40,8 @@ Read `stepN tools` and choose the existing actions that answer this case's open 
 
 Before entering a stage, run `workflow status` and verify that the stage is currently permitted and every required upstream decision and artifact is current. A successful tool check, report creation, draft CLI action, or clarification does not itself approve a stage or advance the workflow. Use standalone source-exploration APIs for discovery; record workflow approvals through the source-bound ledger.
 
-The current review order is Agent first, then the actual human on the exact current JSON/Markdown pair. `workflow confirm` records approvals; use `workflow reject` with an explicit `--return-to` route for rejection. Record the human decision only after an explicit response. TypeSafe delegation and live review commands are disabled. The Step 3 input-boundary checkpoint always requires an actual human decision.
+Review the exact current JSON/Markdown pair with the Agent first, then obtain the second approval. `workflow confirm` records approvals. Use `workflow reject` with an explicit `--return-to` route for rejection. TypeSafe delegation and live review commands are disabled. The Step 3 input-boundary checkpoint always requires an actual human decision.
 
 Ask the user when target, scope, input kind, axis, units, or business interpretation is materially unresolved. Keep unknown facts marked as unknown; do not turn planning into measured execution or claim checks that did not run.
 
-When a reviewer rejects a report at Stage 5, route it to the responsible current or earlier stage with `workflow reject --workflow DIR --stage 5 --reviewer agent|human --return-to 1|2|3|4|5 --message TEXT`. Keep rejected history, revise affected reports, rerun checks, and obtain fresh Agent and actual-human reviews before advancing. Inspect `workflow status` after each decision.
+When a reviewer rejects a report at Stage 5, route it to the responsible current or earlier stage with `workflow reject --workflow DIR --stage 5 --reviewer agent|human --return-to 1|2|3|4|5 --message TEXT`. Keep rejected history, revise affected reports, rerun checks, and obtain both approvals again before advancing. Inspect `workflow status` after each decision.

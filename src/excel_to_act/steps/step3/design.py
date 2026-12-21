@@ -842,6 +842,8 @@ def _design_markdown(
             f"shape {display_report_value(target.get('shape'))}; units {units_text}; "
             f"axes {display_report_axes(target)}."
         )
+        if target.get("definition"):
+            lines.append(f"  - Definition: {display_report_value(target['definition'])}")
         if target.get("location"):
             lines.append(f"  - Source location: `{target['location']}` (provenance coordinate).")
         for name in target.get("diagnostic_intermediates", []):
@@ -888,12 +890,8 @@ def _design_markdown(
     else:
         lines.append("Shared modules: Not recorded.")
     preserve_formulas = execution.get("preserve_formulas", []) if isinstance(execution, dict) else []
-    lines.extend(["", "Recorded recurrence and time-alignment constraints:"])
-    front_constraints = [
-        item for item in preserve_formulas
-        if isinstance(item, str)
-        and ("recurrence" in item.casefold() or "same-year" in item.casefold() or "t9 year-zero alignment" in item.casefold())
-    ]
+    lines.extend(["", "Calculation constraints, including recurrence and time alignment"])
+    front_constraints = [item for item in preserve_formulas if isinstance(item, str) and item.strip()]
     if front_constraints:
         lines.extend(f"- {item}" for item in front_constraints)
     else:

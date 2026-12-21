@@ -68,6 +68,8 @@ def object_records(data: dict, keys: list[str], mode: str) -> list[dict]:
                 for formula in raw.get("formulas", [])[:4]
             ],
         }
+        if kind == "calc" and raw.get("classification") and mode == "browse":
+            record["classification"] = raw["classification"]
         if mode != "browse":
             record["depends_on"] = ([entry["ref"] for entry in raw.get("inputs", [])[:24]]
                                     or raw.get("refs", [])[:24])
@@ -138,6 +140,8 @@ def search_ontology(data: dict, query: str, kind: str, offset: int, limit: int) 
             default = value.get("name") or raw.get("selector")
             label = _label_of(name, default, rows.get(name, {}), sources, names, browse=True)
             fields = (name, key, label, value.get("name"), raw.get("selector"), *sources, *excel_names[:1])
+            if classification := raw.get("classification"):
+                fields += (classification["method"], classification["axes"], classification.get("optimization"))
             terms = [field.casefold() for field in fields if field]
             if term in terms:
                 exact.append(key)

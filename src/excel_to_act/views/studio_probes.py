@@ -1,8 +1,10 @@
-"""Repeat a reviewed IFERROR test on the current generated bundle and a private Excel copy."""
+"""Repeat a reviewed IFERROR or IFNA test on the current bundle and a private Excel copy."""
 
+from functools import partial
 from importlib import import_module
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory, mkdtemp
@@ -17,14 +19,14 @@ def _python_control(spec, target, variant, request):
     cells = {row["address"].casefold(): row for row in layout["formula_cells"]}
     source = cells[spec["forced_cell"].casefold()]
     destination = cells[target["origin"].casefold()]
-    key = "compute_" + destination["variable_id"]
+    variable = re.escape(destination["variable_id"])
+    family = re.compile(rf"(?:compute_)?{variable}(?:_variant_[1-9][0-9]*)?")
     normal = model.run_model(**request)
     values_by_cell = {addr.casefold(): value for addr, value in normal["cells"].items()}
     control = {addr: values_by_cell[addr.casefold()] for addr in (spec["forced_cell"], target["origin"])}
-    original = families[key]
     outcome = {}
 
-    def instrument(values, refs, *indices):
+    def instrument(original, values, refs, *indices):
         result = original(values, refs, *indices)
         if list(indices) == destination["indices"]:
             items = values[source["variable_id"]]
@@ -44,13 +46,16 @@ def _python_control(spec, target, variant, request):
                 items[last] = previous
         return result
 
-    families[key] = instrument
+    for key, original in families.items():
+        if family.fullmatch(key):
+            families[key] = partial(instrument, original)
     if normal["status"] != "pass" or model.run_model(**request) != normal or not outcome:
         raise ValueError("The fault test did not reproduce the normal run")
     return {**outcome, "control": control}
 
 
 def _excel_control(book_path, layout, raw, request, spec, target, directory):
+    from excel_to_act.steps.step3.calculation import _formula_signature
     from excel_to_act.steps.step5.scenario_excel import _coordinates, _excel_value, capture_scenarios
 
     scenario = {"case_id": "control", "inputs": {r["qualified_address"]: r["value"] for r in raw["input_overrides"]},
@@ -67,7 +72,12 @@ def _excel_control(book_path, layout, raw, request, spec, target, directory):
         dependency, result = cell(spec["forced_cell"]), cell(target["origin"])
         dependency.Formula = "=NA()"
         excel.CalculateFullRebuild()
-        if (excel.CalculationState != 0 or result.Formula != target["formula"]
+        expected_formula = target["formula"]
+        actual_formula = result.Formula
+        signature = _formula_signature(expected_formula) if "_xlfn.ifna(" in expected_formula.lower() else None
+        if (excel.CalculationState != 0
+                or (actual_formula != expected_formula
+                    and (signature is None or _formula_signature(actual_formula) != signature))
                 or _excel_value(dependency.Value2, dependency) != spec["forced_value"]):
             raise ValueError("Excel 异常测试与已确认的公式或错误类型不一致")
         outcome["excel"] = _excel_value(result.Value2, result)
@@ -84,7 +94,7 @@ def ensure_probes(root: Path, stage4: dict, existing: list[Path], log) -> list[P
     bundle = Path(stage4["bundle"]["path"])
     layout = wf.read_json(bundle / "input_layout.json")
     if not isinstance(layout.get("branch_catalog"), dict):
-        raise ValueError("旧版模型缺少分支覆盖记录。请先在第 3 步检查并提交设计，再重新生成第 4 步模型。")
+        raise ValueError("旧版模型缺少分支覆盖记录。请先在第 3 步检查并提交设计，再重新生成第 5 步模型。")
     catalog = layout["branch_catalog"]
     found = {wf.read_json(path)["arm"] for path in existing}
     reports = list(existing)
@@ -93,7 +103,8 @@ def ensure_probes(root: Path, stage4: dict, existing: list[Path], log) -> list[P
             continue
         site = arm.rsplit("/", 1)[0]
         target = catalog["sites"][site]
-        if not arm.endswith(":iferror/fallback") or spec["forced_value"] != {"excel_error": "#N/A"}:
+        if (not arm.endswith((":iferror/fallback", ":ifna/fallback"))
+                or spec["forced_value"] != {"excel_error": "#N/A"}):
             raise ValueError(f"尚不支持自动复现该异常测试 · {arm}")
         log(f"正在复验异常分支 · {arm}")
         cases, verified = _exact_case_matrix(layout["variable_contract"])

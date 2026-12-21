@@ -114,6 +114,13 @@ dialog p{margin-top:10px}
 .report p{margin:5px 0}
 .report pre{font-size:13px}
 .report .tbl{overflow:auto}
+#gap-counts{padding-bottom:0}
+#gap-report{padding-top:0}
+#gap-report .row{flex-wrap:wrap;gap:12px;margin:10px 0}
+#gap-report label{display:flex;align-items:center;gap:6px;max-width:100%}
+#gap-search{width:clamp(9rem,16vw,18rem)}
+#gap-errors{width:auto}
+#gap-more{font-size:13px;min-height:32px;padding:4px 10px}
 .report table{border-collapse:collapse;font-size:13px;width:100%}
 .report td,.report th{min-width:86px;border:1px solid var(--line);padding:6px;text-align:left}
 .report th{background:var(--paper)}
@@ -162,6 +169,23 @@ dialog p{margin-top:10px}
 #stage-report{scrollbar-width:thin}
 #stage-report .report-hit{background:var(--warn-bg);outline:1px solid var(--highlight-line)}
 #workflow-progress{margin:0 10px 10px}
+#workflow-progress button{display:block;width:100%;padding:0;border:0;text-align:left;color:var(--sub);font-size:12px;background:none}
+#workflow-progress button:hover{color:var(--green)}
+#workflow-progress button:after{content:"";display:block;height:4px;border-radius:6px;margin-top:7px;background:linear-gradient(to right,var(--green) var(--progress),var(--line) var(--progress))}
+.path-context{padding:18px 22px;background:var(--subtle);border-bottom:1px solid var(--line)}
+.path-context p{color:var(--sub);margin:4px 0;font-size:13px}
+.path-list{list-style:none;margin:0;padding:8px 0}
+.path-list li{display:flex;gap:14px;align-items:center;padding:11px 22px}
+.path-list b{display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:50%;border:1px solid var(--line);font-size:13px;color:var(--sub)}
+.path-list strong,.path-list small{display:block;overflow-wrap:anywhere}
+.path-list li>span{font-size:12px;margin-left:auto;text-align:right;color:var(--sub)}
+.path-list .finished b{background:var(--mint);border-color:transparent}
+.path-list .finished b,.path-list .finished>span{color:var(--green)}
+.path-list .in-progress{background:var(--blue-bg)}
+.path-list .in-progress b{background:var(--blue);color:var(--surface);border-color:transparent}
+.path-list .in-progress strong,.path-list .in-progress>span{color:var(--blue)}
+.live .step-state.waiting{color:var(--sub);background:transparent}
+@media(max-width:600px){.path-context,.path-list li{padding:10px 12px}.path-list li{gap:9px}.path-list li>span{min-width:58px}}
 .live nav button{min-width:0}
 .live nav button span{white-space:nowrap}
 .live .step-state{white-space:nowrap;font-size:10px;padding:1px 4px;border-radius:4px;background:var(--neutral-bg)}

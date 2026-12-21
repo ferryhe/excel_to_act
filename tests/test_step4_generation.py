@@ -339,6 +339,7 @@ def test_generation_reader_shows_ordered_non_scalar_values_and_unknowns_without_
     }
     before = json.dumps(payload, sort_keys=True)
     report = _generation_markdown(payload, design=design, machine_link="machine.json")
+    assert report.startswith("# Python Model Generation\n") and "### Original generation details" in report
     listed = _generation_markdown({**payload, "variable_input_contract_sha256": "abc",
                                    "verified_request_variant_count": 2}, design=design)
     assert "supports 2 listed requests" in listed and "fixed-trace input route" not in listed
@@ -357,6 +358,7 @@ def test_generation_reader_shows_ordered_non_scalar_values_and_unknowns_without_
     assert "Recorded answer: Not recorded" in front and "status: Not recorded" in front
     assert "[generation_report.json](<machine.json>)" in front
     assert "the actual human reviews it after an explicit response" in front
+    assert "explicit user authorization for this native production run and Stage 4" in front
     assert "live TypeSafe review commands are disabled" in front
     assert "unless a valid scoped TypeSafe delegation applies" not in front
     assert "[[1, 2], [3, 4]]" not in front
