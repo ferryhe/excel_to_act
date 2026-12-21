@@ -485,20 +485,9 @@ def _variations(root: Path, log: Log) -> dict:
     stage4 = conversion.read_json(root / revision["artifact"]["json"])
     if not stage4.get("verified_request_variant_count"):
         raise ValueError("第 5 步尚未包含已确认的变化场景矩阵。可以先核对保存情景，再回到第 3 步补齐场景。")
-    manifest_sha = conversion.hash_file(Path(stage4["bundle"]["manifest_path"]))
-    previous = conversion.current_revision(manifest, 5)
-    exceptions = []
-    for label, ref in (previous or {}).get("input_files", {}).items():
-        if label.startswith("exception:"):
-            path = checked_path(ref, "异常分支验证记录")
-            if conversion.read_json(path).get("bundle_manifest_sha256") == manifest_sha:
-                exceptions.append(path)
-    managed = _work_dir(root) / "exceptions"
-    if managed.is_dir():
-        exceptions.extend(path for path in sorted(managed.glob("*.json")) if path not in exceptions)
-    from excel_to_act.views.studio_probes import ensure_probes
+    from excel_to_act.views.studio_probes import prepare_exception_reports
 
-    exceptions = ensure_probes(root, stage4, exceptions, log)
+    exceptions = prepare_exception_reports(root, manifest, stage4, log)
     log("正在运行完整 Excel 对照矩阵，所有场景通过后才生成报告。")
     # A finite scalar-output ontology can reconstruct each required decision independently.
     scoped = conversion.read_json(root / conversion.current_revision(manifest, 3)["artifact"]["json"])

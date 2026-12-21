@@ -2014,6 +2014,10 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path],
         source_workbook = Path(workflow["source"]["workbook_path"])
         if hash_file(source_workbook) != source_sha:
             raise ValueError("source workbook changed before formal Stage 5 finalization")
+        if output_scope and exception_reports is None:
+            from excel_to_act.views.studio_probes import prepare_exception_reports
+
+            exception_reports = prepare_exception_reports(root, workflow, stage4, progress or (lambda _: None))
         try:
             acceptance = verify_branch_acceptance(layout, records, exception_reports or [], source_sha, manifest_sha, scope=scope)
         except BranchCoverageGaps as exc:

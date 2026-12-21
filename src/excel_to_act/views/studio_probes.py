@@ -87,6 +87,29 @@ def _excel_control(book_path, layout, raw, request, spec, target, directory):
     return outcome["excel"], json.loads((directory / "control.json").read_bytes())["cells"]
 
 
+def prepare_exception_reports(root: Path, workflow: dict, stage4: dict, log) -> list[Path]:
+    """Find recorded probes for this bundle and run its remaining declared tests."""
+    from excel_to_act.steps import conversion_workflow as wf
+    from excel_to_act.workbench.evidence import checked_path
+
+    manifest_sha = wf.hash_file(Path(stage4["bundle"]["manifest_path"]))
+    previous = wf.current_revision(workflow, 5)
+    existing = []
+    for label, ref in (previous or {}).get("input_files", {}).items():
+        if label.startswith("exception:"):
+            path = checked_path(ref, "异常分支验证记录")
+            if wf.read_json(path).get("bundle_manifest_sha256") == manifest_sha:
+                existing.append(path)
+    work = root / "studio-work"
+    work.mkdir(exist_ok=True)
+    if work.resolve() != work:
+        raise ValueError("Studio 的工作目录必须位于当前转换内。")
+    managed = work / "exceptions"
+    if managed.is_dir():
+        existing.extend(path for path in sorted(managed.glob("*.json")) if path not in existing)
+    return ensure_probes(root, stage4, existing, log)
+
+
 def ensure_probes(root: Path, stage4: dict, existing: list[Path], log) -> list[Path]:
     from excel_to_act.steps import conversion_workflow as wf
     from excel_to_act.steps.step5.workflow import _copy_bundle_files, _exact_case_matrix

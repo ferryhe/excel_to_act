@@ -5,6 +5,7 @@ import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 
 import pytest
 
@@ -396,7 +397,9 @@ def test_formal_report_and_step6_recheck_variation_coverage(tmp_path: Path, monk
         path.write_text(json.dumps(probe), encoding="utf-8")
         probes.append(path)
     monkeypatch.setattr(step5_workflow, "_stage4", lambda _root: (
-        {}, {"artifact": {"json_sha256": "stage4"}}, {"target_names": ["GP"], "bundle": {"files": files}}, bundle))
+        {}, {"artifact": {"json_sha256": "stage4"}}, {"target_names": ["GP"], "bundle": {
+            "files": files, "path": str(bundle), "manifest_path": str(model),
+        }}, bundle))
     records = [{"case_id": f"case-{index:02d}", "report": {"path": str(path)}, "formula_member_count": 1}
                for index, path in enumerate(reports)]
     for i, record in enumerate(records):
@@ -405,7 +408,7 @@ def test_formal_report_and_step6_recheck_variation_coverage(tmp_path: Path, monk
         evidence.write_text(json.dumps(normal), encoding="utf-8")
         record["model_result"] = {"path": str(evidence), "sha256": hash_file(evidence)}
 
-    def verify(actual_root, paths, approved, *_args):
+    def verify(actual_root, paths, approved, *_args, **_kwargs):
         assert actual_root == root and paths == reports and approved == contract
         return records, {}
 
@@ -479,6 +482,59 @@ def test_formal_report_and_step6_recheck_variation_coverage(tmp_path: Path, monk
     report["variation_coverage"]["single_count"] = 1
     with pytest.raises(ValueError, match="variation coverage differs"):
         seven_stage._require_stage5(report, source_sha, "stage4")
+    if with_faults:
+        _check_output_scope_cli_probes(monkeypatch, root, reports, probes, catalog, source_sha, contract)
+
+
+def _check_output_scope_cli_probes(monkeypatch, root, reports, probes, catalog, source_sha, contract):
+    from excel_to_act.steps.step5 import output_scope, supplement
+    from excel_to_act.views import studio_probes
+
+    scope = SimpleNamespace(expected=dict.fromkeys(catalog["sites"], 1), targets={"GP": "S!D1"},
+                            summary=lambda _: {})
+    monkeypatch.setattr(output_scope, "load_scope", lambda *_: scope)
+    monkeypatch.setattr(output_scope, "scope_markdown", lambda _: "")
+    monkeypatch.setattr(supplement, "run_supplement", lambda *_args, **_kwargs: {
+        "schema_version": "step5.supplement.v1", "scope": "exploratory", "updates_formal_support": False,
+        "source_sha256": source_sha, "stage4_artifact_sha256": "stage4", "status": "not_run", "results": [],
+    })
+    request_paths = [Path(case["public_request"]["path"]) for case in contract["support_domain"]["cases"]]
+    monkeypatch.setattr(step5_workflow, "validate_generated", lambda _root, *, request_path, **_kwargs: {
+        "status": "pass", "validation": str(reports[request_paths.index(request_path)]),
+    })
+    monkeypatch.setattr(step5_workflow, "capture_oracle",
+                        lambda _root, *, validation_path: {"status": "pass", "artifact": str(validation_path)})
+    monkeypatch.setattr(step5_workflow, "reconcile",
+                        lambda _root, report, *_args, **_kwargs: {"status": "pass", "artifact": str(report)})
+    calls = []
+
+    def ensure(actual_root, _stage4, existing, log):
+        assert actual_root == root and not existing and (root / "studio-work").is_dir()
+        calls.append(actual_root)
+        log("Probe status should not be printed to the CLI JSON stream")
+        return probes
+
+    monkeypatch.setattr(studio_probes, "ensure_probes", ensure)
+    invalid = root / "invalid_probe.json"
+    invalid.write_text(json.dumps({**json.loads(probes[0].read_bytes()), "match": False}), encoding="utf-8")
+    for name in ("run-variations", "finalize-cases"):
+        args = ["step5", name, "--workflow", str(root)]
+        if name == "finalize-cases":
+            args += [item for path in reports for item in ("--case-report", str(path))]
+        before = len(calls)
+        passed = CliRunner().invoke(app, [*args, "--output-scope"])
+        assert passed.exit_code == 0, passed.stdout
+        assert len(json.loads(passed.stdout)["exception_branch_tests"]["probes"]) == 2
+        assert len(calls) == before + 1
+        explicit = CliRunner().invoke(app, [*args, "--output-scope", *(
+            item for path in probes for item in ("--exception-report", str(path)))])
+        assert explicit.exit_code == 0, explicit.stdout
+        for options, reason in ((["--output-scope", "--exception-report", str(invalid)], "inconsistent match"),
+                                (["--output-scope", "--exception-report", str(probes[0])], "tests missing"),
+                                ([], "tests missing")):
+            blocked = CliRunner().invoke(app, [*args, *options])
+            assert blocked.exit_code == 1 and reason in json.loads(blocked.stdout)["reason"]
+        assert len(calls) == before + 1
 
 
 def test_saved_reconciliation_cannot_replace_the_formal_variation_report(tmp_path: Path, monkeypatch) -> None:

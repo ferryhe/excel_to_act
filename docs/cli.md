@@ -415,7 +415,17 @@ foreach ($case in $cases) {
 excel-to-act step5 finalize-cases --workflow WORKFLOW_DIR @caseReports --exception-report FAULT.json
 ```
 
-Both `run-variations` and `finalize-cases` accept repeated `--exception-report FILE` options. Omit them if there are no declared fault tests. Use one report per arm. Run the injection in a private copy with macros and external links disabled and in the corresponding generated Python calculation. Keep the ordinary control results intact.
+For a finite scalar-output design, use the same fault checks as Studio on either route.
+
+```powershell
+excel-to-act step5 run-variations --workflow WORKFLOW_DIR --output-scope
+# To resume from existing case receipts, use this command instead.
+excel-to-act step5 finalize-cases --workflow WORKFLOW_DIR @caseReports --output-scope
+```
+
+With `--output-scope` and no `--exception-report`, both commands reuse matching fault evidence and run missing declared `#N/A` tests for `IFERROR` and `IFNA` in a private Excel copy and isolated Python model. Resuming can therefore require Excel. Keep the receipts with the workflow for delivery.
+
+For other declared faults or manual verification, repeat `--exception-report FILE` once per declared arm. An explicit list must be complete. Neither command fills gaps in that list or replaces invalid evidence. Without `--output-scope`, the CLI still requires explicit receipts for all declared tests. Run each injection in a private copy with macros and external links disabled and in the corresponding generated Python calculation. Keep the ordinary control results intact.
 
 Each JSON report supplies `arm`, `case_id`, `source_sha256`, `bundle_manifest_sha256` (the SHA-256 of the generated manifest file), `cell`, `original_formula`, `forced_cell`, `forced_value`, and `control` with the two ordinary cell values keyed by qualified address. Record the isolated Python `branch_hits` mask of 2 for that site, `excel` and `python` equal to the declared expected result, `match: true` and `included_in_coverage: false`. Missing, duplicate, stale or unrelated probes block acceptance. A dedicated test resolves its gap without changing measured counts. Step 5 records the absolute path and file digest for each arm, even for matching filenames. Step 6 rereads those files and repeats the checks against the current package and reconciled controls.
 

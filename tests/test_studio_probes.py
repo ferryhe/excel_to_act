@@ -6,7 +6,7 @@ import pytest
 
 from excel_to_act.steps import conversion_workflow as wf
 from excel_to_act.steps.step5 import scenario_excel, workflow
-from excel_to_act.views import studio_probes
+from excel_to_act.views import studio_actions, studio_probes
 
 
 def test_python_probe_instruments_the_generated_family_variant(tmp_path, monkeypatch):
@@ -86,6 +86,48 @@ def test_exception_probe_checks_supported_handler_and_fallback(tmp_path, monkeyp
             "match": True, "included_in_coverage": False, "excel": 0,
             "source_sha256": stage["source_sha256"], "bundle_manifest_sha256": wf.hash_file(manifest),
         }
+
+
+@pytest.mark.parametrize("output_scope", [False, True])
+def test_studio_variations_reuses_current_probes_and_prepares_once(tmp_path, monkeypatch, output_scope):
+    def write(path, value):
+        path.write_bytes(wf.json_bytes(value))
+        return path
+
+    managed = tmp_path / "studio-work" / "exceptions"
+    managed.mkdir(parents=True)
+    model = write(tmp_path / "model_manifest.json", {})
+    stage4 = write(tmp_path / "generation_report.json", {"verified_request_variant_count": 1,
+                                                         "bundle": {"manifest_path": str(model)}})
+    stage3 = write(tmp_path / "design.json", {
+        "ontology": {"schema_version": "step3.ontology.v2" if output_scope else "step3.ontology.v1"},
+    })
+    current = write(managed / "current.json", {"bundle_manifest_sha256": wf.hash_file(model)})
+    supplied = write(managed / "supplied.json", {})
+    stale = write(tmp_path / "stale.json", {"bundle_manifest_sha256": "old-bundle"})
+    previous = {"input_files": {f"exception:{path.stem}": {"path": str(path), "sha256": wf.hash_file(path)}
+                                for path in (current, stale)}}
+    monkeypatch.setattr(wf, "require_stage_approved", lambda *_: ({}, {"artifact": {"json": stage4.name}}))
+    monkeypatch.setattr(wf, "current_revision", lambda _, stage: {3: {"artifact": {"json": stage3.name}},
+                                                                  5: previous}[stage])
+    steps = []
+    prepared = tmp_path / "prepared.json"
+
+    def ensure(root, report, existing, log):
+        assert root == tmp_path and report == wf.read_json(stage4)
+        assert existing == [current, supplied]
+        steps.append("probe")
+        return [*existing, prepared]
+
+    def run(root, *, exception_reports, output_scope, progress):
+        assert root == tmp_path and exception_reports == [current, supplied, prepared]
+        steps.append(output_scope)
+        return {"status": "pass"}
+
+    monkeypatch.setattr(studio_probes, "ensure_probes", ensure)
+    monkeypatch.setattr(workflow, "run_variations", run)
+    assert studio_actions._variations(tmp_path, lambda _: None) == {"status": "pass"}
+    assert steps == ["probe", output_scope]
 
 
 @pytest.mark.parametrize(("native_formula", "valid"), [

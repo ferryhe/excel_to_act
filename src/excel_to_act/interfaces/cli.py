@@ -968,10 +968,11 @@ def step5_reconcile(
 def step5_run_variations(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
     output_scope: bool = typer.Option(False, "--output-scope",
-                                     help="Verify every approved scalar output against finite source traces and probe new combinations."),
+                                     help="Verify the approved scalar outputs and probe new combinations. "
+                                          "Runs missing declared fault tests in Excel when no reports are supplied."),
     exception_report: list[Path] | None = typer.Option(
         None, "--exception-report", exists=True, dir_okay=False, readable=True,
-        help="Repeat for each reviewed error-injection test",
+        help="Repeat for each reviewed error-injection test. With --output-scope, supplying reports disables automatic fault tests.",
     ),
 ) -> None:
     """Run every approved case in Excel and Python and prepare formal Step 5 review."""
@@ -987,15 +988,16 @@ def step5_finalize_cases(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
     case_report: list[Path] = typer.Option(..., "--case-report", exists=True, dir_okay=False, readable=True),
     output_scope: bool = typer.Option(False, "--output-scope",
-                                     help="Verify every approved scalar output against finite source traces and probe new combinations."),
+                                     help="Verify the approved scalar outputs and probe new combinations. "
+                                          "Runs missing declared fault tests in Excel when no reports are supplied."),
     exception_report: list[Path] | None = typer.Option(
         None, "--exception-report", exists=True, dir_okay=False, readable=True,
-        help="Error-injection probe kept outside the branch coverage denominator",
+        help="Repeat for each reviewed error-injection test. With --output-scope, supplying reports disables automatic fault tests.",
     ),
 ) -> None:
     """Create one formal Stage 5 pair from every current approved exact-case receipt."""
     _reject_upstream_write(workflow)
-    result = finalize_cases(workflow, case_report, exception_reports=exception_report or [], output_scope=output_scope)
+    result = finalize_cases(workflow, case_report, exception_reports=exception_report, output_scope=output_scope)
     _emit_json(result)
     if result.get("status") != "pass":
         raise typer.Exit(code=1)
