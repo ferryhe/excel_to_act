@@ -158,6 +158,7 @@ jobs:
         run: |
           python -m pytest --junitxml="$RUNNER_TEMP/studio-browser.xml" \
             tests/test_studio_browser.py::test_studio_round_trip \
+            tests/test_studio_projects.py::test_studio_projects_switch_reopen_restart_in_browser \
             tests/test_live_ui.py::test_live_browser_saves_previews_and_adopts_suggestions \
             tests/test_studio_approvals.py::test_approval_lifecycle_in_browser \
             tests/test_studio_locale.py::test_studio_locale_and_theme \

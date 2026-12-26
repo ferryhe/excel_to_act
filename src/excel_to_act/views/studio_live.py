@@ -13,6 +13,7 @@ from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.views import studio_drafts as drafts
 from excel_to_act.views.studio import _snapshot, _step3_snapshot
 from excel_to_act.views.studio_guidance import guide_workflow
+from excel_to_act.views.studio_project import MANIFEST, ProjectSessions
 from excel_to_act.workbench.evidence import stage_report, submitted_cases
 from excel_to_act.workbench.ontology import BATCH_SIZE, remaining_objects
 
@@ -200,7 +201,7 @@ class Job:
 
 
 class Studio:
-    def __init__(self, projects: Path, project: str = ""):
+    def __init__(self, projects: Path, project: str = "", *, mcp_registry: Path | None = None):
         self.projects = projects.resolve()
         self.projects.mkdir(parents=True, exist_ok=True)
         self.default = project
@@ -212,19 +213,26 @@ class Studio:
         self.verified = {}
         self._validated_preview = set()
         self._cell_names = {}
-        if project:
+        self.project_sessions = ProjectSessions(mcp_registry)
+        if project and not self._has_config(self.projects / _component(project)):
             self.root(project)
 
     def list_projects(self):
         return sorted(p.name for p in self.projects.iterdir()
-                      if (p / "workflow" / workflow.MANIFEST_NAME).is_file()
-                      and (p / "workflow").resolve() == p / "workflow")
+                      if self._has_workflow(p) or self._has_config(p))
+
+    def _has_workflow(self, folder):
+        path = folder / "workflow"
+        return (path / workflow.MANIFEST_NAME).is_file() and path.resolve() == path
+
+    def _has_config(self, folder):
+        return (folder / MANIFEST).is_file() and folder.resolve() == folder
 
     def root(self, project):
-        path = self.projects / _component(project) / "workflow"
-        if path.resolve() != path or not (path / workflow.MANIFEST_NAME).is_file():
+        folder = self.projects / _component(project)
+        if not self._has_workflow(folder):
             raise ValueError("未找到工作流项目")
-        return path
+        return folder / "workflow"
 
     def snapshot(self, project, *, verify=False):
         from excel_to_act.views.studio_actions import action_catalog, batch_action
@@ -314,9 +322,17 @@ class Studio:
             actions.append(batch_action())
         return data
 
-    def page(self, project=None):
+    def page(self, project=None, previous=None):
+        if previous:
+            self.project_sessions.close(previous)
         choices = self.list_projects()
         project = project or self.default or next(iter(choices), "")
+        if project:
+            folder = self.projects / _component(project)
+            if self._has_config(folder) and not self._has_workflow(folder):
+                context = self.project_sessions.open(folder, project)
+                return {"title": context["title"], "origin": "project", "stages": [], "projectContext": context,
+                        "fingerprint": "", "source": {}, "live": {"project": project, "projects": choices}}
         if project:
             data = self.snapshot(project)
             root = self.root(project)
@@ -415,27 +431,35 @@ class Studio:
             return self._start(folder / "workflow", lambda log: {**create_project(path, folder, log),
                                                                   "project": project})
 
+    def require_excel_grant(self, grant, project, manifest):
+        with self.lock:
+            if not self.chat_mcp_port or self._chat_grants.get(grant) != (project, manifest):
+                raise PermissionError("项目查询未授权或已失效，请重新勾选。")
+
     def post(self, operation, body):
+        if operation in ("project-close", "project-access", "project-artifact", "project-chat"):
+            return self.project_sessions.post(operation, body)
         if operation in ("pause", "resume"):
             with self.lock:
                 return self.jobs[body["id"]].control(operation == "pause")
         project = body["project"]
-        root = self.root(project)
         if operation == "chat-mcp":
             with self.lock:
-                if not self.chat_mcp_port or type(body.get("enabled")) is not bool:
-                    raise ValueError("当前工作台未启用项目查询。")
-                if not body["enabled"]:
+                if body.get("enabled") is False:
                     grant = body.get("grant")
                     if self._chat_grants.get(grant, (None,))[0] == project:
                         del self._chat_grants[grant]
                     return {"grant": ""}
+                if not self.chat_mcp_port or body.get("enabled") is not True:
+                    raise ValueError("当前工作台未启用项目查询。")
+                root = self.root(project)
                 manifest = workflow.hash_file(root / workflow.MANIFEST_NAME)
                 if body.get("manifest") != manifest:
                     raise ValueError("工作流已发生变化，请刷新")
                 grant = secrets.token_urlsafe(32)
                 self._chat_grants[grant] = (project, manifest)
                 return {"grant": grant}
+        root = self.root(project)
         if operation == "display":
             message, answer = body.get("message"), body.get("answer")
             if not all(isinstance(x, str) and x.strip() and len(x) <= 4000 for x in (message, answer)):
@@ -546,11 +570,9 @@ class Studio:
             context = {"includeMatrix": body.get("includeMatrix") is True}
             if mode == "chat" and body.get("conversation") is True:
                 if body.get("useMcp") is True:
-                    with self.lock:
-                        if not self.chat_mcp_port or self._chat_grants.get(body.get("mcpGrant")) != (
-                                live["project"], live["manifest"]):
-                            raise ValueError("项目查询未授权或已失效，请重新勾选。")
+                    self.require_excel_grant(body.get("mcpGrant"), live["project"], live["manifest"])
                     context["chat_mcp_port"] = self.chat_mcp_port
+                    context["chat_mcp_grant"] = body["mcpGrant"]
                 context.update(conversation=True, last_error=str(body.get("issue") or "")[:1500])
                 context["includeMatrix"] = context["includeMatrix"] and stage == 3 and any(
                     a["id"] == "step3-input" and not a.get("disabledReason") for a in live["actions"])

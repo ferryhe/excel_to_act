@@ -32,8 +32,8 @@ def _accepts_gzip(headers):
 
 
 def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: bool = False,
-                password: str | None = None):
-    studio = Studio(projects, project)
+                password: str | None = None, mcp_registry: Path | None = None):
+    studio = Studio(projects, project, mcp_registry=mcp_registry)
     if password is None:
         password = secrets.token_urlsafe(24)
     if len(password) < 16 or not password.isascii() or not password.isprintable() or not password.strip():
@@ -107,13 +107,24 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
             if host not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"):
                 return self._send({"error": "仅限本机访问"}, code=403)
             origin = self.headers.get("Origin")
+            if self.command == "POST" and url.path in ("/api/project-query", "/api/excel-query-access"):
+                credential = self.headers.get("Authorization", "")
+                if origin or not credential.startswith("Bearer "):
+                    raise PermissionError("项目工具查询需要当前 Agent 的只读授权。")
+                body = self._json_body()
+                grant = credential.removeprefix("Bearer ")
+                if url.path == "/api/excel-query-access":
+                    studio.require_excel_grant(grant, body["project"], body["manifest"])
+                    return self._send({})
+                return self._send(studio.project_sessions.query(
+                    body["context"], grant, body["tool"], body["arguments"]))
             if (self.command == "POST" or origin) and origin != "http://" + host:
                 return self._send({"error": "请从本机工作台操作"}, code=403)
             if not secrets.compare_digest(self.headers.get("Authorization", "").encode(), authorization):
                 return self._send({"error": "Studio login required"}, code=401)
             if self.command == "GET":
                 if url.path == "/":
-                    data = studio.page(params.get("project"))
+                    data = studio.page(params.get("project"), params.get("context"))
                     live = data["live"]
                     live.update(token=project_token(live["project"]), createToken=create_token)
                     return self._send(render_studio(data), "text/html")
@@ -138,22 +149,29 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
                     raise PermissionError("项目会话已变更，请刷新页面")
                 if url.path == "/api/create":
                     self._check_token(create_token)
-                size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= (512 if url.path == "/api/create" else 16) * 1024**2:
-                    raise ValueError("请求为空或超出大小限制")
-                raw = self.rfile.read(size)
-                self._post_body_read = True
                 if url.path == "/api/create":
-                    result = studio.create(params["project"], params["filename"], BytesIO(raw))
+                    result = studio.create(params["project"], params["filename"], BytesIO(self._read_body(512)))
                     return self._send({**result, "jobToken": project_token(params["project"])})
-                body = json.loads(raw)
-                if not isinstance(body, dict):
-                    raise ValueError("请求格式无效")
+                body = self._json_body()
                 operation = url.path[5:]
                 owner = studio.jobs[body["id"]].project if operation in ("pause", "resume") else body["project"]
                 self._check_token(tokens.get(owner))
                 return self._send(studio.post(operation, body))
             self._send({"error": "未知地址"}, code=404)
+
+        def _read_body(self, max_mb):
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= max_mb * 1024**2:
+                raise ValueError("请求为空或超出大小限制")
+            raw = self.rfile.read(size)
+            self._post_body_read = True
+            return raw
+
+        def _json_body(self):
+            body = json.loads(self._read_body(16))
+            if not isinstance(body, dict):
+                raise ValueError("请求格式无效")
+            return body
 
         def do_GET(self):
             try:
@@ -178,4 +196,5 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
     server.password = password
     if chat_mcp:
         studio.chat_mcp_port = server.server_port
+        studio.project_sessions.port = server.server_port
     return server

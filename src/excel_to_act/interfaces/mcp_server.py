@@ -1,8 +1,10 @@
 """Local MCP adapter. One process serves exactly one existing Studio project."""
 
 from pathlib import Path
+import json
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
+from urllib.request import ProxyHandler, Request, build_opener
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -52,9 +54,12 @@ def _matrix(data: dict, source: str) -> dict:
 
 
 def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals: bool = False,
-             expected_manifest: str | None = None) -> FastMCP:
+             expected_manifest: str | None = None, studio_grant: str | None = None) -> FastMCP:
     if not projects.is_dir() or not project:
         raise ValueError("请选择已存在的工作台项目")
+    if studio_grant is not None and (not expected_manifest or allow_proposals):
+        raise ValueError("工作台授权仅限当前工作流的只读查询。")
+    loopback = build_opener(ProxyHandler({})) if studio_grant is not None else None
     studio = Studio(projects, project)
     root = studio.root(project)
     server = FastMCP("excel-to-act", log_level="WARNING", instructions=(
@@ -69,6 +74,15 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
     def check_manifest(current):
         if expected_manifest is not None and current != expected_manifest:
             raise ValueError("工作流版本已变更，请刷新工作台并重新授权项目查询。")
+        if studio_grant is not None:
+            request = Request(f"http://127.0.0.1:{port}/api/excel-query-access",
+                              data=json.dumps({"project": project, "manifest": current}).encode(),
+                              headers={"Authorization": f"Bearer {studio_grant}", "Content-Type": "application/json"})
+            try:
+                with loopback.open(request, timeout=5):
+                    pass
+            except OSError as exc:
+                raise PermissionError("项目查询未授权或已失效，请重新勾选。") from exc
 
     def snapshot():
         data = studio.snapshot(project)
