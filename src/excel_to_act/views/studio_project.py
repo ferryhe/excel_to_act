@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 import re
 import secrets
 from threading import Lock
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 
 MANIFEST = "studio.json"
@@ -74,6 +74,14 @@ def _artifact(root, label, at):
     resolved = (root / label).resolve()
     _require(resolved.is_relative_to(root), at, "文件位于项目目录之外")
     return resolved
+
+
+def _artifact_content(root, path):
+    with _artifact(root, path, "artifacts").open("rb") as file:
+        content = file.read(1_000_001)
+    if len(content) > 1_000_000:
+        raise ValueError("产物超过 1 MB，无法在工作台预览。")
+    return content
 
 
 def _manifest(root, project):
@@ -243,9 +251,10 @@ class ProjectSessions:
                 del service["reason"]
 
         context["id"] = context_id = secrets.token_urlsafe(24)
+        context["revision"] = revision
         with self._lock:
             self._contexts[context_id] = {"root": root, "revision": revision, "definitions": definitions,
-                                          "context": context, "grant": "", "history": []}
+                                          "context": context, "grant": "", "grantVersion": 0, "history": []}
         return context
 
     def _current(self, session):
@@ -276,6 +285,68 @@ class ProjectSessions:
         self._current(session)
         return session
 
+    def bind_conversation(self, body):
+        session = self._session(body["context"], body["project"])
+        with self._lock:
+            grant, version = session["grant"], session["grantVersion"]
+        return lambda: self.conversation(body, session, grant, version)
+
+    def conversation(self, body, session, grant, grant_version):
+        from excel_to_act.views.studio_codex import ask_project
+
+        context_id, project = body["context"], body["project"]
+        context = session["context"]
+        if (body.get("configRevision", session["revision"]) != session["revision"]
+                or body.get("grantVersion", grant_version) != grant_version
+                or body.get("useMcp", bool(grant)) is not bool(grant)):
+            raise PermissionError(_EXPIRED)
+        step = next((row for row in context["steps"] if row["id"] == body.get("step")), None)
+        if step is None and (context["steps"] or body.get("step") is not None):
+            raise PermissionError(_EXPIRED)
+        tools = {ref: tool for ref, tool in context["tools"].items() if tool["available"]} if grant else {}
+
+        def check_live():
+            if grant:
+                with self._lock:
+                    if self._contexts.get(context_id) is not session or session["grant"] != grant:
+                        raise PermissionError(_EXPIRED)
+
+        def check():
+            check_live()
+            self._current(session)
+
+        def run(history, invoke, log, _check_cancel):
+            check()
+            answer = ask_project(context, step, body["message"], history, body.get("locale"), self.port, grant,
+                                 invoke=invoke)
+            return {"answer": answer}
+
+        def verified_links(ref, result):
+            data = result.get("structuredContent")
+            if result.get("isError") or not isinstance(data, dict):
+                return []
+            artifact = data.get("artifact")
+            candidates = [candidate for row in context["steps"] for candidate in row["artifacts"]
+                          if row is step and candidate["path"] == artifact and candidate["available"]]
+            if not candidates:
+                return []
+            try:
+                content = _artifact_content(session["root"], artifact)
+                digest = sha256(content).hexdigest()
+                if data.get("artifactSha256", digest) != digest:
+                    return []
+            except (OSError, ValueError):
+                return []
+            query = urlencode({"project": project, "step": step["id"], "artifact": artifact,
+                               "projectRevision": session["revision"], "artifactSha256": digest})
+            return [{"url": "/?" + query, "label": artifact}]
+
+        return {"version": ["project", session["revision"], session["definitions"], bool(grant), tools],
+                "scope": {"configRevision": session["revision"], "authorized": bool(grant),
+                          "grantVersion": grant_version, "stepTitle": step["title"] if step else context["title"]},
+                "check": check, "check_live": check_live, "run": run, "tools": tools,
+                "query": lambda ref, args: self.query(context_id, grant, ref, args), "link": verified_links}
+
     def post(self, operation, body):
         context_id, project = body["context"], body["project"]
         if operation == "project-close":
@@ -286,7 +357,9 @@ class ProjectSessions:
                 session = self._contexts.get(context_id)
                 if session and session["context"]["project"] == project:
                     session["grant"] = ""
-            return {"enabled": False}
+                    session["grantVersion"] += 1
+                    return {"enabled": False, "grantVersion": session["grantVersion"]}
+            return {"enabled": False, "grantVersion": 0}
         session = self._session(context_id, project)
         context = session["context"]
         if operation == "project-access" and body.get("enabled") is True:
@@ -296,17 +369,18 @@ class ProjectSessions:
                 if self._contexts.get(context_id) is not session:
                     raise PermissionError(_EXPIRED)
                 session["grant"] = secrets.token_urlsafe(32)
-            return {"enabled": True}
+                session["grantVersion"] += 1
+                return {"enabled": True, "grantVersion": session["grantVersion"]}
 
         step = next((row for row in context["steps"] if row["id"] == body.get("step")), None)
         if operation == "project-artifact":
             path = body.get("path")
             if not step or not any(item["path"] == path for item in step["artifacts"]):
                 raise ValueError("当前步骤未声明此产物。")
-            with _artifact(session["root"], path, "artifacts").open("rb") as file:
-                content = file.read(1_000_001)
-            if len(content) > 1_000_000:
-                raise ValueError("产物超过 1 MB，无法在工作台预览。")
+            content = _artifact_content(session["root"], path)
+            if "artifactSha256" in body and (body.get("projectRevision") != session["revision"]
+                    or body["artifactSha256"] != sha256(content).hexdigest()):
+                raise PermissionError("产物版本已更改，请重新获取链接。")
             return {"text": content.decode("utf-8")}
         if operation != "project-chat":
             raise ValueError("不支持的项目操作。")

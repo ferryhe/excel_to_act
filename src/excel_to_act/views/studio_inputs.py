@@ -222,9 +222,9 @@ def verify_and_save(source, digest, trace, fields, language, log, *, out, origin
     return report
 
 
-def recommendation_intent(message, language):
+def recommendation_intent(message, language, *, invoke=None):
     schema = codex._schema(intent={"type": "string", "enum": ["verify_inputs", "chat"]}, target=codex._TEXT)
-    result = codex._invoke({
+    result = (invoke or codex._invoke)({
         "task": "只判断本条消息的意图。要求识别、推荐、倒推或实算验证影响输出的输入，选择 verify_inputs。"
                 "例如‘先识别影响 GP 的输入，分类后用 Excel 实算’。如明确指定单个输出名称或 Sheet!地址，"
                 "target 原文返回该名称或地址，其他情况返回空字符串。问答、解释、只讨论不实算、"

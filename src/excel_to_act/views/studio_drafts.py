@@ -85,6 +85,11 @@ def read_state(root: Path, binding: str, target: int | None = None) -> tuple[int
     return (row[0], json.loads(row[1]), messages) if row else (0, None, messages)
 
 
+def current_version(root: Path, binding: str) -> int:
+    with closing(_database(root)) as db:
+        return db.execute("SELECT coalesce(max(version),0) FROM drafts WHERE binding=?", (binding,)).fetchone()[0]
+
+
 def empty_packet(data: dict) -> dict:
     return {"schema_version": "studio.draft.v1", "fingerprint": data["fingerprint"],
             "log": [], "handled": [], "suggestions": []}

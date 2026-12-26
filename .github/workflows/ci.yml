@@ -161,6 +161,7 @@ jobs:
             tests/test_studio_browser.py::test_live_reconciliation_is_lazy_read_only_and_drops_outdated_responses \
             tests/test_studio_browser.py::test_live_reconciliation_receipts_keep_status_and_scope \
             tests/test_studio_projects.py::test_studio_projects_switch_reopen_restart_in_browser \
+            tests/test_studio_conversation.py::test_conversation_browser_navigation_disconnect_and_interrupt \
             tests/test_live_ui.py::test_live_browser_saves_previews_and_adopts_suggestions \
             tests/test_studio_approvals.py::test_approval_lifecycle_in_browser \
             tests/test_studio_locale.py::test_studio_locale_and_theme \

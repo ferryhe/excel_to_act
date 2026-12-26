@@ -71,14 +71,464 @@ function conversationNotes(recent:ChatMessage[]) {
   }
   messages.scrollTop=messages.scrollHeight;
 }
-function applyProposal() {
-  if (!proposal || !stageChat || baselineMode || !canConfigureMatrix() || jobBusy) return;
-  const {action,instruction,inputs,outputs}=proposal;
+function applyProposal(selected=proposal) {
+  if (!selected || !stageChat || baselineMode || !canConfigureMatrix() || jobBusy) return;
+  const {action,instruction,inputs,outputs}=selected;
   if (action==="repair") {
     matrixJob("diagnose",t("预览情景修订","Preview case changes"),{message:instruction,excel:false});
     return;
   }
   matrixJob("generate",t("生成矩阵草稿","Generate draft"),{auto:true,inputs,outputs:outputs.join("\n"),message:instruction});
+}
+
+type ConversationTransport = "app" | "cli";
+type ConversationStatus = "pending" | "running" | "completed" | "interrupted" | "error";
+interface ConversationScope {
+  stage?:Stage; step?:string; stepTitle?:string; keys?:string[]; manifest?:string; fingerprint?:string; version?:number;
+  stageRevision?:number; matrixRevision?:string; configRevision?:string;
+  grantVersion?:number;
+  conversation?:boolean; includeMatrix?:boolean; issue?:string;
+}
+interface ConversationTurn {
+  project:string; request:string; message:string; status:ConversationStatus; transport:ConversationTransport;
+  scope:ConversationScope; cursor:string; answer:string; error?:string; notice?:string; thread?:string; turn?:string;
+  proposal?:ChatProposal; suggestions?:Suggestion[]; tools:{service:string; tool:string; callId:string; status:ConversationStatus}[];
+  links:{url:string; label:string}[];
+}
+interface ConversationState {turns:ConversationTurn[]; busy?:boolean; unchanged?:boolean; more?:boolean}
+interface ConversationStart extends ConversationScope {
+  message:string; request:string; transport:ConversationTransport; locale:string; useMcp?:boolean; mcpGrant?:string;
+}
+interface SavedConversation extends Omit<ConversationStart,"mcpGrant"> {
+  project:string; context?:string; grantProof?:string;
+}
+let conversationUI:ConversationUI|undefined;
+
+const conversationActive=(status:ConversationStatus)=>status==="pending" || status==="running";
+function conversationLabel(status:ConversationStatus) {
+  return ({pending:t("等待连接","Connecting"),running:t("处理中","Working"),completed:t("已完成","Completed"),
+    interrupted:t("已中断","Interrupted"),error:t("失败","Failed")})[status];
+}
+function conversationError(code:string,transport:ConversationTransport) {
+  return ({login:transport==="cli"?t("请运行 codex login 后重试。","Run codex login and retry."):
+    t("请在 Studio 专用的 Codex 目录登录后重试。也可以使用 CLI。",
+      "Sign in to the dedicated Studio Codex profile and retry, or use the CLI."),
+    profile:t("Studio 的 Codex 专用目录或只读配置不可用。","The Studio Codex profile or read-only configuration is unavailable."),
+    connection:t("与 Codex 的连接已中断。","The connection to Codex ended."),
+    startup:t("无法启动 Codex App Server。请检查 Codex CLI 版本。","Could not start Codex App Server. Check the Codex CLI version."),
+    quota:t("Codex 已达到额度或速率限制。","Codex reached a quota or rate limit."),
+    scope:t("项目版本或只读授权已变更。请刷新项目后重新提问。","The project version or read-only permission changed. Refresh the project before asking again."),
+    timeout:t("Codex 等待超时。","Codex timed out.")}[code] || t("Codex 未能完成请求。","Codex could not complete the request."));
+}
+
+function sourceLink(value:string) {
+  let url:URL;
+  try { url=new URL(value); } catch { return; }
+  if (url.username || url.password || !["http:","https:"].includes(url.protocol) ||
+      url.hostname===location.hostname || url.hostname==="localhost" || url.hostname==="[::1]" ||
+      url.hostname.startsWith("127.")) return;
+  return url;
+}
+
+function currentConversationLink(value:string, scope:ConversationScope) {
+  const url=studioDisplayUrl(value);
+  if (!url || !currentStudioLink(url.searchParams) || scope.manifest!==live.manifest ||
+      scope.fingerprint!==data.fingerprint || scope.version!==version) return;
+  const {stage,view,available}=studioLinkTarget(url.searchParams);
+  if (!available) return;
+  const index=stagePage(stage);
+  if (studioArtifactViews.has(view) && !Object.hasOwn(artifactPanelChoices(index,stageReport(index),false).choices,view)) return;
+  return url;
+}
+
+class ConversationUI {
+  private turns=new Map<string,ConversationTurn>();
+  private list=document.createElement("div");
+  private connection=document.createElement("div");
+  private earlier=document.createElement("button");
+  private pending?:ConversationStart;
+  private receipt?:SavedConversation;
+  private unreceived?:SavedConversation;
+  private recoveryUnavailable=false;
+  private preparing=false;
+  private clearComposer=false;
+  private visualScopes=new Map<string,string>();
+  private active?:string;
+  private timer?:number;
+  private connectionError?:"offline"|"expired";
+  private stopping=false;
+  private older=false;
+  private readonly key:string;
+  private input=$<HTMLTextAreaElement>("codex-input");
+  private sendButton=document.querySelector<HTMLButtonElement>('#codex-form button[value="chat"]');
+  private cli=$<HTMLButtonElement>("conversation-cli");
+
+  constructor(private binding:{project:string; context?:string}, private capture:()=>ConversationScope,
+              private label:(scope:ConversationScope)=>string, private workbook=false,
+              private view=()=>"") {
+    this.key=`studio.conversation.pending.${binding.project}`;
+    try {
+      const draft=sessionStorage.getItem(this.key+".composer");
+      if (draft && !this.input.value) this.input.value=draft;
+      sessionStorage.removeItem(this.key+".composer");
+    } catch { /* Composer text is still available in this tab. */ }
+    this.cli.hidden=false;
+    this.cli.onclick=()=>{
+      $<HTMLDetailsElement>("chat-options").open=false;
+      this.send(this.input.value.trim(),"cli");
+    };
+    this.list.id="conversation-messages";
+    this.earlier.type="button";
+    this.earlier.onclick=()=>void this.load(this.turns.size);
+    this.connection.setAttribute("role","status");
+    this.list.onclick=event=>this.control(event);
+    void this.load();
+  }
+
+  private call(body:{action:string; [key:string]:unknown}) {
+    const request={...this.binding,...body,summary:true};
+    if (body.action==="state") {
+      const params=new URLSearchParams();
+      for (const [key,value] of Object.entries(request)) if (value!==undefined) params.set(key,String(value));
+      return api<ConversationState>("/api/conversation?" + params);
+    }
+    return api<ConversationState>("/api/conversation",request);
+  }
+
+  get busy() { return this.preparing || Boolean(this.active || this.pending); }
+
+  lastAnswer() { return Array.from(this.turns.values()).findLast(turn=>turn.status==="completed")?.answer; }
+
+  private merge(rows:ConversationTurn[]) {
+    for (const row of rows) {
+      if (row.project!==this.binding.project) continue;
+      this.turns.set(row.request,row);
+      if (conversationActive(row.status)) this.active=row.request;
+      else if (this.active===row.request) {
+        this.active=undefined;
+        this.stopping=false;
+      }
+      if (this.pending?.request===row.request) this.acknowledge();
+      if (!conversationActive(row.status) && this.visualScopes.has(row.request)) {
+        const original=this.visualScopes.get(row.request);
+        this.visualScopes.delete(row.request);
+        if (this.workbook && row.status==="completed" && !row.proposal && !this.input.value && original===this.view() &&
+            !row.links.length && !extractStudioLinks(row.answer).links.size && requestedVisual(row.message))
+          projectMessage({role:"assistant",content:row.answer});
+      }
+    }
+  }
+
+  private acknowledge() {
+    try { sessionStorage.removeItem(this.key); } catch { /* The server receipt is already durable. */ }
+    const prompt=this.pending?.message;
+    if (this.clearComposer && prompt && this.input.value.trim()===prompt) this.input.value="";
+    this.pending=undefined;
+    this.receipt=undefined;
+  }
+
+  private async load(offset=0) {
+    try {
+      const state=await this.call({action:"state",offset});
+      if (offset) this.turns=new Map([...state.turns.map(row=>[row.request,row] as const),...this.turns]);
+      this.merge(state.turns);
+      this.older=!!state.more;
+      this.connectionError=undefined;
+      if (!offset) {
+        const saved=JSON.parse(sessionStorage.getItem(this.key+".unreceived") || "null") as SavedConversation|null;
+        if (saved && !this.turns.has(saved.request)) this.unreceived=saved;
+        const unknown=JSON.parse(sessionStorage.getItem(this.key) || "null") as SavedConversation|null;
+        if (unknown && !this.turns.has(unknown.request)) {
+          const receipt=await this.call({action:"state",request:unknown.request});
+          this.merge(receipt.turns);
+          if (!receipt.turns.length) this.rememberUnreceived(unknown);
+        }
+        sessionStorage.removeItem(this.key);
+      }
+      this.schedule();
+    } catch (error) { this.connectionFailed(error); }
+    this.draw();
+  }
+
+  private rememberUnreceived(saved:SavedConversation) {
+    this.unreceived=saved;
+    this.recoveryUnavailable=false;
+    try {
+      sessionStorage.setItem(this.key+".unreceived",JSON.stringify(saved));
+      sessionStorage.removeItem(this.key);
+    } catch { /* The unsubmitted question remains visible in this tab. */ }
+  }
+
+  private clearUnreceived() {
+    this.unreceived=undefined;
+    try { sessionStorage.removeItem(this.key+".unreceived"); } catch { /* The receipt remains scoped on the server. */ }
+  }
+
+  private schedule() {
+    window.clearTimeout(this.timer);
+    if (this.active && !this.connectionError) this.timer=window.setTimeout(()=>{ void this.poll(); },250);
+  }
+
+  private async poll() {
+    const request=this.active;
+    if (!request) return;
+    try {
+      const reply=await this.call({action:"state",request,wait:true,cursor:this.turns.get(request)?.cursor});
+      if (request!==this.active) return;
+      if (!reply.unchanged && !reply.turns.length) throw Error();
+      this.merge(reply.turns);
+      this.schedule();
+      if (!reply.unchanged) this.draw();
+    } catch (error) { this.connectionFailed(error); this.draw(); }
+  }
+
+  async send(message:string,transport:ConversationTransport="app",scope=this.capture(),recovered?:SavedConversation) {
+    if (!message || this.busy || this.connectionError==="expired" || (this.workbook && jobBusy) ||
+        $<HTMLInputElement>("chat-mcp").disabled) return;
+    const useMcp=recovered?.useMcp ?? (this.workbook?stageChat && !!mcpGrant:$<HTMLInputElement>("chat-mcp").checked);
+    const grant=this.workbook && useMcp?mcpGrant:undefined;
+    const start={...scope,message,request:recovered?.request ?? crypto.randomUUID(),transport,
+      locale:recovered?.locale ?? studioLocale,useMcp,mcpGrant:grant};
+    const originalView=this.view();
+    this.preparing=true;
+    this.draw();
+    try {
+      if (recovered) {
+        const state=await this.call({action:"state",request:recovered.request});
+        if (state.turns.length) {
+          this.clearUnreceived();
+          this.merge(state.turns);
+          this.schedule();
+          return;
+        }
+      }
+      const grantProof=grant?Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+        new TextEncoder().encode(grant))),value=>value.toString(16).padStart(2,"0")).join(""):undefined;
+      const scopeStillValid=()=>!recovered || this.canRestore(recovered,grant===mcpGrant?grantProof:undefined);
+      if (!scopeStillValid()) {
+        this.recoveryUnavailable=true;
+        return;
+      }
+      if (this.workbook && !await flushDraft()) return;
+      if (!scopeStillValid()) {
+        this.recoveryUnavailable=true;
+        return;
+      }
+      if (this.workbook && !recovered) start.version=version;
+      const {mcpGrant:_,...safeStart}=start;
+      this.receipt={...safeStart,...this.binding,grantProof};
+      try { sessionStorage.setItem(this.key,JSON.stringify(this.receipt)); } catch { /* Keep the input. */ }
+      this.pending=start;
+      this.clearComposer=!recovered;
+      if (recovered) this.clearUnreceived();
+      this.visualScopes.set(start.request,originalView);
+    } catch (error) {
+      this.connectionFailed(error);
+      return;
+    } finally {
+      this.preparing=false;
+      if (!this.pending) this.draw();
+    }
+    await this.submit(start);
+  }
+
+  private canRestore(saved:SavedConversation,grantProof?:string) {
+    if (saved.project!==this.binding.project || !["app","cli"].includes(saved.transport) ||
+        typeof saved.useMcp!=="boolean") return false;
+    if (this.workbook) {
+      const report=typeof saved.stage==="number"?stageReport(stagePage(saved.stage)):undefined;
+      return !!report && saved.manifest===live.manifest && saved.fingerprint===data.fingerprint &&
+        saved.version===version && saved.stageRevision===(report.revision ?? null) &&
+        saved.matrixRevision===(live.matrix?.revision ?? null) && !saved.keys?.some(key=>!nodes.has(key)) &&
+        (!saved.useMcp || (!!grantProof && grantProof===saved.grantProof));
+    }
+    const steps=data.projectContext.steps ?? [];
+    return (steps.length?steps.some(step=>step.id===saved.step):saved.step===null) &&
+      saved.configRevision===data.projectContext.revision && saved.useMcp===$<HTMLInputElement>("chat-mcp").checked &&
+      (!saved.useMcp || (saved.context===this.binding.context && saved.grantVersion===this.capture().grantVersion));
+  }
+
+  private async submit(start:ConversationStart) {
+    this.connectionError=undefined;
+    this.draw();
+    try {
+      const reply=await this.call({action:"start",...start});
+      this.merge(reply.turns);
+      if (reply.busy) {
+        if (this.receipt) this.rememberUnreceived(this.receipt);
+        this.pending=undefined;
+        this.receipt=undefined;
+        this.visualScopes.delete(start.request);
+      }
+      this.schedule();
+    } catch (error) { this.connectionFailed(error); }
+    this.draw();
+  }
+
+  private async reconnect() {
+    this.connectionError=undefined;
+    const pending=this.pending;
+    if (!pending) {
+      if (this.active) return this.poll();
+      return this.load();
+    }
+    try {
+      const state=await this.call({action:"state",request:pending.request});
+      if (state.turns.length) this.merge(state.turns);
+      else {
+        if (this.receipt) this.rememberUnreceived(this.receipt);
+        this.pending=undefined;
+        this.receipt=undefined;
+        this.visualScopes.delete(pending.request);
+      }
+      this.schedule();
+    } catch (error) { this.connectionFailed(error); }
+    this.draw();
+  }
+
+  private async interrupt(request:string) {
+    this.stopping=true;
+    this.draw();
+    try { await this.call({action:"interrupt",request}); }
+    catch (error) { this.stopping=false; this.connectionFailed(error); this.draw(); }
+  }
+
+  private connectionFailed(error:{status?:number}) {
+    this.connectionError=error?.status===403 || error?.status===401?"expired":"offline";
+  }
+
+  private refresh() {
+    const draft=this.input.value;
+    try {
+      if (draft && draft.trim()!==this.pending?.message) sessionStorage.setItem(this.key+".composer",draft);
+    } catch {
+      if (draft) return tell(t("请复制输入框中的文字后刷新页面。","Copy the text in the composer before refreshing."));
+    }
+    location.reload();
+  }
+
+  private retry(turn:ConversationTurn,transport:ConversationTransport) {
+    const current=this.capture(), original=turn.scope;
+    if (!this.workbook) return this.send(turn.message,transport,{...current,step:original.step});
+    const report=typeof original.stage==="number"?stageReport(stagePage(original.stage)):undefined;
+    if (!report || original.keys?.some(key=>!nodes.has(key))) {
+      if (!this.input.value) this.input.value=turn.message;
+      tell(t("原步骤或对象已不可用。请选择当前范围后发送。","The original step or object is unavailable. Select the current scope and send the question."));
+      return;
+    }
+    this.send(turn.message,transport,{...current,stage:original.stage,stageRevision:report.revision ?? null,
+      keys:original.keys,conversation:original.conversation,includeMatrix:original.includeMatrix,issue:original.issue});
+  }
+
+  private control(event:MouseEvent) {
+    const link=(event.target as Element).closest<HTMLAnchorElement>("a");
+    if (link && this.workbook) {
+      event.preventDefault();
+      openStudioLink(new URL(link.href).searchParams,page,excelView?"excel":boundaryView?"boundary":undefined);
+      return;
+    }
+    const button=(event.target as Element).closest<HTMLButtonElement>("button");
+    if (!button) return;
+    const d=button.dataset;
+    const turn=this.turns.get(button.closest<HTMLElement>("[data-conversation-request]")?.dataset.conversationRequest);
+    if (d.conversationReconnect!==undefined) void this.reconnect();
+    else if (d.conversationRefresh!==undefined) this.refresh();
+    else if (d.conversationResend!==undefined && this.unreceived && !this.sendButton.disabled) {
+      const saved=this.unreceived;
+      const {project:_,context:__,grantProof:___,...scope}=saved;
+      if (!this.workbook && !saved.useMcp) scope.grantVersion=this.capture().grantVersion;
+      void this.send(saved.message,saved.transport,scope,saved);
+    }
+    else if (d.conversationInterrupt!==undefined && turn) void this.interrupt(turn.request);
+    else if (d.conversationRetry && turn) this.retry(turn,d.conversationRetry as ConversationTransport);
+    else if (d.conversationShow!==undefined && turn && this.workbook) {
+      projectMessage({role:"assistant",content:turn.answer});
+    } else if (d.conversationProposal!==undefined && turn && this.canApply(turn)) {
+      event.stopPropagation();
+      applyProposal(turn.proposal);
+    } else if (d.conversationSuggestions!==undefined && turn && this.suggestionScope(turn)) {
+      try {
+        loadPacket({schema_version:aiVersion,fingerprint:turn.scope.fingerprint,
+          suggestions:structuredClone(turn.suggestions)},true);
+        save();
+        show("review");
+      } catch (error) { tell(error.message); }
+    }
+  }
+
+  private suggestionScope(turn:ConversationTurn) {
+    return this.workbook && !jobBusy && !!turn.suggestions?.length && turn.scope.version===version &&
+      turn.scope.manifest===live.manifest && turn.scope.fingerprint===data.fingerprint;
+  }
+
+  private canApply(turn:ConversationTurn) {
+    const current=this.capture(), original=turn.scope;
+    return this.workbook && !!turn.proposal && !jobBusy && !pendingDraft && !saving && !baselineMode && canConfigureMatrix() &&
+      ["manifest","fingerprint","version","stage","stageRevision","matrixRevision"].every(key=>
+        current[key as keyof ConversationScope]===original[key as keyof ConversationScope]);
+  }
+
+  draw() {
+    this.sendButton.disabled=this.busy || this.connectionError==="expired" || (this.workbook && jobBusy) ||
+      $<HTMLInputElement>("chat-mcp").disabled;
+    this.cli.disabled=this.sendButton.disabled;
+    this.cli.textContent=t("使用 CLI","Use CLI");
+    this.earlier.hidden=!this.older;
+    this.earlier.textContent=t("加载更早的对话","Load earlier conversation");
+    const log=$('codex-messages');
+    const follow=log.scrollHeight-log.scrollTop-log.clientHeight<80;
+    const focused=document.activeElement as HTMLElement;
+    const focusRequest=focused?.closest<HTMLElement>("[data-conversation-request]")?.dataset.conversationRequest;
+    const focusControl=focused && Array.from(focused.attributes).find(attr=>attr.name.startsWith("data-conversation-"));
+    this.list.replaceChildren(this.earlier,this.connection);
+    this.connection.innerHTML=this.connectionError==="expired"
+      ? `<p>${t("工作台会话已过期。刷新即可恢复对话。","The Studio session expired. Refresh to recover the conversation.")} <button type="button" data-conversation-refresh>${t("刷新并恢复","Refresh and recover")}</button></p>`
+      : this.connectionError==="offline"?`<p>${t("连接已断开。","The connection was lost.")} <button type="button" data-conversation-reconnect>${t("重连","Reconnect")}</button></p>`
+      : this.pending || this.preparing?`<p data-conversation-state="pending">${conversationLabel("pending")}</p>`:
+        this.unreceived?`<div><strong>${t("未提交的问题","Unsubmitted question")}</strong><p>${esc(this.unreceived.message)}</p>
+          ${this.recoveryUnavailable?`<p>${t("原范围或授权已变更。请选择当前范围后重新提问。","The original scope or permission changed. Choose the current scope and send the question again.")}</p>`:
+            `<button type="button" data-conversation-resend ${this.sendButton.disabled?"disabled":""}>${t("发送这条问题","Send this question")}</button>`}</div>`:"";
+    for (const turn of this.turns.values()) {
+      const status=this.stopping && this.active===turn.request ? t("正在中断","Stopping") : conversationLabel(turn.status);
+      const label=this.label(turn.scope);
+      const lookup=this.workbook?(turn.transport==="app"? (value:string)=>currentConversationLink(value,turn.scope):
+        studioDisplayUrl):sourceLink;
+      const parsed=extractStudioLinks(turn.answer,lookup);
+      const verified=turn.links.map(link=>`<a href="${esc(link.url)}">${esc(link.label)}</a>`);
+      if (this.workbook) for (const [url,title] of parsed.links) {
+        if (turn.transport==="app" && !turn.links.some(link=>new URL(link.url,location.origin).href===url))
+          verified.push(`<a href="${esc(url)}">${esc(title || t("在中间展示","Show in center"))}</a>`);
+        else if (turn.transport==="cli" && new URL(url).searchParams.get("project")===this.binding.project)
+          verified.push(button(title || t("在中间展示","Show in center"),"studio-link",url,"link project-message"));
+      }
+      const proposal=this.canApply(turn)?turn.proposal:undefined;
+      if (!this.workbook) for (const [url,title] of parsed.links)
+        verified.push(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(title || url)}</a>`);
+      const tools=turn.tools.map(tool=>`<li data-conversation-tool="${esc(tool.callId)}"><code>${esc(tool.service)}/${esc(tool.tool)}</code> · ${conversationLabel(tool.status)}</li>`).join("");
+      this.list.insertAdjacentHTML("beforeend",`<section class="conversation-turn" data-conversation-request="${esc(turn.request)}">
+        <article class="message user"><strong>${t("你","You")}</strong><p>${esc(turn.message)}</p></article>
+        <article class="message assistant"><strong>Codex</strong> <small data-conversation-state="${turn.status}">${esc(status)}${label?` · ${esc(label)}`:""}${turn.transport==="cli"?" · CLI":""}</small>
+        ${tools?`<ul class="conversation-tools">${tools}</ul>`:""}${turn.answer?evidenceMarkup(parsed.text):""}
+        ${verified.length?`<p class="row">${verified.join(" ")}</p>`:""}
+        ${turn.error?`<p role="alert">${esc(conversationError(turn.error,turn.transport))}</p>`:""}
+        ${turn.status==="running" && turn.notice==="reconnecting"?`<p>${t("Codex 正在重新连接。","Codex is reconnecting.")}</p>`:""}
+        ${proposal?`<p>${esc(proposal.instruction)}</p>`:""}
+        <div class="row">
+        ${conversationActive(turn.status) && turn.transport==="app" && !this.stopping?`<button type="button" data-conversation-interrupt>${t("中断","Interrupt")}</button>`:""}
+        ${(turn.status==="interrupted" || turn.status==="error") && !this.busy?`<button type="button" data-conversation-retry="${turn.transport}">${t("重试","Retry")}</button>
+          ${turn.transport==="app"?`<button type="button" data-conversation-retry="cli">${t("使用 CLI 重试","Retry with CLI")}</button>`:""}`:""}
+        ${turn.status==="completed" && turn.answer && this.workbook && !verified.length?`<button type="button" data-conversation-show>${t("在中间展示","Show in center")}</button>`:""}
+        ${proposal?`<button type="button" data-conversation-proposal data-action="chat-apply">${proposal.action==="configure"?t("按方案生成草稿","Generate draft"):t("预览情景修订","Preview case changes")}</button>`:""}
+        ${this.suggestionScope(turn)?`<button type="button" data-conversation-suggestions>${t("查看待确认建议","Review suggestions")}</button>`:""}
+        </div></article></section>`);
+    }
+    log.append(this.list);
+    if (focusControl) {
+      const parent=focusRequest?this.list.querySelector(`[data-conversation-request="${CSS.escape(focusRequest)}"]`):this.list;
+      parent?.querySelector<HTMLElement>(`[${focusControl.name}="${CSS.escape(focusControl.value)}"]`)?.focus({preventScroll:true});
+    }
+    if (follow) log.scrollTop=log.scrollHeight;
+  }
 }
 function submitChatMatrix() {
   const m=live.matrix;

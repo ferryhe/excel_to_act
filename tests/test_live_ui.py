@@ -4,12 +4,14 @@ from importlib.util import find_spec
 from pathlib import Path
 import sys
 from threading import Event, Thread
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
 
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.views import studio_actions, studio_codex, studio_drafts, studio_inputs
+from excel_to_act.views.studio_conversation import Conversations
 from excel_to_act.views.studio_live import Studio
 from excel_to_act.views.studio_server import make_server
 from test_studio import studio_workflow  # noqa: F401
@@ -35,9 +37,13 @@ def test_live_browser_saves_previews_and_adopts_suggestions(studio_workflow, mon
     continue_preview = Event()
     chat_answer = ""
     retry_question = "把测试值改成 23"
+    object_question = "Explain this selected object"
+    draft_question = "Explain the latest saved definition"
+    object_started, finish_object = Event(), Event()
     proposal_versions = []
     has_mcp = find_spec("mcp") is not None
     chat_ports = []
+    observed_drafts = []
 
     def preview(root, data, action, fields, design, log):
         assert action == "step3-preview" and fields == {}
@@ -46,7 +52,18 @@ def test_live_browser_saves_previews_and_adopts_suggestions(studio_workflow, mon
         log("Preview report prepared")
         return {"status": "pass", "markdown": "# Current design preview"}
 
-    def discover(data, mode, message, keys, history, stage, log):
+    def discover(data, mode, message, keys, history, stage, log, *, invoke=None):
+        if mode == "chat" and message == draft_question:
+            saved = data["designDraft"]["targets"][0]["definition"]
+            observed_drafts.append((data["live"]["version"], saved, keys, invoke is not None))
+            return {"answer": saved, "suggestions": []}
+        if mode == "chat" and message == object_question:
+            assert keys == ["output:premium"]
+            object_started.set()
+            assert finish_object.wait(10)
+            return {"answer": "Suggested wording for the selected object", "decision": "uncertain", "suggestions": [
+                {"key": "output:premium", "changes": {"label": "Proposed premium"},
+                 "source": "Projection!A1", "reason": "Synthetic selected-object evidence"}]}
         if mode == "chat" and message == retry_question:
             assert stage == 3
             proposal_versions.append(data["live"]["version"])
@@ -76,7 +93,8 @@ def test_live_browser_saves_previews_and_adopts_suggestions(studio_workflow, mon
 
     monkeypatch.setattr(studio_actions, "run_action", preview)
     monkeypatch.setattr(studio_codex, "run_codex", discover)
-    monkeypatch.setattr(studio_inputs, "recommendation_intent", lambda message, language: None)
+    monkeypatch.setattr(studio_inputs, "recommendation_intent", lambda message, language, **kwargs: None)
+    monkeypatch.setattr(Conversations, "app_server", lambda self: SimpleNamespace(verify=lambda: None))
     with make_server(root.parent.parent, root.parent.name, chat_mcp=has_mcp) as server, playwright.sync_playwright() as pw:
         chrome = Path("C:/Program Files/Google/Chrome/Application/chrome.exe")
         binary = chrome if sys.platform == "win32" and chrome.exists() else Path(pw.chromium.executable_path)
@@ -104,6 +122,11 @@ def test_live_browser_saves_previews_and_adopts_suggestions(studio_workflow, mon
 
             def open_link(**params):
                 linked.goto(url.replace("127.0.0.1", "localhost") + "/?" + urlencode(binding | params))
+
+            def ask_cli(tab, message):
+                tab.fill("#codex-input", message)
+                tab.click("#chat-options summary")
+                tab.click("#conversation-cli")
 
             open_link(view="json")
             playwright.expect(linked.locator('[data-pane="json"]')).to_be_visible()
@@ -154,10 +177,9 @@ def test_live_browser_saves_previews_and_adopts_suggestions(studio_workflow, mon
                 linked.check("#chat-mcp")
                 playwright.expect(linked.locator("#chat-context")).to_contain_text("只读查询")
             linked.click("#chat-options > summary")
-            linked.fill("#codex-input", "把备注整理成表格")
-            linked.press("#codex-input", "Enter")
+            ask_cli(linked, "把备注整理成表格")
             if has_mcp:
-                retry = linked.locator('[data-action="job-retry"]')
+                retry = linked.locator('[data-conversation-retry="cli"]')
                 retry.wait_for()
                 linked.click("#chat-options > summary")
                 linked.uncheck("#chat-mcp")
@@ -178,6 +200,13 @@ def test_live_browser_saves_previews_and_adopts_suggestions(studio_workflow, mon
             assistant.get_by_role("button", name="旧报告").click()
             playwright.expect(linked.locator("#studio-link-error")).to_contain_text("版本与当前工作台不同")
             assert not writes
+            linked.fill("#codex-input", "请给出当前报告地址")
+            linked.click('#codex-form button[value="chat"]')
+            app_reply = linked.locator("#conversation-messages .assistant").last
+            playwright.expect(app_reply.get_by_role("link")).to_have_count(2)
+            assert not app_reply.get_by_role("link", name="旧报告").count()
+            app_reply.get_by_role("link", name="设计报告").click()
+            playwright.expect(linked.locator("#stage-report")).to_contain_text("Design report")
             linked.close()
             assert page.is_visible("#codex") and not page.locator("#workspace-mode").count()
             assert not page.is_checked("#chat-mcp")
@@ -269,7 +298,7 @@ def test_live_browser_saves_previews_and_adopts_suggestions(studio_workflow, mon
             page.click("#codex-form button[value=discover]")
             page.get_by_text("Candidate based on the formula evidence.").wait_for()
             assert page.is_visible("#codex")
-            page.locator("#codex-messages .project-message").last.click()
+            page.locator('#codex-messages [data-action="project-message"]').last.click()
             assert "Candidate based on the formula evidence." in page.inner_text("#projected-message")
             assert not page.is_visible("#graph")
             page.click("#projected-message button")
@@ -310,19 +339,77 @@ def test_live_browser_saves_previews_and_adopts_suggestions(studio_workflow, mon
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.set_viewport_size({"width": 1440, "height": 900})
             page.click("#steps [data-value='2']")
-            page.fill("#codex-input", retry_question)
-            page.press("#codex-input", "Enter")
-            page.locator("#codex-messages > .warning, #job-failure:not([hidden])").first.wait_for()
-            assert not page.is_visible("#job-failure"), page.locator("#job-failure").text_content()
-            playwright.expect(page.locator("#codex-messages .warning").last).to_contain_text(
-                "草稿已更新，旧方案未应用"
-            )
-            playwright.expect(page.locator("#codex-input")).to_have_value(retry_question)
+            ask_cli(page, retry_question)
+            playwright.expect(page.locator("#conversation-messages [role=alert]").last).to_contain_text("项目版本或只读授权已变更")
+            playwright.expect(page.locator("#conversation-messages .user").last).to_contain_text(retry_question)
             assert not page.locator("[data-action=chat-apply]").count()
             assert proposal_versions == [4]
-            page.press("#codex-input", "Enter")
+            page.reload()
+            page.click("#steps [data-value='2']")
+            failed = page.locator("[data-conversation-request]").filter(has_text=retry_question)
+            with page.expect_request(lambda request: request.method == "POST" and request.url.endswith("/api/conversation")) as send:
+                failed.locator('[data-conversation-retry="cli"]').click()
+            assert send.value.post_data_json["version"] == 5
+            assert send.value.post_data_json["stage"] == 3
             playwright.expect(page.locator("[data-action=chat-apply]")).to_be_visible()
             assert proposal_versions == [4, 5]
+
+            page.click("#chat-options summary")
+            page.click('[data-action="page"][data-value="graph"]')
+            page.select_option("#codex-scope", "current")
+            ask_cli(page, object_question)
+            assert object_started.wait(5)
+            page.click("#codex [data-action=edit]")
+            page.fill("#edit [name=definition]", "Unsaved synthetic definition")
+            finish_object.set()
+            playwright.expect(page.locator("#conversation-messages .assistant").last).to_contain_text("Suggested wording")
+            playwright.expect(page.locator("#edit [name=definition]")).to_have_value("Unsaved synthetic definition")
+            assert Studio(root.parent.parent, root.parent.name).snapshot(root.parent.name)["live"]["version"] == 5
+            page.click("#edit .primary")
+            playwright.expect(page.locator("#saved")).to_contain_text("版本 6")
+            assert "Unsaved synthetic definition" in page.inner_text("#detail")
+            ask_cli(page, object_question)
+            page.locator("[data-conversation-suggestions]").click()
+            playwright.expect(page.locator("#saved")).to_contain_text("版本 7")
+            packet = Studio(root.parent.parent, root.parent.name).snapshot(root.parent.name)["live"]["draft"]
+            assert any(item["changes"].get("label") == "Proposed premium" for item in packet["suggestions"])
+            assert packet["log"][-1]["changes"]["definition"] == "Unsaved synthetic definition"
+            page.click("#chat-options summary")
+            page.click('[data-action="page"][data-value="graph"]')
+            for transport, revision in (("cli", 8), ("app", 9)):
+                saves = []
+                page.route("**/api/save", lambda route: saves.append(route))
+                page.click("#codex [data-action=edit]")
+                definition = f"Freshly saved {transport} definition"
+                page.fill("#edit [name=definition]", definition)
+                with page.expect_request("**/api/save"):
+                    page.click("#edit .primary")
+                page.select_option("#codex-scope", "current")
+                if transport == "cli":
+                    ask_cli(page, draft_question)
+                else:
+                    page.fill("#codex-input", draft_question)
+                    page.click('button[value="chat"]')
+                playwright.expect(page.locator('[data-conversation-state="pending"]')).to_be_visible()
+                assert len(observed_drafts) == revision - 8
+                page.select_option("#codex-scope", "none")
+                assert len(saves) == 1
+                with page.expect_request(lambda request: request.method == "POST" and request.url.endswith("/api/conversation")) as send:
+                    saves[0].continue_()
+                assert send.value.post_data_json["version"] == revision
+                playwright.expect(page.locator("#conversation-messages .assistant").last).to_contain_text(definition)
+                assert observed_drafts[-1] == (revision, definition, ["output:premium"], transport == "app")
+                page.unroute("**/api/save")
+
+            page.route("**/api/save", lambda route: route.fulfill(status=400, json={"error": "Synthetic save failure"}))
+            page.click("#codex [data-action=edit]")
+            page.fill("#edit [name=definition]", "This definition could not be saved")
+            page.click("#edit .primary")
+            ask_cli(page, draft_question)
+            playwright.expect(page.locator("#saved")).to_have_text("草稿未保存")
+            playwright.expect(page.locator("#codex-input")).to_have_value(draft_question)
+            playwright.expect(page.locator("#detail")).to_contain_text("This definition could not be saved")
+            assert len(observed_drafts) == 2
             assert not errors
             browser.close()
         finally:

@@ -440,6 +440,11 @@ def test_conversation_configures_and_repairs_only_after_confirmation(scalar_mode
             page.set_default_timeout(10000)
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
+            def ask(message):
+                page.fill("#codex-input", message)
+                page.click("#chat-options summary")
+                page.click("#conversation-cli")
+
             page.goto(f"http://127.0.0.1:{server.server_port}/?stage=3")
             assert not page.is_visible("#codex")
             assert page.is_visible('#main [data-pane="matrix"]') and not page.is_visible("#stage-report")
@@ -457,8 +462,7 @@ def test_conversation_configures_and_repairs_only_after_confirmation(scalar_mode
             opened.value.close()
             assert not draft.exists()
             assert not page.locator("[data-action=chat-apply]").count()
-            page.fill("#codex-input", "以 Model!A1 为输入，测试 20，输出 Result")
-            page.click("button[value=chat]")
+            ask("以 Model!A1 为输入，测试 20，输出 Result")
             page.wait_for_selector("[data-action=chat-apply]")
             assert not draft.exists()
             assert wf.load_workflow(root)[1] == original
@@ -469,8 +473,7 @@ def test_conversation_configures_and_repairs_only_after_confirmation(scalar_mode
             assert wf.read_json(draft)["cases"][1]["values"] == {"Model!A1": 20}
             page.click("#open-codex")
             assert page.is_visible("[data-action=chat-review]")
-            page.fill("#codex-input", "把 20 改成 19")
-            page.press("#codex-input", "Enter")
+            ask("把 20 改成 19")
             page.click("[data-action=chat-apply]")
             page.wait_for_selector("#matrix-form")
             assert wf.read_json(draft)["cases"][1]["values"] == {"Model!A1": 20}
@@ -486,14 +489,12 @@ def test_conversation_configures_and_repairs_only_after_confirmation(scalar_mode
                 ("画个流程图", ".module-flow b"),
                 ("生成 JSON 放到中间", ".json-tree summary"),
             ]:
-                page.fill("#codex-input", prompt)
-                page.press("#codex-input", "Enter")
+                ask(prompt)
                 page.wait_for_selector("#projected-message " + selector)
                 assert not page.is_visible("#codex")
                 page.click("#open-codex")
                 if "表格" in prompt:
-                    page.fill("#codex-input", "只解释这张表")
-                    page.press("#codex-input", "Enter")
+                    ask("只解释这张表")
                     page.get_by_text("结果是 50。", exact=True).wait_for()
                     assert "Result" in page.inner_text("#projected-message table")
                     assert page.is_visible("#codex")

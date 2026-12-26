@@ -417,6 +417,9 @@ dialog p{margin-top:10px}
 #codex-messages .user{margin-left:auto;width:fit-content;max-width:92%;padding:9px 14px;border-radius:15px 15px 3px 15px}
 .message.user>strong{position:absolute;clip-path:inset(50%)}
 .message.assistant>strong{color:var(--green);font-size:12px}
+.conversation-turn [data-conversation-state],.conversation-tools{color:var(--sub);font-size:12px}
+.conversation-turn .row{flex-wrap:wrap;gap:6px;justify-content:start}
+.conversation-tools{padding-inline-start:18px;margin:6px 0}
 #codex-form{margin:0 12px 14px;border:1px solid var(--control-line);border-radius:15px;padding:10px;box-shadow:0 3px 12px #15263808}
 #codex-form:focus-within{border-color:var(--green)}
 #codex-input{border:0;outline:0;min-height:72px;max-height:40vh;line-height:1.55;padding:5px}
