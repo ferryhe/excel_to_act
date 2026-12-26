@@ -158,6 +158,8 @@ jobs:
         run: |
           python -m pytest --junitxml="$RUNNER_TEMP/studio-browser.xml" \
             tests/test_studio_browser.py::test_studio_round_trip \
+            tests/test_studio_browser.py::test_live_reconciliation_is_lazy_read_only_and_drops_outdated_responses \
+            tests/test_studio_browser.py::test_live_reconciliation_receipts_keep_status_and_scope \
             tests/test_studio_projects.py::test_studio_projects_switch_reopen_restart_in_browser \
             tests/test_live_ui.py::test_live_browser_saves_previews_and_adopts_suggestions \
             tests/test_studio_approvals.py::test_approval_lifecycle_in_browser \

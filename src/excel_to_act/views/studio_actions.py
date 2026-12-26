@@ -505,10 +505,17 @@ def _baseline(root: Path, log: Log) -> dict:
     report = conversion.read_json(root / revision["artifact"]["json"])
     if report.get("verified_request_variant_count"):
         raise ValueError("当前模型已包含确认的场景矩阵，请运行场景矩阵验证。")
-    log("正在运行已保存情景的独立模型。")
-    validation = _checked(step5.validate_generated(root), log)
-    log("正在用 Excel 重新计算工作簿私有副本。")
-    oracle = _checked(step5.capture_oracle(root), log)
+    from excel_to_act.views.studio_reconciliation import ExecutionError
+
+    stage = "validate"
+    try:
+        log("正在运行已保存情景的独立模型。")
+        validation = _checked(step5.validate_generated(root), log)
+        stage = "oracle"
+        log("正在用 Excel 重新计算工作簿私有副本。")
+        oracle = _checked(step5.capture_oracle(root), log)
+    except Exception as exc:
+        raise ExecutionError(stage, str(exc)) from exc
     log("正在核对保存情景并生成基线报告。")
     return step5.reconcile(root, Path(validation["validation"]), Path(oracle["artifact"]))
 

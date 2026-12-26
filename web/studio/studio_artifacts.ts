@@ -68,6 +68,8 @@ function artifactPanels(index:number,r:StudioReport,boundary:boolean) {
     choices.approvals=t("审批记录");
     choices.evidence=t("报告与证据");
   }
+  if (r.stage===5 && lastReconciliationFailure() && data.origin==="native" && !choices.report)
+    choices.report=t("步骤报告");
   if (cases?.status==="exact_cases" && cases.cases?.length && data.inputBoundary?.revision) {
     choices.submitted=t("已提交情景","Submitted cases")+" · "+cases.cases.length;
     choices.matrix=outputScope().matrixLabel;
@@ -320,6 +322,207 @@ function comparisonSummary(c:StudioReport["comparison"],id="comparison-summary")
     ${c.outcomes==null || c.covered==null?"":`<p>${t("全本体已观察的分支结果","Observed branch outcomes across the ontology")} · ${fmt.format(c.covered)} / ${fmt.format(c.outcomes)}</p>`}
   </div>`;
 }
+
+interface ReconciliationRow {
+  target: string; indices?: number[]; business_keys?: unknown[]; address?: string;
+  excel: unknown; python: unknown; delta?: number; matched?: boolean; abs_tol?: number; rel_tol?: number;
+  reason?: string; source_reason?: string; indices_reason?: string; business_keys_reason?: string;
+}
+interface ReconciliationSample {kind: string; target?: string; address?: string; model?: unknown; excel?: unknown; reason?: string}
+interface ReconciliationDetail {
+  case_id?: string; scope: string; status: string; stage?: string; reason?: string; evidence_reason?: string;
+  completed_case_count?: number; variant_id?: string; rows: ReconciliationRow[]; mismatch_count?: number;
+  mismatch_examples: ReconciliationSample[]; truncated?: boolean;
+  targets: {selector: string; label: string}[];
+  first_divergence?: {status: string; reason?: string; address?: string; model?: unknown; excel?: unknown;
+    targets?: string[]; affected_path_ids?: string[]; source_formula?: string; excel_formula?: string;
+    function_reason?: string;
+    mismatch?: ReconciliationSample; generated_function?: {name: string; module: string; line: number; code: string}};
+  dependencies: Record<string, {configured?: {label: string; consumer_targets: string[]}[];
+    active_reads?: {variable_id?: string; shared?: boolean; addresses: string[]}[]; reason?: string}>;
+}
+const reconciliationPages=new Map<string,{etag: string; detail: ReconciliationDetail}>();
+function lastReconciliationFailure() {
+  if (live.reconciliationJob) return "";
+  if (live.failedReconciliationJob) sessionStorage.setItem(viewKey+".reconciliationFailure",live.failedReconciliationJob);
+  return live.failedReconciliationJob || sessionStorage.getItem(viewKey+".reconciliationFailure") || "";
+}
+function resetReconciliation() {
+  reconciliationPages.clear();
+  const panel=$<HTMLDetailsElement>("reconciliation-detail");
+  if (panel) {
+    panel.open=false;
+    panel.querySelector("[data-reconciliation-result]").replaceChildren();
+  }
+}
+function reconciliationMessage(message: string) {
+  const messages:Metadata={comparison_missing:t("回执未记录此项比较。","The receipt has no comparison for this output."),
+    shape_mismatch:t("回执记录的形状与声明坐标不一致。","The receipt shape differs from the declared coordinates."),
+    value_missing:t("回执缺少一侧的值。","One comparison value is missing."),
+    tolerance_missing:t("回执未记录容差。","The receipt has no recorded tolerances."),
+    keys_unavailable:t("未记录业务轴键。","Business axis keys were not recorded."),
+    indices_unavailable:t("未记录逻辑索引。","Logical indices were not recorded."),
+    source_unmapped:t("未绑定源单元格。","No source cell is bound."),
+    active_trace_unavailable:t("缺少此输出的完整活动依赖证据。","Complete active dependency evidence is unavailable for this output."),
+    case_receipt_unavailable:t("没有可用的单案回执。","No case receipt is available."),
+    generated_function_unavailable:t("现有证据无法定位对应生成函数。","The receipt cannot locate a generated function for this cell."),
+    first_divergence_unavailable:t("回执未记录首个差异。","The receipt has no first divergence.")};
+  return message && (Object.hasOwn(messages,message) ? messages[message] : trStatus(message));
+}
+function reconciliationValue(value: unknown) {
+  return value==null?t("未知","Unknown"):typeof value==="object" ? JSON.stringify(value) : String(value);
+}
+function reconciliationCell(address: string) {
+  return address ? `<button type="button" class="link mono" data-reconciliation-cell="${esc(address)}">${esc(address)}</button>` : "";
+}
+function paintReconciliation(panel: HTMLElement, detail: ReconciliationDetail, target: string, r: StudioReport) {
+  const scopes:Metadata={exact_cases:t("正式逐案对账","Formal case reconciliation"),
+    saved_scenario:t("已保存情景","Saved scenario"),baseline_only:t("仅基线","Baseline only"),
+    failed_run:t("本次执行失败","Current run failed")};
+  const stages:Metadata={preflight:t("运行前检查","Preflight"),validate:t("验证 Python 模型","Validate Python model"),
+    oracle:t("捕获 Excel 实算","Capture Excel calculation"),reconcile:t("对账比较","Reconcile"),
+    finalize:t("汇总正式报告","Finalize")};
+  const status=detail.status==="ready_for_review" ? t("对账通过","Reconciled") : detail.status==="evidence_missing" ?
+    t("证据缺失","Evidence missing") : ["blocked","fail","failed","not_ready"].includes(detail.status) ? t("对账未通过","Reconciliation failed") :
+      t("运行状态未知","Unknown execution status");
+  const review=r.guide?.status==="recorded" || r.guide?.status==="approved" ? t("已记录批准","Approval recorded") :
+    r.guide?.status==="rejected" ? t("已退回","Returned for changes") : t("待复核","Review pending");
+  const first=detail.first_divergence, fn=first?.generated_function;
+  const row=(x:ReconciliationRow)=>`<tr><td>${esc(detail.targets.find(item=>item.selector===x.target)?.label || x.target)}</td>
+    <td>${esc(x.business_keys?.join(" · ") || "")}${x.indices!==null && x.indices!==undefined ?
+      `<small class="mono">${esc(JSON.stringify(x.indices))}</small>` : ""}</td>
+    <td>${reconciliationCell(x.address) || esc(reconciliationMessage(x.source_reason))}</td>
+    ${[x.excel,x.python,x.delta,x.abs_tol,x.rel_tol].map(v=>`<td class="mono">${esc(reconciliationValue(v))}</td>`).join("")}
+    <td>${x.matched==null ? t("未知","Unknown") : x.matched ? t("一致","Match") : t("超差","Mismatch")}
+      ${[x.reason,x.indices_reason,x.business_keys_reason].filter(Boolean).map(reason=>`<small>${esc(reconciliationMessage(reason))}</small>`).join("")}</td></tr>`;
+  const showDeps=(k:string)=>{
+    const dep=detail.dependencies[k];
+    if (!dep) return "";
+    const active=dep.active_reads;
+    return `<section><h4>${t("配置的消费目标","Configured consumer targets")}</h4>
+      <p>${esc(dep.configured?.map(item=>`${item.label} (${item.consumer_targets.join(", ")})`).join(" · ") ||
+        (dep.configured ? t("无","None") : t("未记录","Not recorded")))}</p>
+      <h4>${t("源解释器实际读取","Observed source reads")}</h4>
+      ${active?.length ? active.map(({addresses,shared,variable_id},index)=>`<details class="source-reads" data-output="${esc(k)}" data-group="${index}">
+        <summary>${esc(variable_id || t("未映射输入","Unmapped input"))} · ${shared==null ? t("归属未知","Sharing unknown") :
+          shared ? t("多个输出共享","Shared across outputs") : t("此输出专用","Exclusive to this output")} · ${addresses.length}</summary>
+        <div></div></details>`).join("") :
+        `<p>${esc(active ? t("没有输入读取。","No input reads.") : reconciliationMessage(dep.reason))}</p>`}</section>`;
+  };
+  panel.innerHTML=`<div class="row" role="status">${tag(scopes[detail.scope] || t("对账证据","Reconciliation evidence"))}
+      ${tag(status)}${detail.scope==="failed_run" ? "" : tag(review)}
+      ${detail.case_id ? tag(detail.case_id) : ""}${detail.variant_id ? tag(detail.variant_id) : ""}</div>
+    ${detail.stage ? `<p>${esc(stages[detail.stage] || detail.stage)} · ${t("已完成情景","Completed cases")} ${esc(reconciliationValue(detail.completed_case_count))}</p>` : ""}
+    ${[detail.reason,detail.evidence_reason].filter(Boolean).map(reason=>`<p>${esc(reconciliationMessage(reason))}</p>`).join("")}
+    ${detail.rows.length ? `<div class="tbl"><table><thead><tr>${[t("业务输出","Business output"),t("业务键与索引","Business key and index"),
+      t("源单元格","Source cell"),"Excel","Python",t("差值","Delta"),t("绝对容差","Absolute tolerance"),
+      t("相对容差","Relative tolerance"),t("比较状态","Comparison")].map(v=>`<th>${v}</th>`).join("")}</tr></thead>
+      <tbody>${detail.rows.map(row).join("")}</tbody></table></div>` : ""}
+    ${detail.mismatch_count!=null ? `<p><strong>${t("整案差异总数","Total case mismatches")}</strong> · ${detail.mismatch_count}
+      ${detail.truncated ? ` · ${t("样例最多显示 50 项","Up to 50 examples shown")}` : ""}</p>` : ""}
+    ${first ? `<details id="reconciliation-first"><summary>${t("整案首个差异","First divergence in this case")}</summary>
+      ${first.address ? `<p>${reconciliationCell(first.address)} · Excel ${esc(reconciliationValue(first.excel))} · Python ${esc(reconciliationValue(first.model))}</p>` : ""}
+      ${first.reason ? `<p>${esc(reconciliationMessage(first.reason))}</p>` : ""}
+      ${first.targets?.length ? `<p>${t("关联输出","Related outputs")} · ${esc(first.targets.join(" · "))}</p>` : ""}
+      ${first.affected_path_ids?.length ? `<p>${t("影响路径","Affected paths")} · ${esc(first.affected_path_ids.join(" · "))}</p>` : ""}
+      ${first.source_formula ? `<p>${t("源公式","Source formula")} · <code>${esc(first.source_formula)}</code></p>` : ""}
+      ${first.excel_formula ? `<p>${t("Excel 公式","Excel formula")} · <code>${esc(first.excel_formula)}</code></p>` : ""}
+      ${first.mismatch ? `<p>${esc(first.mismatch.target || first.mismatch.kind)} · Excel ${esc(reconciliationValue(first.mismatch.excel))}
+        · Python ${esc(reconciliationValue(first.mismatch.model))}</p>` : ""}
+      ${fn ? `<details><summary>${t("跳到生成函数","Go to generated function")} · <code>${esc(fn.name)}</code></summary>
+        <p class="mono">${esc(fn.module)}:${fn.line}</p><pre>${esc(fn.code)}</pre></details>` :
+        first.function_reason ? `<p>${esc(reconciliationMessage(first.function_reason))}</p>` : ""}</details>` : ""}
+    ${detail.mismatch_examples.length ? `<details><summary>${t("整案差异样例","Case mismatch examples")} · ${detail.mismatch_examples.length}</summary><ul>
+      ${detail.mismatch_examples.map(item=>`<li>${reconciliationCell(item.address)} ${esc(item.target || item.kind)} ·
+        Excel ${esc(reconciliationValue(item.excel))} · Python ${esc(reconciliationValue(item.model))}</li>`).join("")}</ul></details>` : ""}
+    ${target ? showDeps(target) : Object.keys(detail.dependencies).map(showDeps).join("")}`;
+  panel.querySelectorAll<HTMLDetailsElement>(".source-reads").forEach(reads=>reads.ontoggle=()=>{
+    if (reads.open) reads.querySelector("div").innerHTML ||= detail.dependencies[reads.dataset.output]
+      .active_reads[Number(reads.dataset.group)].addresses.map(reconciliationCell).join(" ");
+  });
+}
+
+function setupReconciliation(r: StudioReport) {
+  const wrapper=$("reconciliation-panel"), failed=lastReconciliationFailure();
+  wrapper.replaceChildren();
+  if (!failed && !r.reconciliation) return;
+  const cases=r.reconciliation?.cases || [];
+  const options=(values:{value:string; label:string}[])=>values.map(item=>
+    `<option value="${esc(item.value)}">${esc(item.label)}</option>`).join("");
+  wrapper.innerHTML=`<details id="reconciliation-detail" class="pad"><summary>${t("正式对账明细","Formal reconciliation details")}</summary>
+    <div class="row"><label${failed && r.reconciliation ? "" : " hidden"}>${t("对账记录","Reconciliation record")}
+      <select id="reconciliation-record">${failed ? `<option value="failed">${t("本次执行失败","Current run failed")}</option>` : ""}
+        ${r.reconciliation ? `<option value="saved">${t("已保存报告","Saved report")} · R${r.revision}</option>` : ""}</select></label>
+      <label hidden>${t("情景","Case")} <select id="reconciliation-case">${options(cases.map(value=>({value,label:value})))}</select></label>
+      <label hidden>${t("业务输出","Business output")} <select id="reconciliation-target"></select></label></div>
+    <section aria-live="polite" data-reconciliation-result></section></details>`;
+  const details=$<HTMLDetailsElement>("reconciliation-detail"), result=details.querySelector<HTMLElement>("[data-reconciliation-result]");
+  const record=$<HTMLSelectElement>("reconciliation-record"), scenario=$<HTMLSelectElement>("reconciliation-case");
+  const target=$<HTMLSelectElement>("reconciliation-target");
+  const setTargets=(names:ReconciliationDetail["targets"], picked:string)=>{
+    const all=record.value==="failed" || !r.reconciliation?.targets.length;
+    target.innerHTML=options([...(all && names.length ? [{value:"",label:t("全部输出","All outputs")}] : []),
+      ...names.map(item=>({value:item.selector,label:item.label}))]);
+    if ((all && !picked) || names.some(item=>item.selector===picked)) target.value=picked;
+    target.parentElement.hidden=!names.length;
+  };
+  let request:AbortController;
+  function chooseRecord() {
+    const saved=record.value==="saved";
+    scenario.parentElement.hidden=!saved || !cases.length;
+    setTargets(saved ? (r.reconciliation?.targets || []).map(selector=>({selector,label:selector})) : [],target.value);
+    void load();
+  }
+  async function load() {
+    request?.abort();
+    result.replaceChildren();
+    if (!details.open) return;
+    const loading=new AbortController();
+    request=loading;
+    const picked=target.value, grant=mcpGrant;
+    const current=()=>details.isConnected && details.open && !loading.signal.aborted && grant===mcpGrant;
+    const parameters=new URLSearchParams({project:live.project});
+    if (record.value==="failed") parameters.set("job_id",failed);
+    else {
+      parameters.set("manifest",live.manifest);
+      parameters.set("revision",String(r.revision));
+      parameters.set("report_sha",r.jsonSha256);
+      if (scenario.value) parameters.set("case_id",scenario.value);
+    }
+    if (picked) parameters.set("target",picked);
+    const key=JSON.stringify([live.token,grant,parameters.toString()]);
+    const cached=reconciliationPages.get(key);
+    const headers:Metadata={"X-Studio-Token":live.token};
+    if (grant) headers["X-Studio-Grant"]=grant;
+    if (cached?.etag) headers["If-None-Match"]=cached.etag;
+    result.textContent=t("正在加载对账证据…","Loading reconciliation evidence…");
+    try {
+      const response=await fetch("/api/reconciliation-detail?"+parameters,{headers,signal:loading.signal});
+      if (!current()) return;
+      const detail=response.status===304 && cached ? cached.detail : await response.json() as ReconciliationDetail & {error?:string};
+      if (!current()) return;
+      if (!response.ok && response.status!==304) throw Error((detail as {error?:string}).error || String(response.status));
+      reconciliationPages.delete(key);
+      if (reconciliationPages.size>=8) reconciliationPages.delete(reconciliationPages.keys().next().value);
+      reconciliationPages.set(key,{etag:response.headers.get("ETag"),detail});
+      if (detail.targets.length || record.value==="failed") setTargets(detail.targets,picked);
+      paintReconciliation(result,detail,picked,r);
+    } catch (error) {
+      if (!current()) return;
+      reconciliationPages.delete(key);
+      result.textContent=trStatus((error as Error).message);
+    }
+  }
+  details.ontoggle=()=>void load();
+  record.onchange=chooseRecord;
+  scenario.onchange=target.onchange=()=>void load();
+  result.onclick=event=>{
+    const cell=(event.target as Element).closest<HTMLButtonElement>("[data-reconciliation-cell]");
+    if (cell) openExcelView("",cell.dataset.reconciliationCell);
+  };
+  chooseRecord();
+}
+
 function outputScopeSummary(comparison:StudioReport["comparison"]) {
   if (comparison?.cases==null) return "";
   const scope=comparison.outputScope;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
 from pathlib import Path
 import secrets
 from threading import Event, Lock, Thread
@@ -210,6 +211,8 @@ class Studio:
         self.lock = Lock()
         self.jobs = {}
         self.active = {}
+        self._latest_reconciliation = {}
+        self._reconciliation_cache = {}
         self.verified = {}
         self._validated_preview = set()
         self._cell_names = {}
@@ -296,6 +299,12 @@ class Studio:
             from excel_to_act.views.studio_matrix import snapshot
 
             data["live"]["matrix"] = snapshot(root, content)
+            failed = self.jobs.get(self._latest_reconciliation.get(root))
+            if failed and failed.reconciliation_manifest == manifest:
+                if failed.state["status"] == "error":
+                    data["live"]["failedReconciliationJob"] = failed.id
+                elif failed.id == data["live"]["job"]:
+                    data["live"]["reconciliationJob"] = failed.id
             replay = root.parent / "studio-replay.json"
             if replay.is_file():
                 try:
@@ -375,20 +384,42 @@ class Studio:
         data["live"].update(projects=choices, chatMcp=self.chat_mcp_port is not None)
         return data
 
-    def _start(self, root, execute, *, manifest=None):
+    def _start(self, root, execute, *, manifest=None, reconciliation_model=None):
         job = Job(root.parent.name)
         self.jobs[job.id] = job
         self.active[root] = job.id
+        if reconciliation_model is not None:
+            job.reconciliation_manifest = manifest
+            job.reconciliation_model = reconciliation_model
+            self._latest_reconciliation[root] = job.id
 
         def worker():
+            failure = None
             try:
                 job.log("任务开始")
                 with workflow.report_verification_to(job.log):
                     result = execute(job.log)
                 if result.get("status") in ("blocked", "fail", "failed", "not_ready", "error"):
-                    raise ValueError(result.get("reason") or result.get("message") or str(result)[:2000])
+                    reason = result.get("reason") or result.get("message")
+                    if reconciliation_model is not None:
+                        from excel_to_act.views.studio_reconciliation import failure_evidence
+
+                        failure = failure_evidence(result)
+                        if failure and failure.get("baseline_artifact"):
+                            reason = reason or f"Step 5 reconcile reported {result.get('mismatch_count', 0)} mismatches"
+                            try:
+                                updated = workflow.hash_file(root / workflow.MANIFEST_NAME)
+                                current = workflow.current_revision(workflow.load_workflow(root)[1], 5)
+                                if (current and current["revision"] == failure["baseline_revision"]
+                                        and current["artifact"] == failure["baseline_artifact"]):
+                                    job.reconciliation_manifest = updated
+                            except (OSError, ValueError):
+                                pass
+                    raise ValueError(reason or str(result)[:2000])
                 final = {"status": "done", "result": result}
             except Exception as exc:
+                if reconciliation_model is not None and failure is None:
+                    failure = {"stage": getattr(exc, "stage", "preflight"), "case_id": None, "completed_case_count": 0}
                 final = {"status": "error", "error": str(exc) or type(exc).__name__}
             if manifest and "progress" in job.state:
                 summary = {"manifest": manifest, "status": final["status"], "error": final.get("error"),
@@ -402,6 +433,8 @@ class Studio:
                     job.log("未能保存进度摘要。")
             with self.lock:
                 self.active.pop(root)
+                if reconciliation_model is not None and final["status"] == "error":
+                    job.reconciliation_failure = {**failure, "reason": final["error"]}
                 job.state.update(final, elapsed=int(monotonic() - job.started))
                 finished = [k for k, v in self.jobs.items() if v.state["status"] in ("done", "error")]
                 for key in finished[:-30]:
@@ -409,6 +442,53 @@ class Studio:
 
         Thread(target=worker, daemon=True).start()
         return {"id": job.id}
+
+    def reconciliation_detail(self, project, *, revision=None, report_sha=None, job_id=None, case_id=None,
+                              target=None, manifest=None, grant=None):
+        from excel_to_act.views.studio_reconciliation import detail, unchanged
+
+        if bool(job_id) == bool(revision is not None or report_sha is not None) or (
+                not job_id and (revision is None or not report_sha)):
+            raise ValueError("请选择一个正式对账报告或当前失败任务。")
+        root = self.root(project)
+        key = (root, revision, report_sha, job_id, case_id, manifest)
+
+        def current_failure():
+            job = self.jobs.get(job_id)
+            if (not job or job.project != project or job.id != self._latest_reconciliation.get(root)
+                    or job.state["status"] != "error"):
+                raise ValueError("对账任务已失效，请重新执行或选择已保存的报告。")
+            return job
+
+        with self.lock:
+            job = current_failure() if job_id else None
+            if grant is not None and (not self.chat_mcp_port or self._chat_grants.get(grant, (None,))[0] != project):
+                raise PermissionError("项目查询未授权或已失效，请重新勾选。")
+            cached = self._reconciliation_cache.get(key)
+        if cached is None or not unchanged(cached[0]):
+            cached = detail(root, revision, report_sha, case_id, manifest, job)
+        stamps, payload, etag = cached
+        with self.lock:
+            if job_id:
+                current_failure()
+            if grant is not None and (not self.chat_mcp_port or self._chat_grants.get(grant) != (
+                    project, payload["manifest"])):
+                raise PermissionError("项目查询未授权或已失效，请重新勾选。")
+            if not unchanged(stamps):
+                raise ValueError("对账证据已发生变化，请刷新。")
+            self._reconciliation_cache.pop(key, None)
+            if len(self._reconciliation_cache) >= 8:
+                del self._reconciliation_cache[next(iter(self._reconciliation_cache))]
+            self._reconciliation_cache[key] = cached
+        if target is not None and payload["targets"]:
+            if target not in {item["selector"] for item in payload["targets"]}:
+                raise ValueError("当前对账证据未绑定此业务输出。")
+            payload = {**payload, "rows": [row for row in payload["rows"] if row["target"] == target],
+                       "dependencies": {target: payload["dependencies"][target]},
+                       "mismatch_examples": [item for item in payload["mismatch_examples"]
+                                             if item.get("target") == target or not item.get("target")]}
+            etag = workflow.hash_bytes(workflow.json_bytes([etag, target]))
+        return payload, etag
 
     def create(self, project, filename, stream):
         from excel_to_act.views.studio_actions import create_project
@@ -500,8 +580,16 @@ class Studio:
                 if not isinstance(body["packet"], dict):
                     raise ValueError("缺少草稿")
                 return {"version": drafts.persist(root, data, live["version"], body["packet"])}
+            action = body.get("action") if operation == "run" else None
+            model = None
+            if action in ("step5-variations", "step5-baseline"):
+                manifest_bytes = (root / workflow.MANIFEST_NAME).read_bytes()
+                if workflow.hash_bytes(manifest_bytes) != live["manifest"]:
+                    raise ValueError("工作流已发生变化，请刷新")
+                generation = workflow.current_revision(json.loads(manifest_bytes), 4)
+                model = generation["artifact"]["json_sha256"] if generation else ""
             return self._start(root, lambda log: self._execute(root, data, operation, body, log),
-                               manifest=live["manifest"])
+                               manifest=live["manifest"], reconciliation_model=model)
 
     def _execute(self, root, data, operation, body, log):
         from excel_to_act.views.studio_actions import run_action

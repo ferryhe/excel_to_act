@@ -203,6 +203,11 @@ dialog p{margin-top:10px}
 #live-job:has(#job-failure:not([hidden])){border-left-color:var(--failure);scroll-margin-top:92px}
 #live-job{--failure:#a62629;--failure-bg:#fff0ee}
 :root[data-theme="dark"] #live-job{--failure:#ffaaa4;--failure-bg:#45272c}
+#reconciliation-detail{border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+#reconciliation-detail [data-reconciliation-result]{display:grid;gap:.75rem;margin-top:.75rem}
+#reconciliation-detail th,#reconciliation-detail td{vertical-align:top}
+#reconciliation-detail small{display:block;color:var(--sub)}
+#reconciliation-detail .source-reads [data-reconciliation-cell]{overflow-wrap:anywhere}
 #job-failure{padding:10px 14px;color:var(--failure);background:var(--failure-bg);overflow-wrap:anywhere;font-weight:600}
 #progress-steps{margin:6px 0 0;padding:0;list-style:none;font-size:13px}
 #progress-steps li{display:flex;align-items:center;gap:8px;line-height:1.5;padding:4px 8px;border-radius:5px;color:var(--sub)}

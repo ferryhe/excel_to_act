@@ -70,10 +70,12 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
             finally:
                 self.connection.settimeout(timeout)
 
-        def _send(self, payload, kind="application/json", code=200):
+        def _send(self, payload, kind="application/json", code=200, *, etag=None):
             if code in (401, 403) and self.command == "POST" and not self._post_body_read:
                 self._discard_rejected_post()
-            if kind == "application/json":
+            if code == 304:
+                payload = ""
+            elif kind == "application/json":
                 payload = json.dumps(payload, ensure_ascii=False, default=str, allow_nan=False)
             content = payload.encode("utf-8")
             gzip = kind == "text/html" and _accepts_gzip(self.headers.get_all("Accept-Encoding", []))
@@ -89,6 +91,8 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
             self.send_header("Content-Type", kind + "; charset=utf-8")
             self.send_header("Content-Length", str(len(content)))
             self.send_header("Cache-Control", "no-store")
+            if etag:
+                self.send_header("ETag", etag)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "same-origin")
@@ -132,8 +136,16 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
                     job = studio.jobs[params["id"]]
                     self._check_token(tokens.get(job.project))
                     return self._send(job.snapshot())
-                if url.path in ("/api/report", "/api/input-evidence"):
+                if url.path in ("/api/report", "/api/input-evidence", "/api/reconciliation-detail"):
                     self._check_token(tokens.get(params.get("project")))
+                if url.path == "/api/reconciliation-detail":
+                    detail, digest = studio.reconciliation_detail(
+                        params["project"], revision=params.get("revision"), report_sha=params.get("report_sha"),
+                        job_id=params.get("job_id"), case_id=params.get("case_id"), target=params.get("target"),
+                        manifest=params.get("manifest"), grant=self.headers.get("X-Studio-Grant"))
+                    etag = f'"{digest}"'
+                    unchanged = self.headers.get("If-None-Match") == etag
+                    return self._send(detail, code=304 if unchanged else 200, etag=etag)
                 if url.path == "/api/input-evidence":
                     from excel_to_act.views.studio_inputs import read_evidence
 
