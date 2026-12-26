@@ -99,6 +99,30 @@ def _nonempty(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def _metadata(raw, row, kind, name):
+    value = raw.get("value") or raw.get("output") or raw
+    base = {"label": row.get("label") or value.get("name") or raw.get("selector") or name,
+            "module": row.get("module") or raw.get("module") or "",
+            "unit": value.get("unit") or "", "definition": row.get("definition") or ""}
+    if kind == "calc":
+        base["business_formula"] = raw.get("business_formula") or ""
+    return value, base
+
+
+def metadata_value(data, design, key, field):
+    kind, _, name = key.partition(":")
+    collection = {"input": "inputs", "calc": "calculations", "output": "outputs"}.get(kind)
+    raw = (data.get("ontology") or {}).get(collection, {}).get(name)
+    if not raw:
+        raise ValueError("请选择当前本体对象。")
+    row = (next(item for item in design["targets"] if item["target_id"] == name) if kind == "output"
+           else design.get("object_model", {}).get("objects", {}).get(name, {}))
+    _, base = _metadata(raw, row, kind, name)
+    if field not in base:
+        raise ValueError("只允许修改本体的业务说明")
+    return row.get("units" if kind == "output" and field == "unit" else field) or base[field]
+
+
 def edited_design(data: dict, packet: dict | None) -> dict | None:
     if packet is None:
         return data["designDraft"]
@@ -124,12 +148,7 @@ def edited_design(data: dict, packet: dict | None) -> dict | None:
                 raise ValueError("对象、变更字段或理由无效")
             output = kind == "output"
             row = targets[name] if output else objects.get(name, {})
-            value = raw.get("value") or raw.get("output") or raw
-            base = {"label": row.get("label") or value.get("name") or raw.get("selector") or name,
-                    "module": row.get("module") or raw.get("module") or "",
-                    "unit": value.get("unit") or "", "definition": row.get("definition") or ""}
-            if kind == "calc":
-                base["business_formula"] = raw.get("business_formula") or ""
+            value, base = _metadata(raw, row, kind, name)
             ai = group == "suggestions"
             if ai and item.get("source") not in (value.get("sources") or raw.get("start_cells") or []):
                 raise ValueError("建议未引用当前对象的来源")

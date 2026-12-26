@@ -152,7 +152,7 @@ class Conversations:
                 if active:
                     return {"turns": [_public(active.turn, summary)], "busy": True}
                 scope = {key: body[key] for key in ("context", "stage", "step", "keys", "manifest", "fingerprint",
-                                                    "version", "stageRevision", "matrixRevision", "configRevision",
+                                                    "version", "stageRevision", "matrixRevision", "configRevision", "displayedReport",
                                                     "grantVersion", "conversation", "includeMatrix", "issue") if key in body}
                 turn = {"project": body["project"], "request": request, "transport": transport, "message": message,
                         "locale": "en" if body.get("locale") == "en" else "zh-CN", "scope": scope,
@@ -209,8 +209,11 @@ class _Execution:
             prepared.get("check_end", self.check)()
             if self.cancel.is_set() and self.turn["turn"] is None:
                 raise AppError("interrupted")
+            if "finalize" in prepared:
+                result = prepared["finalize"](result)
             fields = {"status": "completed", "answer": result["answer"]}
-            fields.update({name: result[name] for name in ("proposal", "suggestions") if result.get(name)})
+            fields.update({name: result[name] for name in ("proposal", "suggestions", "actionPlan", "actionError")
+                           if result.get(name)})
         except (OSError, ValueError) as exc:
             code = str(exc) if isinstance(exc, AppError) else "scope" if isinstance(exc, PermissionError) else (
                 _error_code(str(exc).lower()))

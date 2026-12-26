@@ -16,10 +16,11 @@ from zipfile import ZipFile
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.views import studio_drafts as drafts
 from excel_to_act.views.studio import _snapshot, _step3_snapshot
+from excel_to_act.views.studio_action_plans import ActionPlans, conversation_actions
 from excel_to_act.views.studio_conversation import Conversations
 from excel_to_act.views.studio_guidance import guide_workflow
 from excel_to_act.views.studio_project import MANIFEST, ProjectSessions
-from excel_to_act.workbench.evidence import stage_report, submitted_cases, workflow_workspace
+from excel_to_act.workbench.evidence import _step_id, stage_report, submitted_cases, workflow_workspace
 from excel_to_act.workbench.ontology import BATCH_SIZE, remaining_objects
 
 
@@ -169,7 +170,8 @@ def _review(root, data, stage, reviewer, decision, reason):
             or workflow.hash_file(root / workflow.MANIFEST_NAME) != data["live"]["manifest"]):
         raise ValueError("复核期间报告发生变化，请重新打开当前版本")
     return workflow.record_decision(root, number, reviewer, decision, reason,
-                                    return_to=number if decision == "reject" else None)
+                                    return_to=number if decision == "reject" else None,
+                                    expected_manifest=data["live"]["manifest"])
 
 
 class Job:
@@ -222,6 +224,7 @@ class Studio:
         self._cell_names = {}
         self.project_sessions = ProjectSessions(mcp_registry)
         self.conversations = Conversations(self.projects)
+        self.action_plans = ActionPlans(self)
         if project and not self._has_config(self.projects / _component(project)):
             self.root(project)
 
@@ -520,10 +523,13 @@ class Studio:
 
     def require_excel_grant(self, grant, project, manifest):
         with self.lock:
-            if not self.chat_mcp_port or self._chat_grants.get(grant) != (project, manifest):
-                raise PermissionError("项目查询未授权或已失效，请重新勾选。")
+            self._check_excel_grant(grant, project, manifest)
 
-    def _excel_conversation(self, body):
+    def _check_excel_grant(self, grant, project, manifest):
+        if not isinstance(grant, str) or not self.chat_mcp_port or self._chat_grants.get(grant) != (project, manifest):
+            raise PermissionError("项目查询未授权或已失效，请重新勾选。")
+
+    def _excel_conversation(self, body, plans=None):
         project, stage = body["project"], body.get("stage")
         root = self.root(project)
         data = self.snapshot(project)
@@ -542,7 +548,10 @@ class Studio:
         if any(body[key] != value for key, value in scope.items() if key in body) or not all(
                 key in body for key in ("manifest", "fingerprint", "version")):
             raise PermissionError("工作流或草稿版本冲突，请刷新后重试")
+        if plans is not None and body.get("step") != _step_id(stage):
+            raise PermissionError("请选择当前步骤。")
         grant = body.get("mcpGrant") if body.get("useMcp") is True else None
+        available_actions = conversation_actions(data, stage, body.get("displayedReport")) if plans is not None else None
 
         def reports(data):
             rows = [*data["stages"], *(row for row in (data.get("inputBoundary"), data.get("calculation")) if row)]
@@ -615,11 +624,28 @@ class Studio:
 
         def run(history, invoke, log, check_cancel):
             chat = {**body, "mode": "chat", "conversation": body.get("conversation") is not False}
+            if available_actions is not None:
+                chat["actionPlans"] = available_actions
             return self._agent(root, data, chat, log, invoke=invoke, history=history, save_messages=False,
                                check_cancel=check_cancel)
 
+        def finalize(result):
+            intent = result.pop("actionIntent", None)
+            if intent and plans is not None:
+                try:
+                    result["actionPlan"] = self.action_plans.from_turn(
+                        root, data, stage, intent, (body["actionSession"], body["request"], body, plans))
+                except PermissionError:
+                    raise
+                except (OSError, ValueError) as exc:
+                    result["actionError"] = str(exc)
+            elif available_actions and available_actions.get("reviewBlocked"):
+                result["actionError"] = available_actions["reviewBlocked"]
+            return result
+
         versions = {key: value for key, value in scope.items() if key != "stageRevision"}
-        return {"version": ["excel", versions, evidence, bool(grant)], "scope": {**scope, "authorized": bool(grant)},
+        return {"version": ["excel", versions, evidence, bool(grant)],
+                "scope": {**scope, "authorized": bool(grant)}, "finalize": finalize,
                 "check": check, "check_live": check_live, "check_end": check_end, "run": run, "tools": tools,
                 "query": query, "link": verified_links}
 
@@ -630,12 +656,18 @@ class Studio:
             with self.lock:
                 return self.jobs[body["id"]].control(operation == "pause")
         project = body["project"]
+        if operation == "action-plan":
+            return self.action_plans.post(body)
         if operation == "conversation":
             folder = self.projects / _component(project)
             if self._has_config(folder) and not self._has_workflow(folder):
                 return self.conversations.post(folder, body, self.project_sessions.bind_conversation(body))
             root = self.root(project)
-            return self.conversations.post(root.parent, body, lambda: self._excel_conversation(body))
+            plans = None
+            if body.get("action") == "start" and "actionSession" in body:
+                with self.lock:
+                    plans = self.action_plans._session(project, body["actionSession"])
+            return self.conversations.post(root.parent, body, lambda: self._excel_conversation(body, plans))
         if operation == "chat-mcp":
             with self.lock:
                 if body.get("enabled") is False:
@@ -693,19 +725,23 @@ class Studio:
                 if not isinstance(body["packet"], dict):
                     raise ValueError("缺少草稿")
                 return {"version": drafts.persist(root, data, live["version"], body["packet"])}
-            action = body.get("action") if operation == "run" else None
-            model = None
-            if action in ("step5-variations", "step5-baseline"):
-                manifest_bytes = (root / workflow.MANIFEST_NAME).read_bytes()
-                if workflow.hash_bytes(manifest_bytes) != live["manifest"]:
-                    raise ValueError("工作流已发生变化，请刷新")
-                generation = workflow.current_revision(json.loads(manifest_bytes), 4)
-                model = generation["artifact"]["json_sha256"] if generation else ""
-            return self._start(root, lambda log: self._execute(root, data, operation, body, log),
-                               manifest=live["manifest"], reconciliation_model=model)
+            return self._start_operation(root, data, operation, body)
+
+    def _start_operation(self, root, data, operation, body, *, execute=None):
+        action = body.get("action") if operation == "run" else None
+        manifest = data["live"]["manifest"]
+        model = None
+        if action in ("step5-variations", "step5-baseline"):
+            manifest_bytes = (root / workflow.MANIFEST_NAME).read_bytes()
+            if workflow.hash_bytes(manifest_bytes) != manifest:
+                raise ValueError("工作流已发生变化，请刷新")
+            generation = workflow.current_revision(json.loads(manifest_bytes), 4)
+            model = generation["artifact"]["json_sha256"] if generation else ""
+        return self._start(root, execute or (lambda log: self._execute(root, data, operation, body, log)),
+                           manifest=manifest, reconciliation_model=model)
 
     def _execute(self, root, data, operation, body, log):
-        from excel_to_act.views.studio_actions import run_action
+        from excel_to_act.views.studio_actions import action_fields, run_action
 
         live = data["live"]
         if operation == "restore":
@@ -737,14 +773,7 @@ class Studio:
             raise ValueError("不支持的工作流操作")
         if spec.get("disabledReason"):
             raise ValueError(spec["disabledReason"])
-        fields = body["fields"]
-        if not isinstance(fields, dict) or fields.keys() - {f["name"] for f in spec["fields"]}:
-            raise ValueError("表单字段无效")
-        for field in spec["fields"]:
-            value = fields.setdefault(field["name"], field["value"])
-            if (not isinstance(value, str) or (field.get("required") and not value.strip())
-                    or (field["type"] == "select" and value not in field["options"])):
-                raise ValueError("请核对 " + field["label"])
+        fields = action_fields(spec, body["fields"])
         log(spec["label"])
         design = drafts.edited_design(data, live["draft"])
         self.verified.pop(root, None)
@@ -769,12 +798,16 @@ class Studio:
             context, history = data, []
         else:
             context = {"includeMatrix": body.get("includeMatrix") is True}
-            if mode == "chat" and body.get("conversation") is True:
+            action_plans = body.get("actionPlans") or {}
+            if mode == "chat" and (body.get("conversation") is True or action_plans.get("available")
+                                   or action_plans.get("reviewBlocked")):
                 if body.get("useMcp") is True:
                     self.require_excel_grant(body.get("mcpGrant"), live["project"], live["manifest"])
                     context["chat_mcp_port"] = self.chat_mcp_port
                     context["chat_mcp_grant"] = body["mcpGrant"]
                 context.update(conversation=True, last_error=str(body.get("issue") or "")[:1500])
+                if body.get("actionPlans"):
+                    context["actionPlans"] = body["actionPlans"]
                 context["includeMatrix"] = context["includeMatrix"] and stage == 3 and any(
                     a["id"] == "step3-input" and not a.get("disabledReason") for a in live["actions"])
             if mode == "chat" and stage == 3 and data["origin"] == "native" and isinstance(message, str):

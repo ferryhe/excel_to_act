@@ -562,6 +562,7 @@ const studioStrings = {
     "项目会话已变更，请刷新页面": "The project session changed. Refresh Studio.",
     "当前工作台未启用项目查询。": "Project queries are unavailable in this Studio session.",
     "项目查询未授权或已失效，请重新勾选。": "Project access is off or has expired. Enable it again in Options.",
+    "正在查看的报告仅供查阅。请打开当前报告后再复核或审批。": "The displayed report is available to browse. Open the current report to review or approve it.",
     "请从本机工作台操作": "Use the local Studio page for this action.",
     "核验期间输入发生变化，请重新核验": "Inputs changed during verification. Verify again.",
     "任务开始": "Task started",
@@ -636,6 +637,7 @@ const studioPatterns = [
     [/^正在运行 (.+)。$/, "Running $1."],
     [/^请选择单个公式单元格或全局定义名称 · (.+)$/, "Choose one formula cell or a global defined name · $1"],
     [/^请选择单个公式单元格 · (.+)$/, "Choose one formula cell · $1"],
+    [/^请选择不同的公式输出 · (.+)$/, "Choose distinct formula outputs · $1"],
     [/^找不到工作表 · (.+)$/, "Worksheet not found · $1"],
     [/^请填写(.+)。$/, "Enter $1."],
     [/^一次最多选择 (\d+) 个有效对象。$/, "Select at most $1 eligible objects."],
@@ -2546,6 +2548,7 @@ function setJobBusy(busy) {
         paintExcelSelections();
     }
     conversationUI?.draw();
+    drawActionPlan();
 }
 async function startJob(request) {
     if (jobBusy)
@@ -2695,11 +2698,7 @@ function updateJob(state) {
     if (state.result?.ontologyReady)
         return reloadLive(project);
     if (state.result?.markdown) {
-        if (page !== 2 || boundaryView || excelView)
-            show(2);
-        setHistory(false);
-        projectMessage({ role: "assistant", content: state.result.markdown }, true);
-        drawMessages();
+        showJobDesignPreview(state.result.markdown);
         return;
     }
     const { revision, artifact } = state.result || {};
@@ -2711,6 +2710,13 @@ function updateJob(state) {
             sessionStorage.setItem(viewKey + ".advance", op === "generate" && !auto && Array.isArray(inputs) && !inputs.length ? "inputs" : "next");
     }
     reloadLive(project);
+}
+function showJobDesignPreview(markdown) {
+    if (page !== 2 || boundaryView || excelView)
+        show(2);
+    setHistory(false);
+    projectMessage({ role: "assistant", content: markdown }, true);
+    drawMessages();
 }
 async function jobControl(route, control) {
     if (!jobId)
@@ -3012,6 +3018,8 @@ function setupLive(skipDraftRecovery = false) {
                     mcp.disabled = false;
                     updateCodexContext();
                     conversationUI?.draw();
+                    if (selectedAction?.plan.status === "pending")
+                        void actionPlanCommand("state");
                 });
             };
             updateCodexContext();
@@ -3064,6 +3072,7 @@ function setupLive(skipDraftRecovery = false) {
                     $("chat-mcp").checked = false;
                     updateCodexContext();
                 }
+                await leaveActionSession(project);
                 reloadLive(project);
                 return;
             }
@@ -3083,11 +3092,13 @@ function setupLive(skipDraftRecovery = false) {
     for (const id of ["main", "dialog", "matrix-editor"])
         for (const type of ["input", "change"])
             $(id).addEventListener(type, () => { conversationView++; });
+    setupActionPlan();
     if (live.project)
         conversationUI = new ConversationUI({ project: live.project }, () => {
-            const stage = chatStage();
-            return { ...liveBinding(), stage, stageRevision: stageReport(stagePage(stage))?.revision ?? null,
-                matrixRevision: live.matrix?.revision ?? null, keys: codexScope(), conversation: stageChat,
+            const displayedReport = conversationReport();
+            const stage = displayedReport?.stage ?? chatStage();
+            return { ...liveBinding(), stage, step: actionStep(stage), stageRevision: stageReport(stagePage(stage))?.revision ?? null,
+                displayedReport, matrixRevision: live.matrix?.revision ?? null, keys: displayedReport ? [] : codexScope(), conversation: stageChat,
                 includeMatrix: canConfigureMatrix() && !baselineMode, issue: issue?.stage === stage ? issue.message : undefined };
         }, scope => typeof scope.stage === "number" ? t(stageNames[stagePage(scope.stage)]) : "", true, () => JSON.stringify([conversationView, page, current?.key, log.length, live.matrix?.revision, baselineMode, excelView,
             boundaryView, $("dialog").open, $("matrix-editor").open]));
@@ -3370,6 +3381,7 @@ function changeStudioLanguage() {
         updateCodexContext();
         drawMessages();
         localizeJob();
+        drawActionPlan();
     }
 }
 const studioArtifactViews = new Set(["report", "json", "approvals", "evidence", "submitted", "matrix", "overview"]);
@@ -3505,6 +3517,12 @@ if (live)
     });
 document.addEventListener("DOMContentLoaded", async () => {
     if (live) {
+        try {
+            await leaveActionSession(live.project);
+        }
+        catch (error) {
+            tell(error.message);
+        }
         const previous = activeExcelMcp();
         if (previous && previous.project !== live.project) {
             try {
@@ -4849,6 +4867,21 @@ function applyProposal(selected = proposal) {
 }
 let conversationUI;
 const conversationActive = (status) => status === "pending" || status === "running";
+function conversationReport() {
+    const artifact = workspace?.activeArtifact;
+    if (artifact) {
+        const { stage, revision, digest, view } = artifact;
+        if (revision && typeof stage === "number" && ["report", "json", "submitted", "approvals", "evidence"].includes(view))
+            return { stage, revision, digest, view };
+    }
+    else if ($("projected-message")?.dataset.preview === "1") {
+        return { stage: 3, view: "design-preview" };
+    }
+    else if (boundaryView && data.inputBoundary?.revision) {
+        const { stage, revision, mdSha256: digest } = data.inputBoundary;
+        return { stage, revision, digest, view: "report" };
+    }
+}
 function conversationLabel(status) {
     return ({ pending: t("等待连接", "Connecting"), running: t("处理中", "Working"), completed: t("已完成", "Completed"),
         interrupted: t("已中断", "Interrupted"), error: t("失败", "Failed") })[status];
@@ -4971,7 +5004,9 @@ class ConversationUI {
             if (!conversationActive(row.status) && this.visualScopes.has(row.request)) {
                 const original = this.visualScopes.get(row.request);
                 this.visualScopes.delete(row.request);
-                if (this.workbook && row.status === "completed" && !row.proposal && !this.input.value && original === this.view() &&
+                if (this.workbook && row.actionPlan)
+                    showActionPlan(row.actionPlan);
+                if (this.workbook && row.status === "completed" && !row.proposal && !row.actionPlan && !this.input.value && original === this.view() &&
                     !row.links.length && !extractStudioLinks(row.answer).links.size && requestedVisual(row.message))
                     projectMessage({ role: "assistant", content: row.answer });
             }
@@ -5010,6 +5045,15 @@ class ConversationUI {
                 sessionStorage.removeItem(this.key);
             }
             this.schedule();
+            if (!offset && this.workbook) {
+                const ref = sessionStorage.getItem(actionRetryKey());
+                if (ref) {
+                    sessionStorage.removeItem(actionRetryKey());
+                    const turn = this.turns.get(ref) || (await this.call({ action: "state", request: ref })).turns[0];
+                    if (turn)
+                        this.retry(turn, turn.transport, true);
+                }
+            }
         }
         catch (error) {
             this.connectionFailed(error);
@@ -5092,7 +5136,9 @@ class ConversationUI {
             }
             if (this.workbook && !recovered)
                 start.version = version;
-            const { mcpGrant: _, ...safeStart } = start;
+            if (this.workbook && ["native", "attached"].includes(data.origin))
+                start.actionSession = await openActionSession();
+            const { mcpGrant: _, actionSession: __, ...safeStart } = start;
             this.receipt = { ...safeStart, ...this.binding, grantProof };
             try {
                 sessionStorage.setItem(this.key, JSON.stringify(this.receipt));
@@ -5123,6 +5169,7 @@ class ConversationUI {
             const report = typeof saved.stage === "number" ? stageReport(stagePage(saved.stage)) : undefined;
             return !!report && saved.manifest === live.manifest && saved.fingerprint === data.fingerprint &&
                 saved.version === version && saved.stageRevision === (report.revision ?? null) &&
+                JSON.stringify(saved.displayedReport) === JSON.stringify(this.capture().displayedReport) &&
                 saved.matrixRevision === (live.matrix?.revision ?? null) && !saved.keys?.some(key => !nodes.has(key)) &&
                 (!saved.useMcp || (!!grantProof && grantProof === saved.grantProof));
         }
@@ -5204,7 +5251,7 @@ class ConversationUI {
         }
         location.reload();
     }
-    retry(turn, transport) {
+    retry(turn, transport, regenerate = false) {
         const current = this.capture(), original = turn.scope;
         if (!this.workbook)
             return this.send(turn.message, transport, { ...current, step: original.step });
@@ -5215,7 +5262,8 @@ class ConversationUI {
             tell(t("原步骤或对象已不可用。请选择当前范围后发送。", "The original step or object is unavailable. Select the current scope and send the question."));
             return;
         }
-        this.send(turn.message, transport, { ...current, stage: original.stage, stageRevision: report.revision ?? null,
+        this.send(turn.message, transport, { ...current, stage: original.stage, step: actionStep(original.stage), stageRevision: report.revision ?? null,
+            displayedReport: regenerate ? current.displayedReport : original.displayedReport ?? current.displayedReport,
             keys: original.keys, conversation: original.conversation, includeMatrix: original.includeMatrix, issue: original.issue });
     }
     control(event) {
@@ -5247,6 +5295,10 @@ class ConversationUI {
             this.retry(turn, d.conversationRetry);
         else if (d.conversationShow !== undefined && turn && this.workbook) {
             projectMessage({ role: "assistant", content: turn.answer });
+        }
+        else if (d.conversationActionPlan !== undefined && turn?.actionPlan && this.workbook) {
+            showActionPlan(turn.actionPlan);
+            void actionPlanCommand("state");
         }
         else if (d.conversationProposal !== undefined && turn && this.canApply(turn)) {
             event.stopPropagation();
@@ -5319,6 +5371,7 @@ class ConversationUI {
         ${tools ? `<ul class="conversation-tools">${tools}</ul>` : ""}${turn.answer ? evidenceMarkup(parsed.text) : ""}
         ${verified.length ? `<p class="row">${verified.join(" ")}</p>` : ""}
         ${turn.error ? `<p role="alert">${esc(conversationError(turn.error, turn.transport))}</p>` : ""}
+        ${turn.actionError ? `<p role="alert">${esc(trStatus(turn.actionError))}</p>` : ""}
         ${turn.status === "running" && turn.notice === "reconnecting" ? `<p>${t("Codex 正在重新连接。", "Codex is reconnecting.")}</p>` : ""}
         ${proposal ? `<p>${esc(proposal.instruction)}</p>` : ""}
         <div class="row">
@@ -5327,6 +5380,7 @@ class ConversationUI {
           ${turn.transport === "app" ? `<button type="button" data-conversation-retry="cli">${t("使用 CLI 重试", "Retry with CLI")}</button>` : ""}` : ""}
         ${turn.status === "completed" && turn.answer && this.workbook && !verified.length ? `<button type="button" data-conversation-show>${t("在中间展示", "Show in center")}</button>` : ""}
         ${proposal ? `<button type="button" data-conversation-proposal data-action="chat-apply">${proposal.action === "configure" ? t("按方案生成草稿", "Generate draft") : t("预览情景修订", "Preview case changes")}</button>` : ""}
+        ${turn.actionPlan ? `<button type="button" data-conversation-action-plan>${t("查看操作预览", "Review action preview")}</button>` : ""}
         ${this.suggestionScope(turn) ? `<button type="button" data-conversation-suggestions>${t("查看待确认建议", "Review suggestions")}</button>` : ""}
         </div></article></section>`);
         }
@@ -5337,6 +5391,342 @@ class ConversationUI {
         }
         if (follow)
             log.scrollTop = log.scrollHeight;
+    }
+}
+const actionSessionKey = "studio.action.session";
+const actionTabKey = "studio.action.tab";
+const actionStep = (stage) => stage === 0 ? "calculation" : `step-${stage}`;
+const actionPlanKey = () => `studio.action.preview.${live.project}`;
+const actionReceiptKey = (project = live.project) => `studio.action.receipt.${project}`;
+const actionRetryKey = () => `studio.action.regenerate.${live.project}`;
+let openingActionSession;
+let selectedAction;
+let actionReceipt;
+let confirmedHere;
+let actionTimer;
+let actionPending = false;
+let hideActionPlan = false;
+function actionSession() {
+    try {
+        return JSON.parse(sessionStorage.getItem(actionSessionKey) || "null");
+    }
+    catch {
+        return;
+    }
+}
+async function leaveActionSession(nextProject) {
+    const current = actionSession();
+    if (current && current.project !== nextProject) {
+        const { project, session, token } = current;
+        try {
+            await api("/api/action-plan", { project, session, action: "close" }, token);
+        }
+        catch (error) {
+            if (error.status !== 403 && error.status !== 401)
+                throw error;
+        }
+        sessionStorage.removeItem(actionSessionKey);
+        sessionStorage.removeItem(`studio.action.preview.${current.project}`);
+    }
+}
+async function openActionSession() {
+    if (!openingActionSession)
+        openingActionSession = (async () => {
+            await leaveActionSession(live.project);
+            const session = actionSession()?.session || sessionStorage.getItem(actionTabKey) || crypto.randomUUID();
+            await api("/api/action-plan", { project: live.project, session, action: "open" });
+            sessionStorage.setItem(actionTabKey, session);
+            sessionStorage.setItem(actionSessionKey, JSON.stringify({ project: live.project, session, token: live.token }));
+            return session;
+        })().catch(error => { openingActionSession = undefined; throw error; });
+    return openingActionSession;
+}
+function planText(value) {
+    if (value == null || value === "")
+        return "—";
+    if (typeof value === "boolean")
+        return value ? t("是", "Yes") : t("否", "No");
+    if (Array.isArray(value))
+        return value.map(planText).join(" · ") || "—";
+    if (typeof value === "object")
+        return Object.entries(value).map(([key, item]) => key + " · " + planText(item)).join("\n") || "—";
+    return ({ "input-boundary": t("输入边界", "Input boundary"), "design-report": t("设计报告", "Design report"),
+        "completed-step": t("整步报告", "Step completion report"), "ontology-draft": t("本体草稿", "Ontology draft"),
+        "scenario-selection": t("输入输出选择", "Input and output selection"), "scenario-case": t("情景变化", "Scenario change"),
+        "scenario-review": t("情景复核", "Scenario review"), approve: t("通过", "Approve"), reject: t("退回", "Reject") }[String(value)] ||
+        trStatus(String(value)));
+}
+function planValues(values) {
+    const labels = { inputs: t("输入", "Inputs"), outputs: t("输出", "Outputs"), cases: t("情景数", "Cases"),
+        revision: t("报告版本", "Report revision"), status: t("当前状态", "Status"), value: t("取值", "Value"),
+        action: t("操作", "Action"), report: t("报告", "Report"), review: t("复核", "Review"), excel: t("Excel 实算", "Excel recalculation"),
+        human: t("人工决定", "Human decision"), agent: t("独立复核", "Independent review"), reason: t("依据", "Reason"),
+        modelRevision: t("模型版本", "Model revision"), designRevision: t("设计版本", "Design revision"),
+        designApprovals: t("设计审批", "Design approvals"), draftVersion: t("草稿版本", "Draft version") };
+    return Object.entries(values).map(([key, value]) => `<dt>${esc(labels[key] || key)}</dt><dd>${esc(planText(value))}</dd>`).join("");
+}
+function saveActionPlan() {
+    const serialize = (stored) => JSON.stringify(stored, (key, value) => key === "markdown" ? undefined : value);
+    if (selectedAction)
+        sessionStorage.setItem(actionPlanKey(), serialize(selectedAction));
+    else
+        sessionStorage.removeItem(actionPlanKey());
+    if (actionReceipt)
+        sessionStorage.setItem(actionReceiptKey(), serialize(actionReceipt));
+}
+function drawActionPlan() {
+    const pane = $("studio-action-plan");
+    if (!pane)
+        return;
+    pane.hidden = !selectedAction || hideActionPlan;
+    if (pane.hidden)
+        return;
+    const { plan, row, uncertain, message } = selectedAction;
+    const status = { pending: t("待确认", "Awaiting confirmation"), running: t("执行中", "Running"),
+        done: t("已执行", "Completed"), error: t("执行失败", "Failed"), cancelled: t("已取消", "Cancelled"),
+        invalidated: t("授权已变化", "Authorization changed"), stale: t("版本已变化", "Versions changed"),
+        unavailable: t("此预览已失效或服务已重启。若已确认，先核对步骤报告和任务结果。", "This preview is unavailable. If you confirmed it, check the step report and job outcome before issuing another action.") };
+    const effects = { "draft-only": t("仅影响草稿。已提交报告与审批保留。", "Draft only. Submitted reports and approvals stay in place."),
+        "clear-matrix-review": t("应用后重新复核情景草稿。", "Review the scenario draft again after applying this change."),
+        "replace-draft": t("替换草稿前会备份现有草稿。", "The existing draft is backed up before replacement."),
+        "new-draft": t("创建情景草稿。", "Creates a scenario draft."),
+        "replace-current-design": t("新输入边界将成为本步骤的当前记录。原设计保留在历史中。", "The new input boundary replaces the current design for this step. The earlier design remains in history."),
+        "retire-design-approvals": t("原设计审批不再适用于当前步骤。", "Its approvals no longer apply to the current step."),
+        "invalidate-downstream": t("新版本或退回会使受影响的下游审批失效。", "A new revision or rejection invalidates affected downstream approvals."),
+        "invalidate-delivery": t("受影响的现有交付需重新核验。", "Affected delivery must be verified again."),
+        "native-excel": t("用本机 Excel 在工作簿副本上实算。", "Runs native Excel on a private workbook copy."),
+        "external-excel": t("缺少已确认的外部输入时，可能需要在工作簿副本中用 Excel 重新采集。", "If confirmed external input evidence is missing, this can capture it with Excel on a private workbook copy.") };
+    const title = t(plan.label);
+    const stage = plan.stage === 0 ? t("计算分类", "Calculation classification") : t(stageNames[stagePage(plan.stage)]);
+    const previouslyChecked = pane.querySelector("[data-plan-acknowledge]")?.checked;
+    const canConfirm = plan.status === "pending" && !uncertain && !actionReceipt?.uncertain && !actionPending && !jobBusy;
+    const needsReason = ["human-approve", "human-reject"].includes(plan.action) && !plan.after.reason;
+    const review = plan.job?.result?.review;
+    const verdicts = { approve: t("通过", "Approved"), reject: t("退回", "Rejected"), uncertain: t("证据不足", "Insufficient evidence") };
+    const rejected = plan.status === "done" && (plan.action === "human-reject" || review?.decision === "reject");
+    pane.innerHTML = `<header class="row spread"><h3>${t("操作预览", "Action preview")} · ${esc(title)}</h3>
+    <button type="button" class="link" data-plan-control="hide" aria-label="${t("收起预览", "Hide preview")}">×</button></header>
+    <p><strong>${esc(plan.project)}</strong> · ${esc(stage)} · <code>${esc(plan.step)}</code><br>
+    ${esc(planText(plan.scope.report))} · ${esc(planText(plan.scope.object))}${plan.scope.case ? " · " + esc(plan.scope.case) : ""}
+    ${plan.scope.field ? " · " + esc(plan.scope.field) : ""}</p>
+    <details><summary>${t("源版本", "Source versions")} · ${t("草稿", "Draft")} ${plan.versions.version}${plan.versions.reportRevision ? " · R" + plan.versions.reportRevision : ""}</summary>
+      <dl>${planValues({ [t("工作簿", "Workbook")]: plan.versions.source, [t("工作流", "Workflow")]: plan.versions.manifest,
+        [t("本体", "Ontology")]: plan.versions.fingerprint, [t("情景矩阵", "Scenario matrix")]: plan.versions.matrixRevision,
+        [t("报告数据", "Report data")]: plan.versions.reportJson, [t("报告正文", "Report text")]: plan.versions.reportMarkdown })}</dl></details>
+    <div class="action-plan-values"><section><h4>${t("变更前", "Before")}</h4><dl>${planValues(plan.before)}</dl></section>
+      <section><h4>${t("变更后", "After")}</h4><dl>${planValues(plan.after)}</dl></section></div>
+    ${plan.effects.length ? `<ul>${plan.effects.map(effect => `<li>${esc(effects[effect])}</li>`).join("")}</ul>` : ""}
+    ${plan.downstream.length ? `<p>${t("受影响步骤", "Affected steps")} · ${esc(plan.downstream.map(s => t(stageNames[stagePage(s)])).join(" · "))}</p>` : ""}
+    <p data-plan-status="${plan.status}" role="status">${esc(uncertain ? t("确认结果待核对。请重新连接查看任务状态。", "Confirmation status is unknown. Reconnect to check the job.") : status[plan.status])}</p>
+    ${review ? `<p data-plan-verdict="${review.decision}"><strong>${t("独立复核结论", "Independent review verdict")} · ${verdicts[review.decision]}</strong></p>
+      ${excelFindings(review.checks)}<p class="matrix-note">${esc(review.answer)}</p>` : ""}
+    ${needsReason ? `<p>${t("请在对话中给出复核依据，再生成预览。", "Give your reason in the conversation and regenerate the preview.")}</p>` : ""}
+    ${plan.status === "pending" && plan.formal && !uncertain ? `<label class="check"><input type="checkbox" data-plan-acknowledge
+      ${previouslyChecked ? "checked" : ""}> ${t("我已核对项目、版本和影响，并确认执行此操作", "I have checked the project, versions and impact and approve this action")}</label>` : ""}
+    ${plan.reason || plan.job?.error || message ? `<p role="alert">${esc(trStatus(plan.reason || plan.job?.error || message))}</p>` : ""}
+    ${["running", "error"].includes(plan.status) && plan.job?.logs?.length ? `<details><summary>${t("任务记录", "Job log")}</summary><p>${esc(plan.job.logs.join("\n"))}</p></details>` : ""}
+    <div class="row">${plan.status === "pending" && !uncertain ? `<button type="button" data-plan-control="cancel" ${actionPending ? "disabled" : ""}>${t("取消", "Cancel")}</button>
+      <button type="button" class="primary" data-plan-control="confirm" ${(canConfirm && !needsReason && (!plan.formal || previouslyChecked)) ? "" : "disabled"}>${t("确认执行", "Confirm and run")}</button>` : ""}
+      ${uncertain || message || plan.status === "running" ? `<button type="button" data-plan-control="state" ${actionPending ? "disabled" : ""}>${t("查询状态", "Check status")}</button>` : ""}
+      ${actionReceipt && actionReceipt !== selectedAction ? `<button type="button" data-plan-control="receipt">${t("查看最近的执行收据", "Show latest action receipt")}</button>` : ""}
+      ${plan.job?.result?.markdown ? `<button type="button" data-plan-control="design">${t("查看设计预览", "Show design preview")}</button>` : ""}
+      ${plan.job?.result?.project ? `<button type="button" data-plan-control="conversion">${t("打开新转换", "Open new conversion")}</button>` : ""}
+      ${plan.request && ["stale", "invalidated", "unavailable", "error", "cancelled"].includes(plan.status) ? `<button type="button" data-plan-control="regenerate">${t("用原问题重新预览", "Regenerate from original question")}</button>` : ""}
+      ${rejected || ["error", "unavailable"].includes(plan.status) ? `<button type="button" data-plan-control="recover">${t("返回处理步骤", "Open recovery step")}</button>` : ""}
+      ${row ? `<button type="button" data-plan-control="return">${t("返回情景差异", "Return to scenario difference")}</button>` : ""}
+    </div>`;
+    const acknowledge = pane.querySelector("[data-plan-acknowledge]");
+    if (acknowledge)
+        acknowledge.onchange = () => {
+            pane.querySelector('[data-plan-control="confirm"]').disabled = !acknowledge.checked || !canConfirm || needsReason;
+        };
+}
+function showActionPlan(plan, row) {
+    if (selectedAction?.plan.id !== plan.id) {
+        $("studio-action-plan")?.replaceChildren();
+        selectedAction = actionReceipt?.plan.id === plan.id ? actionReceipt : { plan };
+    }
+    if (row)
+        selectedAction.row = row;
+    hideActionPlan = false;
+    saveActionPlan();
+    drawActionPlan();
+    toggleCodex(true, false);
+}
+function monitorActionReceipt() {
+    clearTimeout(actionTimer);
+    if (actionReceipt?.plan.status !== "running")
+        return;
+    actionTimer = window.setTimeout(() => {
+        if (actionPending)
+            monitorActionReceipt();
+        else
+            void actionPlanCommand("state", false, actionReceipt);
+    }, 900);
+}
+async function actionPlanCommand(action, acknowledged = false, target = selectedAction) {
+    if (actionPending || !target)
+        return;
+    const { plan } = target;
+    const checkingReceipt = target.uncertain;
+    actionPending = true;
+    target.message = "";
+    if (action === "confirm") {
+        if (jobBusy || actionReceipt?.uncertain || !await flushDraft()) {
+            actionPending = false;
+            return;
+        }
+        actionReceipt = target;
+        confirmedHere = target;
+        target.uncertain = true;
+        saveActionPlan();
+    }
+    drawActionPlan();
+    try {
+        const session = await openActionSession();
+        const result = await api("/api/action-plan", { project: live.project, session,
+            id: plan.id, action, confirmed: action === "confirm", acknowledged });
+        target.plan = { ...plan, ...result.plan };
+        target.uncertain = false;
+        if (target.plan.status === "running")
+            actionReceipt = target;
+        saveActionPlan();
+        if (target.plan.status === "running") {
+            if (!jobBusy)
+                setJobBusy(true);
+            monitorActionReceipt();
+        }
+        else if (plan.status === "running" || (target.plan.status === "done" && (action === "confirm" || checkingReceipt))) {
+            if (target.plan.status === "done") {
+                const output = target.plan.job?.result;
+                if (target === confirmedHere && target === selectedAction && output?.project)
+                    reloadLive(output.project);
+                else if (target === confirmedHere && target === selectedAction && output?.markdown && !output.ontologyReady) {
+                    setJobBusy(false);
+                    showJobDesignPreview(output.markdown);
+                }
+                else
+                    reloadLive();
+            }
+            else if (!jobId)
+                setJobBusy(false);
+        }
+    }
+    catch (error) {
+        target.message = error.message;
+    }
+    finally {
+        actionPending = false;
+        drawActionPlan();
+    }
+}
+function setupActionPlan() {
+    if (!["native", "attached"].includes(data.origin) || !live.project)
+        return;
+    const pane = document.createElement("section");
+    pane.id = "studio-action-plan";
+    pane.className = "panel pad";
+    pane.hidden = true;
+    $("codex-messages").after(pane);
+    pane.onclick = event => {
+        const control = event.target.closest("[data-plan-control]")?.dataset.planControl;
+        if (!control || !selectedAction)
+            return;
+        const { plan, row } = selectedAction;
+        if (control === "hide") {
+            hideActionPlan = true;
+            drawActionPlan();
+            return;
+        }
+        if (control === "confirm" || control === "cancel" || control === "state")
+            void actionPlanCommand(control, pane.querySelector("[data-plan-acknowledge]")?.checked);
+        if (control === "receipt" && actionReceipt) {
+            showActionPlan(actionReceipt.plan, actionReceipt.row);
+            void actionPlanCommand("state");
+        }
+        if (control === "design" && plan.job?.result?.markdown)
+            showJobDesignPreview(plan.job.result.markdown);
+        if (control === "conversion" && plan.job?.result?.project)
+            reloadLive(plan.job.result.project);
+        if (control === "return" && row)
+            returnToActionRow(row);
+        if (control === "recover") {
+            workspace?.home();
+            show(stagePage(plan.recovery.stage), plan.recovery.report === "input-boundary" ? "boundary" : undefined);
+            if (plan.recovery.report === "scenario-review")
+                openMatrixEditor();
+            if (plan.job?.error)
+                tell(trStatus(plan.job.error));
+        }
+        if (control === "regenerate" && plan.request) {
+            sessionStorage.setItem(actionRetryKey(), plan.request);
+            reloadLive();
+        }
+    };
+    try {
+        selectedAction = JSON.parse(sessionStorage.getItem(actionPlanKey()) || "null");
+        actionReceipt = JSON.parse(sessionStorage.getItem(actionReceiptKey()) || "null");
+        if (!selectedAction || actionReceipt?.plan.id === selectedAction.plan.id)
+            selectedAction = actionReceipt;
+        if (actionReceipt?.uncertain || actionReceipt?.plan.status === "running")
+            void actionPlanCommand("state", false, actionReceipt);
+        else if (selectedAction)
+            void actionPlanCommand("state");
+    }
+    catch { /* The original question remains in conversation history. */ }
+}
+function openCaseAction(row, item, value) {
+    matrixModal(t("修改情景取值", "Change scenario value"), `<p>${esc(row.caseId)} · ${esc(row.address)}</p><label>${t("新取值", "New value")}
+    <input name="value" value="${esc(String(value))}" required></label>`, t("查看预览", "Preview"), form => {
+        const next = String(new FormData(form).get("value"));
+        parseMatrixValue(item, next);
+        void (async () => {
+            try {
+                if (!await flushDraft())
+                    return;
+                await changingMcp;
+                const session = await openActionSession();
+                const { plan } = await api("/api/action-plan", { ...liveBinding(), session, action: "preview",
+                    matrixRevision: live.matrix.revision, step: "step-3", mcpGrant: mcpGrant || undefined,
+                    intent: { id: "matrix-case", fields: { case: row.caseId, address: row.address, value: next } } });
+                showActionPlan(plan, row);
+            }
+            catch (error) {
+                tell(trStatus(error.message));
+            }
+        })();
+    });
+}
+function returnToActionRow(row) {
+    if (!dockedCodex.matches)
+        toggleCodex(false, false);
+    if (row.artifact) {
+        const artifact = row.view === "matrix" ? workspace?.findView(3, "matrix") || row.artifact : row.artifact;
+        workspace?.open(artifact, undefined, { caseId: row.caseId, query: row.query });
+    }
+    else {
+        workspace?.home();
+        if (page !== stagePage(3))
+            show(stagePage(3));
+        displayPane(row.view);
+    }
+    const locate = () => {
+        const rows = document.querySelectorAll(`[data-scenario-case="${CSS.escape(row.caseId)}"]`);
+        const match = [...rows].find(item => item.getClientRects().length && !item.closest("[hidden]"));
+        if (!match)
+            return false;
+        const cell = match.querySelector(`[data-case-address="${CSS.escape(row.address)}"]`) || match;
+        cell.tabIndex = -1;
+        cell.focus({ preventScroll: true });
+        cell.scrollIntoView({ block: "nearest" });
+        return true;
+    };
+    if (!locate()) {
+        const observer = new MutationObserver(() => { if (locate())
+            observer.disconnect(); });
+        observer.observe($("workspace-panes"), { childList: true, subtree: true });
+        observer.observe($("main"), { childList: true, subtree: true });
+        window.setTimeout(() => observer.disconnect(), 4000);
     }
 }
 function submitChatMatrix() {
@@ -5518,7 +5908,7 @@ function displayPane(kind, focus) {
             const m = live.matrix, scope = outputScope();
             el.innerHTML = outputWarning() + `<h2>${esc(scope.matrixLabel)}</h2><p>${t("输出", "Outputs")} · ${esc((m?.outputs || excelSelections()).join(" · ") || "—")}</p>`;
             if (m?.revision)
-                renderCases(el, m.inputs.filter(i => i.enabled), m.cases);
+                renderCases(el, m.inputs.filter(i => i.enabled), m.cases, { view: "matrix" });
             else
                 el.innerHTML += `<p>${t("输入", "Inputs")} · ${esc(excelInputs().join(" · ") || "—")}</p>`;
         }
@@ -6266,23 +6656,41 @@ async function submittedCases(panel) {
         if (!panel.isConnected)
             return;
         panel.innerHTML = `<h2>${t("输入边界", "Input boundary")} R${data.inputBoundary.revision}</h2>`;
-        renderCases(panel, inputs, cases);
+        renderCases(panel, inputs, cases, { view: "submitted" });
     }
     catch (e) {
         panel.textContent = trStatus(e.message);
         delete panel.dataset.ready;
     }
 }
-function renderCases(panel, inputs, cases) {
+function renderCases(panel, inputs, cases, origin) {
     const names = inputs.map(i => live.cellNames?.[i.address]?.[0] || i.name);
     const kinds = matrixKinds();
     const vectors = cases.some(c => Object.keys(c.changedVectors || {}).length);
     const labels = [t("情景", "Case"), t("类型", "Type"), ...names, ...(vectors ? [t("向量变化", "Vector changes")] : [])];
+    const draft = live?.matrix;
+    const editable = origin && data.origin === "native" && draft?.revision && !draft.published &&
+        live.actions.some(a => a.id === "step3-input" && !a.disabledReason);
+    const known = editable ? new Map(draft.cases.map(row => [row.id, row])) : undefined;
+    const draftInputs = editable ? new Map(draft.inputs.filter(item => item.enabled).map(item => [item.address, item])) : undefined;
     panel.innerHTML += `<div class="bar"><h2>${cases.length} ${t("个情景", "cases")}</h2>${tag(t("只读", "Read only"))}</div>` +
-        matrixTable(labels, cases.map(c => `<tr><td>${esc(c.id)}</td><td>${esc(kinds[c.kind] || c.kind)}</td>${inputs.map(i => {
+        matrixTable(labels, cases.map(c => `<tr data-scenario-case="${esc(c.id)}"><td>${esc(c.id)}</td><td>${esc(kinds[c.kind] || c.kind)}</td>${inputs.map(i => {
             const changed = Object.hasOwn(c.values, i.address);
-            return `<td class="${changed ? "case-change" : ""}" title="${esc(i.address)}">${esc(changed ? c.values[i.address] : i.base)}</td>`;
+            const edit = changed && c.id !== "saved" && draftInputs?.get(i.address) && known.get(c.id)?.values[i.address] === c.values[i.address];
+            const hint = changed ? `${i.address} · ${t("基线", "Baseline")} ${i.base}` : i.address;
+            return `<td data-case-address="${esc(i.address)}" class="${changed ? "case-change" : ""}" title="${esc(hint)}">
+          ${esc(changed ? c.values[i.address] : i.base)} ${edit ? `<button type="button" class="link" data-case-preview
+          aria-label="${esc(t("预览情景改动", "Preview scenario change") + " · " + c.id + " · " + i.address)}">${t("更改", "Change")}</button>` : ""}</td>`;
         }).join("")}${vectors ? `<td>${esc(Object.entries(c.changedVectors || {}).map(([k, v]) => k + " × " + v).join(", "))}</td>` : ""}</tr>`));
+    panel.querySelectorAll("[data-case-preview]").forEach(button => {
+        button.onclick = () => {
+            if (jobBusy)
+                return;
+            const caseId = button.closest("[data-scenario-case]").dataset.scenarioCase;
+            const address = button.closest("[data-case-address]").dataset.caseAddress;
+            openCaseAction({ ...origin, caseId, address }, draftInputs.get(address), known.get(caseId).values[address]);
+        };
+    });
 }
 function setupStudioProject(context) {
     document.body.classList.add("live", "studio-project");
@@ -6639,7 +7047,7 @@ class StudioWorkspace {
         if (a.digest)
             details.title = a.digest;
     }
-    open(artifact, text) {
+    open(artifact, text, scenario) {
         const same = this.tabs.find(tab => artifactId(tab.artifact) === artifactId(artifact));
         this.active = same ?? this.create({ ...artifact });
         if (!same)
@@ -6657,6 +7065,15 @@ class StudioWorkspace {
             this.active.ready = false;
             this.active.failed = false;
         }
+        if (scenario) {
+            this.active.selected = scenario.caseId;
+            this.active.query = scenario.query ?? this.active.query;
+            const search = this.active.content.querySelector('input[type="search"]');
+            if (search && this.active.query !== undefined) {
+                search.value = this.active.query;
+                search.dispatchEvent(new Event("input"));
+            }
+        }
         this.category = artifact.category;
         this.step = artifact.step;
         this.draw();
@@ -6666,6 +7083,7 @@ class StudioWorkspace {
     }
     home() { this.active = undefined; this.draw(); }
     get showingArtifact() { return !!this.active; }
+    get activeArtifact() { return this.active?.artifact; }
     fileDigests(path) {
         return this.tabs.filter(tab => tab.artifact.view === "file" && tab.artifact.path === path && tab.ready && !tab.failed)
             .map(tab => tab.artifact.digest);
@@ -6829,7 +7247,9 @@ function workspaceCases(panel, inputs, cases, tab) {
         tab.query = field.value;
         const shown = cases.filter(row => row.id.toLowerCase().includes(field.value.trim().toLowerCase()));
         list.replaceChildren();
-        renderCases(list, inputs, shown);
+        const current = workspace.findArtifact(3, tab.artifact.view, tab.artifact.revision, tab.artifact.digest);
+        renderCases(list, inputs, shown, current && ["current", "draft"].includes(current.state) ?
+            { view: tab.artifact.view, artifact: tab.artifact, query: tab.query } : undefined);
         for (const [index, row] of [...list.querySelectorAll("tbody tr")].entries()) {
             const name = row.firstElementChild, id = shown[index].id;
             const select = document.createElement("button");

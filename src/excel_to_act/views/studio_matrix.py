@@ -199,23 +199,20 @@ def _new(root, manifest, outputs, log):
     try:
         names = {address: name for name, address in defined_cells(book).items()}
         inputs = []
-        for variable in draft["variables"]:
-            if variable["role"] != "source_raw":
+        for address in _raw_input_addresses(draft):
+            sheet, local = address.rsplit("!", 1)
+            cell = book[sheet][local]
+            base = cell.value
+            if (cell.data_type in ("e", "f") or type(base) not in (bool, str, int, float)
+                    or not _compatible(base, base)):
                 continue
-            for _, address in _variable_coordinates(variable):
-                sheet, local = address.rsplit("!", 1)
-                cell = book[sheet][local]
-                base = cell.value
-                if (cell.data_type in ("e", "f") or type(base) not in (bool, str, int, float)
-                        or not _compatible(base, base)):
-                    continue
-                left = book[sheet].cell(cell.row, cell.column - 1) if cell.column > 1 else None
-                label = left.value if left and left.data_type == "s" else ""
-                limits = _limits(cell)
-                options, bounds = _options(cell, limits)
-                inputs.append({"address": address, "name": names.get(address) or (label or "")[:80] or address,
-                               "base": base, "options": options, "named": address in names,
-                               "bounds": bounds, **limits, "enabled": False})
+            left = book[sheet].cell(cell.row, cell.column - 1) if cell.column > 1 else None
+            label = left.value if left and left.data_type == "s" else ""
+            limits = _limits(cell)
+            options, bounds = _options(cell, limits)
+            inputs.append({"address": address, "name": names.get(address) or (label or "")[:80] or address,
+                           "base": base, "options": options, "named": address in names,
+                           "bounds": bounds, **limits, "enabled": False})
     finally:
         book.close()
     if not inputs:
@@ -227,6 +224,11 @@ def _new(root, manifest, outputs, log):
             "seed": 42, "cases": _generate(inputs, 42), "binding": _binding(manifest),
             "files": {key: {"path": str(path), "sha256": wf.hash_file(path)} for key, path in
                       (("analysis", analysis / "analysis.json"), ("targets", targets), ("catalog", catalog))}}
+
+
+def _raw_input_addresses(catalog):
+    return (address for variable in catalog["variables"] if variable["role"] == "source_raw"
+            for _, address in _variable_coordinates(variable))
 
 
 def _validate_cases(matrix, cases, *, complete):
@@ -337,8 +339,18 @@ def _from_excel(root, manifest, body, language, log):
         missing = set(selected) - {i["address"] for i in matrix["inputs"]}
         if missing:
             raise ValueError("所选单元格不是这些输出依赖的源输入 · " + ", ".join(sorted(missing)))
+        options = body.get("options", {})
+        if not isinstance(options, dict) or options.keys() - set(selected):
+            raise ValueError("请核对变化取值的输入地址。")
         for item in matrix["inputs"]:
-            item["enabled"] = item["address"] in selected
+            address = item["address"]
+            item["enabled"] = address in selected
+            if address in options:
+                values = options[address]
+                if (not isinstance(values, list) or not 1 <= len(values) <= 6
+                        or not all(_valid_option(item, v) for v in values)):
+                    raise ValueError(address + " · 请提供 1 至 6 个有效变化值。")
+                item["options"] = list(dict.fromkeys(values))
     if auto and selected:
         _recognize(root, manifest, matrix, language, log, goal=goal)
     elif auto:
@@ -506,4 +518,6 @@ def run(root: Path, data: dict, body: dict, log):
     elif op != "confirm" and wf.hash_file(root / wf.MANIFEST_NAME) != data["live"]["manifest"]:
         raise ValueError("工作流已发生变化，请刷新")
     wf._atomic_write(path, payload)
-    return result if op == "confirm" else {"status": "pass", "count": len(matrix["cases"])}
+    if op == "confirm":
+        return result
+    return {"status": "pass", "count": len(matrix["cases"]), **({"review": matrix["review"]} if op == "review" else {})}

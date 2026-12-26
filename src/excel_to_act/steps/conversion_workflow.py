@@ -1328,8 +1328,11 @@ def record_decision(
     *,
     return_to: int | None = None,
     evidence_path: Path | None = None,
+    expected_manifest: str | None = None,
 ) -> dict[str, Any]:
     root, manifest = load_workflow(root)
+    if expected_manifest is not None and hash_file(root / MANIFEST_NAME) != expected_manifest:
+        raise ValueError("the workflow changed after the report was reviewed")
     _require_writable(manifest)
     v2 = manifest["schema_version"] == "conversion.workflow.v2"
     allowed = (V2_STAGES if workflow_origin(manifest) == "native" else
@@ -1438,6 +1441,8 @@ def record_decision(
             "reason": f"Stage {stage} rejection: {message.strip()}",
         })
         manifest["delivery"] = None
+    if expected_manifest is not None and hash_file(root / MANIFEST_NAME) != expected_manifest:
+        raise ValueError("the workflow changed after the report was reviewed")
     _write_manifest(root, manifest)
     return _receipt_summary(receipt)
 

@@ -28,6 +28,8 @@ def scalar_model(tmp_path, request):
         sheet["A3"] = 0
         workbook.defined_names.add(DefinedName("HiddenRate", attr_text="'Model'!$A$3"))
         sheet["B1"] = '=A1*A2+INDIRECT("Hidden"&"Rate")'
+    if getattr(request, "param", None) == "unrelated":
+        sheet["B1"] = "=A1*2"
     source = tmp_path / "matrix.xlsx"
     workbook.save(source)
     workbook.close()
