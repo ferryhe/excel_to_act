@@ -2,7 +2,9 @@
 
 from collections import Counter
 from contextlib import closing
+import json
 from math import isclose, isfinite
+from pathlib import Path
 import re
 
 from openpyxl.formula import Tokenizer
@@ -225,7 +227,8 @@ def verify_and_save(source, digest, trace, fields, language, log, *, out, origin
 def recommendation_intent(message, language, *, invoke=None):
     schema = codex._schema(intent={"type": "string", "enum": ["verify_inputs", "chat"]}, target=codex._TEXT)
     result = (invoke or codex._invoke)({
-        "task": "只判断本条消息的意图。要求识别、推荐、倒推或实算验证影响输出的输入，选择 verify_inputs。"
+        "task": "只判断本条消息的意图。用户明确要求开展一次新推荐、倒推或实算验证时，选择 verify_inputs。"
+                "只问哪些输入影响某个输出、公式和依据在哪、核对或查看既有证据时，选择 chat。"
                 "例如‘先识别影响 GP 的输入，分类后用 Excel 实算’。如明确指定单个输出名称或 Sheet!地址，"
                 "target 原文返回该名称或地址，其他情况返回空字符串。问答、解释、只讨论不实算、"
                 "只找输出、修改或配置现有输入或情景、复核和修复选 chat。",
@@ -244,19 +247,99 @@ def studio_summary(report, language, out):
     return summary(report, language) + f"\n\n[excel-evidence:{out.name}:{digest}]"
 
 
-def read_evidence(root, run, digest):
+def _verified_evidence(root, run, source_digest, *, digest=None, target=None):
     if not re.fullmatch(r"recommend-[a-zA-Z0-9_-]+", run):
         raise ValueError("无效的实算记录。")
     folder = root.parent / f".{root.name}-studio-evidence" / run
     path = folder / "recommendation.json"
-    if folder.resolve() != folder or wf.hash_file(path) != digest:
+    if folder.resolve() != folder or path.resolve() != path:
         raise ValueError("实算记录已变化。")
-    report = wf.read_json(path)
-    if (report["source_sha256"] != wf.load_workflow(root)[1]["source"]["workbook_sha256"]
-            or wf.hash_file(folder / "report.md") != report["report_sha256"]
-            or any(wf.hash_file(folder / "native" / k) != v for k, v in report["records"].items())):
+    raw = path.read_bytes()
+    actual_digest = wf.hash_bytes(raw)
+    if digest is not None and digest != actual_digest:
+        raise ValueError("实算记录已变化。")
+    report = json.loads(raw)
+    if report["source_sha256"] != source_digest:
         raise ValueError("工作簿或 Excel 实算证据不一致。")
+    if target is not None:
+        targets = report.get("targets")
+        if not isinstance(targets, dict):
+            return None
+        selectors = [name for name, address in targets.items() if target in (name, address)]
+        if len(selectors) != 1:
+            return None
+    else:
+        selectors = []
+    markdown = folder / "report.md"
+    native = folder / "native"
+    if (markdown.resolve() != markdown or native.resolve() != native
+            or wf.hash_file(markdown) != report["report_sha256"]
+            or any(Path(k).name != k or (native / k).resolve() != native / k
+                   or wf.hash_file(native / k) != v for k, v in report["records"].items())):
+        raise ValueError("工作簿或 Excel 实算证据不一致。")
+    return folder, report, actual_digest, next(iter(selectors), None)
+
+
+def read_evidence(root, run, digest):
+    source = wf.load_workflow(root)[1]["source"]["workbook_sha256"]
+    folder, _, _, _ = _verified_evidence(root, run, source, digest=digest)
     return (folder / "report.md").read_text(encoding="utf-8")
+
+
+def saved_input_verification(root, source, target):
+    """Read the latest verified workbook-bound receipt for an exact selector or address."""
+    parent = root.parent / f".{root.name}-studio-evidence"
+    if not parent.is_dir() or parent.resolve() != parent:
+        return None
+    for folder in sorted((item for item in parent.glob("recommend-*") if item.is_dir()),
+                         key=lambda item: (item.stat().st_mtime_ns, item.name), reverse=True):
+        try:
+            evidence = _verified_evidence(root, folder.name, source, target=target)
+            if evidence is None:
+                continue
+            _, report, digest, selector = evidence
+            if report["schema"] != "step3.input_recommendation.v1":
+                continue
+
+            def recorded(case, output):
+                name = case + ".json"
+                expected = report["records"][name]
+                native = folder / "native" / name
+                raw = native.read_bytes()
+                if wf.hash_bytes(raw) != expected:
+                    raise ValueError("Excel 实算记录已变化。")
+                row = json.loads(raw)
+                if (row["case_id"] != case or row["source_sha256"] != source or row["calculation_state"] != 0
+                        or not has_native_macro_policy(row) or row["targets"][selector] != output):
+                    raise ValueError("工作簿或 Excel 实算证据不一致。")
+                return row
+
+            baseline = recorded("baseline", report["baseline"][selector])
+            restored = recorded("restore", report["restored"][selector])
+            if restored["inputs"] != baseline["inputs"]:
+                continue
+            rows = []
+            for field in report["fields"]:
+                address = field["address"]
+                for test in field["tests"]:
+                    case = test["case"]
+                    probe = recorded(case, test["outputs"][selector])
+                    if (address not in baseline["inputs"] or baseline["inputs"][address] != field["base"]
+                            or probe["inputs"] != {**baseline["inputs"], address: test["value"]}):
+                        raise ValueError("Excel 实算输入与回执不一致。")
+                    value = probe["targets"][selector]
+                    valid = test["valid"] is True and not any(flag is False for flag in probe["validation"].values())
+                    changed = valid and not isclose(value, baseline["targets"][selector], rel_tol=1e-10, abs_tol=1e-12)
+                    rows.append({"address": address, "case": case, "base": baseline["inputs"][address],
+                                 "value": probe["inputs"][address], "excel": value, "valid": valid, "changed": changed})
+            if rows:
+                return {"scope": "input_verification", "workbookSha256": source, "sourceSha256": digest,
+                        "run": folder.name, "target": selector, "targetAddress": report["targets"][selector],
+                        "baseline": report["baseline"][selector], "restored": report["restored"][selector],
+                        "rows": rows}
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None
 
 
 def choose_output(source, digest, goal, language, log):

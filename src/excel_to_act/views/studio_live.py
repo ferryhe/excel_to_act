@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 from functools import partial
+from hashlib import sha256
 import json
 from pathlib import Path
 import secrets
 from threading import Event, Lock, Thread
 from time import monotonic, sleep
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from zipfile import ZipFile
 
 from excel_to_act.steps import conversion_workflow as workflow
@@ -529,6 +530,57 @@ class Studio:
         if not isinstance(grant, str) or not self.chat_mcp_port or self._chat_grants.get(grant) != (project, manifest):
             raise PermissionError("项目查询未授权或已失效，请重新勾选。")
 
+    def project_query(self, body, grant):
+        context_id, ref, args = body["context"], body["tool"], body["arguments"]
+        if not body.get("capture"):
+            return self.project_sessions.query(context_id, grant, ref, args)
+        session = self.project_sessions._session(context_id, grant=grant)
+        active = self.conversations.cli_execution(session["root"], body["capture"], grant)
+        active.check()
+        result = self.project_sessions.query(context_id, grant, ref, args)
+        reference = active.record_cli(ref, body["callId"], args, result)
+        if reference and not result.get("isError"):
+            result = {**result, "content": [*result.get("content", []), {
+                "type": "text", "text": f"Studio evidence reference: {reference}"}]}
+        return result
+
+    def capture_excel_result(self, body, grant):
+        project = body["project"]
+        self.require_excel_grant(grant, project, body["manifest"])
+        active = self.conversations.cli_execution(self.root(project).parent, body["capture"], grant)
+        reference = active.record_cli("excel_to_act/" + body["tool"], body["callId"], body["arguments"], body["result"])
+        return {"reference": reference}
+
+    def _analysis(self, body, folder, *, workbook):
+        project = body["project"]
+        if workbook:
+            root = self.root(project)
+            manifest = workflow.hash_file(root / workflow.MANIFEST_NAME)
+            grant = body.get("mcpGrant")
+            self.require_excel_grant(grant, project, manifest)
+            from excel_to_act.views.studio_matrix import snapshot
+
+            saved = workflow.load_workflow(root)[1]
+            matrix = snapshot(root, saved) if workflow.workflow_origin(saved) == "native" else {}
+            fingerprint = body["fingerprint"]
+            scope = {"manifest": manifest, "fingerprint": fingerprint,
+                     "version": drafts.current_version(root, fingerprint), "matrixRevision": matrix.get("revision")}
+
+            def prepare(turn):
+                return self._excel_conversation({**turn["scope"], "project": project, "useMcp": True,
+                                                 "mcpGrant": body["mcpGrant"]})
+        else:
+            revision, grant_version, grant = self.project_sessions.analysis_session(body)
+            scope = {"configRevision": revision, "grantVersion": grant_version}
+
+            def prepare(turn):
+                return self.project_sessions.bind_conversation({**turn["scope"], "project": project,
+                                                                 "context": body["context"], "useMcp": True})()
+        following = body["result"] if body["action"] == "analysis-more" else None
+        scope["grantKey"] = sha256(grant.encode()).hexdigest()
+        return self.conversations.analysis(folder, body["request"], body.get("known", []), scope,
+                                           next_result=following, prepare=prepare)
+
     def _excel_conversation(self, body, plans=None):
         project, stage = body["project"], body.get("stage")
         root = self.root(project)
@@ -583,14 +635,16 @@ class Studio:
 
         tools = {}
         query = None
-        if grant and body.get("transport", "app") == "app":
+        if grant:
             from mcp.server.fastmcp.exceptions import ToolError
 
             from excel_to_act.interfaces.mcp_server import make_mcp
+            from excel_to_act.views.studio_analysis import result_payload, tool_error, validate_result
 
             service = make_mcp(self.projects, project, port=self.chat_mcp_port,
                                expected_manifest=scope["manifest"], studio_grant=grant)
-            tools = {"excel_to_act/" + tool.name: {"description": tool.description, "inputSchema": tool.inputSchema}
+            tools = {"excel_to_act/" + tool.name: {"description": tool.description, "inputSchema": tool.inputSchema,
+                                                  "outputSchema": tool.outputSchema}
                      for tool in asyncio.run(service.list_tools()) if tool.annotations and tool.annotations.readOnlyHint}
 
             def query(ref, args):
@@ -599,24 +653,53 @@ class Studio:
                 try:
                     result = asyncio.run(service.call_tool(ref.split("/", 1)[1], args))
                 except ToolError as exc:
-                    return {"isError": True, "content": [{"type": "text", "text": str(exc)}]}
-                content, structured = result if isinstance(result, tuple) else (result, None)
-                if isinstance(content, dict):
-                    content, structured = [], content
-                payload = {"isError": False, "content": [item.model_dump(mode="json", by_alias=True, exclude_none=True)
-                                                           for item in content]}
-                if structured is not None:
-                    payload["structuredContent"] = structured
-                return payload
+                    return tool_error(str(exc))
+                return validate_result(result_payload(result), tools[ref]["outputSchema"])
 
         def verified_links(ref, result):
             payload = result.get("structuredContent")
-            if (ref != "excel_to_act/display_artifact" or result.get("isError") or not isinstance(payload, dict)
-                    or not isinstance(payload.get("url"), str)):
+            if result.get("isError") or not isinstance(payload, dict):
+                return []
+            expected = {"project": project, **{key: str(scope[key]) for key in ("manifest", "fingerprint", "version")}}
+
+            def link(stage, view, label=None, **extra):
+                return [{"url": "/?" + urlencode({**expected, "stage": stage, "view": view, **extra}),
+                         "label": label or view}]
+
+            tool = ref.removeprefix("excel_to_act/")
+            if tool == "read_scenarios":
+                if payload["source"] == "draft":
+                    return link(3, "matrix", matrixRevision=payload["revision"])
+                source = payload.get("artifact")
+                if not source:
+                    records = [data["stages"][2], data.get("inputBoundary")]
+                    source = next(({"revision": row["revision"], "digest": row["jsonSha256"]}
+                                   for row in records if row and row.get("jsonSha256") == payload.get("sourceSha256")), None)
+                if source:
+                    return link(3, "submitted", recordRevision=source["revision"], recordSha=source["digest"])
+            if tool == "inspect_workbook" and payload.get("workbookSha256") == data["source"].get("workbook_sha256"):
+                return link(3, "excel", sheet=payload["sheet"], row=payload["row"], column=payload["column"],
+                            workbookSha=payload["workbookSha256"])
+            if tool == "trace_dependencies":
+                return link(3, "graph", key=payload["object"]["key"])
+            if tool == "read_reconciliation" and payload.get("scope") == "input_verification":
+                if payload.get("workbookSha256") != data["source"].get("workbook_sha256"):
+                    return []
+                query = urlencode({"project": project, "run": payload["run"], "sha": payload["sourceSha256"]})
+                return [{"url": "/api/input-evidence?" + query, "label": "Excel"}]
+            if tool in ("read_stage_report", "read_reconciliation"):
+                report = payload.get("artifact") or payload.get("report") or payload
+                view = "json" if payload.get("kind") == "json" else "report"
+                sha = payload.get("sha256") or payload.get("report_sha")
+                number = report.get("stage", 5 if tool == "read_reconciliation" else None)
+                if tool == "read_reconciliation":
+                    view = "json"
+                if number is not None and report.get("revision") and sha:
+                    return link(number, view, recordRevision=report["revision"], recordSha=sha)
+            if tool != "display_artifact" or not isinstance(payload.get("url"), str):
                 return []
             url = urlsplit(payload["url"])
             params = parse_qs(url.query)
-            expected = {"project": project, **{key: str(scope[key]) for key in ("manifest", "fingerprint", "version")}}
             if (url.scheme == "http" and url.netloc == f"127.0.0.1:{self.chat_mcp_port}" and url.path == "/"
                     and all(params.get(key) == [value] for key, value in expected.items())):
                 return [{"url": "/?" + url.query, "label": payload["view"]}]
@@ -627,7 +710,7 @@ class Studio:
             if available_actions is not None:
                 chat["actionPlans"] = available_actions
             return self._agent(root, data, chat, log, invoke=invoke, history=history, save_messages=False,
-                               check_cancel=check_cancel)
+                               check_cancel=check_cancel, confirm_actions=plans is not None)
 
         def finalize(result):
             intent = result.pop("actionIntent", None)
@@ -647,7 +730,7 @@ class Studio:
         return {"version": ["excel", versions, evidence, bool(grant)],
                 "scope": {**scope, "authorized": bool(grant)}, "finalize": finalize,
                 "check": check, "check_live": check_live, "check_end": check_end, "run": run, "tools": tools,
-                "query": query, "link": verified_links}
+                "query": query, "link": verified_links, "native": True, "grant": grant}
 
     def post(self, operation, body):
         if operation in ("project-close", "project-access", "project-artifact", "project-chat"):
@@ -661,8 +744,12 @@ class Studio:
         if operation == "conversation":
             folder = self.projects / _component(project)
             if self._has_config(folder) and not self._has_workflow(folder):
+                if body.get("action") in ("analysis", "analysis-more"):
+                    return self._analysis(body, folder, workbook=False)
                 return self.conversations.post(folder, body, self.project_sessions.bind_conversation(body))
             root = self.root(project)
+            if body.get("action") in ("analysis", "analysis-more"):
+                return self._analysis(body, root.parent, workbook=True)
             plans = None
             if body.get("action") == "start" and "actionSession" in body:
                 with self.lock:
@@ -779,7 +866,20 @@ class Studio:
         self.verified.pop(root, None)
         return run_action(root, data, spec["id"], fields, design, log)
 
-    def _agent(self, root, data, body, log, *, invoke=None, history=None, save_messages=True, check_cancel=None):
+    def _recommend_inputs(self, root, selectors, message, locale, log, *, origin, check_cancel=None):
+        from excel_to_act.views.studio_actions import _evidence_dir
+        from excel_to_act.views.studio_inputs import recommend, studio_summary
+
+        source = workflow.load_workflow(root)[1]["source"]
+        out = _evidence_dir(root, "recommend-")
+        if check_cancel is not None:
+            check_cancel()
+        evidence = recommend(Path(source["step1_source_copy_path"]), source["workbook_sha256"],
+                             selectors, message, locale, log, out=out, origin=origin)
+        return {"answer": studio_summary(evidence, locale, out), "decision": "uncertain", "suggestions": []}
+
+    def _agent(self, root, data, body, log, *, invoke=None, history=None, save_messages=True, check_cancel=None,
+               confirm_actions=False):
         from excel_to_act.views.studio_codex import run_codex
 
         live = data["live"]
@@ -811,25 +911,25 @@ class Studio:
                 context["includeMatrix"] = context["includeMatrix"] and stage == 3 and any(
                     a["id"] == "step3-input" and not a.get("disabledReason") for a in live["actions"])
             if mode == "chat" and stage == 3 and data["origin"] == "native" and isinstance(message, str):
-                from excel_to_act.views.studio_actions import _evidence_dir
-                from excel_to_act.views.studio_inputs import recommend, recommendation_intent, studio_summary
+                from excel_to_act.views.studio_inputs import recommendation_intent
 
                 if len(message) > 4000:
                     raise ValueError("Codex 消息长度不能超过 4000 字符。")
                 button = body.get("independent") is True
                 intent_options = {"invoke": partial(invoke, ephemeral=True)} if invoke is not None else {}
-                selectors = [] if button else recommendation_intent(message, locale, **intent_options)
+                selectors = [] if button else (recommendation_intent(message, locale, **intent_options)
+                                               if not body.get("useMcp") else None)
                 if check_cancel is not None:
                     check_cancel()
                 if selectors is not None:
-                    source = workflow.load_workflow(root)[1]["source"]
-                    out = _evidence_dir(root, "recommend-")
-                    if check_cancel is not None:
-                        check_cancel()
-                    evidence = recommend(Path(source["step1_source_copy_path"]), source["workbook_sha256"],
-                                         selectors, message, locale, log, out=out, origin="button" if button else "chat")
-                    result = {"answer": studio_summary(evidence, locale, out),
-                              "decision": "uncertain", "suggestions": []}
+                    if confirm_actions and not button:
+                        answer = ("Review and confirm the input verification to start Excel." if locale == "en" else
+                                  "请核对并确认输入验证预览，再启动 Excel 实算。")
+                        result = {"answer": answer, "decision": "uncertain", "suggestions": [],
+                                  "actionIntent": {"id": "verify-inputs", "fields": {}, "outputs": selectors}}
+                    else:
+                        result = self._recommend_inputs(root, selectors, message, locale, log,
+                                                        origin="button" if button else "chat", check_cancel=check_cancel)
                 elif any(term in message.casefold() for term in (
                         "候选", "推荐", "识别", "输入", "输出", "向量", "引用", "末端", "变量", "探索",
                         "转抄", "展示", "跨表", "对账项", "模块", "candidate", "recommend", "input", "output",

@@ -38,13 +38,14 @@ def test_mcp_stdio_read_only_and_verified_paging(project):
     async def exercise():
         params = StdioServerParameters(command=sys.executable,
             args=["-m", "excel_to_act.interfaces.cli", "mcp", "--projects", str(project.parent.parent),
-                  "--project", project.parent.name, "--studio-port", "8811"])
+                  "--project", project.parent.name, "--studio-port", "8811"],
+            env={"PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")})
         async with stdio_client(params) as pair, ClientSession(*pair) as session:
             await session.initialize()
             tools = (await session.list_tools()).tools
             assert {t.name for t in tools} == {"workflow_status", "read_stage_report", "inspect_workbook",
                                                "search_ontology", "trace_dependencies", "read_scenarios",
-                                               "display_artifact"}
+                                               "display_artifact", "read_reconciliation"}
             assert all(t.annotations.readOnlyHint for t in tools)
             assert all("project" not in t.inputSchema["properties"] for t in tools)
 

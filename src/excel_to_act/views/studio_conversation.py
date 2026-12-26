@@ -13,12 +13,16 @@ from time import monotonic
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from excel_to_act.views import studio_codex
+from excel_to_act.views.studio_analysis import (
+    evidence_view, next_page, page_group, page_ranges, plan_views, same_pages, tool_error, validate_result,
+)
 from excel_to_act.views.studio_app_server import AppError, AppServer, _error_code, profile_path
 
 
 _ACTIVE = ("pending", "running")
 _PAGE_SIZE = 20
 _ANSWER = re.compile(r'"answer"\s*:\s*"((?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*)')
+_PRESENTATION = re.compile(r'^\s*\{\s*"presentation"\s*:\s*"(analysis|answer)"')
 
 
 def _json(data):
@@ -51,8 +55,10 @@ def _payload(row):
 def _public(turn, summary):
     if not summary:
         return deepcopy(turn)
-    tools = [{key: value for key, value in tool.items() if key != "result"} for tool in turn["tools"]]
-    return deepcopy({**turn, "tools": tools})
+    tools = [{key: value for key, value in tool.items() if key not in ("result", "view", "group", "arguments")}
+             for tool in turn["tools"]]
+    scope = {key: value for key, value in turn["scope"].items() if key != "grantKey"}
+    return deepcopy({**turn, "tools": tools, "scope": scope})
 
 
 def _history(root, scope, thread=None):
@@ -80,6 +86,7 @@ class Conversations:
         self.lock = Condition()
         self.server_lock = Lock()
         self.active = {}
+        self.paging = set()
         self.server = None
         self.closed = False
 
@@ -99,6 +106,108 @@ class Conversations:
             if self.server is not None:
                 self.server.close()
                 self.server = None
+
+    def cli_execution(self, root, capture, grant):
+        with self.lock:
+            active = self.active.get(root)
+            if (not active or not getattr(active, "capture", None) or active.capture != capture
+                    or active.grant != grant or active.closed.is_set()):
+                raise PermissionError("查询结果不属于当前请求。")
+            return active
+
+    @staticmethod
+    def _saved_turn(root, request):
+        if (root / ".studio.sqlite3").is_file():
+            with _database(root, read_only=True) as db:
+                table = db.execute("SELECT 1 FROM sqlite_master WHERE name='conversation_turns'").fetchone()
+                row = db.execute("SELECT payload FROM conversation_turns WHERE request=?", (request,)).fetchone() if table else None
+            return _payload(row) if row else None
+        return None
+
+    def analysis(self, root, request, known, scope, *, next_result=None, prepare=None):
+        if not isinstance(request, str) or str(UUID(request)) != request:
+            raise ValueError("Invalid conversation request ID")
+        if not isinstance(known, list) or any(not isinstance(key, str) for key in known):
+            raise ValueError("Invalid evidence references")
+        with self.lock:
+            active = self.active.get(root)
+            if active and active.turn["request"] == request:
+                turn = active.turn
+            else:
+                turn = self._saved_turn(root, request)
+            if not turn or not turn["scope"].get("authorized"):
+                return {"results": []}
+            if any(turn["scope"].get(key) != value for key, value in scope.items()) or turn.get("error") == "scope":
+                return {"results": [], "expired": True, "links": turn["links"]}
+            if next_result is not None:
+                page_key = (root, request)
+                if turn["status"] in _ACTIVE or page_key in self.paging:
+                    return {"results": [], "reason": "pageInterrupted"}
+                self.paging.add(page_key)
+        reason = None
+        if next_result is not None:
+            try:
+                reason = self._next_page(root, turn, next_result, prepare)
+            except PermissionError:
+                return {"results": [], "expired": True, "links": turn["links"]}
+            except (OSError, ValueError):
+                reason = "pageInterrupted"
+            finally:
+                with self.lock:
+                    self.paging.remove(page_key)
+        with self.lock:
+            known = set(known)
+            return {"results": [self._evidence(row) for row in turn["tools"]
+                                if "view" in row and row["resultId"] not in known],
+                    "choices": turn.get("analysis", []), "status": turn["status"],
+                    **({"reason": reason} if reason else {})}
+
+    def _next_page(self, root, turn, result_id, prepare):
+        first = next((row for row in turn["tools"] if row.get("resultId") == result_id), None)
+        if not first or not first.get("group") or first["view"].get("version") is None:
+            return "versionMismatch"
+        prepared = prepare(turn)
+        if sha256(prepared["grant"].encode()).hexdigest() != turn["scope"].get("grantKey"):
+            raise PermissionError
+        ref = f"{first['service']}/{first['tool']}"
+        tool = prepared["tools"].get(ref)
+        if not tool or "offset" not in tool["inputSchema"].get("properties", {}):
+            return "pageInterrupted"
+        pages = [row for row in turn["tools"] if row.get("group") == first["group"] and same_pages(first, row)]
+        offset = next_page(pages)
+        if offset is None:
+            return None
+        arguments = {**first["arguments"], "offset": offset}
+        prepared["check"]()
+        result = prepared["query"](ref, arguments)
+        prepared["check"]()
+        if result.get("isError"):
+            return "pageInterrupted"
+        links = prepared["link"](ref, result)
+        view = evidence_view(turn, ref, result, prepared.get("views", {}), links, native=prepared.get("native", False))
+        view["pageable"] = True
+        if view["component"] != first["view"]["component"]:
+            return view.get("reason", "versionMismatch")
+        page = {**first, "callId": "page-" + secrets.token_hex(8), "resultId": secrets.token_hex(12),
+                "result": result, "view": view, "links": links, "arguments": arguments}
+        ranges = page_ranges(view, view.pop("data"))
+        if any(start != offset for start, _, _ in ranges) or not all(same_pages(row, page) for row in pages):
+            return "versionMismatch"
+        if not any(items for _, _, items in ranges):
+            return "pageInterrupted"
+        turn["tools"].append(page)
+        turn["cursor"] = secrets.token_hex(8)
+        with _database(root) as db:
+            db.execute("UPDATE conversation_turns SET payload=? WHERE request=?", (_json(turn), turn["request"]))
+        return None
+
+    @staticmethod
+    def _evidence(row):
+        facts = {key: row[key] for key in ("service", "tool", "callId", "resultId", "group")}
+        view = row["view"]
+        if view["component"] not in ("text", "error"):
+            view = {**view, "data": row["result"]["structuredContent"]}
+        return {**facts, **view}
 
     def post(self, root, body, prepare):
         action, request = body.get("action"), body.get("request")
@@ -196,7 +305,13 @@ class _Execution:
             self.tools = prepared.get("tools", {})
             self.query = prepared.get("query")
             self.link = prepared.get("link")
+            self.views = prepared.get("views", {})
+            self.native = prepared.get("native", False)
+            self.grant = prepared.get("grant")
+            self.capture = secrets.token_urlsafe(32) if self.grant and self.turn["transport"] == "cli" else None
             scope = {**self.turn["scope"], **prepared.get("scope", {}), "versionKey": self.version}
+            if self.grant:
+                scope["grantKey"] = sha256(self.grant.encode()).hexdigest()
             self.update(save=True, status="running", scope=scope)
             history = _history(self.root, self.version)
             invoke = None
@@ -205,6 +320,8 @@ class _Execution:
                 self.server = self.manager.app_server()
                 self.server.verify()
                 invoke = self.invoke
+            elif self.capture:
+                invoke = self.invoke_cli
             result = prepared["run"](history, invoke, self.progress, self.check_cancel)
             prepared.get("check_end", self.check)()
             if self.cancel.is_set() and self.turn["turn"] is None:
@@ -214,6 +331,11 @@ class _Execution:
             fields = {"status": "completed", "answer": result["answer"]}
             fields.update({name: result[name] for name in ("proposal", "suggestions", "actionPlan", "actionError")
                            if result.get(name)})
+            choices = plan_views(getattr(self, "choices", None), self.turn["tools"])
+            if choices:
+                fields["analysis"] = choices
+            if (presentation := getattr(self, "presentation", None)) in ("analysis", "answer"):
+                fields["presentation"] = presentation
         except (OSError, ValueError) as exc:
             code = str(exc) if isinstance(exc, AppError) else "scope" if isinstance(exc, PermissionError) else (
                 _error_code(str(exc).lower()))
@@ -243,6 +365,24 @@ class _Execution:
     def check_cancel(self):
         if self.cancel.is_set():
             raise AppError("interrupted")
+
+    def _analysis_schema(self, schema):
+        if self.tools and "answer" in schema["properties"]:
+            properties = schema["properties"]
+            return studio_codex._schema(presentation={"type": "string", "enum": ["answer", "analysis"]},
+                **properties, analysis={"type": "array", "items": studio_codex._schema(
+                    result=studio_codex._TEXT, component=studio_codex._TEXT, key=studio_codex._TEXT)})
+        return schema
+
+    def invoke_cli(self, task, *, response_schema=studio_codex._OUTPUT, excel_tools=None, project_tools=None,
+                   ephemeral=False):
+        schema = response_schema if ephemeral else self._analysis_schema(response_schema)
+        result = studio_codex._invoke(task, response_schema=schema, excel_tools=excel_tools, project_tools=project_tools,
+                                      **({"capture": self.capture} if excel_tools or project_tools else {}))
+        if not ephemeral and isinstance(result, dict):
+            self.choices = result.get("analysis")
+            self.presentation = result.get("presentation")
+        return result
 
     def invoke(self, task, *, response_schema=studio_codex._OUTPUT, excel_tools=None, project_tools=None, ephemeral=False):
         self.check()
@@ -295,10 +435,15 @@ class _Execution:
         if thread.get("projectId") != project_id:
             raise AppError("scope")
         self.update(save=True, thread=thread["id"], progress="working")
+        response_schema = self._analysis_schema(response_schema)
         prompt = studio_codex._prompt(task, response_schema, excel_tools=bool(excel_tools),
                                      project_tools=bool(project_tools), dynamic_tools=True)
         try:
-            return self._run_turn(server, thread["id"], prompt, response_schema, names)
+            result = self._run_turn(server, thread["id"], prompt, response_schema, names)
+            if isinstance(result, dict):
+                self.choices = result.get("analysis")
+                self.presentation = result.get("presentation")
+            return result
         except (AppError, PermissionError) as exc:
             if str(exc) not in ("interrupted", "codex", "quota", "login") and not server.dead:
                 with _database(self.root) as db:
@@ -378,8 +523,14 @@ class _Execution:
             elif not stopping and method == "item/agentMessage/delta":
                 item = params["itemId"]
                 buffers[item] = buffers.get(item, "") + params["delta"]
-                if not ephemeral and (answer := _partial_answer(buffers[item])):
-                    self.update(answer=answer, notice=None)
+                if not ephemeral:
+                    fields = {}
+                    if (match := _PRESENTATION.match(buffers[item])) and match[1] != self.turn.get("presentation"):
+                        fields["presentation"] = match[1]
+                    if answer := _partial_answer(buffers[item]):
+                        fields.update(answer=answer, notice=None)
+                    if fields:
+                        self.update(**fields)
             elif method == "item/completed" and params["item"]["type"] == "agentMessage":
                 item = params["item"]
                 results[item["id"]] = item["text"]
@@ -398,8 +549,7 @@ class _Execution:
         raise AppError("timeout")
 
     def _tool(self, server, key, row, ref, arguments):
-        result = {"isError": True, "content": []}
-        links = []
+        reference = None
         try:
             self.check()
             if self.closed.is_set() or self.cancel.is_set():
@@ -407,25 +557,63 @@ class _Execution:
             if not isinstance(arguments, dict):
                 raise ValueError
             result = self.query(ref, arguments)
-            self.check()
-            if self.link:
-                links = self.link(ref, result)
-        except (OSError, PermissionError, ValueError):
+            reference = self._record_result(row, ref, arguments, result)
+        except (OSError, ValueError) as exc:
+            result = tool_error(str(exc) or "Project tool unavailable or permission changed.")
+            if not isinstance(exc, PermissionError):
+                try:
+                    reference = self._record_result(row, ref, {}, result)
+                except (OSError, ValueError):
+                    pass
+        if not reference:
             result = {"isError": True, "content": []}
-        with self.manager.lock:
-            if self.closed.is_set() or self.cancel.is_set():
-                result = {"isError": True, "content": []}
-            else:
-                row.update(status="error" if result.get("isError") else "completed", result=result, links=links)
-                self.turn["links"].extend(link for link in links if link not in self.turn["links"])
-                self.turn["cursor"] = secrets.token_hex(8)
-                self.manager.lock.notify_all()
         try:
-            self._tool_reply(server, key, result)
+            self._tool_reply(server, key, result, reference)
         except AppError:
             pass
 
-    def _tool_reply(self, server, key, result):
+    def record_cli(self, ref, call_id, arguments, result):
+        if ref not in self.tools or not isinstance(call_id, str) or not isinstance(arguments, dict):
+            raise PermissionError("未授权此只读工具。")
+        service, tool = ref.split("/", 1)
+        row = {"service": service, "tool": tool, "callId": call_id}
+        return self._record_result(row, ref, arguments, result, append=True)
+
+    def _record_result(self, row, ref, arguments, result, *, append=False):
+        self.check()
+        schema = self.tools[ref].get("outputSchema")
+        result = validate_result(result, schema)
+        links = self.link(ref, result) if self.link else []
+        view = evidence_view(self.turn, ref, result, self.views, links, native=self.native)
+        links = view.get("links", [])
+        group = page_group(ref, arguments, view)
+        view["pageable"] = group is not None and "offset" in self.tools[ref]["inputSchema"].get("properties", {})
+        data = view.get("data", {})
+        view.pop("data", None)
+        with self.manager.lock:
+            if self.closed.is_set() or self.cancel.is_set():
+                return None
+            if append:
+                if any(item["callId"] == row["callId"] and item["service"] == row["service"]
+                       for item in self.turn["tools"]):
+                    return None
+                self.turn["tools"].append(row)
+            row.update(status="error" if result.get("isError") else "completed", result=result, links=links,
+                       resultId=secrets.token_hex(12), view=view, group=group, arguments=arguments)
+            if group and view.get("version") is not None:
+                ranges = page_ranges(view, data)
+                prior = [item for item in self.turn["tools"] if item is not row and item.get("group") == group
+                         and item["view"].get("version") is not None]
+                if (not ranges or any(start != arguments.get("offset", 0) for start, _, _ in ranges)
+                        or any(not same_pages(item, row) for item in prior)):
+                    row.update(group=None, view={**view, "component": "json", "reason": "versionMismatch"})
+            self.turn["links"].extend(link for link in links if link not in self.turn["links"])
+            self.turn["cursor"] = secrets.token_hex(8)
+            self._save()
+            self.manager.lock.notify_all()
+            return row["resultId"]
+
+    def _tool_reply(self, server, key, result, reference=None):
         content = []
         for item in result.get("content", []):
             if item.get("type") == "text":
@@ -442,6 +630,8 @@ class _Execution:
             text = ("Project tool unavailable or permission changed." if self.turn["locale"] == "en" else
                     "项目工具不可用或授权已变更。")
             content.append({"type": "inputText", "text": text})
+        if reference and not result.get("isError"):
+            content.append({"type": "inputText", "text": f"Studio evidence reference: {reference}"})
         server.send({"id": key, "result": {"success": not result.get("isError"), "contentItems": content}})
 
 

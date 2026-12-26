@@ -18,7 +18,7 @@ from test_studio_matrix_native import scalar_model  # noqa: F401
 from test_studio_projects import write_config
 
 from excel_to_act.steps import conversion_workflow as workflow
-from excel_to_act.views import studio_codex
+from excel_to_act.views import studio_codex, studio_inputs
 from excel_to_act.views.studio_conversation import Conversations
 from excel_to_act.views.studio_live import Job, Studio
 
@@ -41,18 +41,19 @@ def _binding(studio, session, *, stage=3):
             "step": f"step-{stage}", "stageRevision": data["stages"][stage - 1]["revision"]}
 
 
-def _ask_result(studio, session, monkeypatch, intent, *, stage=3, use_mcp=None):
+def _ask_result(studio, session, monkeypatch, intent, *, stage=3, use_mcp=None,
+                message="Preview this change before applying it", classifier=None):
     def invoke(task, **kwargs):
         schema = kwargs["response_schema"]["properties"]
         if "intent" in schema:
-            return {"intent": "chat", "target": ""}
+            return classifier or {"intent": "chat", "target": ""}
         assert intent["action"] in schema["action"]["enum"], task
         return {"answer": "Please check the scope", "instruction": "", "inputs": [], "outputs": [],
                 "fields": [], **intent}
 
     monkeypatch.setattr(studio_codex, "_invoke", invoke)
     body = {**_binding(studio, session, stage=stage), "actionSession": session["session"], "action": "start",
-            "request": str(uuid4()), "message": "Preview this change before applying it", "transport": "cli",
+            "request": str(uuid4()), "message": message, "transport": "cli",
             "useMcp": bool(use_mcp), "mcpGrant": use_mcp, "conversation": True}
     studio.post("conversation", body)
     until = monotonic() + 8
@@ -146,6 +147,49 @@ def test_cancel_confirm_and_preview_same_exact_case(scalar_model, monkeypatch): 
     assert _job(studio, session, compare)["status"] == "done"
     assert _plan(studio, session, stale, "confirm", confirmed=True)["status"] == "stale"
     assert workflow.read_json(matrix_path)["cases"][1]["values"] == {"Model!A1": 19}
+
+
+@pytest.mark.parametrize("with_tools", [False, True], ids=["mcp-off", "mcp-on"])
+def test_granted_verification_chat_previews_and_runs_only_after_confirmation(scalar_model, monkeypatch, with_tools):  # noqa: F811
+    root = scalar_model
+    studio = Studio(root.parent.parent)
+    studio.chat_mcp_port = 12345
+    session = _session(studio, root.parent.name)
+    grant = studio.post("chat-mcp", {**_binding(studio, session), "enabled": True})["grant"] if with_tools else None
+    message = "先识别影响 Result 的输入，分类后用 Excel 实算"
+    executed = []
+
+    def recommend(source, digest, selectors, goal, locale, log, *, out, origin):
+        executed.append((selectors, goal, origin, digest))
+        return {}
+
+    monkeypatch.setattr(studio_inputs, "recommend", recommend)
+    monkeypatch.setattr(studio_inputs, "studio_summary", lambda *_: "Saved verification result")
+    source_files = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    turn = _ask_result(studio, session, monkeypatch, {"action": "answer"}, use_mcp=grant,
+                       message="哪些输入影响 GP？依据在哪？")
+    assert "actionPlan" not in turn and not executed
+    options = {"use_mcp": grant, "message": message, "classifier": {"intent": "verify_inputs", "target": "Result"}}
+    intent = {"action": "verify-inputs", "outputs": ["Result"]}
+    cancelled = _ask(studio, session, monkeypatch, intent, **options)
+    assert cancelled["after"]["outputs"] == ["Result"] and cancelled["formal"]
+    assert _plan(studio, session, cancelled, "cancel")["status"] == "cancelled"
+    assert _plan(studio, session, cancelled, "confirm", confirmed=True, acknowledged=True)["status"] == "cancelled"
+    assert not executed and all(path.read_bytes() == before for path, before in source_files.items())
+    direct = studio.post("verify-inputs", {**_binding(studio, session), "message": message,
+                                          "locale": "zh-CN", "selectors": ["Result"]})
+    assert wait(studio, direct)["status"] == "error" and not executed
+
+    preview = _ask(studio, session, monkeypatch, intent, **options)
+    with pytest.raises(ValueError, match="明确确认"):
+        _plan(studio, session, preview, "confirm", confirmed=True)
+    assert not executed
+    accepted = _plan(studio, session, preview, "confirm", confirmed=True, acknowledged=True)
+    finished = _job(studio, session, preview)
+    assert finished["status"] == "done" and finished["job"]["result"]["recommendation"] == "Saved verification result"
+    assert _plan(studio, session, preview, "confirm", confirmed=True, acknowledged=True)["job"]["id"] == accepted["job"]["id"]
+    assert executed == [(["Result"], message, "chat", preview["versions"]["source"])]
+    assert all(path.read_bytes() == before for path, before in source_files.items())
 
 
 def test_granted_chat_and_comparison_share_cancel_and_revocation(scalar_model, monkeypatch):  # noqa: F811

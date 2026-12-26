@@ -146,7 +146,7 @@ def _manifest(root, project):
         at = f"views.{key}"
         tool_ref(key, at)
         _object(view, at, ("component",), ("rows", "key", "columns"))
-        _require(view["component"] == "table", at + ".component", "应为 table")
+        _string(view["component"], at + ".component")
         for field in ("rows", "key"):
             if field in view:
                 _string(view[field], f"{at}.{field}")
@@ -354,7 +354,15 @@ class ProjectSessions:
                 "scope": {"configRevision": session["revision"], "authorized": bool(grant),
                           "grantVersion": grant_version, "stepTitle": step["title"] if step else context["title"]},
                 "check": check, "check_live": check_live, "run": run, "tools": tools,
-                "query": lambda ref, args: self.query(context_id, grant, ref, args), "link": verified_links}
+                "query": lambda ref, args: self.query(context_id, grant, ref, args), "link": verified_links,
+                "views": context["views"], "grant": grant}
+
+    def analysis_session(self, body):
+        session = self._session(body["context"], body.get("project"))
+        with self._lock:
+            if not session["grant"]:
+                raise PermissionError(_EXPIRED)
+            return session["revision"], session["grantVersion"], session["grant"]
 
     def post(self, operation, body):
         context_id, project = body["context"], body["project"]

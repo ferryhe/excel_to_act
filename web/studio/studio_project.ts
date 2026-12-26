@@ -214,7 +214,8 @@ function setupStudioProject(context: StudioProjectContext) {
       step.artifacts.some(item=>item.path===artifact && item.available);
   if (linked) selected=step;
   if (!context.error) conversationUI=new ConversationUI(binding,()=>({step:selected?.id ?? null,
-    configRevision:context.revision,grantVersion}),scope=>scope.stepTitle ?? (scope.step?titleOf(scope.step):context.title));
+    configRevision:context.revision,grantVersion}),scope=>scope.stepTitle ?? (scope.step?titleOf(scope.step):context.title),
+    false,()=>JSON.stringify([selected?.id,workspace?.activeArtifact,workspace?.analysisRequest,fileOpenRequest]));
   draw();
   if (linked) openArtifact(step.id,artifact,checksum);
   else if (artifact) tell(t("产物链接已失效。","The artifact link is no longer current."));

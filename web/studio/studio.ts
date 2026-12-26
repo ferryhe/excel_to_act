@@ -1976,7 +1976,7 @@ function setupLive(skipDraftRecovery=false) {
       includeMatrix:canConfigureMatrix() && !baselineMode,issue:issue?.stage===stage?issue.message:undefined};
   },scope=>typeof scope.stage==="number"?t(stageNames[stagePage(scope.stage)]):"",true,
     ()=>JSON.stringify([conversationView,page,current?.key,log.length,live.matrix?.revision,baselineMode,excelView,
-      boundaryView,$<HTMLDialogElement>("dialog").open,$<HTMLDialogElement>("matrix-editor").open]));
+      boundaryView,workspace?.analysisRequest,$<HTMLDialogElement>("dialog").open,$<HTMLDialogElement>("matrix-editor").open]));
   $("open-codex").hidden = !live.project;
   $<HTMLButtonElement>("verify").disabled = !live.project;
   drawMessages();
@@ -2307,7 +2307,11 @@ function openStudioLink(params:URLSearchParams, fallback:Section|number, fallbac
     if (bound) {workspace.open(bound);return;}
     if (["graph","overview","excel","matrix","approvals","evidence"].includes(kind)) {
       const artifact=workspace.findView(kind==="excel"?1:stage,kind);
-      if (artifact) {workspace.open({...artifact,key:node?.key});return;}
+      if (artifact) {
+        const coordinates=kind==="excel" && params.get("workbookSha")===artifact.digest && params.get("sheet");
+        const key=coordinates?JSON.stringify([coordinates,Number(params.get("row")),Number(params.get("column"))]):node?.key;
+        workspace.open({...artifact,key});return;
+      }
     }
   }
   if (error || !validStage) {

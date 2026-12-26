@@ -111,7 +111,8 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
             if host not in (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"):
                 return self._send({"error": "仅限本机访问"}, code=403)
             origin = self.headers.get("Origin")
-            if self.command == "POST" and url.path in ("/api/project-query", "/api/excel-query-access"):
+            if self.command == "POST" and url.path in ("/api/project-query", "/api/excel-query-access",
+                                                      "/api/excel-query-result"):
                 credential = self.headers.get("Authorization", "")
                 if origin or not credential.startswith("Bearer "):
                     raise PermissionError("项目工具查询需要当前 Agent 的只读授权。")
@@ -120,8 +121,9 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
                 if url.path == "/api/excel-query-access":
                     studio.require_excel_grant(grant, body["project"], body["manifest"])
                     return self._send({})
-                return self._send(studio.project_sessions.query(
-                    body["context"], grant, body["tool"], body["arguments"]))
+                if url.path == "/api/excel-query-result":
+                    return self._send(studio.capture_excel_result(body, grant))
+                return self._send(studio.project_query(body, grant))
             if (self.command == "POST" or origin) and origin != "http://" + host:
                 return self._send({"error": "请从本机工作台操作"}, code=403)
             if not secrets.compare_digest(self.headers.get("Authorization", "").encode(), authorization):

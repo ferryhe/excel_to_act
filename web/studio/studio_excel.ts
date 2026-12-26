@@ -254,12 +254,13 @@ async function previewExcel(panel:HTMLElement,tab:WorkspaceTab) {
   };
   tab.localize();
   let grid:ExcelGrid;
-  async function load(sheet?:string,row=1) {
+  const [sourceSheet,sourceRow,sourceColumn]=tab.artifact.key?JSON.parse(tab.artifact.key) as [string,number,number]:[];
+  async function load(sheet?:string,row=1,column=1) {
     picker.disabled=true;
     pageButtons.forEach(b=>b.disabled=true);
     status.textContent=t("正在读取工作簿…","Reading workbook…");
     try {
-      grid=await api<ExcelGrid>("/api/excel",{...liveBinding(),op:"grid",sheet,row});
+      grid=await api<ExcelGrid>("/api/excel",{...liveBinding(),op:"grid",sheet,row,column});
       if (!panel.isConnected) return;
       tab.selected=grid.sheet;
       tab.scroll=grid.row;
@@ -272,8 +273,8 @@ async function previewExcel(panel:HTMLElement,tab:WorkspaceTab) {
     finally { picker.disabled=false; }
   }
   picker.onchange=()=>void load(picker.value);
-  pageButtons.forEach(b=>b.onclick=()=>void load(grid.sheet,Math.max(1,grid.row+Number(b.dataset.sheetPage)*grid.rowCount)));
-  await load(tab.selected||undefined,tab.scroll||1);
+  pageButtons.forEach(b=>b.onclick=()=>void load(grid.sheet,Math.max(1,grid.row+Number(b.dataset.sheetPage)*grid.rowCount),grid.column));
+  await load(tab.selected||sourceSheet,tab.scroll||sourceRow||1,sourceColumn||1);
 }
 function paintExcelInspector() {
   const detail = $("excel-inspector"), cell = excelActive;
