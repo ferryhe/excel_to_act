@@ -1,0 +1,82 @@
+{
+  "schema_version": "issue65.native-excel-parity.v1",
+  "tool_version": "issue65.native-excel-parity.v1",
+  "workbook": "B.xlsx",
+  "sheet": "Main",
+  "source_sha256": "7cfd11098f20940991c5b4b9eac05e433c489a0ea512e213e08e89a96571d4fb",
+  "source_copy_sha256": "7cfd11098f20940991c5b4b9eac05e433c489a0ea512e213e08e89a96571d4fb",
+  "excel_version": "16.0",
+  "excel_build": "20625",
+  "captured_utc": "2026-12-26T00:47:01.2853523Z",
+  "calculation": "CalculateFullRebuild",
+  "calculation_state": 0,
+  "automation_security": 3,
+  "enable_events": false,
+  "ask_to_update_links": false,
+  "open_update_links": 0,
+  "opened_read_only": true,
+  "inputs": [
+    {
+      "address": "A1",
+      "value2": 10.0,
+      "value2_type": "Double",
+      "excel_error_code": null
+    },
+    {
+      "address": "A2",
+      "value2": 20.0,
+      "value2_type": "Double",
+      "excel_error_code": null
+    },
+    {
+      "address": "A3",
+      "value2": 30.0,
+      "value2_type": "Double",
+      "excel_error_code": null
+    }
+  ],
+  "rows": [
+    {
+      "address": "D1",
+      "value2": -2146826265,
+      "value2_type": "Error",
+      "excel_error_code": 2023,
+      "formula": "=SUM(OFFSET(A1,-1,0,1,1))"
+    },
+    {
+      "address": "D2",
+      "value2": 20.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=SUM(OFFSET(A3,-1,0,1,1))"
+    },
+    {
+      "address": "D3",
+      "value2": 99.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=IFERROR(SUM(OFFSET(A1,-1,0,1,1)),99)"
+    },
+    {
+      "address": "D4",
+      "value2": 10.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=SUM(OFFSET(A3,-2,0,1,1))"
+    },
+    {
+      "address": "D5",
+      "value2": -2146826265,
+      "value2_type": "Error",
+      "excel_error_code": 2023,
+      "formula": "=SUM(OFFSET(A1,0,0,1,0))"
+    },
+    {
+      "address": "D6",
+      "value2": 30.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=SUM(OFFSET(A1,0,0,2,1))"
+    }
+  ]
+}

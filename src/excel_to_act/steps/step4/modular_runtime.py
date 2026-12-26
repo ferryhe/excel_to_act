@@ -161,6 +161,10 @@ class LogicalReference:
     # A logical vector can originate from either a worksheet row or column.
     # Retain the source range orientation for operations such as TRANSPOSE.
     source_shape: tuple[int, int] | None = None
+    sheet: str | None = None
+    read_cell: Callable[[int, int], Any] | None = None
+    logical_rank: int | Callable[[], int] | None = None
+    read_column: Callable[[int, int, int], list[Any] | None] | None = None
 
 
 def force(value: Any) -> Any:
@@ -196,6 +200,11 @@ def _nested_at(value: Any, indices: tuple[int, ...]) -> Any:
 
 
 def _reference_values(reference: LogicalReference) -> list[Any]:
+    if reference.read_cell is not None:
+        if reference.data is not None:
+            return reference.data
+        return _worksheet_values(reference.start, reference.source_shape,
+                                 reference.read_cell, reference.read_column)
     if not reference.shape:
         return [literal(_nested_at(reference.data, reference.start))]
     if len(reference.shape) == 1:
@@ -216,6 +225,8 @@ def reference_value(value: Any) -> Any:
     if not isinstance(value, LogicalReference):
         return literal(value)
     if not value.shape:
+        if value.read_cell is not None:
+            return literal(value.read_cell(*value.start))
         return literal(_nested_at(value.data, value.start))
     return _reference_values(value)
 
@@ -224,10 +235,150 @@ def range_values(values: Iterable[Any]) -> list[Any]:
     return [reference_value(value) for value in values]
 
 
+def _valid_worksheet_range(row, col, height, width):
+    return (1 <= row <= row + height - 1 <= 1_048_576
+            and 1 <= col <= col + width - 1 <= 16_384)
+
+
+def _worksheet_values(start, shape, read_cell, read_column):
+    row, col = start
+    height, width = shape
+    if width == 1 and read_column is not None:
+        values = read_column(row, col, height)
+        if values is not None:
+            return values
+    return [literal(read_cell(r, c)) for r in range(row, row + height) for c in range(col, col + width)]
+
+
+def _worksheet_reference(sheet, start, shape, read_cell, *, scalar=False, logical_rank=None,
+                         read_column=None, materialize=False):
+    if not _valid_worksheet_range(*start, *shape):
+        return ExcelError("#REF!")
+    data = _worksheet_values(start, shape, read_cell, read_column) if materialize else None
+    return LogicalReference(data, start, () if scalar else shape, shape, sheet, read_cell, logical_rank, read_column)
+
+
+def _literal_slice(data, start, length):
+    if isinstance(data, (list, tuple)) and 0 <= start <= len(data) - length:
+        return [literal(value) for value in data[start:start + length]]
+    return None
+
+
+def _resize_worksheet_reference(base, start, shape, *, materialize=False):
+    return _worksheet_reference(base.sheet, start, shape, base.read_cell,
+                                logical_rank=base.logical_rank if 1 in shape else 2,
+                                read_column=base.read_column, materialize=materialize)
+
+
+def worksheet_reference(resolve, sheet, start, shape):
+    """Bind a direct resolver's logical container to a concrete worksheet anchor."""
+    @lru_cache(maxsize=1)
+    def binding():
+        base = force(resolve)
+        if not isinstance(base, LogicalReference):
+            base = logical_reference(base, (), ())
+        source_height, source_width = base.source_shape or shape
+        return base, source_height == 1 and source_width > 1
+
+    def read_cell(row, col):
+        base, horizontal = binding()
+        row_delta, col_delta = row - start[0], col - start[1]
+        if not base.start:
+            indices = () if (row_delta, col_delta) == (0, 0) else None
+        elif len(base.start) == 1:
+            varying, fixed = (col_delta, row_delta) if horizontal else (row_delta, col_delta)
+            indices = (base.start[0] + varying,) if fixed == 0 else None
+        else:
+            indices = (base.start[0] + row_delta, base.start[1] + col_delta)
+        return _offset_value(base.data, indices)
+
+    def read_column(row, col, height):
+        base, horizontal = binding()
+        if len(base.start) == 1 and not horizontal and col == start[1]:
+            return _literal_slice(base.data, base.start[0] + row - start[0], height)
+
+    return _worksheet_reference(sheet, start, shape, read_cell, scalar=shape == (1, 1),
+                                logical_rank=lambda: len(binding()[0].start), read_column=read_column)
+
+
+def mapped_worksheet_reference(values, anchor, shape, owner, logical_rank=None, *, materialize=False, scalar=True):
+    """Read through the exact source-to-logical bindings for this plan."""
+    if isinstance(anchor, str):
+        sheet, _, position = anchor.rpartition("!")
+        row, col = map(int, position.split(":"))
+    else:
+        sheet, row, col = anchor
+    sheet_bindings = values.get("__worksheet_bindings__", {}).get(sheet, {})
+    cells = sheet_bindings.get("cells", {})
+    columns = sheet_bindings.get("columns", {})
+    rows = sheet_bindings.get("rows", {})
+
+    def run_at(lines, coordinate, fixed):
+        runs = lines.get(str(fixed), ())
+        low, high = 0, len(runs)
+        while low < high:
+            middle = (low + high) // 2
+            run = runs[middle]
+            if coordinate < run[0]:
+                high = middle
+            elif coordinate > run[1]:
+                low = middle + 1
+            else:
+                return run
+
+    def binding_at(row, col):
+        binding = cells.get(f"{row}:{col}")
+        if binding is not None:
+            return binding.get(owner) if isinstance(binding, dict) else binding
+        coordinate, run = row, run_at(columns, row, col)
+        if run is None:
+            coordinate, run = col, run_at(rows, col, row)
+        if run is not None:
+            first, _last, variable, indices, axis = run
+            return "variable", variable, (*indices[:axis], indices[axis] + coordinate - first, *indices[axis + 1:])
+
+    def read_column(row, col, height):
+        coordinate, run = row, run_at(columns, row, col)
+        if run is None and height == 1:
+            coordinate, run = col, run_at(rows, col, row)
+        if run is not None:
+            first, last, variable, indices, _axis = run
+            if len(indices) == 1 and coordinate + height - 1 <= last:
+                return _literal_slice(values.get(variable), indices[0] + coordinate - first, height)
+
+    def read_cell(row, col):
+        binding = binding_at(row, col)
+        if binding is None:
+            raise CalculationBlocked(f"worksheet coordinate is missing or ambiguous: {sheet}, row {row}, column {col}")
+        kind, key, indices = binding
+        if kind == "literal":
+            return source_literal(values, key)
+        if kind == "metadata":
+            return adapter_metadata(values, key, indices)
+        return at(values, key, indices)
+
+    return _worksheet_reference(sheet, (row, col), shape, read_cell,
+                                scalar=scalar and shape == (1, 1) and not materialize,
+                                logical_rank=logical_rank, read_column=read_column, materialize=materialize)
+
+
 def range_between(start: Callable[[], Any], end: Callable[[], Any]) -> Any:
     left, right = force(start), force(end)
+    if isinstance(left, ExcelError):
+        return left
+    if isinstance(right, ExcelError):
+        return right
     if not isinstance(left, LogicalReference) or not isinstance(right, LogicalReference):
         return ExcelError("#VALUE!")
+    if left.sheet is not None or right.sheet is not None:
+        if left.sheet is None or left.sheet != right.sheet:
+            return ExcelError("#REF!")
+        low_row, low_col = min(left.start[0], right.start[0]), min(left.start[1], right.start[1])
+        high_row = max(left.start[0] + left.source_shape[0], right.start[0] + right.source_shape[0])
+        high_col = max(left.start[1] + left.source_shape[1], right.start[1] + right.source_shape[1])
+        return _resize_worksheet_reference(left, (low_row, low_col), (high_row - low_row, high_col - low_col))
+    if any(index < 0 for index in (*left.start, *right.start)):
+        raise CalculationBlocked("range endpoint has an unverified negative logical index")
     if left.data is not right.data or len(left.start) != len(right.start) or len(left.start) not in {1, 2}:
         return ExcelError("#REF!")
     if len(left.start) == 1:
@@ -241,7 +392,8 @@ def range_between(start: Callable[[], Any], end: Callable[[], Any]) -> Any:
                             shape, shape)
 
 
-def range_to_row_offset(column: Callable[[], list[Any]], rows: Callable[[], Any]) -> Any:
+def range_to_row_offset(column: Callable[[], list[Any]], rows: Callable[[], Any],
+                        anchor: Callable[[], Any] | None = None) -> Any:
     """Return the source column from its first cell through a dynamic row offset."""
     try:
         end = int(_number(force(rows)))
@@ -249,42 +401,97 @@ def range_to_row_offset(column: Callable[[], list[Any]], rows: Callable[[], Any]
         return exc
     except (ValueError, OverflowError):
         return ExcelError("#VALUE!")
+    base = force(anchor)
+    if isinstance(base, ExcelError):
+        return base
+    if base is not None and not _valid_worksheet_range(base.start[0] + end, base.start[1], 1, 1):
+        return ExcelError("#REF!")
+    if base is not None and end < 0:
+        return _resize_worksheet_reference(base, (base.start[0] + end, base.start[1]), (1 - end, 1))
     data = force(column)
     if not 0 <= end < len(data):
+        if base is not None:
+            return _resize_worksheet_reference(base, base.start, (end + 1, 1))
         return ExcelError("#REF!")
     size = end + 1
-    return logical_reference(data, (0,), (size,), (size, 1))
+    if base is None:
+        return logical_reference(data, (0,), (size,), (size, 1))
+
+    def read_column(row, col, height):
+        first = row - base.start[0]
+        if col == base.start[1] and 0 <= first <= size - height:
+            return _literal_slice(data, first, height)
+        if base.read_column is not None:
+            return base.read_column(row, col, height)
+
+    return _worksheet_reference(base.sheet, base.start, (size, 1), base.read_cell,
+                                logical_rank=1, read_column=read_column)
+
+
+def _offset_value(data, indices):
+    if indices is None or any(index < 0 for index in indices):
+        raise CalculationBlocked("OFFSET has no source binding for the selected coordinate")
+    try:
+        return _nested_at(data, indices)
+    except (IndexError, KeyError, TypeError) as exc:
+        raise CalculationBlocked("OFFSET has no source binding for the selected coordinate") from exc
 
 
 def offset(reference: Callable[[], Any], rows: Callable[[], Any], columns: Callable[[], Any],
-           height: Callable[[], Any] | None = None, width: Callable[[], Any] | None = None) -> Any:
+           height: Callable[[], Any] | None = None, width: Callable[[], Any] | None = None,
+           *, materialize: bool = True) -> Any:
     base = force(reference)
+    if isinstance(base, ExcelError):
+        return base
     if not isinstance(base, LogicalReference):
         return ExcelError("#VALUE!")
     try:
         row_delta = int(_number(force(rows)))
         col_delta = int(_number(force(columns)))
-        if len(base.start) == 1:
-            if col_delta:
-                return ExcelError("#REF!")
-            start = (base.start[0] + row_delta,)
-            shape = (int(_number(force(height))) if height is not None else
-                     base.shape[0] if base.shape else 1,)
-        else:
-            start = (base.start[0] + row_delta, base.start[1] + col_delta)
-            shape = (int(_number(force(height))) if height is not None else base.shape[0],
-                     int(_number(force(width))) if width is not None else base.shape[1])
-        if any(size < 1 for size in shape):
-            return ExcelError("#VALUE!")
-        if len(shape) == 1 and base.source_shape is not None and base.source_shape[0] == 1:
-            source_shape = (1, shape[0])
-        else:
-            source_shape = ((shape[0], 1) if len(shape) == 1 else (shape[0], shape[1]))
-        result = LogicalReference(base.data, start, shape, source_shape)
-        _reference_values(result)
-        return result
-    except (ExcelError, CalculationBlocked, IndexError, TypeError):
+        base_height, base_width = base.source_shape or (
+            base.shape if len(base.shape) == 2 else (base.shape[0] if base.shape else 1, 1))
+        height = int(_number(force(height))) if height is not None else base_height
+        width = int(_number(force(width))) if width is not None else base_width
+    except ExcelError as exc:
+        return exc
+    except (ValueError, OverflowError):
+        return ExcelError("#VALUE!")
+    if height == 0 or width == 0:
         return ExcelError("#REF!")
+    if width < 0 and (force(base.logical_rank) == 1 or (base.sheet is None and len(base.start) == 1)):
+        # Preserve the previous vector behavior for unverified negative widths.
+        if col_delta:
+            return ExcelError("#REF!")
+        width = 1
+    if height < 0 or width < 0:
+        return ExcelError("#VALUE!")
+    if base.sheet is not None:
+        start = (base.start[0] + row_delta, base.start[1] + col_delta)
+        try:
+            return _resize_worksheet_reference(base, start, (height, width), materialize=materialize)
+        except (IndexError, KeyError, TypeError) as exc:
+            raise CalculationBlocked("OFFSET has no source binding for the selected coordinate") from exc
+    if len(base.start) == 2:
+        start = (base.start[0] + row_delta, base.start[1] + col_delta)
+        result = LogicalReference(base.data, start, (height, width), (height, width))
+    elif len(base.start) == 1:
+        horizontal = base_height == 1 and base_width > 1
+        varying, fixed = (col_delta, row_delta) if horizontal else (row_delta, col_delta)
+        size, perpendicular = (width, height) if horizontal else (height, width)
+        if fixed or perpendicular != 1:
+            raise CalculationBlocked("OFFSET cannot resolve an unbound worksheet axis")
+        result = LogicalReference(base.data, (base.start[0] + varying,), (size,), (height, width))
+    elif (row_delta, col_delta, height, width) == (0, 0, 1, 1):
+        result = logical_reference([base.data], (0,), (1,), (1, 1))
+    else:
+        raise CalculationBlocked("OFFSET has no source binding for the selected coordinate")
+    if any(index < 0 for index in result.start):
+        raise CalculationBlocked("OFFSET has an unverified negative logical index")
+    try:
+        _reference_values(result)
+    except (IndexError, KeyError, TypeError) as exc:
+        raise CalculationBlocked("OFFSET has no source binding for the selected coordinate") from exc
+    return result
 
 
 def lookup_name(values: dict[str, Any], name: str) -> Any:
@@ -784,6 +991,8 @@ def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callabl
                 raise CalculationBlocked("logical reference source orientation does not match its values")
 
         def cell(row: int, column_index: int) -> Any:
+            if table_value.read_cell is not None:
+                return table_value.read_cell(start[0] + row, start[1] + column_index)
             if len(shape) == 2:
                 return data[start[0] + row][start[1] + column_index]
             return data[start[0] + row * width + column_index]

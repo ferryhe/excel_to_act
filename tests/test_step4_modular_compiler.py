@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from hashlib import sha256
+import json
+from pathlib import Path
 
 import pytest
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
 
 from excel_to_act.schemas.step3_ontology import Formula
@@ -19,6 +22,7 @@ from excel_to_act.steps.step4.modular_compiler import (
     compile_mapped_families,
     lower_mapped_reference,
     render_grouped_driver,
+    render_trace_driver,
     validate_family_coverage,
 )
 
@@ -442,6 +446,293 @@ def _unsupported_preflight_plan(formula: str) -> tuple[dict[str, object], dict[s
     return plan, trace
 
 
+def _offset_input(variable_id, ref, dimensions):
+    reference = _parse_reference(ref, "Main")
+    axes = [{"axis": axis, "dimension": index, "source_coordinate": axis, "index_origin": 0,
+             "origin": reference.min_row if axis == "row" else reference.min_col}
+            for index, axis in enumerate(dimensions)]
+    shape = [reference.max_row - reference.min_row + 1 if axis == "row"
+             else reference.max_col - reference.min_col + 1 for axis in dimensions]
+    return {"variable_id": variable_id, "role": "raw", "shape": shape,
+            "axes": [{"name": axis} for axis in dimensions], "source_extents": [{
+                "ref": ref, "role": "raw_input",
+                "coordinate_mapping": {"kind": "row_ordinal" if dimensions else "scalar", "axes": axes},
+            }]}
+
+
+def _run_mapped_offset(formula, values, variables, literals=(), *, compact=False):
+    plan, trace = _unsupported_preflight_plan(formula)
+    plan["variables"].extend(variables)
+    plan["adapter_source_literals"] = list(literals)
+    programs = None
+    if "__branches__" in values:
+        origin = "Main!B1"
+        program = Formula(family_id="preflight", origin=origin, fill=origin, expression=formula,
+                          program=formula_program(formula, origin, projection=False)).program
+        programs = {"main!B1": lower_program(program, 1, iter(("outer:if", "inner:iferror")))}
+    compiled = compile_mapped_families(plan, trace, lambda *_: "None", programs)
+    return _run_offset_family(compiled, values, compact=compact)
+
+
+def _run_offset_family(compiled, values, *, compact=False):
+    values = {**values, "__worksheet_bindings__": compiled["worksheet_bindings"]}
+    source = compiled["functions"]["calculate_preflight"]
+    refs = compiled["source_family_bindings"]["preflight"]
+    if compact:
+        function, _reader = runtime._bind_family(source.partition("(")[2])
+    else:
+        namespace = {"runtime": runtime}
+        exec(source, namespace)
+        function = namespace["calculate_preflight"]
+    return function(values, refs)
+
+
+@pytest.mark.parametrize(("formula", "expected"), [
+    ("=SUM(OFFSET(A1,-1,0,1,1))", "#REF!"),
+    ("=IFERROR(SUM(OFFSET(A1,-1,0,1,1)),99)", 99),
+    ("=SUM(OFFSET(A1,0,0,1,0))", "#REF!"),
+    ("=SUM(OFFSET(A1,0,0,0,1))", "#REF!"),
+    ("=SUM(OFFSET(A3,-2,0,1,1))", 10),
+    ("=SUM(OFFSET(A3,-1,0,1,1))", 20),
+    ("=SUM(OFFSET(A1,0,0,2,1))", 30),
+    ("=SUM(A1:OFFSET(A1,-1,0))", "#REF!"),
+    ("=SUM(A1:OFFSET(A1,1,0))", 30),
+    ("=SUM(A3:OFFSET(A3,-2,0))", 60),
+    ("=SUM(OFFSET(A1,0,-1,1,1))", "#REF!"),
+    ("=SUM(OFFSET(A1,1048575,0,2,1))", "#REF!"),
+    ("=SUM(OFFSET(A1,0,16383,1,2))", "#REF!"),
+    ("=SUM(OFFSET(A1,#N/A,0,1,1))", "#N/A"),
+    ("=IFNA(SUM(OFFSET(A1,#N/A,0,1,1)),77)", 77),
+])
+def test_offset_source_direct_and_mapped_parity(tmp_path, formula, expected):
+    workbook = Workbook()
+    workbook.active.title = "Main"
+    for value in (10, 20, 30):
+        workbook.active.append([value])
+    workbook.active["B1"] = formula
+    path = tmp_path / "offset.xlsx"
+    workbook.save(path)
+    evaluator = FormulaEvaluator(path)
+    try:
+        source = evaluator.evaluate_cell("Main", 1, 2)
+    finally:
+        evaluator.close()
+    assert getattr(source, "code", source) == expected
+
+    def resolve(address):
+        row = _parse_reference(address, "Main").min_row
+        return f"runtime.logical_reference(values['raw'], ({row - 1},), ())"
+
+    values = {"raw": [10, 20, 30]}
+    direct = _execute(_compile(formula, resolver=resolve), values)
+    assert getattr(direct, "code", direct) == expected
+
+    variables = [_offset_input("raw", "Main!A1:A3", ("row",))]
+    for compact in (False, True):
+        mapped = _run_mapped_offset(formula, values, variables, compact=compact)
+        assert getattr(mapped, "code", mapped) == expected
+
+
+@pytest.mark.parametrize("group", ["A", "B"])
+def test_native_offset_fixture(group):
+    directory = Path(__file__).parent / "fixtures" / "excel_parity"
+    path = directory / f"{group}.xlsx"
+    native = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+    assert sha256(path.read_bytes()).hexdigest() == native["source_sha256"] == native["source_copy_sha256"]
+    assert native["sheet"] == "Main" and native["calculation_state"] == 0
+    assert native["automation_security"] == 3 and native["enable_events"] is False and native["open_update_links"] == 0
+    inputs = [item["value2"] for item in native["inputs"]]
+    assert inputs == ([True, "2", 3] if group == "A" else [10, 20, 30])
+    assert [item["value2_type"] for item in native["inputs"]] == (
+        ["Boolean", "String", "Double"] if group == "A" else ["Double"] * 3)
+    workbook = load_workbook(path, read_only=True, data_only=False)
+    try:
+        assert [workbook["Main"][f"A{row}"].value for row in range(1, 4)] == inputs
+        assert len(native["rows"]) == (14 if group == "A" else 6)
+        for item in native["rows"]:
+            assert workbook["Main"][item["address"]].value == item["formula"]
+    finally:
+        workbook.close()
+    evaluator = FormulaEvaluator(path)
+    try:
+        variables = [_offset_input("raw", "Main!A1:A3", ("row",))]
+        offset_rows = [item for item in native["rows"] if "OFFSET" in item["formula"]]
+        assert len(offset_rows) == (2 if group == "A" else 6)
+        for item in offset_rows:
+            expected = "#REF!" if item["excel_error_code"] == 2023 else item["value2"]
+            source = evaluator.evaluate_cell("Main", int(item["address"][1:]), 4)
+            generated = _run_mapped_offset(item["formula"], {"raw": inputs}, variables)
+            assert getattr(source, "code", source) == getattr(generated, "code", generated) == expected
+    finally:
+        evaluator.close()
+
+
+@pytest.mark.parametrize(("distance", "address"), [(3, "main!A4"), (20, "main!A21")])
+def test_offset_distinguishes_proven_blanks_from_an_unmapped_coordinate(distance, address):
+    formula = f"=IFERROR(SUM(OFFSET(A1,{distance},0,1,1)),99)"
+    variables = [_offset_input("raw", "Main!A1:A3", ("row",))]
+    values = {"raw": [10, 20, 30], "__source_values__": {address: None}}
+    assert _run_mapped_offset(formula, values, variables, (address,)) == 0
+    with pytest.raises(runtime.CalculationBlocked, match="worksheet coordinate is missing"):
+        _run_mapped_offset(formula, values, variables)
+
+
+def test_offset_crosses_logical_bindings_and_keeps_unselected_branch_lazy():
+    formula = "=IF(C1,IFERROR(SUM(OFFSET(B10,-1,0,1,1)),99),44)"
+    variables = [_offset_input("selector", "Main!C1", ()), _offset_input("raw", "Main!B10:B12", ("row",))]
+    values = {"selector": 0, "raw": [60, 70, 80], "__branches__": {}}
+    assert _run_mapped_offset(formula, values, variables) == 44
+    assert list(values["__branches__"].values()) == [2]
+    values["selector"] = 1
+    values["__branches__"].clear()
+    with pytest.raises(runtime.CalculationBlocked, match="row 9, column 2"):
+        _run_mapped_offset(formula, values, variables)
+    assert list(values["__branches__"].values()) == [1]
+    values["__branches__"].clear()
+    variables.append(_offset_input("neighbor", "Main!B9", ()))
+    assert _run_mapped_offset(formula, {**values, "neighbor": 55}, variables) == 55
+    assert list(values["__branches__"].values()) == [1, 1]
+
+
+@pytest.mark.parametrize(("region", "axes", "values", "formula", "expected"), [
+    ("F1:H1", ("column",), [1, 2, 3], "=SUM(OFFSET(F1,0,1,1,2))", 5),
+    ("F1:H2", ("row", "column"), [[1, 2, 3], [4, 5, 6]], "=SUM(OFFSET(F1,0,1,2,2))", 16),
+    ("F1:H2", ("row", "column"), [[1, 2, 3], [4, 5, 6]], "=SUM(OFFSET(F1:H2,0,0,2,0))", "#REF!"),
+    ("F1:H2", ("row", "column"), [[1, 2, 3], [4, 5, 6]], "=SUM(OFFSET(F1:H2,0,0,0,2))", "#REF!"),
+    ("A1", (), 10, "=SUM(OFFSET(A1,0,0,1,1))", 10),
+])
+def test_offset_uses_worksheet_axes_instead_of_logical_shape(region, axes, values, formula, expected):
+    result = _run_mapped_offset(formula, {"raw": values}, [_offset_input("raw", f"Main!{region}", axes)])
+    assert getattr(result, "code", result) == expected
+
+
+@pytest.mark.parametrize(("offset", "height", "expected"), [(1199, 1, 1200), (0, 1200, 720600)])
+@pytest.mark.parametrize("axis", ["row", "column"])
+def test_offset_keeps_long_contiguous_mappings_compact(offset, height, expected, axis):
+    vertical = axis == "row"
+    start = "A1" if vertical else "A3"
+    end = "A1200" if vertical else f"{get_column_letter(1200)}3"
+    blank = "A1202" if vertical else f"{get_column_letter(1202)}3"
+    args = (offset, 0, height, 1) if vertical else (0, offset, 1, height)
+    plan, trace = _unsupported_preflight_plan(f"=SUM(OFFSET({start},{','.join(map(str, args))}))")
+    plan["variables"].append(_offset_input("raw", f"Main!{start}:{end}", (axis,)))
+    plan["adapter_source_literals"] = [f"main!{blank}"]
+    compiled = compile_mapped_families(plan, trace, lambda *_: "None")
+    bindings = compiled["worksheet_bindings"]["main"]
+    assert bindings["columns" if vertical else "rows"] == {"1" if vertical else "3": [[1, 1200, "raw", (0,), 0]]}
+    assert bindings["cells"]["1202:1" if vertical else "3:1202"] == ("literal", f"main!{blank}", ())
+    values = {"raw": list(range(1, 1201))}
+    assert _run_offset_family(compiled, values) == expected
+    values["raw"][-1] = runtime.MissingSourceValue(f"main!{end}")
+    with pytest.raises(runtime.CalculationBlocked, match=end):
+        _run_offset_family(compiled, values)
+
+
+@pytest.mark.parametrize("anchors_kind", ["relative", "relative_next", "exception", "fixed"])
+@pytest.mark.parametrize("axis", ["row", "column"])
+def test_offset_family_keeps_one_grouped_driver_loop(anchors_kind, axis):
+    horizontal = axis == "column"
+    members = [f"Main!{get_column_letter(index)}2" if horizontal else f"Main!B{index}"
+               for index in range(1, 13)]
+    inputs = _offset_input("raw", "Main!A1:M1" if horizontal else "Main!A1:A13", (axis,))
+    output = _offset_input("projection", "Main!A2:L2" if horizontal else "Main!B1:B12", (axis,))
+    coords = output["source_extents"][0]["coordinate_mapping"]
+    output["source_extents"][0]["role"] = "formula_output"
+    output.update(role="derived", dependencies=[{"variable_id": "raw"}], equation_segments=[{
+        "source_family_ids": ["projection-family"], "execution": "vectorized",
+        "index_axis": axis, "index_start": 0, "index_stop_exclusive": len(members),
+    }])
+    plan = {
+        "variables": [inputs, output],
+        "equation_families": [{"family_id": "eq.projection", "function_name": "calculate_projection"}],
+        "source_mappings": [{"source_family_id": "projection-family", "equation_family_id": "eq.projection",
+                             "variable_id": "projection", "source_members": members, "index_mapping": coords}],
+        "execution_plan": {"passes": [{"pass_id": "projection", "source_family_ids": ["projection-family"]}]},
+    }
+    anchors = [1 if anchors_kind == "fixed" or (anchors_kind == "exception" and row == 7) else row
+               for row in range(1, len(members) + 1)]
+    refs = [f"{get_column_letter(index)}1" if horizontal else f"A{index}" for index in anchors]
+    if anchors_kind == "fixed":
+        refs = ["$A$1"] * len(members)
+    offset = int(anchors_kind == "relative_next")
+    rows, columns = (0, offset) if horizontal else (offset, 0)
+    trace = {"cells": [{"address": owner, "role": "calculated_formula",
+                        "formula": f"=SUM(OFFSET({ref},{rows},{columns},1,1))"}
+                       for owner, ref in zip(members, refs)]}
+    compiled = compile_mapped_families(plan, trace, lambda *_: "None")
+    driver = render_trace_driver(plan, compiled, trace)
+    scope = {"runtime": runtime}
+    exec(driver, scope)
+    for body in compiled["functions"].values():
+        exec(body, scope)
+    functions = {name: scope[name] for name in compiled["functions"]}
+    values = {"raw": list(range(1, len(members) + 2)), "projection": [None] * len(members),
+              "__worksheet_bindings__": compiled["worksheet_bindings"]}
+    scope["run_pricing"](values, functions)
+    assert values["projection"] == [row + offset for row in anchors]
+    exceptions = int(anchors_kind == "exception")
+    assert len(compiled["member_function_exceptions"]) == exceptions
+    assert driver.count(f"for _{axis} in range(") == 1
+    assert driver.count(f"if _{axis}") + driver.count(f"<= _{axis} <") <= 2 * exceptions
+
+
+@pytest.mark.parametrize(("formula", "expected"), [
+    ("=SUM(OFFSET(A1:A2,0,0,1,-1))", 10),
+    ("=SUM(OFFSET(A1:A2,0,0,1,0))", "#REF!"),
+    ("=SUM(OFFSET(OFFSET(A1,0,0),0,0,1,-1))", 10),
+    ("=SUM(OFFSET(OFFSET(A1,0,0),0,0,1,0))", "#REF!"),
+])
+def test_offset_preserves_vector_rank_for_legacy_negative_width(formula, expected):
+    plan, trace = _unsupported_preflight_plan(formula)
+    plan["variables"].append(_offset_input("raw", "Main!A1:A2", ("row",)))
+    values = {"raw": [10, 20], "__adapter_metadata__": {"factors": [10, 20]}}
+    if "A1:A2" in formula:
+        plan["variables"].pop()
+        plan["adapter_metadata_cells"] = [
+            {"address": f"Main!A{row}", "group_id": "factors", "indices": [row - 1], "axes": ["row"]}
+            for row in (1, 2)
+        ]
+    compiled = compile_mapped_families(plan, trace, lambda *_: "None")
+    result = _run_offset_family(compiled, values)
+    assert getattr(result, "code", result) == expected
+
+
+@pytest.mark.parametrize(("formula", "expected"), [
+    ("=SUM(OFFSET(A1,-1,0,1,1))", "#REF!"),
+    ("=IFERROR(SUM(OFFSET(A1,-1,0,1,1)),99)", 99),
+    ("=SUM(A1:OFFSET(A1,-1,0))", "#REF!"),
+])
+def test_direct_offset_checks_worksheet_bounds_before_reading_a_source_literal(formula, expected):
+    def resolve(_):
+        return "runtime.source_literal(values, 'main!A1')"
+
+    values = {"__source_values__": {}}
+    result = _execute(_compile(formula, resolver=resolve), values)
+    assert getattr(result, "code", result) == expected
+    with pytest.raises(runtime.CalculationBlocked, match="main!A1"):
+        _execute(_compile("=IFERROR(SUM(OFFSET(A1,0,0,1,1)),99)", resolver=resolve), values)
+
+
+def test_offset_does_not_hide_missing_slots_as_excel_errors():
+    def reference():
+        return runtime.logical_reference([runtime.MissingSourceValue("main!B9"), 20], (1,), ())
+
+    with pytest.raises(runtime.CalculationBlocked, match="B9"):
+        runtime.excel_iferror(lambda: runtime.excel_sum(lambda: runtime.offset(reference, lambda: -1, lambda: 0)),
+                              lambda: 99)
+    with pytest.raises(runtime.FormulaRequired) as required:
+        runtime.offset(lambda: runtime.logical_reference([runtime.PendingFormula(7)], (0,), ()),
+                       lambda: 0, lambda: 0)
+    assert required.value.args == (7,)
+    with pytest.raises(runtime.FormulaRequired) as required_parameter:
+        runtime.offset(reference, lambda: runtime.PendingFormula(8), lambda: 0)
+    assert required_parameter.value.args == (8,)
+    data = [10, 20, 30]
+    with pytest.raises(runtime.CalculationBlocked, match="unverified negative"):
+        runtime.range_between(lambda: runtime.logical_reference(data, (0,), ()),
+                              lambda: runtime.logical_reference(data, (-1,), ()))
+
+
 def test_offset_range_in_a_single_payment_case_keeps_the_scalar_anchor() -> None:
     plan, trace = _unsupported_preflight_plan("=SUM(A1:OFFSET(A1,Term-1,0))")
     plan["variables"].append({"variable_id": "loading", "role": "derived", "shape": [],
@@ -455,8 +746,122 @@ def test_offset_range_in_a_single_payment_case_keeps_the_scalar_anchor() -> None
     namespace = {"runtime": runtime}
     exec(compile(compilation["functions"]["calculate_preflight"], "formula_families.py", "exec"), namespace)
     refs = compilation["source_family_bindings"]["preflight"]
-    for term, expected in ((1, 0.18), (2, runtime.ExcelError("#REF!"))):
-        assert namespace["calculate_preflight"]({"loading": 0.18, "term": term}, refs) == expected
+    values = {"loading": 0.18, "__worksheet_bindings__": compilation["worksheet_bindings"]}
+    assert namespace["calculate_preflight"]({**values, "term": 1}, refs) == 0.18
+    with pytest.raises(runtime.CalculationBlocked, match="row 2, column 1"):
+        namespace["calculate_preflight"]({**values, "term": 2}, refs)
+
+
+def test_row_offset_shortcut_uses_source_bindings_for_legal_negative_offsets():
+    formula = "=SUM(B10:OFFSET(B10,-1,0))"
+    plan, trace = _unsupported_preflight_plan(formula)
+    anchor = _offset_input("anchor", "Main!B10", ())
+    anchor["source_extents"][0]["role"] = "formula_output"
+    plan["variables"].extend([anchor, _offset_input("neighbor", "Main!B9", ())])
+    plan["equation_families"].append({"family_id": "eq.anchor", "function_name": "calculate_anchor"})
+    plan["source_mappings"].append({"source_family_id": "anchor", "equation_family_id": "eq.anchor",
+                                   "variable_id": "anchor", "source_members": ["Main!B10"]})
+    trace["cells"].append({"address": "Main!B10", "formula": "=60", "role": "calculated_formula"})
+    compiled = compile_mapped_families(plan, trace, lambda *_: "None")
+    assert "runtime.range_to_row_offset" in compiled["functions"]["calculate_preflight"]
+    assert _run_offset_family(compiled, {"anchor": 60, "neighbor": 55}) == 115
+
+
+def _compile_nested_row_offset_shortcut(formula, *, dynamic=False):
+    plan, trace = _unsupported_preflight_plan(formula)
+    seed = _offset_input("seed", "Main!A1", ())
+    series = _offset_input("model.series", "Main!A2:A3", ("row",))
+    series["role"] = "derived"
+    series["source_extents"][0]["role"] = "formula_output"
+    plan["variables"].extend([seed, series])
+    if dynamic:
+        plan["variables"].append(_offset_input("selector", "Main!C1", ()))
+    plan["equation_families"].append({"family_id": "eq.series", "function_name": "calculate_series"})
+    members = ["Main!A2", "Main!A3"]
+    plan["source_mappings"].append({"source_family_id": "series", "equation_family_id": "eq.series",
+                                   "variable_id": "model.series", "source_members": members})
+    trace["cells"].extend({"address": address, "role": "calculated_formula", "formula": f"={value}"}
+                          for address, value in zip(members, (20, 30)))
+    compiled = compile_mapped_families(plan, trace, lambda *_: "None")
+    assert "runtime.range_to_row_offset" in compiled["functions"]["calculate_preflight"]
+    return compiled
+
+
+@pytest.mark.parametrize(("formula", "expected"), [
+    ("=SUM(OFFSET(A1:OFFSET(A1,1,0),-1,0,1,1))", "#REF!"),
+    ("=IFERROR(SUM(OFFSET(A1:OFFSET(A1,1,0),-1,0,1,1)),99)", 99),
+    ("=SUM(OFFSET(A1:OFFSET(A1,1,0),1,0,1,1))", 20),
+    ("=SUM(OFFSET(A1:OFFSET(A1,1,0),1,0))", 50),
+])
+@pytest.mark.parametrize("compact", [False, True])
+def test_nested_row_offset_shortcut_retains_worksheet_boundaries(formula, expected, compact):
+    compiled = _compile_nested_row_offset_shortcut(formula)
+    paths = (
+        _run_offset_family(compiled, {"seed": 10, "model.series": [20, 30]}, compact=compact),
+        _run_mapped_offset(formula, {"raw": [10, 20, 30]},
+                           [_offset_input("raw", "Main!A1:A3", ("row",))], compact=compact),
+    )
+    assert [getattr(result, "code", result) for result in paths] == [expected, expected]
+
+
+def test_nested_row_offset_shortcut_requires_only_selected_bindings():
+    single = _compile_nested_row_offset_shortcut("=IFERROR(SUM(OFFSET(A1:OFFSET(A1,1,0),1,0,1,1)),99)")
+    pair = _compile_nested_row_offset_shortcut("=IFERROR(SUM(OFFSET(A1:OFFSET(A1,1,0),1,0)),99)")
+    for compact in (False, True):
+        values = {"seed": 10, "model.series": [runtime.PendingFormula(7), 30]}
+        with pytest.raises(runtime.FormulaRequired) as required:
+            _run_offset_family(single, values, compact=compact)
+        assert required.value.args == (7,)
+        values["model.series"] = [20, runtime.PendingFormula(8)]
+        assert _run_offset_family(single, values, compact=compact) == 20
+        with pytest.raises(runtime.FormulaRequired) as required:
+            _run_offset_family(pair, values, compact=compact)
+        assert required.value.args == (8,)
+        values["model.series"] = [20, runtime.MissingSourceValue("main!A3")]
+        with pytest.raises(runtime.CalculationBlocked, match="main!A3"):
+            _run_offset_family(pair, values, compact=compact)
+
+
+@pytest.mark.parametrize("layout", ["ordinary", "shortcut", "nested"])
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("selector", ["1", "C1"])
+@pytest.mark.parametrize("cell", ["pending", "missing"])
+@pytest.mark.parametrize(("distance", "handle_error", "expected"), [
+    (-1, False, "#REF!"), (-1, True, 99), (0, True, 10), (1, True, None),
+])
+def test_offset_reference_reads_only_the_final_selection(layout, compact, selector, cell, distance,
+                                                        handle_error, expected):
+    endpoint = f"OFFSET(A1,{selector},0)"
+    base = endpoint if layout == "nested" else f"A1:{endpoint}"
+    row = distance - 1 if layout == "nested" else distance
+    total = f"SUM(OFFSET({base},{row},0,1,1))"
+    formula = f"=IFERROR({total},99)" if handle_error else f"={total}"
+    a2 = runtime.PendingFormula(7) if cell == "pending" else runtime.MissingSourceValue("main!A2")
+
+    def evaluate():
+        if layout == "shortcut":
+            compiled = _compile_nested_row_offset_shortcut(formula, dynamic=selector == "C1")
+            return _run_offset_family(compiled, {"seed": 10, "model.series": [a2, 30], "selector": 1},
+                                      compact=compact)
+        variables = [_offset_input("raw", "Main!A1:A3", ("row",)), _offset_input("selector", "Main!C1", ())]
+        return _run_mapped_offset(formula, {"raw": [10, a2, 30], "selector": 1}, variables, compact=compact)
+
+    if expected is not None:
+        result = evaluate()
+        assert getattr(result, "code", result) == expected
+    elif cell == "pending":
+        with pytest.raises(runtime.FormulaRequired) as required:
+            evaluate()
+        assert required.value.args == (7,)
+    else:
+        with pytest.raises(runtime.CalculationBlocked, match="main!A2"):
+            evaluate()
+
+
+def test_row_offset_without_worksheet_anchor_keeps_its_logical_reference():
+    data = [10, 20, 30]
+    reference = runtime.range_to_row_offset(lambda: data, lambda: 1)
+    assert reference == runtime.logical_reference(data, (0,), (2,), (2, 1))
 
 
 @pytest.mark.parametrize("raw_seed", [False, True])
@@ -498,10 +903,12 @@ def test_offset_range_joins_seed_to_the_mapped_column(raw_seed: bool) -> None:
     namespace = {"runtime": runtime}
     exec(compile(source, "formula_families.py", "exec"), namespace)
     refs = compilation["source_family_bindings"]["preflight"]
-    values = {"__adapter_metadata__": {"seeds": [100, 1, 200]}, "seed": 1, "model.series": [2, 4]}
-    for term, expected in ((1, 1), (2, 3), (3, 7), (0, runtime.ExcelError("#REF!")),
-                           (4, runtime.ExcelError("#REF!"))):
+    values = {"__adapter_metadata__": {"seeds": [100, 1, 200]}, "seed": 1, "model.series": [2, 4],
+              "__worksheet_bindings__": compilation["worksheet_bindings"]}
+    for term, expected in ((1, 1), (2, 3), (3, 7), (0, runtime.ExcelError("#REF!"))):
         assert namespace["calculate_preflight"]({**values, "term": term}, refs) == expected
+    with pytest.raises(runtime.CalculationBlocked, match="row 4, column 1"):
+        namespace["calculate_preflight"]({**values, "term": 4}, refs)
 
     members.pop(0)
     assert "runtime.range_to_row_offset" not in compile_mapped_families(

@@ -641,6 +641,8 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                         "profile_sha256": case["profile"]["sha256"],
                         "execution_refinements": case_refinements,
                         "named_bindings": case_names,
+                        **({"worksheet_bindings": compiled["worksheet_bindings"]}
+                           if compiled.get("worksheet_bindings") else {}),
                         "extra_variable_shapes": {key: value["shape"] for key, value in extra_variables.items()},
                         "resized_derived_shapes": resized_derived,
                         "fixed_raw_bindings": fixed_raw,
@@ -1472,6 +1474,8 @@ def build_values(source_values=None, scenario_guard_sha256=None, scenario_ids=No
             raise runtime.CalculationBlocked("variable input does not map to approved raw bindings")
         source_values = {**source_values, **raw_overrides}
     values = {"__source_values__": source_values}
+    if "worksheet_bindings" in layout:
+        values["__worksheet_bindings__"] = layout["worksheet_bindings"]
     metadata_groups = layout.get("adapter_metadata_groups", {})
     metadata_values = {}
     if metadata_groups:
@@ -1921,6 +1925,7 @@ def _run_model(base, layout, layout_bytes, inputs, external_data, rates=None,
                 raise runtime.CalculationBlocked("selected formula variant fixed source literal differs")
             _assign(values, binding["variable_id"], binding["indices"], binding["value"])
         values["__names__"] = metadata["named_bindings"]
+        values["__worksheet_bindings__"] = metadata.get("worksheet_bindings", {})
         if OPTIMIZATION["index_stable_lookups"]:
             runtime.prepare_lookup_cache(values, metadata["formula_cells"])
         if modules is None:
@@ -2375,6 +2380,7 @@ def build_modular_bundle_files(
     }
     layout = {
         "source_sha256": source_sha256,
+        **({"worksheet_bindings": compiled["worksheet_bindings"]} if compiled.get("worksheet_bindings") else {}),
         **({"branch_catalog": branch_catalog} if branch_catalog is not None else {}),
         "variable_shapes": {key: value.get("shape", []) for key, value in sorted(variables.items())},
         "raw_bindings": raw_bindings,

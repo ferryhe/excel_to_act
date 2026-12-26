@@ -1,0 +1,138 @@
+{
+  "schema_version": "issue65.native-excel-parity.v1",
+  "tool_version": "issue65.native-excel-parity.v1",
+  "workbook": "A.xlsx",
+  "sheet": "Main",
+  "source_sha256": "acc2632d6e24bacb5c684296100967afdc06237fbec90ca8955eed74e8f042e5",
+  "source_copy_sha256": "acc2632d6e24bacb5c684296100967afdc06237fbec90ca8955eed74e8f042e5",
+  "excel_version": "16.0",
+  "excel_build": "20625",
+  "captured_utc": "2026-12-26T00:47:01.0682427Z",
+  "calculation": "CalculateFullRebuild",
+  "calculation_state": 0,
+  "automation_security": 3,
+  "enable_events": false,
+  "ask_to_update_links": false,
+  "open_update_links": 0,
+  "opened_read_only": true,
+  "inputs": [
+    {
+      "address": "A1",
+      "value2": true,
+      "value2_type": "Boolean",
+      "excel_error_code": null
+    },
+    {
+      "address": "A2",
+      "value2": "2",
+      "value2_type": "String",
+      "excel_error_code": null
+    },
+    {
+      "address": "A3",
+      "value2": 3.0,
+      "value2_type": "Double",
+      "excel_error_code": null
+    }
+  ],
+  "rows": [
+    {
+      "address": "D1",
+      "value2": 6.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=SUM(TRUE,\"2\",3)"
+    },
+    {
+      "address": "D2",
+      "value2": 3.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=SUM(A1:A3)"
+    },
+    {
+      "address": "D3",
+      "value2": 3.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=SUM(A1,3)"
+    },
+    {
+      "address": "D4",
+      "value2": 3.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=SUM(A2,3)"
+    },
+    {
+      "address": "D5",
+      "value2": 1.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=MIN(TRUE,\"2\",3)"
+    },
+    {
+      "address": "D6",
+      "value2": 3.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=MIN(A1:A3)"
+    },
+    {
+      "address": "D7",
+      "value2": 4.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=MAX(TRUE,\"4\",3)"
+    },
+    {
+      "address": "D8",
+      "value2": 3.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=MAX(A1:A3)"
+    },
+    {
+      "address": "D9",
+      "value2": -2146826281,
+      "value2_type": "Error",
+      "excel_error_code": 2007,
+      "formula": "=PV(-1,360,-1000)"
+    },
+    {
+      "address": "D10",
+      "value2": -2146826265,
+      "value2_type": "Error",
+      "excel_error_code": 2023,
+      "formula": "=SUM(OFFSET(A1,0,0,0,1))"
+    },
+    {
+      "address": "D11",
+      "value2": 3.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=SUM(OFFSET(A1,2,0,1,1))"
+    },
+    {
+      "address": "D12",
+      "value2": 6.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=SUM(1,2,3)"
+    },
+    {
+      "address": "D13",
+      "value2": 99.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=IFERROR(PV(-1,360,-1000),99)"
+    },
+    {
+      "address": "D14",
+      "value2": 9.0,
+      "value2_type": "Double",
+      "excel_error_code": null,
+      "formula": "=SUMPRODUCT(A1:A3,A1:A3)"
+    }
+  ]
+}

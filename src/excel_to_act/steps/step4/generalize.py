@@ -143,6 +143,10 @@ def _compile(plan, trace, layout, programs):
         return f"runtime.lookup_name(values, {name.casefold()!r})"
 
     compiled = compile_mapped_families(plan, trace, resolve, programs)
+    if compiled["worksheet_bindings"]:
+        layout["worksheet_bindings"] = compiled["worksheet_bindings"]
+    else:
+        layout.pop("worksheet_bindings", None)
     cells = {item["address"]: item for item in bundle._formula_cell_bindings(plan, trace, index)}
     exceptions = {(x["source_family_id"], bundle._address_key(x["address"])): x
                   for x in compiled["member_function_exceptions"]}
