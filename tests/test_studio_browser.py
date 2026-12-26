@@ -59,6 +59,24 @@ def test_studio_round_trip(tmp_path):
         page.locator("#steps button").nth(4).click()
         assert page.locator("#main h1").inner_text() == "5 · 生成模型"
         assert not page.locator("#calculation-batch").count()
+        requests = []
+        page.on("request", lambda request: requests.append(request.url) if request.url.startswith("http") else None)
+        page.locator('[data-browse-mode="directory"]').click()
+        inputs = page.locator('[data-directory-category="inputs"]')
+        inputs.locator("summary").click()
+        playwright.expect(inputs.get_by_text("没有已提交情景 · R1", exact=True)).to_be_visible()
+        directory = page.locator('[data-directory-category="design"]')
+        directory.locator("summary").click()
+        directory.get_by_role("button", name="本体与设计 · 报告 · R1").click()
+        saved = page.locator('[data-workspace-view="report"]')
+        playwright.expect(saved).to_contain_text("Design evidence")
+        page.locator('[data-workspace-action="step"]').click()
+        playwright.expect(page.locator("#browse-step h3")).to_contain_text("3 ·")
+        playwright.expect(saved).to_be_visible()
+        page.reload()
+        playwright.expect(saved).to_contain_text("Design evidence")
+        assert not requests
+        page.locator('[data-workspace-action="home"]').click()
         page.click("[data-value=graph]")
         page.fill("#keyword", "'Projection Detail'!$B$5")
         assert page.locator(".record").count() == 1

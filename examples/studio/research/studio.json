@@ -7,7 +7,8 @@
     {"id": "analysis", "title": "Analysis"}
   ],
   "steps": [
-    {"id": "find", "title": "Search the library", "category": "sources", "tools": ["library/search"]},
+    {"id": "find", "title": "Search the library", "category": "sources", "tools": ["library/search"],
+     "artifacts": ["sources.md"]},
     {"id": "compare", "title": "Compare with notes", "category": "analysis", "after": ["find"],
      "tools": ["notes/search"], "artifacts": ["summary.md"]}
   ],

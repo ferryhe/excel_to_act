@@ -216,7 +216,11 @@ def save_plan(root, manifest, plan, ontology=None, *, refresh=False):
     pointer = {"revision": number, "binding": binding, "artifact": artifact, "summary": plan["summary"]}
     if workflow.load_workflow(root)[1] != manifest:
         raise ValueError("Workflow changed during calculation planning.")
-    workflow._write_manifest(root, {**manifest, "calculation_plan": pointer})
+    history = manifest.get("calculation_plan_history", [])
+    if manifest.get("calculation_plan"):
+        history = [*history, manifest["calculation_plan"]]
+    workflow._write_manifest(root, {**manifest, "calculation_plan": pointer,
+                                    **({"calculation_plan_history": history} if history else {})})
     return pointer
 
 

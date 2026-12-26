@@ -128,12 +128,22 @@ def test_chat_mcp_rechecks_granted_manifest_on_each_read(tmp_path):
 def test_mcp_reads_sealed_cells_without_running_excel(tmp_path):
     root = _project(tmp_path)
     server = make_mcp(tmp_path, "demo")
+    _, status = asyncio.run(server.call_tool("workflow_status", {}))
+    workbook = next(row for row in status["workspace"]["artifacts"] if row["view"] == "excel")
+    _, manifest = workflow.load_workflow(root)
+    source = manifest["source"]
+    assert workbook == {"view": "excel", "stage": 1, "step": "step-1", "category": "workbook",
+                        "path": Path(source["step1_source_copy_path"]).relative_to(root.parent).as_posix(),
+                        "digest": source["workbook_sha256"], "state": "current"}
+    assert next(row for row in Studio(tmp_path, "demo").page()["workspace"]["artifacts"]
+                if row["view"] == "excel") == workbook
+    _, display = asyncio.run(server.call_tool("display_artifact", {"view": "excel"}))
+    assert display["artifact"] == workbook
     _, grid = asyncio.run(server.call_tool("inspect_workbook", {"sheet": "Model", "columns": 2, "rows": 1}))
     assert not grid["recalculated"] and grid["cells"][1]["formula"] == "=A1*2"
     assert grid["cells"][1]["names"] == ["Result"]
     with pytest.raises(ValueError):
         make_mcp(tmp_path, "../demo")
-    _, manifest = workflow.load_workflow(root)
     Path(manifest["source"]["step1_source_copy_path"]).write_bytes(b"changed")
     with pytest.raises(ToolError, match="工作簿已变化"):
         asyncio.run(server.call_tool("inspect_workbook", {}))

@@ -110,6 +110,7 @@ function setupArtifacts(preferred?:string) {
     $<HTMLDetailsElement>("chat-options").open=false;
     $("projected-message")?.remove();
     displayPane(select.value);
+    if (workspace?.showingArtifact) workspace.home();
     updateCodexContext();
     drawMessages();
     if (!dockedCodex.matches) toggleCodex(false,false);
@@ -125,6 +126,7 @@ function displayPane(kind:string, focus?:GraphNode) {
   for (const el of document.querySelectorAll<HTMLElement>("#main [data-pane]")) {
     el.hidden=el.dataset.pane!==kind;
     if (el.hidden) continue;
+    if ($("main").hidden) continue;
     if (kind==="overview") paintDependencies(el,focus);
     if (el.dataset.ready) continue;
     el.dataset.ready="1";
@@ -614,23 +616,24 @@ function calculationBatch(result:CalculationReport["batch"]) {
     ${reuseByAxes?`<p>${t("实际公式复用分布","Actual formula reuse by dimension")} · ${esc(reuseByAxes)}</p>`:""}`:""}
     </section>`;
 }
-function paintDependencies(panel:HTMLElement,focus?:GraphNode) {
+function paintDependencies(panel:HTMLElement,focus?:GraphNode,nameFor=displayName) {
   const outputs=Object.keys(model.outputs).map(id=>nodes.get("output:"+id)).sort((a,b)=>a.raw.result_order-b.raw.result_order);
   const selected=focus || outputs[0];
   if (!selected) return;
   const n=selected.type==="output" && selected.up.length===1?selected.up[0].node:selected;
   const card=(o:GraphNode)=>`<button class="flow-card ${o.type}" data-action="select" data-value="${esc(o.key)}">
-    <strong>${esc(displayName(o))}</strong><small>${o.type==="output"?t("输出")+" · ":""}${esc(o.sources[0]||t(types[o.type]))}</small></button>`;
+    <strong>${esc(nameFor(o))}</strong><small>${o.type==="output"?t("输出")+" · ":""}${esc(o.sources[0]||t(types[o.type]))}</small></button>`;
   const column=(label:string,items:GraphNode[])=>`<div class="flow-stack"><small>${label} · ${items.length}</small>
     ${items.slice(0,5).map(card).join("")}${items.length>5?button(t("查看全部","See all"),"select",n.key,"link"):""}</div>`;
   const embedded=data.ontologyProvenance.kind==="embedded";
-  panel.innerHTML=`<div class="bar"><div class="tabs">${outputs.map(o=>`<button data-output="${esc(o.key)}" class="${o===selected?"active":""}">${esc(displayName(o))}</button>`).join("")}</div>
+  panel.innerHTML=`<div class="bar"><div class="tabs">${outputs.map(o=>`<button data-output="${esc(o.key)}" class="${o===selected?"active":""}">${esc(nameFor(o))}</button>`).join("")}</div>
     ${tag(embedded?"第 3 步内嵌本体":sourceTitle,embedded?"good":"warn")}</div>
     <div class="flow-map">${column(t("直接上游","Direct inputs"),n.up.map(x=>x.node))}
     <span>→</span><div class="flow-stack focal"><small>${esc(t(types[n.type]))}</small>${card(n)}</div><span>→</span>
     ${column(t("直接下游","Direct uses"),n.down.map(x=>x.node))}</div>
     <div class="bar"><small>${t("点击对象查看完整依赖","Select an object to inspect its dependencies")}</small>${tag(t(`${model.case_ids.length} 个情景`,`${model.case_ids.length} cases`))}</div>`;
-  for (const b of panel.querySelectorAll<HTMLButtonElement>("[data-output]")) b.onclick=()=>paintDependencies(panel,nodes.get(b.dataset.output));
+  for (const b of panel.querySelectorAll<HTMLButtonElement>("[data-output]"))
+    b.onclick=()=>paintDependencies(panel,nodes.get(b.dataset.output),nameFor);
 }
 
 // Render the linear Mermaid module chains emitted by Steps 6 and 7 without external scripts.
@@ -647,7 +650,7 @@ function renderFlows(parent:HTMLElement) {
     const order=lines.length?lines[0].split(/\s*-->\s*/):[...names.keys()];
     if (lines.length>1 || order.length!==names.size || !names.size || order.some(k=>!names.has(k))) continue;
     const box=document.createElement("details");
-    box.innerHTML=`<summary>${t("查看 Mermaid 源码","Mermaid source")}</summary>`;
+    box.innerHTML=`<summary data-mermaid-source>${t("查看 Mermaid 源码","Mermaid source")}</summary>`;
     pre.before(box);box.append(pre);
     box.insertAdjacentHTML("beforebegin",`<div class="module-flow">${order.map(k=>`<b>${esc(names.get(k))}</b>`).join("<span>→</span>")}</div>`);
   }
@@ -655,6 +658,7 @@ function renderFlows(parent:HTMLElement) {
 async function showJson(panel:HTMLElement,r:StudioReport,boundary:boolean) {
   panel.textContent=t("正在加载报告…","Loading report…");
   const params=new URLSearchParams({stage:boundary?"boundary":String(r.stage),kind:"json",sha:r.jsonSha256});
+  if (r.revision) params.set("revision",String(r.revision));
   try {
     const response=await fetchRecord(params);
     const value=await response.json();
@@ -684,6 +688,7 @@ function jsonRow(parent:HTMLElement,key:string,value:unknown,open=false) {
     }
     if (count<keys.length) {
       const next=document.createElement("button");
+      next.dataset.jsonMore="";
       next.textContent=t("继续展开","Show more");
       next.onclick=()=>{ next.remove();more(); };
       item.append(next);
@@ -734,6 +739,7 @@ function requestDisplay(message:string) {
   if (classification && !stage) index=calculationPage;
   if (batchTrial && !stage) index=3;
   if (!stageOrder.includes(index)) return false;
+  workspace?.home();
   const r=stageReport(index);
   let title="", found=false;
   if ((r.boundaryOnly || !r.revision) && /设计报告|design report/i.test(message)) {
@@ -776,7 +782,7 @@ function requestDisplay(message:string) {
           if (diagram) diagram.scrollIntoView({block:"center"});
           else tell(t("当前报告没有可绘制的模块流程图","No supported module flow in this report"));
         };
-        if (r.deferred) reportPages.get(r.mdSha256)?.then(isolate,()=>{});
+        if (r.deferred) reportPages.get(reportCacheKey(r.stage,r.revision,r.mdSha256))?.then(isolate,()=>{});
         else isolate();
       }
       title=t(stageNames[index])+(kind?" · "+($<HTMLSelectElement>("artifact-select")?.selectedOptions[0]?.textContent||""):"");
@@ -799,6 +805,7 @@ function requestDisplay(message:string) {
 }
 
 function projectMessage(message:ChatMessage,preview=false) {
+  workspace?.home();
   if (!message) return;
   if (!dockedCodex.matches) toggleCodex(false,false);
   const main=$("main");

@@ -53,6 +53,28 @@ function setupStudioProject(context: StudioProjectContext) {
   const key = `studio.project.step.${context.project}`;
   const steps = context.steps ?? [];
   let selected = steps.find(step => step.id === sessionStorage.getItem(key)) ?? steps[0];
+  const artifacts:WorkspaceArtifact[]=steps.flatMap(step=>step.artifacts.map(file=>({
+    view:"file",step:step.id,category:step.category,path:file.path,digest:"",
+    state:file.available?"current":"missing",
+  })));
+  type ArtifactReply={text?:string;artifactSha256:string;category:string};
+  const latestReads=new Map<string,Promise<ArtifactReply>>();
+  let fileOpenRequest=0;
+  function fetchFile(a:WorkspaceArtifact,knownArtifactSha256?:string[]) {
+    return api<ArtifactReply>("/api/project-artifact",{...binding,step:a.step,path:a.path,
+      ...(a.digest?{artifactSha256:a.digest,projectRevision:context.revision}:{knownArtifactSha256})});
+  }
+  async function openLatest(a:WorkspaceArtifact) {
+    const request=++fileOpenRequest, identity=JSON.stringify([a.step,a.path]);
+    if (!latestReads.has(identity)) {
+      latestReads.set(identity,fetchFile(a,workspace.fileDigests(a.path)).finally(()=>latestReads.delete(identity)));
+    }
+    try {
+      const reply=await latestReads.get(identity);
+      if (request===fileOpenRequest)
+        workspace.openCurrentFile({...a,digest:reply.artifactSha256,category:reply.category,state:"current"},reply.text);
+    } catch (error) { if (request===fileOpenRequest) tell(error.message); }
+  }
   const titleOf = (id: string) => steps.find(step => step.id === id)?.title ?? id;
   const reasons = () => ({ notConfigured:t("未配置服务","Service not configured"),
     invalidConfig:t("服务配置有误","Invalid service configuration"),
@@ -76,7 +98,7 @@ function setupStudioProject(context: StudioProjectContext) {
     chatLabel();
     conversationUI?.draw();
     nav.innerHTML = steps.map(step =>
-      `<button type="button" data-project-step="${esc(step.id)}"${step === selected ? ' class="active" aria-current="step"' : ""}>
+      `<button type="button" data-project-step="${esc(step.id)}" data-browse-step="${esc(step.id)}"${step === selected ? ' class="active" aria-current="step"' : ""}>
       ${esc(step.title)}${step.tools.some(ref => !context.tools[ref].available) ?
         `<small>${esc(t("查询不可用", "Query unavailable"))}</small>` : ""}</button>`).join("");
     const details = selected ? `<p class="muted">${t("仅供导航", "Navigation only")}</p>
@@ -90,40 +112,78 @@ function setupStudioProject(context: StudioProjectContext) {
       ${selected.artifacts.length ? `<h2>${t("产物", "Artifacts")}</h2><ul>${selected.artifacts.map(item =>
         `<li>${item.available ? `<button type="button" data-project-artifact="${esc(item.path)}">${esc(item.path)}</button>` :
           `${esc(item.path)} · ${t("未找到文件", "File missing")}`}</li>`).join("")}</ul>` : ""}` : "";
-    main.innerHTML = `<div class="bar heading"><h1>${esc(selected?.title ?? context.title)}</h1>
-      <button type="button" id="reopen-project">${t("重新打开项目", "Reopen project")}</button></div>
+    main.innerHTML = `<div class="bar heading"><h1>${esc(selected?.title ?? context.title)}</h1></div>
       ${context.error ? `<p class="warning" role="alert">${esc(context.error)}</p>` :
         `${context.serviceError ? `<p class="warning" role="alert">${esc(context.serviceError)}</p>` : ""}
-        ${details ? `<section class="panel pad" id="project-step">${details}</section>` : ""}
-        <section class="panel pad" id="project-result" aria-live="polite" hidden></section>`}`;
-    $("reopen-project").onclick = () => location.reload();
+        ${details ? `<section class="panel pad" id="project-step">${details}</section>` : ""}`}`;
+    $("reopen-project").textContent=t("重新打开项目", "Reopen project");
+    workspace?.draw();
   }
 
-  function result(title: string, content: string) {
-    const panel = $("project-result");
-    panel.innerHTML = `<h2>${esc(title)}</h2><pre>${esc(content)}</pre>`;
-    panel.hidden = false;
-  }
+  $("live-controls").insertAdjacentHTML("beforeend",'<button type="button" id="reopen-project"></button>');
+  $("reopen-project").onclick = () => location.reload();
+  if (!context.error) workspace=new StudioWorkspace("project."+context.project,context.categories,artifacts,
+    async tab=>{
+      const a=tab.artifact, panel=tab.content.querySelector<HTMLElement>(".workspace-content");
+      if (!steps.some(row=>row.id===a.step && row.artifacts.some(file=>file.path===a.path)))
+        throw Error(t("项目定义中没有此产物。","This artifact is absent from the project definition."));
+      let content=tab.text;
+      delete tab.text;
+      if (content===undefined) {
+        const reply=await fetchFile(a);
+        a.digest=reply.artifactSha256;
+        a.category=reply.category;
+        content=reply.text;
+      }
+      if (/\.md$/i.test(a.path)) workspaceMarkdown(panel,content,tab);
+      else if (/\.json$/i.test(a.path)) {
+        panel.replaceChildren();
+        jsonRow(panel,a.path,JSON.parse(content),true);
+      } else panel.innerHTML=`<pre class="pad">${esc(content)}</pre>`;
+    },id=>{
+      const step=steps.find(row=>row.id===id);
+      return step?`<h3 tabindex="-1">${esc(step.title)}</h3>
+        <p>${esc(context.categories.find(row=>row.id===step.category)?.title)}</p>
+        ${step.after.length?`<p>${t("前置步骤","Prerequisites")} · ${esc(step.after.map(titleOf).join(" · "))}</p>`:""}
+        ${workspace.evidenceButtons(artifacts.filter(a=>a.step===id))}`:"";
+    },category=>steps.filter(step=>step.category===category).map(step=>step.title).join(" · "),undefined,
+    artifact=>void openLatest(artifact));
 
   nav.onclick = event => {
     const button = (event.target as Element).closest<HTMLElement>("[data-project-step]");
     if (!button) return;
     selected = steps.find(step => step.id === button.dataset.projectStep);
     sessionStorage.setItem(key, selected.id);
+    workspace.selectStep(selected.id);
     draw();
     nav.querySelector<HTMLElement>('[aria-current="step"]').focus();
   };
-  async function openArtifact(path:string, sha?:string) {
-    const step = selected;
-    try {
-      const reply = await api<{text: string}>("/api/project-artifact", {...binding, step: step.id, path,
-        ...(sha?{artifactSha256:sha,projectRevision:context.revision}:{})});
-      if (step === selected) result(path, reply.text);
-    } catch (error) { tell(sha?t("无法打开链接指向的产物版本。","The specified artifact version could not be opened."):error.message); }
+  function openArtifact(step:string,path:string,digest="") {
+    const artifact=artifacts.find(row=>row.step===step && row.path===path);
+    if (artifact && digest) {fileOpenRequest++;workspace.open({...artifact,digest});}
+    else if (artifact) void openLatest(artifact);
+    else tell(t("项目定义中没有此产物。","This artifact is absent from the project definition."));
   }
+  function locate(query:URLSearchParams) {
+    const target=steps.find(row=>row.id===query.get("step") && row.category===query.get("category"));
+    if (target) workspace.locate(target.id,target.category);
+    else tell(t("步骤链接已失效。","The step link is no longer current."));
+  }
+  $("codex-messages").addEventListener("click",event=>{
+    const link=(event.target as Element).closest<HTMLAnchorElement>("a");
+    if (!link) return;
+    const url=new URL(link.href), query=url.searchParams;
+    if (url.origin!==location.origin || url.pathname!=="/" || query.get("project")!==context.project ||
+        !(query.has("artifactSha256") || query.has("category"))) return;
+    event.preventDefault();
+    if (query.get("projectRevision")!==context.revision)
+      tell(t("产物链接已失效。","The artifact link is no longer current."));
+    else if (query.has("artifactSha256")) openArtifact(query.get("step"),query.get("artifact"),query.get("artifactSha256"));
+    else locate(query);
+  });
   main.onclick = event => {
     const control = (event.target as Element).closest<HTMLElement>("[data-project-artifact]");
-    if (control) void openArtifact(control.dataset.projectArtifact);
+    if (control) openArtifact(selected.id,control.dataset.projectArtifact);
   };
   checkbox.onchange = async () => {
     checkbox.disabled = send.disabled = true;
@@ -156,7 +216,8 @@ function setupStudioProject(context: StudioProjectContext) {
   if (!context.error) conversationUI=new ConversationUI(binding,()=>({step:selected?.id ?? null,
     configRevision:context.revision,grantVersion}),scope=>scope.stepTitle ?? (scope.step?titleOf(scope.step):context.title));
   draw();
-  if (linked) void openArtifact(artifact,checksum);
+  if (linked) openArtifact(step.id,artifact,checksum);
   else if (artifact) tell(t("产物链接已失效。","The artifact link is no longer current."));
+  else if (deepLink.has("category") && deepLink.get("projectRevision")===context.revision) locate(deepLink);
   if (!context.error) toggleCodex(dockedCodex.matches, false);
 }

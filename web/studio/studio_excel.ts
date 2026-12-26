@@ -66,6 +66,7 @@ function openExcelView(role="", target="") {
   url.searchParams.set("view", "excel");
   if (url.href !== location.href) history.pushState(null,"",url);
   show(2,"excel");
+  workspace?.home();
   window.scrollTo(0,0);
   $("excel-title").focus({preventScroll:true});
 }
@@ -214,18 +215,65 @@ function paintExcelGrid() {
   ] as const) $<HTMLButtonElement>("excel-" + id).disabled = excelGridBusy || !enabled;
   $("excel-range").textContent = grid ? `${excelColumnName(grid.column)}${grid.row}:${excelColumnName(columns.at(-1))}${rows.at(-1)}` : "";
   if (!grid) { container.innerHTML = ""; return; }
+  container.innerHTML=excelTable(grid,excelCellButton);
+  const active = container.querySelector<HTMLButtonElement>('[data-excel-cell][aria-pressed="true"]');
+  if (active) revealExcelCell(active);
+  paintExcelInspector();
+}
+function excelTable(grid:ExcelGrid, cellMarkup:(cell:ExcelCell)=>string) {
+  const rows=Array.from({length:grid.rowCount},(_,i)=>grid.row+i);
+  const columns=Array.from({length:grid.columnCount},(_,i)=>grid.column+i);
   const cells = new Map(grid.cells.map(cell => [cell.row * 16385 + cell.column, cell]));
   const head = "<thead><tr><th></th>"+columns.map(column => `<th scope="col">${excelColumnName(column)}</th>`).join("")+"</tr></thead>";
-  container.innerHTML = `<table aria-label="${esc(t("工作表单元格", "Worksheet cells"))}">${head}<tbody>${rows.map(row =>
+  return `<table aria-label="${esc(t("工作表单元格", "Worksheet cells"))}">${head}<tbody>${rows.map(row =>
     `<tr><th scope="row">${row}</th>${columns.map(column => {
       const cell = cells.get(row * 16385 + column) || {
         address:grid.sheet + "!" + excelColumnName(column) + row,row,column,value:"",formula:"",names:[]
       };
-      return `<td>${excelCellButton(cell)}</td>`;
+      return `<td>${cellMarkup(cell)}</td>`;
     }).join("")}</tr>`).join("")}</tbody></table>`;
-  const active = container.querySelector<HTMLButtonElement>('[data-excel-cell][aria-pressed="true"]');
-  if (active) revealExcelCell(active);
-  paintExcelInspector();
+}
+
+async function previewExcel(panel:HTMLElement,tab:WorkspaceTab) {
+  panel.innerHTML=`<div class="bar"><label><span></span> <select></select></label>
+    <button type="button" data-sheet-page="-1"></button>
+    <button type="button" data-sheet-page="1"></button>
+    ${button("打开 Excel 选择工具","workspace-editor","excel")}</div>
+    <div class="excel-grid"></div><p role="status"></p>`;
+  const picker=panel.querySelector("select"), contents=panel.querySelector<HTMLElement>(".excel-grid");
+  const status=panel.querySelector("p");
+  const pageButtons=[...panel.querySelectorAll<HTMLButtonElement>("[data-sheet-page]")];
+  const editor=panel.querySelector('[data-action="workspace-editor"]');
+  tab.localize=()=>{
+    picker.previousElementSibling.textContent=t("工作表","Worksheet");
+    pageButtons[0].textContent=t("上一页","Previous");
+    pageButtons[1].textContent=t("下一页","Next");
+    editor.textContent=t("打开 Excel 选择工具","Open Excel selection tools");
+    contents.querySelector("table")?.setAttribute("aria-label",t("工作表单元格","Worksheet cells"));
+    if (picker.disabled) status.textContent=t("正在读取工作簿…","Reading workbook…");
+  };
+  tab.localize();
+  let grid:ExcelGrid;
+  async function load(sheet?:string,row=1) {
+    picker.disabled=true;
+    pageButtons.forEach(b=>b.disabled=true);
+    status.textContent=t("正在读取工作簿…","Reading workbook…");
+    try {
+      grid=await api<ExcelGrid>("/api/excel",{...liveBinding(),op:"grid",sheet,row});
+      if (!panel.isConnected) return;
+      tab.selected=grid.sheet;
+      tab.scroll=grid.row;
+      picker.replaceChildren(...grid.sheets.map(name=>new Option(name,name,false,name===grid.sheet)));
+      contents.innerHTML=excelTable(grid,cell=>`<span title="${esc([cell.address,cell.formula].filter(Boolean).join(" · "))}">${esc(cell.value || cell.formula || "")}</span>`);
+      status.textContent=`${grid.sheet} · ${grid.row}–${grid.row+grid.rowCount-1}`;
+      pageButtons[0].disabled=grid.row===1;
+      pageButtons[1].disabled=grid.row+grid.rowCount>grid.maxRow;
+    } catch (error) { status.textContent=trStatus(error.message); }
+    finally { picker.disabled=false; }
+  }
+  picker.onchange=()=>void load(picker.value);
+  pageButtons.forEach(b=>b.onclick=()=>void load(grid.sheet,Math.max(1,grid.row+Number(b.dataset.sheetPage)*grid.rowCount)));
+  await load(tab.selected||undefined,tab.scroll||1);
 }
 function paintExcelInspector() {
   const detail = $("excel-inspector"), cell = excelActive;

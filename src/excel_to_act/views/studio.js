@@ -912,8 +912,9 @@ if (data.origin === "legacy")
 // Keep the saved page indices and API stage IDs to preserve existing links and reports.
 const calculationPage = stageNames.length;
 stageNames.push("计算分类与优化建议");
-const stageOrder = data.stages.map((_, index) => index);
-if (data.origin === "native")
+const stageOrder = data.workspace?.steps.map(step => step.stage ? step.stage - 1 : calculationPage)
+    ?? data.stages.map((_, index) => index);
+if (!data.workspace && data.origin === "native")
     stageOrder.splice(3, 0, calculationPage);
 const calculation = data.calculation ?? { stage: 0, status: "missing", schemaVersion: "", reasons: [], markdown: "" };
 const stageNumber = (index) => stageOrder.indexOf(index) + 1;
@@ -987,12 +988,12 @@ function values(n) { return { ...n.base, ...edits.get(n.key) }; }
 function excelName(n) {
     return live?.cellNames?.[n.sources.join("|")];
 }
-function unnamed(n, label) {
-    return !n.row?.label && !edits.get(n.key)?.label && (label === n.id || n.sources.includes(label));
+function unnamed(n, label, includeEdits = true) {
+    return !n.row?.label && (!includeEdits || !edits.get(n.key)?.label) && (label === n.id || n.sources.includes(label));
 }
-function displayName(n) {
-    const label = values(n).label;
-    return unnamed(n, label) ? excelName(n)?.[0] || label : label;
+function displayName(n, includeEdits = true) {
+    const label = includeEdits ? values(n).label : n.base.label;
+    return unnamed(n, label, includeEdits) ? excelName(n)?.[0] || label : label;
 }
 function tell(text) {
     clearTimeout(timer);
@@ -1386,18 +1387,19 @@ function approvals(r) {
         </div>${note ? note.length > 160 ? ui `<details><summary>查看复核意见</summary>${markdown(note)}</details>` : `<p>${esc(note)}</p>` : ""}</div></li>`;
     }).join("")}</ol></section>`;
 }
-function reportToolbar() {
-    return ui `<div class="report-tools">
-    <label>跳到章节 <select id="report-section"><option value="">选择章节</option></select></label>
-    <div class="row" role="search" aria-label="检索当前报告">
-      <input id="report-search" type="search" aria-label="检索报告" placeholder="检索报告">
-      <button type="button" id="report-prev" aria-label="上一个匹配项" disabled>↑</button>
-      <button type="button" id="report-next" aria-label="下一个匹配项" disabled>↓</button>
-      <span class="muted" id="report-hits" role="status"></span>
+function reportToolbar(prefix = "") {
+    return `<div class="report-tools">
+    <label><span></span> <select id="${prefix}report-section"><option value=""></option></select></label>
+    <div class="row" role="search">
+      <input id="${prefix}report-search" type="search">
+      <button type="button" id="${prefix}report-prev" disabled>↑</button>
+      <button type="button" id="${prefix}report-next" disabled>↓</button>
+      <span class="muted" id="${prefix}report-hits" role="status"></span>
     </div>
   </div>`;
 }
 const reportPages = new Map();
+const reportCacheKey = (stage, revision, digest) => JSON.stringify([live?.project, stage, revision, digest]);
 async function fetchRecord(params) {
     params.set("project", live.project);
     const path = params.has("run") ? "/api/input-evidence" : "/api/report";
@@ -1425,25 +1427,32 @@ async function openRecord(query, title) {
 async function loadPagedReport(r, boundary) {
     const article = $("stage-report");
     const params = new URLSearchParams({ stage: boundary ? "boundary" : String(r.stage), kind: "md", sha: r.mdSha256 });
-    if (!reportPages.has(r.mdSha256)) {
-        reportPages.set(r.mdSha256, fetchRecord(params).then(async (response) => {
+    if (r.revision)
+        params.set("revision", String(r.revision));
+    const cache = reportCacheKey(r.stage, r.revision, r.mdSha256);
+    if (!reportPages.has(cache)) {
+        reportPages.set(cache, fetchRecord(params).then(async (response) => {
             return (await response.text()).split(/\r?\n/);
         }));
     }
     let lines;
     try {
-        lines = await reportPages.get(r.mdSha256);
+        lines = await reportPages.get(cache);
     }
     catch (error) {
-        reportPages.delete(r.mdSha256);
+        reportPages.delete(cache);
         article.textContent = trStatus(error.message);
         return;
     }
     if (!article.isConnected)
         return;
-    article.insertAdjacentHTML("beforebegin", reportToolbar() + `<div class="report-tools">
-    <button id="page-back">${t("上一页", "Previous")}</button><span id="report-range"></span>
-    <button id="page-forward">${t("下一页", "Next")}</button></div>`);
+    paintPagedReport(article, lines);
+}
+function paintPagedReport(article, lines, prefix = "", tab) {
+    const find = (id) => article.parentElement.querySelector("#" + prefix + id);
+    article.insertAdjacentHTML("beforebegin", reportToolbar(prefix) + `<div class="report-tools">
+    <button id="${prefix}page-back">${t("上一页", "Previous")}</button><span id="${prefix}report-range"></span>
+    <button id="${prefix}page-forward">${t("下一页", "Next")}</button></div>`);
     const size = 200, headings = [], prefixes = [];
     // Repeat the header or opening code fence if a page starts in the middle of a block.
     let header = "", code = false;
@@ -1461,7 +1470,7 @@ async function loadPagedReport(r, boundary) {
         if (/^#+ /.test(line))
             headings.push(n);
     });
-    const back = $("page-back"), forward = $("page-forward");
+    const back = find("page-back"), forward = find("page-forward");
     let start = -1;
     function paint(n) {
         const offset = Math.floor(n / size) * size;
@@ -1476,19 +1485,23 @@ async function loadPagedReport(r, boundary) {
             article.scrollTop = 0;
             back.disabled = start === 0;
             forward.disabled = start + size >= lines.length;
-            $("report-range").textContent = `${start + 1}–${Math.min(start + size, lines.length)} / ${lines.length}`;
+            find("report-range").textContent = `${start + 1}–${Math.min(start + size, lines.length)} / ${lines.length}`;
         }
         return article.querySelector(`[data-line="${n}"]`);
     }
     back.onclick = () => paint(start - size);
     forward.onclick = () => paint(start + size);
-    paint(0);
-    enableReportToolbar({ lines, headings, paint });
+    paint(Number(tab?.selected) || 0);
+    if (tab) {
+        article.scrollTop = tab.scroll ?? 0;
+        article.onscroll = () => { tab.selected = String(start); tab.scroll = article.scrollTop; };
+    }
+    enableReportToolbar({ lines, headings, paint }, article, prefix, tab);
 }
-function enableReportToolbar(paged) {
-    const article = $("stage-report");
+function enableReportToolbar(paged, article = $("stage-report"), prefix = "", tab) {
+    const control = (id) => article.parentElement.querySelector("#" + prefix + id);
     const headings = [...article.querySelectorAll("h2,h3")];
-    const select = $("report-section");
+    const select = control("report-section");
     if (paged)
         paged.headings.forEach(n => select.add(new Option(paged.lines[n].replace(/^#+ /, ""), String(n))));
     else
@@ -1499,9 +1512,31 @@ function enableReportToolbar(paged) {
         if (select.value !== "")
             scrollToPart(paged ? paged.paint(n) : headings[n]);
     };
-    const find = $("report-search"), prev = $("report-prev"), next = $("report-next");
+    const find = control("report-search"), prev = control("report-prev"), next = control("report-next");
     const blocks = [...article.querySelectorAll("p,h2,h3,pre,td,th")];
     let matches = [], active = 0;
+    function localize() {
+        select.previousElementSibling.textContent = t("跳到章节");
+        select.options[0].textContent = t("选择章节");
+        find.parentElement.setAttribute("aria-label", t("检索当前报告"));
+        find.setAttribute("aria-label", t("检索报告"));
+        find.placeholder = t("检索报告");
+        prev.setAttribute("aria-label", t("上一个匹配项"));
+        next.setAttribute("aria-label", t("下一个匹配项"));
+        if (!matches.length && find.value.trim())
+            control("report-hits").textContent = t("无匹配");
+        const back = control("page-back"), forward = control("page-forward");
+        if (back)
+            back.textContent = t("上一页", "Previous");
+        if (forward)
+            forward.textContent = t("下一页", "Next");
+        article.querySelectorAll("[data-mermaid-source]").forEach(summary => {
+            summary.textContent = t("查看 Mermaid 源码", "Mermaid source");
+        });
+    }
+    if (tab)
+        tab.localize = localize;
+    localize();
     function scrollToPart(part) {
         article.scrollTop += part.getBoundingClientRect().top - article.getBoundingClientRect().top - 12;
     }
@@ -1513,7 +1548,7 @@ function enableReportToolbar(paged) {
             match.classList.add("report-hit");
             scrollToPart(match);
         }
-        $("report-hits").textContent = `${active + 1} / ${matches.length}`;
+        control("report-hits").textContent = `${active + 1} / ${matches.length}`;
     }
     function search() {
         if (!article.isConnected)
@@ -1531,17 +1566,26 @@ function enableReportToolbar(paged) {
         if (matches.length)
             reveal(0);
         else
-            $("report-hits").textContent = query ? t("无匹配") : "";
+            control("report-hits").textContent = query ? t("无匹配") : "";
     }
     ;
     let timer;
     find.oninput = () => {
+        if (tab)
+            tab.query = find.value;
         clearTimeout(timer);
         if (paged)
             timer = window.setTimeout(search, 150);
         else
             search();
     };
+    if (tab?.query) {
+        const scroll = article.scrollTop, start = Number(tab.selected) || 0;
+        find.value = tab.query;
+        search();
+        paged?.paint(start);
+        article.scrollTop = scroll;
+    }
     prev.onclick = () => reveal(active - 1);
     next.onclick = () => reveal(active + 1);
     find.onkeydown = event => {
@@ -1974,7 +2018,7 @@ document.addEventListener("click", e => {
                 break;
             if (!dockedCodex.matches)
                 toggleCodex(false, false);
-            openStudioLink(url.searchParams, page, excelView ? "excel" : boundaryView ? "boundary" : undefined);
+            openStudioLink(url.searchParams, page, excelView ? "excel" : boundaryView ? "boundary" : undefined, true);
             window.scrollTo(0, 0);
             break;
         }
@@ -1984,17 +2028,44 @@ document.addEventListener("click", e => {
             b.setAttribute("aria-pressed", String(expanded));
             break;
         }
-        case "stage":
+        case "stage": {
+            const target = data.workspace?.steps.find(step => step.stage === stageReport(Number(value)).stage);
+            if (target)
+                workspace?.selectStep(target.id);
+            if (workspace?.showingArtifact && b.closest("#steps"))
+                break;
             show(Number(value));
+            workspace?.home();
             if (live)
                 window.scrollTo(0, 0);
             break;
+        }
         case "workflow-progress":
             show(stageOrder.find(i => !stageComplete(stageReport(i))) ?? stageOrder.at(-1), "progress");
+            workspace?.home();
             break;
         case "excel-open":
             openExcelView(value);
             break;
+        case "workspace-editor":
+            workspace?.home();
+            if (value === "excel")
+                openExcelView();
+            else if (value === "matrix") {
+                show(2);
+                openMatrixEditor();
+            }
+            else {
+                current = nodes.get(b.dataset.objectKey) ?? current;
+                show("graph");
+            }
+            break;
+        case "workspace-evidence": {
+            const artifact = workspace?.findArtifact(...JSON.parse(value));
+            if (artifact)
+                workspace.open(artifact);
+            break;
+        }
         case "mapping-cell":
             $("dialog").close();
             openExcelView("mapping", value);
@@ -2015,9 +2086,11 @@ document.addEventListener("click", e => {
             break;
         case "boundary":
             show(2, "boundary");
+            workspace?.home();
             break;
         case "page":
             show(value);
+            workspace?.home();
             break;
         case "tab":
             reviewPage(value);
@@ -2026,6 +2099,7 @@ document.addEventListener("click", e => {
             break;
         case "select":
             select(n);
+            workspace?.home();
             break;
         case "back":
             if (trail.length)
@@ -2100,6 +2174,7 @@ document.addEventListener("click", e => {
             if (!dockedCodex.matches)
                 toggleCodex(false, false);
             show("review", "ai");
+            workspace?.home();
             window.scrollTo(0, 0);
             $("main").querySelector("h1").tabIndex = -1;
             $("main").querySelector("h1").focus({ preventScroll: true });
@@ -2135,6 +2210,8 @@ document.addEventListener("click", e => {
         case "reconciliation-failure":
             show(stagePage(5));
             displayPane("report");
+            if (workspace?.showingArtifact)
+                workspace.home();
             if ($("reconciliation-detail"))
                 $("reconciliation-detail").open = true;
             break;
@@ -3241,7 +3318,9 @@ function drawNavigation() {
             t(state === "recorded" ? "已记录" : state ? guideLabels[state] : statuses[s.status] || s.status);
         const done = stageComplete(s);
         const name = i === calculationPage ? t("计算分类", t(stageNames[i])) : t(stageNames[i]);
-        return `<button data-action="stage" data-value="${i}" title="${esc(waiting || label)}">
+        const navigation = data.workspace?.steps.find(row => row.stage === s.stage);
+        return `<button data-action="stage" data-value="${i}" data-browse-step="${esc(navigation?.id)}"
+    ${next === stageNumber(i) ? ' data-workflow-current="true"' : ""} title="${esc(waiting || label)}">
     <b class="${done ? "done" : ""}">${stageNumber(i)}</b><span>${esc(name)}</span>
     <small class="${live ? "step-state" : ""} ${waiting ? "waiting" : state || ""}">${live ? esc(label) : done ? "✓" : s.status === "pending" ? "—" : s.status === "stale" ? esc(t("失效")) : s.revision ? "R" + esc(s.revision) : "·"}</small></button>`;
     }).join("");
@@ -3282,6 +3361,7 @@ function changeStudioLanguage() {
     drawNavigation();
     setSaved(savedLabel);
     show(page, excelView ? "excel" : boundaryView ? "boundary" : undefined);
+    workspace?.draw();
     if (live) {
         const firstProject = $("project-select").options[0];
         if (firstProject && !firstProject.value)
@@ -3349,30 +3429,64 @@ function studioLinkTarget(params) {
         (!boundary || (stage === 3 && !!data.inputBoundary?.revision)) && (view !== "excel" || (stage === 3 && canBrowseExcel()));
     return { stage, view, validStage, node, boundary, available };
 }
-function openStudioLink(params, fallback, fallbackTab) {
+function openStudioLink(params, fallback, fallbackTab, asTab = false) {
     const { stage, view, validStage, node, boundary, available } = studioLinkTarget(params);
     let error = "";
-    if (boundStudioLink(params) && !currentStudioLink(params)) {
+    $("studio-link-error")?.remove();
+    const exact = params.has("recordRevision") || params.has("recordSha");
+    if (workspace && exact) {
+        const artifact = params.get("project") === live?.project &&
+            ["report", "json", "boundary", "submitted"].includes(view) &&
+            workspace.findArtifact(stage, boundary ? "report" : view, Number(params.get("recordRevision")), params.get("recordSha"));
+        if (artifact && (!boundary || artifact.category === "inputs")) {
+            workspace.open(artifact);
+            if (!$("main").firstElementChild)
+                show(fallback, fallbackTab);
+            return;
+        }
+        error = t("找不到链接所指的已保存版本。", "The exact saved version in this link is unavailable.");
+    }
+    else if (boundStudioLink(params) && !currentStudioLink(params)) {
         error = t("链接中的项目或版本与当前工作台不同。请获取新链接。", "The project or version in this link differs from the current workspace. Request a new link.");
     }
     else if (view && !available) {
         error = t("当前项目没有链接所指的内容。", "The content requested by this link is unavailable in this project.");
     }
-    if (error || !validStage)
-        show(fallback, fallbackTab);
+    if (!error && asTab && available && workspace && view) {
+        const row = boundary ? data.inputBoundary : stageReport(stagePage(stage));
+        const kind = boundary ? "report" : view;
+        const bound = workspace.findArtifact(stage, kind, row?.revision, kind === "report" ? row?.mdSha256 : row?.jsonSha256);
+        if (bound) {
+            workspace.open(bound);
+            return;
+        }
+        if (["graph", "overview", "excel", "matrix", "approvals", "evidence"].includes(kind)) {
+            const artifact = workspace.findView(kind === "excel" ? 1 : stage, kind);
+            if (artifact) {
+                workspace.open({ ...artifact, key: node?.key });
+                return;
+            }
+        }
+    }
+    if (error || !validStage) {
+        if (!workspace?.showingArtifact || !$("main").firstElementChild)
+            show(fallback, fallbackTab);
+    }
     else if (view === "graph") {
+        workspace?.home();
         if (node)
             current = node;
         show("graph");
     }
     else {
+        workspace?.home();
         show(stagePage(stage), view === "excel" ? "excel" : boundary ? "boundary" : undefined);
         const artifact = boundary ? "report" : view;
         if (artifact && studioArtifactViews.has(artifact) && !displayPane(artifact, node))
             error = t("当前项目没有链接所指的内容。", "The content requested by this link is unavailable in this project.");
     }
     if (error)
-        $("main").insertAdjacentHTML("afterbegin", `<p id="studio-link-error" class="warning" role="alert">${esc(error)}</p>`);
+        $("workspace-panes").insertAdjacentHTML("beforebegin", `<p id="studio-link-error" class="warning" role="alert">${esc(error)}</p>`);
 }
 if (live)
     window.addEventListener("pageshow", event => {
@@ -3407,6 +3521,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (model)
         indexModel();
     drawNavigation();
+    setupWorkflowWorkspace();
     $("fixture-mode").hidden = !live || data.mode !== "synthetic_fixture";
     if (current) {
         $("import").onclick = () => $("upload").click();
@@ -4155,6 +4270,7 @@ function openExcelView(role = "", target = "") {
     if (url.href !== location.href)
         history.pushState(null, "", url);
     show(2, "excel");
+    workspace?.home();
     window.scrollTo(0, 0);
     $("excel-title").focus({ preventScroll: true });
 }
@@ -4332,18 +4448,71 @@ function paintExcelGrid() {
         container.innerHTML = "";
         return;
     }
-    const cells = new Map(grid.cells.map(cell => [cell.row * 16385 + cell.column, cell]));
-    const head = "<thead><tr><th></th>" + columns.map(column => `<th scope="col">${excelColumnName(column)}</th>`).join("") + "</tr></thead>";
-    container.innerHTML = `<table aria-label="${esc(t("工作表单元格", "Worksheet cells"))}">${head}<tbody>${rows.map(row => `<tr><th scope="row">${row}</th>${columns.map(column => {
-        const cell = cells.get(row * 16385 + column) || {
-            address: grid.sheet + "!" + excelColumnName(column) + row, row, column, value: "", formula: "", names: []
-        };
-        return `<td>${excelCellButton(cell)}</td>`;
-    }).join("")}</tr>`).join("")}</tbody></table>`;
+    container.innerHTML = excelTable(grid, excelCellButton);
     const active = container.querySelector('[data-excel-cell][aria-pressed="true"]');
     if (active)
         revealExcelCell(active);
     paintExcelInspector();
+}
+function excelTable(grid, cellMarkup) {
+    const rows = Array.from({ length: grid.rowCount }, (_, i) => grid.row + i);
+    const columns = Array.from({ length: grid.columnCount }, (_, i) => grid.column + i);
+    const cells = new Map(grid.cells.map(cell => [cell.row * 16385 + cell.column, cell]));
+    const head = "<thead><tr><th></th>" + columns.map(column => `<th scope="col">${excelColumnName(column)}</th>`).join("") + "</tr></thead>";
+    return `<table aria-label="${esc(t("工作表单元格", "Worksheet cells"))}">${head}<tbody>${rows.map(row => `<tr><th scope="row">${row}</th>${columns.map(column => {
+        const cell = cells.get(row * 16385 + column) || {
+            address: grid.sheet + "!" + excelColumnName(column) + row, row, column, value: "", formula: "", names: []
+        };
+        return `<td>${cellMarkup(cell)}</td>`;
+    }).join("")}</tr>`).join("")}</tbody></table>`;
+}
+async function previewExcel(panel, tab) {
+    panel.innerHTML = `<div class="bar"><label><span></span> <select></select></label>
+    <button type="button" data-sheet-page="-1"></button>
+    <button type="button" data-sheet-page="1"></button>
+    ${button("打开 Excel 选择工具", "workspace-editor", "excel")}</div>
+    <div class="excel-grid"></div><p role="status"></p>`;
+    const picker = panel.querySelector("select"), contents = panel.querySelector(".excel-grid");
+    const status = panel.querySelector("p");
+    const pageButtons = [...panel.querySelectorAll("[data-sheet-page]")];
+    const editor = panel.querySelector('[data-action="workspace-editor"]');
+    tab.localize = () => {
+        picker.previousElementSibling.textContent = t("工作表", "Worksheet");
+        pageButtons[0].textContent = t("上一页", "Previous");
+        pageButtons[1].textContent = t("下一页", "Next");
+        editor.textContent = t("打开 Excel 选择工具", "Open Excel selection tools");
+        contents.querySelector("table")?.setAttribute("aria-label", t("工作表单元格", "Worksheet cells"));
+        if (picker.disabled)
+            status.textContent = t("正在读取工作簿…", "Reading workbook…");
+    };
+    tab.localize();
+    let grid;
+    async function load(sheet, row = 1) {
+        picker.disabled = true;
+        pageButtons.forEach(b => b.disabled = true);
+        status.textContent = t("正在读取工作簿…", "Reading workbook…");
+        try {
+            grid = await api("/api/excel", { ...liveBinding(), op: "grid", sheet, row });
+            if (!panel.isConnected)
+                return;
+            tab.selected = grid.sheet;
+            tab.scroll = grid.row;
+            picker.replaceChildren(...grid.sheets.map(name => new Option(name, name, false, name === grid.sheet)));
+            contents.innerHTML = excelTable(grid, cell => `<span title="${esc([cell.address, cell.formula].filter(Boolean).join(" · "))}">${esc(cell.value || cell.formula || "")}</span>`);
+            status.textContent = `${grid.sheet} · ${grid.row}–${grid.row + grid.rowCount - 1}`;
+            pageButtons[0].disabled = grid.row === 1;
+            pageButtons[1].disabled = grid.row + grid.rowCount > grid.maxRow;
+        }
+        catch (error) {
+            status.textContent = trStatus(error.message);
+        }
+        finally {
+            picker.disabled = false;
+        }
+    }
+    picker.onchange = () => void load(picker.value);
+    pageButtons.forEach(b => b.onclick = () => void load(grid.sheet, Math.max(1, grid.row + Number(b.dataset.sheetPage) * grid.rowCount)));
+    await load(tab.selected || undefined, tab.scroll || 1);
 }
 function paintExcelInspector() {
     const detail = $("excel-inspector"), cell = excelActive;
@@ -5053,7 +5222,7 @@ class ConversationUI {
         const link = event.target.closest("a");
         if (link && this.workbook) {
             event.preventDefault();
-            openStudioLink(new URL(link.href).searchParams, page, excelView ? "excel" : boundaryView ? "boundary" : undefined);
+            openStudioLink(new URL(link.href).searchParams, page, excelView ? "excel" : boundaryView ? "boundary" : undefined, true);
             return;
         }
         const button = event.target.closest("button");
@@ -5089,6 +5258,7 @@ class ConversationUI {
                     suggestions: structuredClone(turn.suggestions) }, true);
                 save();
                 show("review");
+                workspace?.home();
             }
             catch (error) {
                 tell(error.message);
@@ -5301,6 +5471,8 @@ function setupArtifacts(preferred) {
         $("chat-options").open = false;
         $("projected-message")?.remove();
         displayPane(select.value);
+        if (workspace?.showingArtifact)
+            workspace.home();
         updateCodexContext();
         drawMessages();
         if (!dockedCodex.matches)
@@ -5319,6 +5491,8 @@ function displayPane(kind, focus) {
     for (const el of document.querySelectorAll("#main [data-pane]")) {
         el.hidden = el.dataset.pane !== kind;
         if (el.hidden)
+            continue;
+        if ($("main").hidden)
             continue;
         if (kind === "overview")
             paintDependencies(el, focus);
@@ -5803,25 +5977,25 @@ function calculationBatch(result) {
     ${reuseByAxes ? `<p>${t("实际公式复用分布", "Actual formula reuse by dimension")} · ${esc(reuseByAxes)}</p>` : ""}` : ""}
     </section>`;
 }
-function paintDependencies(panel, focus) {
+function paintDependencies(panel, focus, nameFor = displayName) {
     const outputs = Object.keys(model.outputs).map(id => nodes.get("output:" + id)).sort((a, b) => a.raw.result_order - b.raw.result_order);
     const selected = focus || outputs[0];
     if (!selected)
         return;
     const n = selected.type === "output" && selected.up.length === 1 ? selected.up[0].node : selected;
     const card = (o) => `<button class="flow-card ${o.type}" data-action="select" data-value="${esc(o.key)}">
-    <strong>${esc(displayName(o))}</strong><small>${o.type === "output" ? t("输出") + " · " : ""}${esc(o.sources[0] || t(types[o.type]))}</small></button>`;
+    <strong>${esc(nameFor(o))}</strong><small>${o.type === "output" ? t("输出") + " · " : ""}${esc(o.sources[0] || t(types[o.type]))}</small></button>`;
     const column = (label, items) => `<div class="flow-stack"><small>${label} · ${items.length}</small>
     ${items.slice(0, 5).map(card).join("")}${items.length > 5 ? button(t("查看全部", "See all"), "select", n.key, "link") : ""}</div>`;
     const embedded = data.ontologyProvenance.kind === "embedded";
-    panel.innerHTML = `<div class="bar"><div class="tabs">${outputs.map(o => `<button data-output="${esc(o.key)}" class="${o === selected ? "active" : ""}">${esc(displayName(o))}</button>`).join("")}</div>
+    panel.innerHTML = `<div class="bar"><div class="tabs">${outputs.map(o => `<button data-output="${esc(o.key)}" class="${o === selected ? "active" : ""}">${esc(nameFor(o))}</button>`).join("")}</div>
     ${tag(embedded ? "第 3 步内嵌本体" : sourceTitle, embedded ? "good" : "warn")}</div>
     <div class="flow-map">${column(t("直接上游", "Direct inputs"), n.up.map(x => x.node))}
     <span>→</span><div class="flow-stack focal"><small>${esc(t(types[n.type]))}</small>${card(n)}</div><span>→</span>
     ${column(t("直接下游", "Direct uses"), n.down.map(x => x.node))}</div>
     <div class="bar"><small>${t("点击对象查看完整依赖", "Select an object to inspect its dependencies")}</small>${tag(t(`${model.case_ids.length} 个情景`, `${model.case_ids.length} cases`))}</div>`;
     for (const b of panel.querySelectorAll("[data-output]"))
-        b.onclick = () => paintDependencies(panel, nodes.get(b.dataset.output));
+        b.onclick = () => paintDependencies(panel, nodes.get(b.dataset.output), nameFor);
 }
 // Render the linear Mermaid module chains emitted by Steps 6 and 7 without external scripts.
 function renderFlows(parent) {
@@ -5841,7 +6015,7 @@ function renderFlows(parent) {
         if (lines.length > 1 || order.length !== names.size || !names.size || order.some(k => !names.has(k)))
             continue;
         const box = document.createElement("details");
-        box.innerHTML = `<summary>${t("查看 Mermaid 源码", "Mermaid source")}</summary>`;
+        box.innerHTML = `<summary data-mermaid-source>${t("查看 Mermaid 源码", "Mermaid source")}</summary>`;
         pre.before(box);
         box.append(pre);
         box.insertAdjacentHTML("beforebegin", `<div class="module-flow">${order.map(k => `<b>${esc(names.get(k))}</b>`).join("<span>→</span>")}</div>`);
@@ -5850,6 +6024,8 @@ function renderFlows(parent) {
 async function showJson(panel, r, boundary) {
     panel.textContent = t("正在加载报告…", "Loading report…");
     const params = new URLSearchParams({ stage: boundary ? "boundary" : String(r.stage), kind: "json", sha: r.jsonSha256 });
+    if (r.revision)
+        params.set("revision", String(r.revision));
     try {
         const response = await fetchRecord(params);
         const value = await response.json();
@@ -5881,6 +6057,7 @@ function jsonRow(parent, key, value, open = false) {
         }
         if (count < keys.length) {
             const next = document.createElement("button");
+            next.dataset.jsonMore = "";
             next.textContent = t("继续展开", "Show more");
             next.onclick = () => { next.remove(); more(); };
             item.append(next);
@@ -5941,6 +6118,7 @@ function requestDisplay(message) {
         index = 3;
     if (!stageOrder.includes(index))
         return false;
+    workspace?.home();
     const r = stageReport(index);
     let title = "", found = false;
     if ((r.boundaryOnly || !r.revision) && /设计报告|design report/i.test(message)) {
@@ -6006,7 +6184,7 @@ function requestDisplay(message) {
                         tell(t("当前报告没有可绘制的模块流程图", "No supported module flow in this report"));
                 };
                 if (r.deferred)
-                    reportPages.get(r.mdSha256)?.then(isolate, () => { });
+                    reportPages.get(reportCacheKey(r.stage, r.revision, r.mdSha256))?.then(isolate, () => { });
                 else
                     isolate();
             }
@@ -6033,6 +6211,7 @@ function requestDisplay(message) {
     return true;
 }
 function projectMessage(message, preview = false) {
+    workspace?.home();
     if (!message)
         return;
     if (!dockedCodex.matches)
@@ -6146,6 +6325,31 @@ function setupStudioProject(context) {
     const key = `studio.project.step.${context.project}`;
     const steps = context.steps ?? [];
     let selected = steps.find(step => step.id === sessionStorage.getItem(key)) ?? steps[0];
+    const artifacts = steps.flatMap(step => step.artifacts.map(file => ({
+        view: "file", step: step.id, category: step.category, path: file.path, digest: "",
+        state: file.available ? "current" : "missing",
+    })));
+    const latestReads = new Map();
+    let fileOpenRequest = 0;
+    function fetchFile(a, knownArtifactSha256) {
+        return api("/api/project-artifact", { ...binding, step: a.step, path: a.path,
+            ...(a.digest ? { artifactSha256: a.digest, projectRevision: context.revision } : { knownArtifactSha256 }) });
+    }
+    async function openLatest(a) {
+        const request = ++fileOpenRequest, identity = JSON.stringify([a.step, a.path]);
+        if (!latestReads.has(identity)) {
+            latestReads.set(identity, fetchFile(a, workspace.fileDigests(a.path)).finally(() => latestReads.delete(identity)));
+        }
+        try {
+            const reply = await latestReads.get(identity);
+            if (request === fileOpenRequest)
+                workspace.openCurrentFile({ ...a, digest: reply.artifactSha256, category: reply.category, state: "current" }, reply.text);
+        }
+        catch (error) {
+            if (request === fileOpenRequest)
+                tell(error.message);
+        }
+    }
     const titleOf = (id) => steps.find(step => step.id === id)?.title ?? id;
     const reasons = () => ({ notConfigured: t("未配置服务", "Service not configured"),
         invalidConfig: t("服务配置有误", "Invalid service configuration"),
@@ -6165,7 +6369,7 @@ function setupStudioProject(context) {
         input.placeholder = t("提问，或说明要查看的内容…", "Ask about this project…");
         chatLabel();
         conversationUI?.draw();
-        nav.innerHTML = steps.map(step => `<button type="button" data-project-step="${esc(step.id)}"${step === selected ? ' class="active" aria-current="step"' : ""}>
+        nav.innerHTML = steps.map(step => `<button type="button" data-project-step="${esc(step.id)}" data-browse-step="${esc(step.id)}"${step === selected ? ' class="active" aria-current="step"' : ""}>
       ${esc(step.title)}${step.tools.some(ref => !context.tools[ref].available) ?
             `<small>${esc(t("查询不可用", "Query unavailable"))}</small>` : ""}</button>`).join("");
         const details = selected ? `<p class="muted">${t("仅供导航", "Navigation only")}</p>
@@ -6177,44 +6381,91 @@ function setupStudioProject(context) {
         }).join("")}</ul>` : ""}
       ${selected.artifacts.length ? `<h2>${t("产物", "Artifacts")}</h2><ul>${selected.artifacts.map(item => `<li>${item.available ? `<button type="button" data-project-artifact="${esc(item.path)}">${esc(item.path)}</button>` :
             `${esc(item.path)} · ${t("未找到文件", "File missing")}`}</li>`).join("")}</ul>` : ""}` : "";
-        main.innerHTML = `<div class="bar heading"><h1>${esc(selected?.title ?? context.title)}</h1>
-      <button type="button" id="reopen-project">${t("重新打开项目", "Reopen project")}</button></div>
+        main.innerHTML = `<div class="bar heading"><h1>${esc(selected?.title ?? context.title)}</h1></div>
       ${context.error ? `<p class="warning" role="alert">${esc(context.error)}</p>` :
             `${context.serviceError ? `<p class="warning" role="alert">${esc(context.serviceError)}</p>` : ""}
-        ${details ? `<section class="panel pad" id="project-step">${details}</section>` : ""}
-        <section class="panel pad" id="project-result" aria-live="polite" hidden></section>`}`;
-        $("reopen-project").onclick = () => location.reload();
+        ${details ? `<section class="panel pad" id="project-step">${details}</section>` : ""}`}`;
+        $("reopen-project").textContent = t("重新打开项目", "Reopen project");
+        workspace?.draw();
     }
-    function result(title, content) {
-        const panel = $("project-result");
-        panel.innerHTML = `<h2>${esc(title)}</h2><pre>${esc(content)}</pre>`;
-        panel.hidden = false;
-    }
+    $("live-controls").insertAdjacentHTML("beforeend", '<button type="button" id="reopen-project"></button>');
+    $("reopen-project").onclick = () => location.reload();
+    if (!context.error)
+        workspace = new StudioWorkspace("project." + context.project, context.categories, artifacts, async (tab) => {
+            const a = tab.artifact, panel = tab.content.querySelector(".workspace-content");
+            if (!steps.some(row => row.id === a.step && row.artifacts.some(file => file.path === a.path)))
+                throw Error(t("项目定义中没有此产物。", "This artifact is absent from the project definition."));
+            let content = tab.text;
+            delete tab.text;
+            if (content === undefined) {
+                const reply = await fetchFile(a);
+                a.digest = reply.artifactSha256;
+                a.category = reply.category;
+                content = reply.text;
+            }
+            if (/\.md$/i.test(a.path))
+                workspaceMarkdown(panel, content, tab);
+            else if (/\.json$/i.test(a.path)) {
+                panel.replaceChildren();
+                jsonRow(panel, a.path, JSON.parse(content), true);
+            }
+            else
+                panel.innerHTML = `<pre class="pad">${esc(content)}</pre>`;
+        }, id => {
+            const step = steps.find(row => row.id === id);
+            return step ? `<h3 tabindex="-1">${esc(step.title)}</h3>
+        <p>${esc(context.categories.find(row => row.id === step.category)?.title)}</p>
+        ${step.after.length ? `<p>${t("前置步骤", "Prerequisites")} · ${esc(step.after.map(titleOf).join(" · "))}</p>` : ""}
+        ${workspace.evidenceButtons(artifacts.filter(a => a.step === id))}` : "";
+        }, category => steps.filter(step => step.category === category).map(step => step.title).join(" · "), undefined, artifact => void openLatest(artifact));
     nav.onclick = event => {
         const button = event.target.closest("[data-project-step]");
         if (!button)
             return;
         selected = steps.find(step => step.id === button.dataset.projectStep);
         sessionStorage.setItem(key, selected.id);
+        workspace.selectStep(selected.id);
         draw();
         nav.querySelector('[aria-current="step"]').focus();
     };
-    async function openArtifact(path, sha) {
-        const step = selected;
-        try {
-            const reply = await api("/api/project-artifact", { ...binding, step: step.id, path,
-                ...(sha ? { artifactSha256: sha, projectRevision: context.revision } : {}) });
-            if (step === selected)
-                result(path, reply.text);
+    function openArtifact(step, path, digest = "") {
+        const artifact = artifacts.find(row => row.step === step && row.path === path);
+        if (artifact && digest) {
+            fileOpenRequest++;
+            workspace.open({ ...artifact, digest });
         }
-        catch (error) {
-            tell(sha ? t("无法打开链接指向的产物版本。", "The specified artifact version could not be opened.") : error.message);
-        }
+        else if (artifact)
+            void openLatest(artifact);
+        else
+            tell(t("项目定义中没有此产物。", "This artifact is absent from the project definition."));
     }
+    function locate(query) {
+        const target = steps.find(row => row.id === query.get("step") && row.category === query.get("category"));
+        if (target)
+            workspace.locate(target.id, target.category);
+        else
+            tell(t("步骤链接已失效。", "The step link is no longer current."));
+    }
+    $("codex-messages").addEventListener("click", event => {
+        const link = event.target.closest("a");
+        if (!link)
+            return;
+        const url = new URL(link.href), query = url.searchParams;
+        if (url.origin !== location.origin || url.pathname !== "/" || query.get("project") !== context.project ||
+            !(query.has("artifactSha256") || query.has("category")))
+            return;
+        event.preventDefault();
+        if (query.get("projectRevision") !== context.revision)
+            tell(t("产物链接已失效。", "The artifact link is no longer current."));
+        else if (query.has("artifactSha256"))
+            openArtifact(query.get("step"), query.get("artifact"), query.get("artifactSha256"));
+        else
+            locate(query);
+    });
     main.onclick = event => {
         const control = event.target.closest("[data-project-artifact]");
         if (control)
-            void openArtifact(control.dataset.projectArtifact);
+            openArtifact(selected.id, control.dataset.projectArtifact);
     };
     checkbox.onchange = async () => {
         checkbox.disabled = send.disabled = true;
@@ -6259,9 +6510,503 @@ function setupStudioProject(context) {
             configRevision: context.revision, grantVersion }), scope => scope.stepTitle ?? (scope.step ? titleOf(scope.step) : context.title));
     draw();
     if (linked)
-        void openArtifact(artifact, checksum);
+        openArtifact(step.id, artifact, checksum);
     else if (artifact)
         tell(t("产物链接已失效。", "The artifact link is no longer current."));
+    else if (deepLink.has("category") && deepLink.get("projectRevision") === context.revision)
+        locate(deepLink);
     if (!context.error)
         toggleCodex(dockedCodex.matches, false);
+}
+const artifactId = (a) => JSON.stringify([a.view, a.path || a.step, a.revision ?? 0, a.digest, a.key ?? ""]);
+const workspaceLabels = () => ({
+    report: t("报告", "Report"), json: "JSON", submitted: t("已提交情景", "Submitted scenarios"),
+    excel: "Excel", matrix: t("情景草稿", "Scenario draft"), graph: t("本体", "Ontology"),
+    overview: t("计算关系", "Calculation flow"), approvals: t("审批记录", "Approval records"), evidence: t("证据", "Evidence"),
+});
+const workspaceStates = () => ({
+    current: t("当前提交版", "Current submission"), history: t("历史版本", "Historical version"),
+    draft: t("草稿", "Draft"), missing: t("缺失", "Missing"), stale: t("已过期", "Stale"),
+});
+let workspace;
+class StudioWorkspace {
+    categories;
+    artifacts;
+    renderArtifact;
+    renderStep;
+    missingCategory;
+    dirty;
+    openLatest;
+    tabs = [];
+    active;
+    split = false;
+    mode = "steps";
+    category = "";
+    step = "";
+    storageKey;
+    desktop = matchMedia("(min-width: 1100px)");
+    constructor(identity, categories, artifacts, renderArtifact, renderStep, missingCategory, dirty, openLatest) {
+        this.categories = categories;
+        this.artifacts = artifacts;
+        this.renderArtifact = renderArtifact;
+        this.renderStep = renderStep;
+        this.missingCategory = missingCategory;
+        this.dirty = dirty;
+        this.openLatest = openLatest;
+        this.storageKey = "studio.workspace." + identity;
+        try {
+            const saved = JSON.parse(sessionStorage.getItem(this.storageKey) || "null");
+            if (saved) {
+                this.mode = saved.mode;
+                this.category = saved.category;
+                this.step = saved.step;
+                this.split = saved.split;
+                this.tabs = saved.tabs.map((tab) => {
+                    const a = tab.artifact;
+                    const matching = this.artifacts.find(item => artifactId(item) === artifactId(a));
+                    return this.create(matching ?? a, tab);
+                });
+                this.active = this.tabs.find(tab => artifactId(tab.artifact) === saved.active);
+            }
+        }
+        catch { /* A changed project can start with its default browsing view. */ }
+        $("browse-modes").onclick = event => {
+            const control = event.target.closest("[data-browse-mode]");
+            if (control) {
+                this.mode = control.dataset.browseMode;
+                this.draw();
+                $("browse-modes").querySelector('[aria-pressed="true"]').focus();
+            }
+        };
+        $("browse-directory").onclick = $("browse-step").onclick = event => {
+            const control = event.target.closest("[data-open-artifact]");
+            const artifact = control && this.artifacts[Number(control.dataset.openArtifact)];
+            if (artifact) {
+                if (this.openLatest)
+                    this.openLatest(artifact);
+                else
+                    this.open(artifact);
+            }
+        };
+        $("browse-directory").addEventListener("toggle", event => {
+            const group = event.target;
+            if (group.open && group.dataset.directoryCategory) {
+                this.category = group.dataset.directoryCategory;
+                this.persist();
+            }
+        }, true);
+        $("workspace-tabs").onclick = event => this.control(event);
+        this.desktop.addEventListener("change", () => this.draw());
+        window.addEventListener("pagehide", () => this.persist());
+    }
+    create(artifact, state) {
+        const content = document.createElement("section");
+        content.className = "workspace-artifact panel";
+        content.dataset.workspaceView = artifact.view;
+        content.hidden = true;
+        $("workspace-panes").append(content);
+        return { artifact, content, pinned: state?.pinned ?? false, scroll: state?.scroll, query: state?.query, selected: state?.selected };
+    }
+    persist() {
+        try {
+            sessionStorage.setItem(this.storageKey, JSON.stringify({
+                mode: this.mode, category: this.category, step: this.step, split: this.split, active: this.active && artifactId(this.active.artifact),
+                tabs: this.tabs.map(({ artifact, pinned, scroll, query, selected }) => ({ artifact, pinned, scroll, query, selected })),
+            }));
+        }
+        catch { /* Viewing remains available if session storage fills up. */ }
+    }
+    label(artifact) {
+        if (artifact.view === "file")
+            return artifact.path;
+        const category = artifact.view === "submitted" ? "" : this.categories.find(c => c.id === artifact.category);
+        const title = artifact.scenarioAvailability === "absent" ? t("没有已提交情景", "No submitted scenarios") :
+            artifact.scenarioAvailability === "unknown" ? t("核对已保存情景", "Check saved scenarios") :
+                workspaceLabels()[artifact.view] || artifact.view;
+        return [category && t(category.title, category.english ?? category.title),
+            title, artifact.revision && "R" + artifact.revision,
+            artifact.key].filter(Boolean).join(" · ");
+    }
+    heading(tab) {
+        const a = tab.artifact, head = tab.content.querySelector("header");
+        if (!head)
+            return;
+        head.querySelector("h2").textContent = this.label(a);
+        const state = a.view === "file" && a.state === "current" ? t("当前文件", "Current file") : workspaceStates()[a.state];
+        const version = !a.revision && a.digest ? a.digest.slice(0, 12) : "";
+        const details = head.querySelector("small");
+        details.textContent = [state, a.workflow, a.path || a.record, version].filter(Boolean).join(" · ");
+        if (a.digest)
+            details.title = a.digest;
+    }
+    open(artifact, text) {
+        const same = this.tabs.find(tab => artifactId(tab.artifact) === artifactId(artifact));
+        this.active = same ?? this.create({ ...artifact });
+        if (!same)
+            this.tabs.push(this.active);
+        if (same && artifact.view === "file") {
+            same.artifact.category = artifact.category;
+            same.artifact.step = artifact.step;
+        }
+        if (same && artifact.key && same.selected !== artifact.key) {
+            same.selected = artifact.key;
+            same.locateObject?.(artifact.key);
+        }
+        if (text !== undefined && (!this.active.ready || this.active.failed)) {
+            this.active.text = text;
+            this.active.ready = false;
+            this.active.failed = false;
+        }
+        this.category = artifact.category;
+        this.step = artifact.step;
+        this.draw();
+        if (!dockedCodex.matches && !$("codex").hidden)
+            toggleCodex(false, false);
+        $("workspace-tabs").querySelector('[data-workspace-action="select"][aria-pressed="true"]')?.focus({ preventScroll: true });
+    }
+    home() { this.active = undefined; this.draw(); }
+    get showingArtifact() { return !!this.active; }
+    fileDigests(path) {
+        return this.tabs.filter(tab => tab.artifact.view === "file" && tab.artifact.path === path && tab.ready && !tab.failed)
+            .map(tab => tab.artifact.digest);
+    }
+    openCurrentFile(artifact, text) {
+        for (const tab of this.tabs) {
+            if (tab.artifact.view === "file" && tab.artifact.path === artifact.path)
+                tab.artifact.state = tab.artifact.digest === artifact.digest ? "current" : "stale";
+        }
+        this.open(artifact, text);
+    }
+    locate(step, category) {
+        this.step = step;
+        this.category = category;
+        this.mode = "steps";
+        this.draw();
+        $("browse-step").querySelector("h3")?.focus();
+    }
+    findArtifact(stage, view, revision, digest) {
+        return this.artifacts.find(a => a.stage === stage && a.view === view && a.revision === revision && a.digest === digest);
+    }
+    findView(stage, view) {
+        return this.artifacts.find(a => a.stage === stage && a.view === view);
+    }
+    selectStep(id) {
+        this.step = id;
+        this.draw();
+    }
+    evidenceButtons(artifacts) {
+        return artifacts.map(a => a.scenarioAvailability === "absent" ? `<p class="muted">${esc(this.label(a))}</p>` :
+            `<p><button type="button" class="link" data-open-artifact="${this.artifacts.indexOf(a)}"
+      title="${esc(a.path || this.label(a))}">${esc(this.label(a))}</button>
+      <small>${esc(workspaceStates()[a.state])}</small></p>`).join("");
+    }
+    control(event) {
+        const control = event.target.closest("[data-workspace-action]");
+        if (!control)
+            return;
+        const at = Number(control.dataset.tab);
+        const tab = this.tabs[at];
+        const action = control.dataset.workspaceAction;
+        if (action === "home")
+            this.active = undefined;
+        if (action === "select")
+            this.active = tab;
+        if (action === "pin" && tab)
+            tab.pinned = !tab.pinned;
+        if (action === "split")
+            this.split = !this.split;
+        if (action === "close" && tab) {
+            if (this.dirty?.(tab) && !confirm(t("此视图有未保存的修改。关闭视图仍保留工作台中的草稿。确定关闭？", "This view has unsaved edits. Closing it keeps the draft in the workbench. Close view?")))
+                return;
+            tab.content.remove();
+            this.tabs.splice(at, 1);
+            if (this.active === tab)
+                this.active = this.tabs[at] ?? this.tabs[at - 1];
+        }
+        if (action === "directory" && this.active) {
+            this.category = this.active.artifact.category;
+            this.mode = "directory";
+        }
+        if (action === "step" && this.active) {
+            this.step = this.active.artifact.step;
+            this.mode = "steps";
+        }
+        this.draw();
+        if (action === "directory")
+            $("browse-directory").querySelector("details[open] summary")?.focus();
+        else if (action === "step")
+            $("browse-step").querySelector("h3")?.focus();
+        else
+            $("workspace-tabs").querySelector(`[data-workspace-action="${action}"]${tab ? `[data-tab="${at}"]` : ""}`)?.focus({ preventScroll: true });
+    }
+    draw() {
+        const modes = $("browse-modes");
+        modes.hidden = false;
+        modes.innerHTML = `<button data-browse-mode="directory" aria-pressed="${this.mode === "directory"}">${t("工作目录", "Directory")}</button>
+      <button data-browse-mode="steps" aria-pressed="${this.mode === "steps"}">${t("步骤", "Steps")}</button>`;
+        const directory = $("browse-directory"), step = $("browse-step");
+        directory.hidden = this.mode !== "directory";
+        $("steps").hidden = !directory.hidden;
+        $("steps").querySelectorAll("[data-browse-step]").forEach(button => button.classList.toggle("browse-selected", button.dataset.browseStep === this.step));
+        directory.setAttribute("aria-label", t("工作目录", "Directory"));
+        directory.innerHTML = this.categories.map(category => {
+            const artifacts = this.artifacts.filter(a => a.category === category.id);
+            return `<details data-directory-category="${esc(category.id)}"${category.id === this.category ? " open" : ""}>
+        <summary>${esc(t(category.title, category.english ?? category.title))}</summary>
+        ${artifacts.length ? this.evidenceButtons(artifacts) : `<p class="muted">${t("尚未生成产物", "No artifact yet")}
+          ${esc(this.missingCategory(category.id))}</p>`}</details>`;
+        }).join("");
+        const content = this.step && this.renderStep(this.step);
+        step.hidden = this.mode !== "steps" || !content;
+        step.innerHTML = content || "";
+        const tabs = $("workspace-tabs");
+        tabs.hidden = !this.tabs.length;
+        const second = this.desktop.matches && this.split && this.tabs.find(tab => tab.pinned && tab !== this.active);
+        tabs.innerHTML = `<button data-workspace-action="home" aria-pressed="${!this.active}">${t("工作流", "Workflow")}</button>
+      ${this.tabs.map((tab, index) => {
+            const a = tab.artifact;
+            const versioned = a.view === "file" && this.tabs.some(other => other !== tab && other.artifact.path === a.path);
+            const label = this.label(a) + (versioned ? " · " + a.digest.slice(0, 8) : "");
+            return `<span class="workspace-tab"><button data-workspace-action="select" data-tab="${index}" aria-pressed="${tab === this.active}">${esc(label)}</button>
+          <button data-workspace-action="pin" data-tab="${index}" aria-pressed="${tab.pinned}" aria-label="${esc(t("固定", "Pin") + " " + label)}">${tab.pinned ? "●" : "○"}</button>
+          <button data-workspace-action="close" data-tab="${index}" aria-label="${esc(t("关闭", "Close") + " " + label)}">×</button></span>`;
+        }).join("")}
+      ${this.desktop.matches && this.tabs.some(tab => tab.pinned) ? `<button data-workspace-action="split" aria-pressed="${this.split}">${t("并排", "Split view")}</button>` : ""}
+      ${this.active ? `<button class="link" data-workspace-action="directory">${t("在目录中定位", "Locate in directory")}</button>
+        <button class="link" data-workspace-action="step">${t("在步骤中定位", "Locate step")}</button>` : ""}`;
+        $("workspace-panes").classList.toggle("workspace-split", !!second);
+        const main = $("main"), wasHidden = main.hidden;
+        main.hidden = !!this.active;
+        if (wasHidden && !main.hidden && live && !data.projectContext) {
+            const choice = $("artifact-select");
+            if (choice)
+                displayPane(choice.value);
+        }
+        for (const tab of this.tabs) {
+            const visible = tab === this.active || tab === second;
+            tab.content.hidden = !visible;
+            tab.content.style.order = tab === second ? "1" : "0";
+            if (visible && !tab.ready) {
+                tab.ready = true;
+                tab.locale = studioLocale;
+                tab.content.innerHTML = `<header class="bar"><div><h2></h2><small data-workspace-version></small></div></header>
+          <div class="workspace-content" data-pane="${esc(tab.artifact.view)}"><p>${t("正在加载…", "Loading…")}</p></div>`;
+                const pending = tab.content.querySelector(".workspace-content > p");
+                tab.localize = () => { pending.textContent = t("正在加载…", "Loading…"); };
+                void this.renderArtifact(tab).catch(error => {
+                    tab.failed = true;
+                    const panel = tab.content.querySelector(".workspace-content");
+                    tab.localize = () => { panel.textContent = trStatus(error.message); };
+                    tab.localize();
+                    panel.setAttribute("role", "alert");
+                }).finally(() => { this.heading(tab); this.persist(); });
+            }
+            if (visible && tab.locale !== studioLocale) {
+                tab.locale = studioLocale;
+                tab.localize?.();
+                tab.content.querySelectorAll("[data-json-more]").forEach(control => {
+                    control.textContent = t("继续展开", "Show more");
+                });
+            }
+            this.heading(tab);
+        }
+        this.persist();
+    }
+}
+let workspaceReportNumber = 0;
+function workspaceMarkdown(panel, text, tab) {
+    const article = document.createElement("article");
+    article.className = "report";
+    panel.replaceChildren(article);
+    paintPagedReport(article, text.split(/\r?\n/), `workspace-report-${++workspaceReportNumber}-`, tab);
+}
+function workspaceCases(panel, inputs, cases, tab) {
+    const draft = tab.artifact.view === "matrix";
+    panel.innerHTML = `${draft ? `<div class="bar">${button("编辑情景草稿", "workspace-editor", "matrix")}</div>` : ""}
+    <label><span></span> <input type="search" value="${esc(tab.query)}"></label><div class="workspace-case-list"></div>`;
+    const field = panel.querySelector("input"), list = panel.querySelector(".workspace-case-list");
+    const filter = () => {
+        tab.query = field.value;
+        const shown = cases.filter(row => row.id.toLowerCase().includes(field.value.trim().toLowerCase()));
+        list.replaceChildren();
+        renderCases(list, inputs, shown);
+        for (const [index, row] of [...list.querySelectorAll("tbody tr")].entries()) {
+            const name = row.firstElementChild, id = shown[index].id;
+            const select = document.createElement("button");
+            select.type = "button";
+            select.className = "link";
+            select.textContent = id;
+            select.setAttribute("aria-pressed", String(tab.selected === id));
+            select.onclick = () => {
+                tab.selected = id;
+                list.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+                select.setAttribute("aria-pressed", "true");
+                workspace.persist();
+            };
+            name.replaceChildren(select);
+        }
+    };
+    field.oninput = filter;
+    tab.localize = () => {
+        const scroll = list.scrollTop;
+        panel.querySelector("label > span").textContent = t("筛选情景", "Filter scenarios");
+        if (draft)
+            panel.querySelector('[data-action="workspace-editor"]').textContent = t("编辑情景草稿", "Edit scenario draft");
+        filter();
+        list.scrollTop = scroll;
+    };
+    tab.localize();
+    list.scrollTop = tab.scroll ?? 0;
+    list.onscroll = () => { tab.scroll = list.scrollTop; };
+}
+async function renderWorkflowArtifact(tab) {
+    const a = tab.artifact, panel = tab.content.querySelector(".workspace-content");
+    if (a.view === "excel") {
+        if (!canBrowseExcel() || a.digest !== data.source.workbook_sha256)
+            throw Error(workspaceStates().stale);
+        await previewExcel(panel, tab);
+        return;
+    }
+    if (a.view === "graph" || a.view === "overview") {
+        if (!model || a.digest !== workspace.findView(3, a.view)?.digest)
+            throw Error(workspaceStates().stale);
+        panel.insertAdjacentHTML("beforebegin", `<div class="bar">${button("打开本体编辑器", "workspace-editor", "graph")}</div>`);
+        const editor = panel.previousElementSibling.querySelector("button");
+        const nameFor = (node) => displayName(node, false);
+        function drawObject(key) {
+            const node = nodes.get(key) || current;
+            tab.selected = node?.key;
+            editor.dataset.objectKey = node?.key ?? "";
+            paintDependencies(panel, node, nameFor);
+            if (a.view === "graph" && node) {
+                panel.insertAdjacentHTML("afterbegin", `<div class="pad"><h3>${esc(nameFor(node))}</h3>
+          <small>${esc(node.key)} · ${esc(node.sources.join(" · "))}</small>
+          <p>${esc(node.base.definition)}</p></div>`);
+            }
+        }
+        tab.locateObject = drawObject;
+        tab.localize = () => {
+            const { scrollTop, scrollLeft } = panel;
+            editor.textContent = t("打开本体编辑器", "Open ontology editor");
+            drawObject(tab.selected || a.key);
+            panel.scrollTo(scrollLeft, scrollTop);
+        };
+        tab.localize();
+        panel.addEventListener("click", e => {
+            const clicked = e.target.closest("[data-output],[data-action=select]");
+            const key = clicked?.dataset.output || clicked?.dataset.value;
+            if (!key)
+                return;
+            e.stopPropagation();
+            drawObject(key);
+        });
+        return;
+    }
+    if (a.view === "matrix") {
+        const matrix = live?.matrix;
+        if (!matrix || matrix.revision !== a.digest || matrix.submitted)
+            throw Error(workspaceStates().stale);
+        workspaceCases(panel, matrix.inputs.filter(row => row.enabled), matrix.cases, tab);
+        return;
+    }
+    const record = a.stage === 3 && a.category === "inputs" && a.view !== "submitted" ? data.inputBoundary : stageReport(stagePage(a.stage));
+    if (a.scenarioAvailability === "absent") {
+        tab.localize = () => { panel.textContent = t("此版本没有已提交情景。", "This version has no submitted scenarios."); };
+        tab.localize();
+        return;
+    }
+    if (a.view === "approvals") {
+        if (!record || record.jsonSha256 !== a.digest)
+            throw Error(workspaceStates().stale);
+        tab.localize = () => {
+            const open = [...panel.querySelectorAll("details")].map(item => item.open), top = panel.scrollTop;
+            panel.innerHTML = approvals(record);
+            panel.querySelectorAll("details").forEach((item, index) => item.open = open[index] ?? false);
+            panel.scrollTop = top;
+        };
+        tab.localize();
+        return;
+    }
+    if (a.view === "evidence") {
+        if (!record || record.jsonSha256 !== a.digest)
+            throw Error(workspaceStates().stale);
+        const draw = () => panel.innerHTML = ["report", "json"].map((kind, i) => {
+            const digest = i ? record.jsonSha256 : record.mdSha256;
+            return `<p>${button(workspaceLabels()[kind], "workspace-evidence", JSON.stringify([a.stage, kind, record.revision, digest]), "link")}
+        <code>${esc(digest)}</code></p>`;
+        }).join("");
+        tab.localize = () => { draw(); };
+        tab.localize();
+        return;
+    }
+    if (!live) {
+        if (a.view === "report" && record?.revision === a.revision && record.mdSha256 === a.digest && record.status !== "stale")
+            workspaceMarkdown(panel, record.markdown, tab);
+        else {
+            tab.localize = () => {
+                panel.textContent = t("此版本未包含在离线快照中。", "This version is not included in the offline snapshot.");
+            };
+            tab.localize();
+        }
+        return;
+    }
+    const params = new URLSearchParams({ stage: String(a.stage), kind: a.view === "report" ? "md" : "json", sha: a.digest,
+        revision: String(a.revision), ...(a.view === "submitted" ? { view: "submitted" } : {}) });
+    if (a.view === "report" && record?.revision === a.revision && record.mdSha256 === a.digest &&
+        record.status !== "stale" && record.markdown) {
+        workspaceMarkdown(panel, record.markdown, tab);
+        return;
+    }
+    if (a.view === "report") {
+        const cache = reportCacheKey(a.stage, a.revision, a.digest);
+        if (!reportPages.has(cache))
+            reportPages.set(cache, fetchRecord(params).then(async (reply) => (await reply.text()).split(/\r?\n/)));
+        try {
+            const lines = await reportPages.get(cache);
+            if (!panel.isConnected)
+                return;
+            const article = document.createElement("article");
+            article.className = "report";
+            panel.replaceChildren(article);
+            paintPagedReport(article, lines, `workspace-report-${++workspaceReportNumber}-`, tab);
+        }
+        catch (error) {
+            reportPages.delete(cache);
+            throw error;
+        }
+    }
+    else {
+        const result = await (await fetchRecord(params)).json();
+        if (!panel.isConnected)
+            return;
+        panel.replaceChildren();
+        if (a.view === "submitted")
+            workspaceCases(panel, result.inputs, result.cases, tab);
+        else
+            jsonRow(panel, record?.revision === a.revision ? record.schemaVersion || "JSON" : "JSON", result, true);
+    }
+}
+function setupWorkflowWorkspace() {
+    if (!data.workspace)
+        return;
+    const catalog = data.workspace;
+    workspace = new StudioWorkspace(live?.project || data.fingerprint, catalog.categories, catalog.artifacts, renderWorkflowArtifact, id => {
+        const step = catalog.steps.find(row => row.id === id);
+        if (!step)
+            return "";
+        const index = stagePage(step.stage), report = stageReport(index);
+        const deps = catalog.steps.slice(0, catalog.steps.indexOf(step)).slice(-1);
+        const name = (i) => t(i === calculationPage ? "计算分类" : stageNames[i]);
+        const guide = report.guide;
+        const items = catalog.artifacts.filter(a => a.step === id);
+        return `<h3 tabindex="-1">${stageNumber(index)} · ${esc(name(index))}</h3>
+        ${step.stage === 3 && !canBrowseExcel() ? designProgress() : ""}
+        ${deps.length ? `<p>${t("前置步骤", "Prerequisite")} · ${esc(name(stagePage(deps[0].stage)))}</p>` : ""}
+        ${guide ? `<p>${esc(t(guide.title))}</p><p>${esc(t(guide.detail))}</p>` : ""}
+        ${report.reasons?.length ? `<details><summary>${t("状态与证据", "Status and evidence")}</summary>
+          ${report.reasons.map(reason => `<p>${esc(trStatus(reason))}</p>`).join("")}</details>` : ""}
+        ${items.length ? workspace.evidenceButtons(items) : `<p>${t("此步骤尚未生成产物", "This step has no artifact yet")}</p>`}`;
+    }, category => catalog.steps.filter(row => row.category === category || (category === "inputs" && row.stage === 3))
+        .map(row => t(row.stage === 0 ? "计算分类" : stageNames[stagePage(row.stage)])).join(" · "), tab => (tab.artifact.view === "matrix" || tab.artifact.view === "graph") && !!(pendingDraft || saving));
+    workspace.draw();
 }

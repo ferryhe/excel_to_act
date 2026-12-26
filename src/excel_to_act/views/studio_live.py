@@ -19,7 +19,7 @@ from excel_to_act.views.studio import _snapshot, _step3_snapshot
 from excel_to_act.views.studio_conversation import Conversations
 from excel_to_act.views.studio_guidance import guide_workflow
 from excel_to_act.views.studio_project import MANIFEST, ProjectSessions
-from excel_to_act.workbench.evidence import stage_report, submitted_cases
+from excel_to_act.workbench.evidence import stage_report, submitted_cases, workflow_workspace
 from excel_to_act.workbench.ontology import BATCH_SIZE, remaining_objects
 
 
@@ -242,7 +242,7 @@ class Studio:
             raise ValueError("未找到工作流项目")
         return folder / "workflow"
 
-    def snapshot(self, project, *, verify=False):
+    def snapshot(self, project, *, verify=False, include_workspace=False):
         from excel_to_act.views.studio_actions import action_catalog, batch_action
 
         root = self.root(project)
@@ -334,6 +334,8 @@ class Studio:
             trial = saved_trial(root, data["stages"][3]["jsonSha256"], plan["jsonSha256"])
             data["calculation"] = {**plan, "batchEnabled": True, **({"batch": trial} if trial else {})}
             actions.append(batch_action())
+        if include_workspace:
+            data["workspace"] = workflow_workspace(root, content, data)
         return data
 
     def page(self, project=None, previous=None):
@@ -348,7 +350,7 @@ class Studio:
                 return {"title": context["title"], "origin": "project", "stages": [], "projectContext": context,
                         "fingerprint": "", "source": {}, "live": {"project": project, "projects": choices}}
         if project:
-            data = self.snapshot(project)
+            data = self.snapshot(project, include_workspace=True)
             root = self.root(project)
             data["live"]["cellNames"] = excel_names(root, data, cache=self._cell_names)
             if not data["live"]["job"]:

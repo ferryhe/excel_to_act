@@ -60,13 +60,21 @@
   <div class="shell">
     <aside>
       <div class="caption">转换工作流</div>
+      <div id="browse-modes" class="row" hidden></div>
       <p id="workflow-progress" class="muted" hidden></p>
       <nav id="steps" aria-label="各步骤报告"></nav>
+      <nav id="browse-directory" hidden></nav>
+      <section id="browse-step" hidden></section>
       <div id="model-caption" class="caption">模型</div>
       <nav id="tools" aria-label="本体工具"></nav>
       <div id="origin"></div>
     </aside>
-    <main id="main"></main>
+    <main id="workspace-center">
+      <div id="workspace-tabs" class="row" hidden></div>
+      <div id="workspace-panes">
+        <div id="main"></div>
+      </div>
+    </main>
   </div>
   <div id="codex-scrim" hidden></div>
   <section id="codex" aria-labelledby="codex-title" hidden>
