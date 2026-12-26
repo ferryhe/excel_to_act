@@ -178,7 +178,12 @@ def optimize_families(functions, layout, metadata):
                 return node
             if isinstance(label, str) and isinstance(end, str) and (label + end).casefold() in names:
                 self.resolved += 1
-                return ast.parse(f"runtime.lookup_name(values, {(label + end).casefold()!r})", mode="eval").body
+                lookup = ast.parse(f"runtime.lookup_name(values, {(label + end).casefold()!r})", mode="eval").body
+                resolve = node.args[1].body
+                if _helper(resolve) == "reference_argument":
+                    resolve.args[0] = lookup
+                    return resolve
+                return lookup
             return node
 
     class Optimize(ast.NodeTransformer):

@@ -8,11 +8,13 @@ from pathlib import Path
 import pytest
 from openpyxl import Workbook, load_workbook
 from openpyxl.utils import get_column_letter
+from openpyxl.workbook.defined_name import DefinedName
 
 from excel_to_act.schemas.step3_ontology import Formula
 from excel_to_act.steps.step3.calculation import CalculationBlocked, FormulaEvaluator, _parse_reference
 from excel_to_act.steps.step3.operators import formula_program, lower_program
 from excel_to_act.steps.step4 import modular_runtime as runtime
+from excel_to_act.steps.step4.execution_plan import optimize_families
 from excel_to_act.steps.step4.modular_bundle import _raw_literal
 from excel_to_act.steps.step4.modular_compiler import (
     SourceCell,
@@ -429,19 +431,19 @@ def test_sparse_formula_extent_does_not_shadow_raw_source_gap() -> None:
     assert compiled["source_family_bindings"]["result-family"] == ["raw.bridge"]
 
 
-def _unsupported_preflight_plan(formula: str) -> tuple[dict[str, object], dict[str, object]]:
+def _unsupported_preflight_plan(formula: str, origin="Main!B1") -> tuple[dict[str, object], dict[str, object]]:
     plan = {
         "variables": [{"variable_id": "model.output", "role": "derived", "shape": [],
                        "axes": [], "dependencies": [], "source_extents": [{
-                           "ref": "Main!B1", "role": "formula_output",
+                           "ref": origin, "role": "formula_output",
                            "coordinate_mapping": {"kind": "scalar", "axes": []},
                        }]}],
         "equation_families": [{"family_id": "eq.preflight", "function_name": "calculate_preflight"}],
         "source_mappings": [{"source_family_id": "preflight", "equation_family_id": "eq.preflight",
-                             "variable_id": "model.output", "source_members": ["Main!B1"]}],
+                             "variable_id": "model.output", "source_members": [origin]}],
         "array_mappings": [],
     }
-    trace = {"cells": [{"address": "Main!B1", "formula": formula,
+    trace = {"cells": [{"address": origin, "formula": formula,
                         "role": "calculated_formula"}], "edges": [], "names": []}
     return plan, trace
 
@@ -565,6 +567,323 @@ def test_native_offset_fixture(group):
             assert getattr(source, "code", source) == getattr(generated, "code", generated) == expected
     finally:
         evaluator.close()
+
+
+_NATIVE_AGGREGATE_BOOK = Path(__file__).parent / "fixtures" / "excel_parity" / "A.xlsx"
+_NATIVE_AGGREGATE_ROWS = [
+    item for item in json.loads(_NATIVE_AGGREGATE_BOOK.with_suffix(".json").read_text(encoding="utf-8"))["rows"]
+    if "OFFSET" not in item["formula"]
+]
+
+
+@pytest.mark.parametrize("row", _NATIVE_AGGREGATE_ROWS, ids=lambda row: row["address"])
+def test_native_aggregate_fixture(row):
+    evaluator = FormulaEvaluator(_NATIVE_AGGREGATE_BOOK)
+    try:
+        source = evaluator.evaluate_cell("Main", int(row["address"][1:]), 4)
+    finally:
+        evaluator.close()
+    variable = _offset_input("raw", "Main!A1:A3", ("row",))
+    outcomes = [source] + [
+        _run_mapped_offset(row["formula"], {"raw": [True, "2", 3]}, [variable], compact=compact)
+        for compact in (False, True)
+    ]
+    assert len(_NATIVE_AGGREGATE_ROWS) == 12
+    for value in outcomes:
+        if row["value2_type"] == "Error":
+            assert row["excel_error_code"] == 2007 and value.code == "#DIV/0!"
+        else:
+            assert row["value2_type"] == "Double" and type(value) in (int, float)
+            assert value == row["value2"]
+
+
+@pytest.fixture(scope="module")
+def aggregate_controls(tmp_path_factory):
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Main"
+    for row in [(True, "4", 5, 7, 9), ("2", False), (3, 8), (None,), ("x",),
+                ("#N/A",), ("#N/A",), ("#N/A",), (1, 10), (2, 20), (3, 30), ("NamedBool",)]:
+        sheet.append(row)
+    sheet["A7"].data_type = "s"
+    for name, coordinates in {"NamedBool": "A1", "NamedText": "B1", "NamedRows": "A1:A3",
+                              "NamedHeader": "C1:E1"}.items():
+        book.defined_names.add(DefinedName(name, attr_text=f"Main!{coordinates}"))
+    path = tmp_path_factory.mktemp("aggregate-controls") / "controls.xlsx"
+    book.save(path)
+    live = FormulaEvaluator(path)
+    try:
+        yield live
+    finally:
+        live.close()
+
+
+@pytest.mark.parametrize(("formula", "expected"), [
+    ('=SUM(TRUE,"x",3)', "#VALUE!"),
+    ('=MIN(TRUE,"x",3)', "#VALUE!"),
+    ('=SUM(" 2 ","50%","1,000",3)', 1005.5),
+    ('=SUM(A6,"x")', "#VALUE!"),
+    ('=SUM("#N/A",3)', "#VALUE!"),
+    ('=SUM(4&"",3)', 7),
+    ("=SUM(A2*1,3)", 5),
+    ("=MIN(A2*1,3)", 2),
+    ("=MAX(A2*1,1)", 2),
+    ("=MIN(+A2,3)", 2),
+    ("=SUM(+A2,3)", 5),
+    ("=SUM(+A1,3)", 4),
+    ('=SUM(+"2",3)', 5),
+    ("=SUM(+TRUE,3)", 4),
+    ("=SUM(+A5,3)", "#VALUE!"),
+    ('=SUM("50%"*1,3)', 3.5),
+    ("=SUM(A4,A5,A7,3)", 3),
+    ("=SUM(A7:A8,3)", "#N/A"),
+    ("=MAX(B1:B3)", 8),
+    ("=SUM(NamedBool,NamedText,NamedRows,3)", 6),
+    ("=SUM(OFFSET(A1,0,0),OFFSET(A2,0,0),3)", 3),
+    ('=SUM(INDIRECT("A1"),INDIRECT("NamedBool"),3)', 3),
+    ("=SUM(INDIRECT(A12),3)", 3),
+    ("=SUM(INDIRECT(A6),3)", "#N/A"),
+    ("=SUM(IF(TRUE,A1,1/0),3)", 3),
+    ('=SUM(IF(TRUE,"2",1/0),3)', 5),
+    ("=SUM(IFERROR(A1:A1,1/0),3)", 4),
+    ("=SUM(IFERROR(1/0,A2),3)", 5),
+    ("=SUM(_xlfn.IFNA(A8,A1),3)", 4),
+    ("=SUM(_xlfn.IFNA(A2,1/0),3)", 5),
+    ("=SUM(IFERROR(A1:A3,1/0),3)", 6),
+    ("=MIN(TRANSPOSE(A1:A3),3)", 3),
+    ("=SUM(TRANSPOSE(+A1),3)", 4),
+    ("=SUM(TRANSPOSE(+A2),3)", 5),
+    ('=_xlfn.IFNA(SUM("x"*A6,3),77)', "#VALUE!"),
+    ('=_xlfn.IFNA(SUM(A6*"x",3),77)', 77),
+    ('=_xlfn.IFNA(SUMPRODUCT("x"*A6,3),77)', "#VALUE!"),
+    ('=_xlfn.IFNA(SUMPRODUCT(A6*"x",3),77)', 77),
+    ("=SUM(IFERROR(TRANSPOSE(A6:A6),99),3)", 102),
+    ("=SUM(_xlfn.IFNA(TRANSPOSE(A6:A6),A2),3)", 5),
+    ("=SUM(IFERROR(TRANSPOSE(A1:A1),A6),3)", 4),
+    ("=SUM(_xlfn.IFNA(TRANSPOSE(A2:A2),A6),3)", 5),
+    ("=SUMPRODUCT(A1:A3,A1:C1)", "#VALUE!"),
+    ("=SUMPRODUCT(A1:C1,A1:C1)", 25),
+    ("=SUMPRODUCT(A3:A5,A3:A5)", 9),
+    ("=SUMPRODUCT(A7:A8,A7:A8)", "#N/A"),
+    ("=SUMPRODUCT(A6:A8,A1:C1)", "#N/A"),
+    ("=SUMPRODUCT(A6:A8,1/0)", "#DIV/0!"),
+    ("=SUMPRODUCT(TRANSPOSE(A1:A3),A1:C1)", 15),
+    ("=SUMPRODUCT(NamedHeader,C1:E1)", 155),
+    ("=SUMPRODUCT(NamedHeader,NamedRows)", "#VALUE!"),
+    ("=SUMPRODUCT(NamedHeader,TRANSPOSE(NamedRows))", 27),
+    ("=SUMPRODUCT(TRANSPOSE(NamedHeader),NamedRows)", 27),
+    ("=SUMPRODUCT(IF(TRUE,A1:A3,B1:B3),A1:A3)", 9),
+    ("=SUMPRODUCT(IFERROR(A1:A3,0),A1:A3)", 9),
+    ("=SUMPRODUCT(_xlfn.IFNA(TRANSPOSE(A6:A6),99),3)", 297),
+    ("=SUMPRODUCT(TRANSPOSE(+A1),3)", 0),
+    ("=SUMPRODUCT(TRANSPOSE(+A2),3)", 0),
+    ('=SUMPRODUCT(TRANSPOSE("50%"*1),3)', 1.5),
+    ('=SUMPRODUCT(TRUE,"2",3)', 0),
+    ("=SUMPRODUCT(+A2,3)", 0),
+    ('=SUMPRODUCT(+"2",3)', 0),
+    ("=SUMPRODUCT(+TRUE,3)", 0),
+    ("=SUMPRODUCT(+A3,3)", 9),
+    ("=SUMPRODUCT(+A5,3)", 0),
+    ('=SUMPRODUCT(+"50%",3)', 0),
+    ("=SUMPRODUCT(+OFFSET(A2,0,0),3)", 0),
+    ("=SUMPRODUCT(-A2,3)", -6),
+    ("=SUMPRODUCT(A2%,3)", 0.06),
+    ('=SUMPRODUCT(-"50%",3)', -1.5),
+    ("=SUMPRODUCT((+A2)*1,3)", 6),
+    ("=SUMPRODUCT(+(A2*1),3)", 6),
+    ('=SUMPRODUCT("50%"*1,3)', 1.5),
+    ("=SUMPRODUCT(A2*1,3)", 6),
+    ("=SUMPRODUCT(A6:A6*1,3)", "#N/A"),
+    ("=PV(-1,0,-1000)", "#NUM!"),
+    ("=PV(-1,-2,0)", "#DIV/0!"),
+    ("=PV(-1,0.5,-1000)", "#DIV/0!"),
+    ("=PV(0,360,-1000)", 360000),
+    ("=PV(0.004,360,-1000)", pytest.approx(190597.67588816573)),
+    ("=PV(#N/A,360,-1000)", "#N/A"),
+    ("=_xlfn.IFNA(PV(-1,360,-1000),77)", "#DIV/0!"),
+    ('=_xlfn.IFNA(PV(-1,"x",A6),77)', "#VALUE!"),
+    ('=PV(-1,A6,"x")', "#N/A"),
+    ('=PV(-1,"360",-1000)', "#DIV/0!"),
+    ('=PV(" -1 ",360,"-1000")', "#DIV/0!"),
+    ('=PV(-1,"",-1000)', "#VALUE!"),
+    ("=PV(-1,A4,-1000)", "#NUM!"),
+    ('=PV(-1,"50%",-1000)', "#DIV/0!"),
+    ('=PV(0.004,"360",-1000)', pytest.approx(190597.67588816573)),
+    ("=PV(-1,360,A7)", "#VALUE!"),
+    ("=PV(-1,360,A6)", "#N/A"),
+])
+def test_aggregate_controls_with_mixed_mapped_origins(aggregate_controls, formula, expected):
+    plan, trace = _unsupported_preflight_plan(formula, "Main!F1")
+    plan["variables"].extend([
+        _offset_input("raw_col", "Main!A3:A12", ("row",)),
+        _offset_input("other_col", "Main!B1:B3", ("row",)),
+        _offset_input("raw_row", "Main!C1:E1", ("column",)),
+    ])
+    plan["adapter_source_literals"] = ["main!A1"]
+    plan["adapter_metadata_cells"] = [{"address": "Main!A2", "group_id": "source", "indices": [0], "axes": [None]}]
+    values = {
+        "raw_col": [3, None, "x", {"excel_error": "#N/A"}, "#N/A", {"excel_error": "#N/A"}, 1, 2, 3, "NamedBool"],
+        "other_col": ["4", False, 8], "raw_row": [5, 7, 9],
+        "__source_values__": {"main!A1": True}, "__adapter_metadata__": {"source": ["2"]},
+        "__names__": {
+            "namedbool": {"kind": "source_literal", "address": "main!A1"},
+            "namedtext": {"kind": "coordinate", "variable_id": "other_col", "indices": [0]},
+            "namedrows": {"kind": "table", "row_count": 3, "column_count": 1, "columns": {"1": [
+                {"address": "main!A1"}, {"adapter_metadata_group": "source", "indices": [0]},
+                {"variable_id": "raw_col", "indices": [0]},
+            ]}},
+            "namedheader": {"kind": "vector", "items": [
+                {"variable_id": "raw_row", "indices": [i]} for i in range(3)
+            ]},
+        },
+    }
+    compiled = compile_mapped_families(plan, trace, lambda name, *_: f"runtime.lookup_name(values, {name.lower()!r})")
+    source = aggregate_controls.evaluate_formula(formula, "Main", "Main!F1")
+    for value in [source] + [_run_offset_family(compiled, values, compact=compact) for compact in (False, True)]:
+        if isinstance(expected, str):
+            assert value.code == expected
+        else:
+            assert type(value) in (int, float) and value == expected
+
+
+@pytest.mark.parametrize(("active", "unselected"), [
+    ('=IFERROR(SUM("x",A8),99)', '=IFERROR(SUM("x",IF(FALSE,A8,3)),99)'),
+    ('=IFERROR(PV(-1,"x",A8),99)', '=IFERROR(PV(-1,"x",IF(FALSE,A8,3)),99)'),
+])
+def test_aggregate_reads_active_source_before_publishing_excel_error(tmp_path, active, unselected):
+    workbook = Workbook()
+    workbook.active.title = "Main"
+    workbook.active["A8"] = "=NA()"
+    path = tmp_path / "blocked.xlsx"
+    workbook.save(path)
+    evaluator = FormulaEvaluator(path)
+    try:
+        with pytest.raises(CalculationBlocked, match=r"unsupported active function NA at Main!A8"):
+            evaluator.evaluate_formula(active, "Main", "Main!F1")
+        assert evaluator.evaluate_formula(unselected, "Main", "Main!F1") == 99
+    finally:
+        evaluator.close()
+    for compact in (False, True):
+        with pytest.raises(runtime.CalculationBlocked, match="main!A8"):
+            _run_mapped_offset(active, {}, [], ["main!A8"], compact=compact)
+        assert _run_mapped_offset(unselected, {}, [], ["main!A8"], compact=compact) == 99
+
+
+@pytest.mark.parametrize(("axes", "right"), [
+    (("row", "column"), [["4", 5], [False, None]]),
+    (("column", "row"), [["4", False], [5, None]]),
+])
+def test_sumproduct_preserves_worksheet_cell_order_with_swapped_mapped_axes(axes, right):
+    plan, trace = _unsupported_preflight_plan("=SUMPRODUCT(A9:B10,B1:C2)", "Main!F1")
+    plan["variables"].extend([_offset_input("left", "Main!A9:B10", ("row", "column")),
+                              _offset_input("right", "Main!B1:C2", axes)])
+    compiled = compile_mapped_families(plan, trace, lambda *_: "None")
+    values = {"left": [[1, 10], [2, 20]], "right": right}
+    for compact in (False, True):
+        assert _run_offset_family(compiled, values, compact=compact) == 50
+    assert ("runtime.table_view" in compiled["functions"]["calculate_preflight"]) == (axes[0] == "column")
+
+
+@pytest.mark.parametrize(("formula", "expected"), [
+    ("=SUM(A1:B2)", "#DIV/0!"),
+    ("=MIN(A1:B2)", "#DIV/0!"),
+    ("=MAX(A1:B2)", "#DIV/0!"),
+    ('=_xlfn.IFNA(SUM(INDIRECT("A1:B2")),99)', "#DIV/0!"),
+    ('=_xlfn.IFNA(MIN(INDIRECT("A1:B2")),99)', "#DIV/0!"),
+    ('=_xlfn.IFNA(MAX(INDIRECT("A1:B2")),99)', "#DIV/0!"),
+    ('=SUM(IF(TRUE,INDIRECT("A1:B2"),A8))', "#DIV/0!"),
+    ("=SUM(TRANSPOSE(A1:B2))", "#N/A"),
+    ("=_xlfn.IFNA(SUM(TRANSPOSE(A1:B2)),99)", 99),
+])
+def test_aggregate_first_error_uses_worksheet_order(tmp_path, formula, expected):
+    workbook = Workbook()
+    workbook.active.title = "Main"
+    workbook.active.append([10, "#DIV/0!"])
+    workbook.active.append(["#N/A", 4])
+    workbook.active["A8"] = "=NA()"
+    path = tmp_path / "range-errors.xlsx"
+    workbook.save(path)
+    evaluator = FormulaEvaluator(path)
+    try:
+        source = evaluator.evaluate_formula(formula, "Main", "Main!F1")
+    finally:
+        evaluator.close()
+    assert (source.code if isinstance(expected, str) else source) == expected
+
+    worksheet = [[10, {"excel_error": "#DIV/0!"}], [{"excel_error": "#N/A"}, 4]]
+    for axes, grid in ((("row", "column"), worksheet), (("column", "row"), list(zip(*worksheet)))):
+        plan, trace = _unsupported_preflight_plan(formula, "Main!F1")
+        plan["variables"].append(_offset_input("grid", "Main!A1:B2", axes))
+        compiled = compile_mapped_families(plan, trace, lambda *_: "None")
+        for compact in (False, True):
+            result = _run_offset_family(compiled, {"grid": grid}, compact=compact)
+            assert (result.code if isinstance(expected, str) else result) == expected
+        assert ("runtime.table_view" in compiled["functions"]["calculate_preflight"]) == (axes[0] == "column")
+
+
+def test_aggregate_compact_reuse_preserves_types_and_branch_hits():
+    formula = '=SUM(IF(A1,NamedFlag,TRUE),"2",NamedQty*1)'
+    origin = "Main!F1"
+    plan, trace = _unsupported_preflight_plan(formula, origin)
+    plan["variables"].append(_offset_input("gate", "Main!A1", ()))
+    program = Formula(family_id="preflight", origin=origin, fill=origin, expression=formula,
+                      program=formula_program(formula, origin, projection=False)).program
+    compiled = compile_mapped_families(
+        plan, trace, lambda name, *_: f"runtime.lookup_name(values, {name.lower()!r})",
+        {"main!F1": lower_program(program, 1, iter(("aggregate:if",)))},
+    )
+    name = "calculate_preflight"
+    source = (f"import modular_runtime as runtime\n\n{compiled['functions'][name]}\n\n"
+              f"FAMILY_FUNCTIONS = {{\n    {name!r}: {name},\n}}\n")
+    calculate = runtime.checked_families(source.encode(), {name: "tested"})[name]
+    refs = compiled["source_family_bindings"]["preflight"]
+    counts = {}
+    values = {"gate": True, "flag": True, "qty": "2", "__reuse__": ({}, counts), "__branches__": {},
+              "__names__": {f"named{name}": {"kind": "variable", "variable_id": name}
+                            for name in ("flag", "qty")}}
+    for _ in range(2):
+        assert calculate(values, refs) == 4
+        assert values["__branches__"] == {"aggregate:if": 1}
+        values["__branches__"].clear()
+    assert counts == {"tested": 1}
+    values["flag"] = 4
+    assert calculate(values, refs) == 8
+    values["qty"] = 3
+    assert calculate(values, refs) == 9
+    values["gate"] = False
+    del values["flag"]
+    values["__branches__"].clear()
+    assert calculate(values, refs) == 6 and values["__branches__"] == {"aggregate:if": 2}
+    values["gate"] = True
+    with pytest.raises(runtime.CalculationBlocked, match="no logical variable"):
+        calculate(values, refs)
+
+
+def test_optimized_indirect_label_keeps_aggregate_reference_origin():
+    source = _compile('=SUM(INDIRECT(A1&"Flag"),3)',
+                      resolver=lambda _: "runtime.adapter_metadata(values, 'labels', (0,))")
+    names = {"namedflag": {"kind": "variable", "variable_id": "flag"}}
+    functions = {"equation": source}
+    report = optimize_families(functions, {"named_bindings": names, "variable_shapes": {"flag": []},
+                               "calls": [], "raw_bindings": [],
+                               "variable_contract": {"mutable": {}, "external_specs": {}}},
+                               {"groups": {"labels": {"values": ["Named"]}}})
+    values = {"flag": True, "__names__": names, "__adapter_metadata__": {"labels": ["Named"]}}
+    assert report["bound_labels"] == 1
+    assert _execute(source, values) == _execute(functions["equation"], values) == 3
+
+
+@pytest.mark.parametrize(("formula", "expected"), [
+    ("=SUMPRODUCT(A1:A3*1)", 6),
+    ("=SUMPRODUCT(A3:A5*1)", "#VALUE!"),
+    ("=SUMPRODUCT((A9:A11>1)*(B9:B11))", 50),
+])
+def test_source_sumproduct_array_arithmetic_and_generated_limit(aggregate_controls, formula, expected):
+    result = aggregate_controls.evaluate_formula(formula, "Main", "Main!F1")
+    assert getattr(result, "code", result) == expected
+    program = _compile(formula, resolver=lambda _: "runtime.logical_reference(values['items'], (0,), (3,))")
+    with pytest.raises(runtime.CalculationBlocked, match="SUMPRODUCT arithmetic requires scalar operands"):
+        _execute(program, {"items": [1, 2, 3]})
 
 
 @pytest.mark.parametrize(("distance", "address"), [(3, "main!A4"), (20, "main!A21")])

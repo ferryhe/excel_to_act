@@ -433,7 +433,7 @@ class FormulaEvaluator:
         finally:
             self.name_stack.pop()
 
-    def _evaluate(self, node: Any, sheet: str, owner: str) -> Any:
+    def _evaluate(self, node: Any, sheet: str, owner: str, *, aggregate_operand: bool = False) -> Any:
         kind = node[0]
         if kind == "literal":
             return node[1]
@@ -460,23 +460,40 @@ class FormulaEvaluator:
                                         "selected_range": result.address})
             return result
         if kind == "call":
-            return self._call(node[1], node[2], sheet, owner)
+            return self._call(node[1], node[2], sheet, owner, aggregate_operand=aggregate_operand)
         if kind == "unary":
-            value = self._scalar(self._evaluate(node[2], sheet, owner))
+            value = self._scalar(self._evaluate(node[2], sheet, owner, aggregate_operand=aggregate_operand))
             if isinstance(value, ExcelError):
                 return value
+            if aggregate_operand:
+                if node[1] == "+":
+                    return 0 if value is None else value
+                try:
+                    number = _aggregate_text_number(value) if isinstance(value, str) else _number(value)
+                except ValueError:
+                    return ExcelError("#VALUE!")
+            else:
+                number = _number(value)
             if node[1] == "%":
-                return _number(value) / 100.0
-            number = _number(value)
+                return number / 100.0
             return number if node[1] == "+" else -number
         if kind == "binary":
-            left = self._evaluate(node[2], sheet, owner)
-            right = self._evaluate(node[3], sheet, owner)
-            return _array_binary(node[1], left, right, self)
+            left = self._evaluate(node[2], sheet, owner, aggregate_operand=aggregate_operand)
+            right = self._evaluate(node[3], sheet, owner, aggregate_operand=aggregate_operand)
+            return _array_binary(node[1], left, right, self, aggregate_operand=aggregate_operand)
         raise CalculationBlocked(f"unknown parsed expression {kind!r} at {owner}")
 
-    def _arguments(self, args: list[Any], sheet: str, owner: str) -> list[Any]:
-        return [self._evaluate(arg, sheet, owner) for arg in args]
+    def _aggregate_arguments(self, args: list[Any], sheet: str, owner: str) -> list[Any]:
+        return [self._evaluate(arg, sheet, owner, aggregate_operand=True) for arg in args]
+
+    def _aggregate_branch_value(self, value: Any) -> Any:
+        if isinstance(value, CellRange) and value.single:
+            item = self._scalar(value)
+        elif isinstance(value, list) and len(value) == 1 and isinstance(value[0], list) and len(value[0]) == 1:
+            item = value[0][0]
+        else:
+            return value
+        return 0 if item is None else item
 
     def _record_branch(self, owner, name, args, selected, **detail):
         record = {"formula_cell": owner, "function": name, "selected_argument": selected, **detail}
@@ -484,13 +501,18 @@ class FormulaEvaluator:
             record["site"] = self._branch_sites[id(args)]
         self.branches.append(record)
 
-    def _call(self, name: str, args: list[Any], sheet: str, owner: str) -> Any:
+    def _call(self, name: str, args: list[Any], sheet: str, owner: str, *, aggregate_operand: bool) -> Any:
         if name == "PV" and len(args) == 3:
             values = [self._scalar(self._evaluate(a, sheet, owner)) for a in args]
+            numbers = []
             for value in values:
+                value = _numeric_text_value(value)
                 if isinstance(value, ExcelError):
                     return value
-            r, n, p = map(_number, values)
+                numbers.append(_number(value))
+            r, n, p = numbers
+            if r == -1 and n:
+                return ExcelError("#DIV/0!")
             if r <= -1:
                 return ExcelError("#NUM!")
             try:
@@ -506,28 +528,24 @@ class FormulaEvaluator:
                 return condition
             selected = 1 if _truthy(condition) else (2 if len(args) == 3 else None)
             self._record_branch(owner, "IF", args, selected, condition=_json_value(condition))
-            return False if selected is None else self._evaluate(args[selected], sheet, owner)
-        if name == "IFERROR":
+            return False if selected is None else self._evaluate(args[selected], sheet, owner,
+                                                                 aggregate_operand=aggregate_operand)
+        if name in {"IFERROR", "IFNA", "_XLFN.IFNA"}:
+            name = name.removeprefix("_XLFN.")
             if len(args) != 2:
-                raise CalculationBlocked(f"IFERROR requires two arguments at {owner}")
-            value = self._evaluate(args[0], sheet, owner)
-            tested = self._scalar(value) if isinstance(value, CellRange) and value.single else value
-            if isinstance(tested, ExcelError):
-                self._record_branch(owner, "IFERROR", args, 2, caught_error=tested.code)
-                return self._evaluate(args[1], sheet, owner)
-            self._record_branch(owner, "IFERROR", args, 1, caught_error=None)
-            return value
-        if name in {"IFNA", "_XLFN.IFNA"}:
-            if len(args) != 2:
-                raise CalculationBlocked(f"IFNA requires two arguments at {owner}")
-            value = self._evaluate(args[0], sheet, owner)
-            tested = self._scalar(value) if isinstance(value, CellRange) and value.single else value
-            if isinstance(tested, ExcelError) and tested.code == "#N/A":
-                self._record_branch(owner, "IFNA", args, 2, caught_error=tested.code)
-                return self._evaluate(args[1], sheet, owner)
-            self._record_branch(owner, "IFNA", args, 1,
-                                caught_error=tested.code if isinstance(tested, ExcelError) else None)
-            return value
+                raise CalculationBlocked(f"{name} requires two arguments at {owner}")
+            value = self._evaluate(args[0], sheet, owner, aggregate_operand=aggregate_operand)
+            if aggregate_operand:
+                tested = self._aggregate_branch_value(value)
+            else:
+                tested = self._scalar(value) if isinstance(value, CellRange) and value.single else value
+            caught = tested.code if isinstance(tested, ExcelError) else None
+            failed = caught is not None and (name == "IFERROR" or caught == "#N/A")
+            self._record_branch(owner, name, args, 2 if failed else 1, caught_error=caught)
+            if failed:
+                value = self._evaluate(args[1], sheet, owner, aggregate_operand=aggregate_operand)
+                return self._aggregate_branch_value(value) if aggregate_operand else value
+            return tested if aggregate_operand else value
         if name in {"AND", "OR"}:
             values = []
             logical_types = (int, float, date, ExcelError)
@@ -548,30 +566,48 @@ class FormulaEvaluator:
             truth = map(_truthy, values)
             return all(truth) if name == "AND" else any(truth)
         if name in {"SUM", "MIN", "MAX"}:
-            values = self._arguments(args, sheet, owner)
+            values = self._aggregate_arguments(args, sheet, owner)
             numbers: list[float] = []
+            direct_error = None
+            reference_error = None
             for value in values:
-                for item in self._flatten(value):
+                direct = not isinstance(value, (CellRange, list))
+                items = self._flatten(value)
+                # Active dependencies can still block even when a direct argument has an Excel error.
+                if direct_error is not None:
+                    continue
+                for item in items:
                     if isinstance(item, ExcelError):
-                        return item
-                    if isinstance(item, bool):
-                        if not isinstance(value, CellRange):
-                            numbers.append(float(item))
-                    elif isinstance(item, (int, float)):
+                        if direct:
+                            direct_error = item
+                        else:
+                            reference_error = reference_error or item
+                        break
+                    if direct and isinstance(item, str):
+                        try:
+                            numbers.append(_aggregate_text_number(item))
+                        except ValueError:
+                            direct_error = ExcelError("#VALUE!")
+                    elif type(item) in (int, float) or (direct and isinstance(item, bool)):
                         numbers.append(float(item))
+            if error := direct_error or reference_error:
+                return error
             if name == "SUM":
                 return sum(numbers)
             if not numbers:
                 return 0.0
             return min(numbers) if name == "MIN" else max(numbers)
         if name == "SUMPRODUCT":
-            values = self._arguments(args, sheet, owner)
+            values = self._aggregate_arguments(args, sheet, owner)
             arrays = [self._matrix(value) for value in values]
             if not arrays:
                 return 0.0
+            if error := next((value for value in values if isinstance(value, ExcelError)), None):
+                return error
             shape = (len(arrays[0]), len(arrays[0][0]) if arrays[0] else 0)
             if any((len(array), len(array[0]) if array else 0) != shape for array in arrays):
-                return ExcelError("#VALUE!")
+                return next((item for array in arrays for row in array for item in row
+                             if isinstance(item, ExcelError)), ExcelError("#VALUE!"))
             total = 0.0
             for row in range(shape[0]):
                 for col in range(shape[1]):
@@ -580,17 +616,18 @@ class FormulaEvaluator:
                         item = array[row][col]
                         if isinstance(item, ExcelError):
                             return item
-                        product *= _number(item, text_as_zero=True)
+                        product *= item if type(item) in (int, float) else 0.0
                     total += product
             return total
         if name == "TRANSPOSE":
             if len(args) != 1:
                 raise CalculationBlocked(f"TRANSPOSE requires one argument at {owner}")
-            value = self._evaluate(args[0], sheet, owner)
+            value = self._evaluate(args[0], sheet, owner, aggregate_operand=aggregate_operand)
             matrix = self._matrix(value)
             if isinstance(value, CellRange):
                 matrix = [[0 if item is None else item for item in row] for row in matrix]
-            return [list(row) for row in zip(*matrix)]
+            result = [list(row) for row in zip(*matrix)]
+            return self._aggregate_branch_value(result) if aggregate_operand else result
         if name == "MATCH":
             return self._match(args, sheet, owner)
         if name == "VLOOKUP":
@@ -744,7 +781,29 @@ class FormulaEvaluator:
         return value
 
 
-def _number(value: Any, *, text_as_zero: bool = False) -> float:
+_AGGREGATE_NUMBER_TEXT = re.compile(r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]*)(?:\.[0-9]*)?(?:[Ee][+-]?[0-9]+)?%?")
+
+
+def _aggregate_text_number(value: str) -> float:
+    text = value.strip()
+    if not _AGGREGATE_NUMBER_TEXT.fullmatch(text):
+        raise ValueError(value)
+    number = float(text.removesuffix("%").replace(",", ""))
+    if not math.isfinite(number):
+        raise ValueError(value)
+    return number / 100 if text.endswith("%") else number
+
+
+def _numeric_text_value(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    try:
+        return _aggregate_text_number(value)
+    except ValueError:
+        return ExcelError("#VALUE!")
+
+
+def _number(value: Any) -> float:
     if value is None:
         return 0.0
     if isinstance(value, bool):
@@ -752,7 +811,7 @@ def _number(value: Any, *, text_as_zero: bool = False) -> float:
     if isinstance(value, (int, float)):
         return float(value)
     if isinstance(value, str):
-        if value == "" or text_as_zero:
+        if value == "":
             return 0.0
         try:
             return float(value)
@@ -798,7 +857,9 @@ def _excel_compare(left: Any, right: Any) -> int:
     return (left_value > right_value) - (left_value < right_value)
 
 
-def _binary(operator: str, left: Any, right: Any) -> Any:
+def _binary(operator: str, left: Any, right: Any, *, aggregate_operand: bool = False) -> Any:
+    if aggregate_operand and operator in {"+", "-", "*", "/", "^"}:
+        left, right = _numeric_text_value(left), _numeric_text_value(right)
     if isinstance(left, ExcelError):
         return left
     if isinstance(right, ExcelError):
@@ -834,11 +895,13 @@ def _matrix(value: Any, evaluator: FormulaEvaluator) -> list[list[Any]]:
     return evaluator._matrix(value)
 
 
-def _array_binary(operator: str, left: Any, right: Any, evaluator: FormulaEvaluator) -> Any:
+def _array_binary(operator: str, left: Any, right: Any, evaluator: FormulaEvaluator, *,
+                  aggregate_operand: bool = False) -> Any:
     left_multi = isinstance(left, CellRange) and not left.single or isinstance(left, list)
     right_multi = isinstance(right, CellRange) and not right.single or isinstance(right, list)
     if not left_multi and not right_multi:
-        return _binary(operator, evaluator._scalar(left), evaluator._scalar(right))
+        return _binary(operator, evaluator._scalar(left), evaluator._scalar(right),
+                       aggregate_operand=aggregate_operand)
     left_matrix, right_matrix = _matrix(left, evaluator), _matrix(right, evaluator)
     rows = len(left_matrix) if left_multi else len(right_matrix)
     cols = (len(left_matrix[0]) if left_matrix else 0) if left_multi else (len(right_matrix[0]) if right_matrix else 0)
