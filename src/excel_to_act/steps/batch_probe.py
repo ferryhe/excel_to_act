@@ -20,13 +20,25 @@ def main():
     requests = json.loads(Path(source).read_bytes())
     workers = int(count)
     stats = {}
-    start = time.perf_counter()
     if workers:
+        timer_scope = "batch_api"
+        start = time.perf_counter()
         results = model.run_batch(requests, include_cells=True, workers=workers, stats=stats)
         seconds = time.perf_counter() - start
     else:
-        results = (dict(case_id=q["case_id"], **model.run_model(q["inputs"], q["external_data"]))
-                   for q in requests)
+        timer_scope = "serial_api_cumulative"
+        seconds = 0.0
+
+        def serial_rows():
+            nonlocal seconds
+            for request in requests:
+                inputs, external_data = request["inputs"], request["external_data"]
+                start = time.perf_counter()
+                row = model.run_model(inputs, external_data)
+                seconds += time.perf_counter() - start
+                yield dict(case_id=request["case_id"], **row)
+
+        results = serial_rows()
     hashes, outputs = [], 0
     for request, row in zip(requests, results, strict=True):
         if (row["case_id"] != request["case_id"] or row["status"] != "pass"
@@ -34,8 +46,7 @@ def main():
             raise ValueError(f"Incomplete or reordered case {request['case_id']}")
         hashes.append(_digest(row))
         outputs += len(row["targets"])
-    result = dict(hashes=hashes, outputs=outputs, stats=stats,
-                  seconds=seconds if workers else time.perf_counter() - start)
+    result = dict(hashes=hashes, outputs=outputs, stats=stats, seconds=seconds, timer_scope=timer_scope)
     Path(destination).write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
 
 

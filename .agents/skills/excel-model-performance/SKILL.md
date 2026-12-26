@@ -17,17 +17,20 @@ After the modular model is generated and approved, Studio Step 5 and `workflow b
 
 Freeze one JSON list of full requests. Each row contains exactly `case_id`, `inputs` and `external_data`. Use the reviewed request files or `make_request` for new cases. Keep unique IDs, ordered axes, source hashes, rate versions and direct input vectors. Include a saved case, single-input changes, combinations, boundary cases and scenarios exposing different lookup branches when available. Record the workbook digest. Retain independent active address sets from the source traces. Never infer expected coverage from the optimized program.
 
-From this skill directory run the benchmark in separate processes on the same machine, Python and ordered input list. Use a fresh directory per run. The benchmark times model execution including asset checks, worker startup and result transfer. Input file reading, module imports in the parent and writing the output JSON are outside the timer.
+From this skill directory run the benchmark in separate processes on the same machine, Python and ordered input list. Use a fresh directory per run. Use the same verified bundle to compare execution modes. Each invocation saves the full first result and checks that all repeats produce identical evidence. The API timer excludes request file reading, the initial model import, result validation by the script and evidence file writes.
 
 ```powershell
-python -B -E -s -S scripts/benchmark.py OLD REQUESTS.json before --mode batch --workers 1 --repeat 4
-python -B -E -s -S scripts/benchmark.py NEW REQUESTS.json serial --mode batch --workers 1 --repeat 4
-python -B -E -s -S scripts/benchmark.py NEW REQUESTS.json parallel --mode batch --workers 4 --repeat 4
-python -B -E -s -S scripts/compare_runs.py before serial
-python -B -E -s -S scripts/compare_runs.py before parallel
+python -I -B -S scripts/benchmark.py MODEL REQUESTS.json serial --mode single --repeat 6
+python -I -B -S scripts/benchmark.py MODEL REQUESTS.json batch-one --mode batch --workers 1 --repeat 6
+python -I -B -S scripts/benchmark.py MODEL REQUESTS.json batch-parallel --mode batch --workers 4 --repeat 6
+python -I -B -S scripts/compare_runs.py serial batch-one
+python -I -B -S scripts/compare_runs.py batch-one batch-parallel
+python -I -B -S scripts/benchmark.py MODEL REQUESTS.json cold-parallel --mode batch --workers 4 --cold
 ```
 
-Use `--mode single` for an old model with no batch API. `timing.json` records the first call and warm range and median, with actual reuse and workers when supported. Compare `first_speedup` and `warm_speedup` separately. Use distinct policies crossed with distinct scenarios to measure shared work. Run each variant at least four times in one fresh process. Separate the first call from the subsequent three or more calls. Include worker creation on first use. Report medians and ranges. Keep the evidence level equal. `--mode compact` only checks the summary projection and is useful for estimating output overhead. For a fair user-facing comparison, also time the CLI separately when file loading or writing matters.
+Use `--mode single` for cumulative `run_model` timing (`serial_api_cumulative`). Both one-worker and multi-worker `--mode batch` time the full `run_batch(include_cells=True)` call (`batch_api`), including internal checks, worker startup and transfer. `timing.json` records the first API call, the repeated call median and range, machine and Python details, bundle and request hashes, and per-sample workers and reuse where the model exposes them. Keep the bundle, requests, and exact `results.json` alongside that record to replay the run.
+
+Compare `first_speedup` and `warm_speedup` separately. The comparator reports ratios only with matching bundle, requests, environment, full result evidence and sample counts of at least six. Historical records or runs against different bundles can still be checked for output drift. Compare distinct policies crossed with distinct scenarios to measure shared work. Keep `--mode compact` observations separate. They check the summary projection. `--cold` launches a new Python process for one API sample and records `process_end_to_end` through the last benchmark output write. After the child exits successfully, the parent saves that observation in `cold_timing.json` alongside the separate API record.
 
 ## Find and remove measured costs
 

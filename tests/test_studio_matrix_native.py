@@ -1,3 +1,4 @@
+from copy import deepcopy
 import os
 from pathlib import Path
 import shutil
@@ -322,14 +323,40 @@ def _reconcile_scalar_matrix(root, monkeypatch, selector):
     ))["calculationBatch"]
     assert result["matched"] == result["cases"] == result["outputs"] == 2
     assert result["workers"] == 2 and result["mismatchCount"] == 0
+    assert result["timer_scope"] == "batch_api" and result["seconds"] > 0
     assert app.snapshot(root.parent.name)["calculation"]["batch"] == result
     assert workflow.load_workflow(root)[1] == before
     assert calculation_batch.saved_trial(root, "new-generation", "new-plan") is None
+    path = root / "calculation" / "batch.json"
+    receipt = workflow.read_json(path)
+    assert receipt["summary"] == result
+    del receipt["summary"]["timer_scope"]
+    legacy_bytes = workflow.json_bytes(receipt)
+    path.write_bytes(legacy_bytes)
+
+    for hashes in (["a"], ["b", "a"], ["a", "changed"]):
+        with monkeypatch.context() as patch:
+            patch.setattr(calculation_batch, "_invoke",
+                          lambda folder, source, workers: {"hashes": hashes if workers else ["a", "b"]})
+            with pytest.raises(ValueError, match="differs from serial"):
+                calculation_batch.run_batch_trial(root, 2)
+        assert path.read_bytes() == legacy_bytes
+
     with monkeypatch.context() as patch:
-        patch.setattr(calculation_batch, "_invoke", lambda folder, source, workers: {"hashes": [workers, 1]})
-        with pytest.raises(ValueError, match="differs from serial"):
+        def revise_during_execution(folder, source, workers):
+            if workers:
+                newer = deepcopy(before)
+                newer["stages"]["4"]["current_revision"] += 1
+                patch.setattr(workflow, "load_workflow", lambda _: (root, newer))
+            return {"hashes": ["a", "b"], "timer_scope": "batch_api", "seconds": 0.1, "outputs": 2,
+                    "stats": {"workers_used": 2, "formula_reuses": 0, "request_reuses": 0}}
+
+        patch.setattr(calculation_batch, "_invoke", revise_during_execution)
+        with pytest.raises(ValueError, match="Workflow changed"):
             calculation_batch.run_batch_trial(root, 2)
-    assert app.snapshot(root.parent.name)["calculation"]["batch"] == result
+    assert path.read_bytes() == legacy_bytes
+    assert app.snapshot(root.parent.name)["calculation"]["batch"] == receipt["summary"]
+    assert workflow.load_workflow(root)[1] == before
     compared = _assert_pass(studio_actions.run_action(root, data, "step5-variations", {}, None, print))
     report = workflow.read_json(root / compared["artifact"]["json"])
     assert report["compared"]["exact_cases"] == 2
