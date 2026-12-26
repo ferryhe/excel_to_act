@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
+from functools import partial
 import json
 from pathlib import Path
 import secrets
 from threading import Event, Lock, Thread
 from time import monotonic, sleep
+from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.views import studio_drafts as drafts
 from excel_to_act.views.studio import _snapshot, _step3_snapshot
+from excel_to_act.views.studio_conversation import Conversations
 from excel_to_act.views.studio_guidance import guide_workflow
 from excel_to_act.views.studio_project import MANIFEST, ProjectSessions
 from excel_to_act.workbench.evidence import stage_report, submitted_cases
@@ -217,6 +221,7 @@ class Studio:
         self._validated_preview = set()
         self._cell_names = {}
         self.project_sessions = ProjectSessions(mcp_registry)
+        self.conversations = Conversations(self.projects)
         if project and not self._has_config(self.projects / _component(project)):
             self.root(project)
 
@@ -516,6 +521,106 @@ class Studio:
             if not self.chat_mcp_port or self._chat_grants.get(grant) != (project, manifest):
                 raise PermissionError("项目查询未授权或已失效，请重新勾选。")
 
+    def _excel_conversation(self, body):
+        project, stage = body["project"], body.get("stage")
+        root = self.root(project)
+        data = self.snapshot(project)
+
+        def binding(data):
+            live = data["live"]
+            if type(stage) is not int or not (0 <= stage <= len(data["stages"])):
+                raise PermissionError("请选择当前步骤。")
+            report = data.get("calculation") if stage == 0 else data["stages"][stage - 1]
+            if report is None:
+                raise PermissionError("请选择当前步骤。")
+            return {"manifest": live["manifest"], "fingerprint": data["fingerprint"], "version": live["version"],
+                    "stageRevision": report.get("revision"), "matrixRevision": (live.get("matrix") or {}).get("revision")}
+
+        scope = binding(data)
+        if any(body[key] != value for key, value in scope.items() if key in body) or not all(
+                key in body for key in ("manifest", "fingerprint", "version")):
+            raise PermissionError("工作流或草稿版本冲突，请刷新后重试")
+        grant = body.get("mcpGrant") if body.get("useMcp") is True else None
+
+        def reports(data):
+            rows = [*data["stages"], *(row for row in (data.get("inputBoundary"), data.get("calculation")) if row)]
+            return [(row["revision"], row.get("jsonSha256"), row.get("mdSha256"), row["status"]) for row in rows]
+
+        evidence = reports(data)
+
+        def check_live():
+            if grant is not None or body.get("useMcp") is True:
+                self.require_excel_grant(grant, project, scope["manifest"])
+
+        def check():
+            check_live()
+            if (workflow.hash_file(root / workflow.MANIFEST_NAME) != scope["manifest"]
+                    or drafts.current_version(root, scope["fingerprint"]) != scope["version"]):
+                raise PermissionError("工作流或草稿版本冲突，请刷新后重试")
+            if data["origin"] == "native":
+                from excel_to_act.views.studio_matrix import snapshot
+
+                matrix = snapshot(root, workflow.load_workflow(root)[1])
+                if (matrix or {}).get("revision") != scope["matrixRevision"]:
+                    raise PermissionError("工作流或草稿版本冲突，请刷新后重试")
+
+        def check_end():
+            check_live()
+            current = self.snapshot(project)
+            if binding(current) != scope or reports(current) != evidence:
+                raise PermissionError("工作流或草稿版本冲突，请刷新后重试")
+
+        tools = {}
+        query = None
+        if grant and body.get("transport", "app") == "app":
+            from mcp.server.fastmcp.exceptions import ToolError
+
+            from excel_to_act.interfaces.mcp_server import make_mcp
+
+            service = make_mcp(self.projects, project, port=self.chat_mcp_port,
+                               expected_manifest=scope["manifest"], studio_grant=grant)
+            tools = {"excel_to_act/" + tool.name: {"description": tool.description, "inputSchema": tool.inputSchema}
+                     for tool in asyncio.run(service.list_tools()) if tool.annotations and tool.annotations.readOnlyHint}
+
+            def query(ref, args):
+                if ref not in tools:
+                    raise PermissionError("未授权此只读工具。")
+                try:
+                    result = asyncio.run(service.call_tool(ref.split("/", 1)[1], args))
+                except ToolError as exc:
+                    return {"isError": True, "content": [{"type": "text", "text": str(exc)}]}
+                content, structured = result if isinstance(result, tuple) else (result, None)
+                if isinstance(content, dict):
+                    content, structured = [], content
+                payload = {"isError": False, "content": [item.model_dump(mode="json", by_alias=True, exclude_none=True)
+                                                           for item in content]}
+                if structured is not None:
+                    payload["structuredContent"] = structured
+                return payload
+
+        def verified_links(ref, result):
+            payload = result.get("structuredContent")
+            if (ref != "excel_to_act/display_artifact" or result.get("isError") or not isinstance(payload, dict)
+                    or not isinstance(payload.get("url"), str)):
+                return []
+            url = urlsplit(payload["url"])
+            params = parse_qs(url.query)
+            expected = {"project": project, **{key: str(scope[key]) for key in ("manifest", "fingerprint", "version")}}
+            if (url.scheme == "http" and url.netloc == f"127.0.0.1:{self.chat_mcp_port}" and url.path == "/"
+                    and all(params.get(key) == [value] for key, value in expected.items())):
+                return [{"url": "/?" + url.query, "label": payload["view"]}]
+            return []
+
+        def run(history, invoke, log, check_cancel):
+            chat = {**body, "mode": "chat", "conversation": body.get("conversation") is not False}
+            return self._agent(root, data, chat, log, invoke=invoke, history=history, save_messages=False,
+                               check_cancel=check_cancel)
+
+        versions = {key: value for key, value in scope.items() if key != "stageRevision"}
+        return {"version": ["excel", versions, evidence, bool(grant)], "scope": {**scope, "authorized": bool(grant)},
+                "check": check, "check_live": check_live, "check_end": check_end, "run": run, "tools": tools,
+                "query": query, "link": verified_links}
+
     def post(self, operation, body):
         if operation in ("project-close", "project-access", "project-artifact", "project-chat"):
             return self.project_sessions.post(operation, body)
@@ -523,6 +628,12 @@ class Studio:
             with self.lock:
                 return self.jobs[body["id"]].control(operation == "pause")
         project = body["project"]
+        if operation == "conversation":
+            folder = self.projects / _component(project)
+            if self._has_config(folder) and not self._has_workflow(folder):
+                return self.conversations.post(folder, body, self.project_sessions.bind_conversation(body))
+            root = self.root(project)
+            return self.conversations.post(root.parent, body, lambda: self._excel_conversation(body))
         if operation == "chat-mcp":
             with self.lock:
                 if body.get("enabled") is False:
@@ -637,7 +748,7 @@ class Studio:
         self.verified.pop(root, None)
         return run_action(root, data, spec["id"], fields, design, log)
 
-    def _agent(self, root, data, body, log):
+    def _agent(self, root, data, body, log, *, invoke=None, history=None, save_messages=True, check_cancel=None):
         from excel_to_act.views.studio_codex import run_codex
 
         live = data["live"]
@@ -671,10 +782,15 @@ class Studio:
                 if len(message) > 4000:
                     raise ValueError("Codex 消息长度不能超过 4000 字符。")
                 button = body.get("independent") is True
-                selectors = [] if button else recommendation_intent(message, locale)
+                intent_options = {"invoke": partial(invoke, ephemeral=True)} if invoke is not None else {}
+                selectors = [] if button else recommendation_intent(message, locale, **intent_options)
+                if check_cancel is not None:
+                    check_cancel()
                 if selectors is not None:
                     source = workflow.load_workflow(root)[1]["source"]
                     out = _evidence_dir(root, "recommend-")
+                    if check_cancel is not None:
+                        check_cancel()
                     evidence = recommend(Path(source["step1_source_copy_path"]), source["workbook_sha256"],
                                          selectors, message, locale, log, out=out, origin="button" if button else "chat")
                     result = {"answer": studio_summary(evidence, locale, out),
@@ -695,9 +811,12 @@ class Studio:
                     if not data.get("ontology") or data["stages"][2]["status"] == "stale":
                         raise ValueError("请先生成当前版本的本体。")
                     return _discover_all(root, {**context, "locale": locale}, log)
-                history = live["messages"]
+                history = live["messages"] if history is None else history or live["messages"]
         if result is None:
-            result = run_codex({**context, "locale": locale}, mode, message, body.get("keys", []), history, stage, log)
+            result = run_codex({**context, "locale": locale}, mode, message, body.get("keys", []), history, stage, log,
+                               **({"invoke": invoke} if invoke is not None else {}))
+        if not save_messages:
+            return result
         answer = result["answer"]
         packet = None
         if mode == "stage-review":

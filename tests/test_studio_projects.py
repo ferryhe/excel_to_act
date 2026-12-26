@@ -257,8 +257,11 @@ def test_studio_projects_switch_reopen_restart_in_browser(tmp_path, registry, mo
 
         def ask(ref, result):
             page.fill("#codex-input", ref)
-            page.click('#codex-form button[value="chat"]')
-            engine.expect(page.locator("#project-result")).to_contain_text(result, timeout=20_000)
+            if not page.locator("#chat-options").evaluate("menu => menu.open"):
+                page.click("#chat-options summary")
+            page.click("#conversation-cli")
+            engine.expect(page.locator("#conversation-messages .assistant").last).to_contain_text(result)
+            page.click("#chat-options summary")
 
         def denied(binding, ref):
             reply = checks.submit(bridge_query, tmp_path, binding, ref, {"query": "old"}).result()
@@ -284,6 +287,7 @@ def test_studio_projects_switch_reopen_restart_in_browser(tmp_path, registry, mo
             page.click("#chat-options summary")
             engine.expect(page.locator("#chat-mcp")).not_to_be_checked()
             ask("library", "Query permission is off")
+            engine.expect(page.locator("#project-result")).to_contain_text("Research artifact")
             page.check("#chat-mcp")
             ask("library", "library: real query")
             ask("notes", "notes: real query")

@@ -136,6 +136,12 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
                     job = studio.jobs[params["id"]]
                     self._check_token(tokens.get(job.project))
                     return self._send(job.snapshot())
+                if url.path == "/api/conversation":
+                    self._check_token(tokens.get(params.get("project")))
+                    return self._send(studio.post("conversation", {**params, "action": "state",
+                                                                 "offset": int(params.get("offset", "0")),
+                                                                 "summary": params.get("summary") == "true",
+                                                                 "wait": params.get("wait") == "true"}))
                 if url.path in ("/api/report", "/api/input-evidence", "/api/reconciliation-detail"):
                     self._check_token(tokens.get(params.get("project")))
                 if url.path == "/api/reconciliation-detail":
@@ -204,7 +210,14 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
 
         if find_spec("mcp") is None:
             raise ValueError("请先安装 MCP 扩展 pip install 'excel-to-act[mcp]'")
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    class Server(ThreadingHTTPServer):
+        def server_close(self):
+            try:
+                studio.conversations.close()
+            finally:
+                super().server_close()
+
+    server = Server(("127.0.0.1", port), Handler)
     server.password = password
     if chat_mcp:
         studio.chat_mcp_port = server.server_port

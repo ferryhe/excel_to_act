@@ -950,6 +950,7 @@ function historyPage() {
     }).join("")||ui`<p class="pad muted">尚无修订。选择图谱中的对象，点击「编辑定义」开始。</p>`}</div>`;
 }
 function show(next: Section | number, tab?: string) {
+  conversationView++;
   observer.disconnect();
   const priorPane=next===page && !tab && !boundaryView?$<HTMLSelectElement>("artifact-select")?.value:undefined;
   document.body.classList.remove("screen-wide");
@@ -1165,6 +1166,7 @@ let jobBusy = Boolean(jobId);
 let jobRequest: JobRequest | undefined;
 let pollTimer = 0, pollRevision = 0;
 let boundaryView = false;
+let conversationView = 0;
 let excelView = false;
 const viewKey = "excel-to-act.live.view." + live?.project;
 const mcpKey = viewKey+".mcp."+live?.manifest+"."+live?.token;
@@ -1201,7 +1203,7 @@ async function api<T>(path: string, body?: unknown, token=live.token): Promise<T
     body: body instanceof File ? body : JSON.stringify(body)
   });
   const result = await response.json();
-  if (!response.ok) throw Error(result.error || "工作台请求失败 · " + response.status);
+  if (!response.ok) throw Object.assign(Error(result.error || "工作台请求失败 · " + response.status),{status:response.status});
   return result as T;
 }
 function liveBinding() {
@@ -1407,6 +1409,7 @@ function setJobBusy(busy: boolean) {
     document.querySelector<HTMLElement>(".excel-workspace").inert=busy;
     paintExcelSelections();
   }
+  conversationUI?.draw();
 }
 async function startJob(request: JobRequest) {
   if (jobBusy) return tell("请等待当前任务结束。");
@@ -1840,6 +1843,7 @@ function setupLive(skipDraftRecovery=false) {
             mcp.checked=!!mcpGrant;
             mcp.disabled=false;
             updateCodexContext();
+            conversationUI?.draw();
           });
       };
       updateCodexContext();
@@ -1890,6 +1894,16 @@ function setupLive(skipDraftRecovery=false) {
     if (pendingDraft || saving) {event.preventDefault(); event.returnValue = "";}
   });
   $("chat-history").onclick=()=>{ setHistory(!historyOpen); drawMessages(); };
+  for (const id of ["main","dialog","matrix-editor"]) for (const type of ["input","change"])
+    $(id).addEventListener(type,()=>{ conversationView++; });
+  if (live.project) conversationUI=new ConversationUI({project:live.project},()=>{
+    const stage=chatStage();
+    return {...liveBinding(),stage,stageRevision:stageReport(stagePage(stage))?.revision ?? null,
+      matrixRevision:live.matrix?.revision ?? null,keys:codexScope(),conversation:stageChat,
+      includeMatrix:canConfigureMatrix() && !baselineMode,issue:issue?.stage===stage?issue.message:undefined};
+  },scope=>typeof scope.stage==="number"?t(stageNames[stagePage(scope.stage)]):"",true,
+    ()=>JSON.stringify([conversationView,page,current?.key,log.length,live.matrix?.revision,baselineMode,excelView,
+      boundaryView,$<HTMLDialogElement>("dialog").open,$<HTMLDialogElement>("matrix-editor").open]));
   $("open-codex").hidden = !live.project;
   $<HTMLButtonElement>("verify").disabled = !live.project;
   drawMessages();
@@ -1957,7 +1971,8 @@ function setupLive(skipDraftRecovery=false) {
     if (mode !== "chat" && !keys.length) return tell("请选择至少一个对象。");
     if (keys.length>512) return tell(t("请先缩小筛选范围至 512 个对象以内。","Narrow the selection to 512 objects or fewer."));
     if (keys.length > 8 && !confirm(t(`向 Codex 提交 ${keys.length} 个对象？将分 ${Math.ceil(keys.length / 8)} 批运行，可能需要数分钟。`, `Send ${keys.length} objects to Codex? This runs in ${Math.ceil(keys.length / 8)} batches and may take several minutes.`))) return;
-    agentTask(mode, keys, message, mode==="chat"?chatStage():3);
+    if (mode==="chat" && conversationUI && keys.length<=8) conversationUI.send(message);
+    else agentTask(mode, keys, message, mode==="chat"?chatStage():3);
   };
   setJobBusy(jobBusy);
   if (jobId) void pollJob();
@@ -1999,6 +2014,10 @@ function renderContextualActions() {
   messages.scrollTop=messages.scrollHeight;
 }
 function drawMessages() {
+  drawLegacyMessages();
+  conversationUI?.draw();
+}
+function drawLegacyMessages() {
   const messages = $("codex-messages");
   $("chat-more").replaceChildren();
   const configure=canConfigureMatrix();
@@ -2153,12 +2172,12 @@ function studioDisplayUrl(value:string) {
   url.host=location.host;
   return url;
 }
-function extractStudioLinks(content:string) {
+function extractStudioLinks(content:string, validate=studioDisplayUrl) {
   const links=new Map<string,string>();
   const text=content.replace(/\[([^\]\r\n]+)\]\((https?:\/\/[^\s<>\[\]()]+)\)|(https?:\/\/[^\s<>()[\]`，。；、！？“”]+)/gi,
     (match,title:string|undefined,markdownUrl:string|undefined,plainUrl:string|undefined)=>{
       const value=markdownUrl??plainUrl.replace(/[.,;:!?]+$/,"");
-      const url=studioDisplayUrl(value);
+      const url=validate(value);
       if (!url) return match;
       if (title || !links.has(url.href)) links.set(url.href,title||"");
       return plainUrl ? plainUrl.slice(value.length) : "";
@@ -2168,23 +2187,28 @@ function extractStudioLinks(content:string) {
 function boundStudioLink(params:URLSearchParams) {
   return ["manifest","fingerprint","version","matrixRevision"].some(name=>params.has(name));
 }
-function openStudioLink(params:URLSearchParams, fallback:Section|number, fallbackTab?:string) {
+function currentStudioLink(params:URLSearchParams) {
+  return params.get("project")===live.project && params.get("manifest")===live.manifest &&
+    params.get("fingerprint")===data.fingerprint && params.get("version")===String(version) &&
+    (!params.has("matrixRevision") || params.get("matrixRevision")===String(live.matrix?.revision ?? ""));
+}
+function studioLinkTarget(params:URLSearchParams) {
   const rawStage=params.get("stage"), stage=Number(rawStage), view=params.get("view");
   const validStage=!!rawStage?.trim() && stageOrder.includes(stagePage(stage));
-  const bound=boundStudioLink(params);
   const graph=view==="graph" || view==="overview";
   const key=graph ? params.get("key") : null;
   const node=key===null ? undefined : nodes.get(key);
   const boundary=view==="boundary";
+  const available=validStage && isStudioView(view) && (!graph || (stage===3 && model && (key===null || node))) &&
+    (!boundary || (stage===3 && !!data.inputBoundary?.revision)) && (view!=="excel" || (stage===3 && canBrowseExcel()));
+  return {stage,view,validStage,node,boundary,available};
+}
+function openStudioLink(params:URLSearchParams, fallback:Section|number, fallbackTab?:string) {
+  const {stage,view,validStage,node,boundary,available}=studioLinkTarget(params);
   let error="";
-  if (bound && (params.get("project")!==live.project || params.get("manifest")!==live.manifest ||
-      params.get("fingerprint")!==data.fingerprint || params.get("version")!==String(version) ||
-      (params.has("matrixRevision") && params.get("matrixRevision")!==String(live.matrix?.revision ?? "")))) {
+  if (boundStudioLink(params) && !currentStudioLink(params)) {
     error=t("链接中的项目或版本与当前工作台不同。请获取新链接。","The project or version in this link differs from the current workspace. Request a new link.");
-  } else if (view && (!validStage || !isStudioView(view) ||
-      (graph && (stage!==3 || !model || (key!==null && !node))) ||
-      (boundary && (stage!==3 || !data.inputBoundary?.revision)) ||
-      (view==="excel" && (stage!==3 || !canBrowseExcel())))) {
+  } else if (view && !available) {
     error=t("当前项目没有链接所指的内容。","The content requested by this link is unavailable in this project.");
   }
   if (error || !validStage) show(fallback,fallbackTab);
