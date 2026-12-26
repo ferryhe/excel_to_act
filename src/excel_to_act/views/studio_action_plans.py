@@ -25,7 +25,7 @@ _REPORT_VIEWS = {"report": "mdSha256", "json": "jsonSha256", "submitted": "jsonS
                  "approvals": "jsonSha256", "evidence": "jsonSha256"}
 _REVIEW_VIEW_CHANGED = "正在查看的报告仅供查阅。请打开当前报告后再复核或审批。"
 _FORMAL_RUNS = {"step3-input", "step3-submit", "step5-baseline", "step5-variations", "step6-deliver",
-                "step1-rerun", "step2-index", "step4-generate", "step6-candidate", "step7-report"}
+                "step1-rerun", "step2-index", "step4-generate", "step6-candidate", "step7-report", "verify-inputs"}
 _REPLACEMENTS = {"step2-index", "step3-input", "matrix-submit", "step3-submit", "calculation-plan", "step4-generate",
                  "step5-baseline", "step5-variations", "step6-candidate", "step7-report", "human-reject"}
 _STEPS = (1, 2, 3, 0, 4, 5, 6, 7)
@@ -48,6 +48,8 @@ def _catalog(data, stage):
     result = {key: item["label"] for key, item in specs.items()}
     if data["origin"] == "native" and stage == 3:
         draft = live.get("matrix") or {}
+        if data["source"].get("workbook_sha256"):
+            result["verify-inputs"] = "识别并实算验证输入"
         if "step3-input" in specs:
             result["matrix-generate"] = _MATRIX_ACTIONS["matrix-generate"][0]
             if draft and not draft.get("published"):
@@ -160,7 +162,7 @@ def _selections(root, data, fields, intent):
     return selected, outputs
 
 
-def _preview(root, data, stage, intent):
+def _preview(root, data, stage, intent, *, message=""):
     fields, live = _fields(intent), data["live"]
     key, state = intent["id"], _stage(data, stage)
     label = _catalog(data, stage).get(key)
@@ -219,6 +221,23 @@ def _preview(root, data, stage, intent):
                       "review": (draft.get("review") or {}).get("decision")}
             after = {"review": "Codex", "excel": bool(fields)} if key == "matrix-review" else {"report": "input-boundary"}
             formal = formal or bool(fields)
+    elif key == "verify-inputs":
+        outputs = intent.get("outputs", [])
+        if fields or len(outputs) > 1 or any(value not in message for value in outputs):
+            raise ValueError("请提供一个明确的公式输出名称或地址。")
+        _, manifest = workflow.load_workflow(root)
+        if not manifest["source"].get("step1_source_copy_path"):
+            raise ValueError("当前项目没有可用于实算验证的封存工作簿。")
+        source = _checked_source(manifest, data)
+        if outputs:
+            with closing(load_workbook(source, read_only=True)) as workbook:
+                outputs = _formula_outputs(workbook, outputs)
+        scope.update(object=outputs[0] if outputs else label)
+        after = {"outputs": outputs, "excel": True}
+        effects.extend(["native-excel", "input-verification-evidence"])
+        if not outputs:
+            effects.append("choose-verification-output")
+        operation, body = "verify-inputs", {"selectors": outputs, "message": message}
     elif key == "ontology-edit":
         if fields.keys() != {"object", "field", "value"} or not fields["value"].strip():
             raise ValueError("请核对本体对象、字段和取值。")
@@ -343,7 +362,7 @@ class ActionPlans:
         session, request, body, plans = context
         if intent["id"] in _REVIEW_ACTIONS and review_view_changed(data, stage, body.get("displayedReport")):
             raise ValueError(_REVIEW_VIEW_CHANGED)
-        prepared = _preview(root, data, stage, intent)
+        prepared = _preview(root, data, stage, intent, message=body["message"])
         with self.studio.lock:
             if self._session(project, session) is not plans:
                 raise PermissionError("操作会话已变更，请在当前项目重新预览。")
@@ -376,6 +395,8 @@ class ActionPlans:
             shown = {"markdown": result["markdown"], "ontologyReady": bool(result.get("ontologyReady"))}
         if status == "done" and card["action"] == "step1-rerun" and result.get("project"):
             shown = {"project": result["project"]}
+        if status == "done" and card["action"] == "verify-inputs":
+            shown = {"recommendation": result["answer"]}
         if status == "done" and card["action"] in ("matrix-review", "agent-review"):
             review = result.get("review", {}) if card["action"] == "matrix-review" else result
             if review.get("decision") in ("approve", "reject", "uncertain"):
@@ -455,6 +476,10 @@ class ActionPlans:
                 if plan["operation"] == "save":
                     live = data["live"]
                     return {"version": drafts.persist(root, data, live["version"], plan["body"]["packet"])}
+                if plan["operation"] == "verify-inputs":
+                    body = plan["body"]
+                    return self.studio._recommend_inputs(root, body["selectors"], body["message"], body["locale"],
+                                                         log, origin="chat")
                 return self.studio._execute(root, data, plan["operation"], plan["body"].copy(), log)
 
             receipt = self.studio._start_operation(root, current, plan["operation"], plan["body"], execute=execute)

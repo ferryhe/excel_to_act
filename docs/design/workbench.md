@@ -58,7 +58,8 @@ excel-to-act mcp --projects output --project demo --studio-port 8765 --expected-
 | `inspect_workbook` | 按工作表和从 1 开始的行列读取封存副本，单次最多 16 行 12 列。公式值来自保存时的缓存，工具不会打开 Excel 或执行宏 |
 | `search_ontology` | 用业务名、Excel 名、地址或带类型的键查找对象。优先精确匹配，可限定 `input`、`calc`、`output` |
 | `trace_dependencies` | 用搜索返回的键读取本体中的直接上下游、公式和行偏移。根据需要沿相邻键继续。范围限于已建立的本体 |
-| `read_scenarios` | 明确选择 `submitted` 或 `draft`。前者验证已有设计的精确情景与输入边界，后者只返回未提交矩阵。情景值为相对基线的变化 |
+| `read_scenarios` | 明确选择 `submitted` 或 `draft`。前者验证已有设计的精确情景与输入边界，后者只返回未提交矩阵。情景值为相对基线的变化。用 `sourceRevision` 标注情景来源版本，当前提交记录另含 `boundaryRevision` |
+| `read_reconciliation` | 读取已经保存且校验通过的 Excel 对账记录。可按精确的输出和情景 ID 查询。还没有正式对账时，可按精确输出名称或地址查询封存工作簿的已有输入实算记录。查询不启动实算 |
 | `display_artifact` | 返回带版本的本机链接。可看报告、JSON、审批、证据、输入边界、情景、矩阵、本体、计算关系和 Excel。点击链接才展示，不执行流程 |
 | `propose_definition` | 仅单独启动 MCP 并显式加 `--allow-proposals` 时提供。使用搜索结果中的 `manifest`、`fingerprint`、`version` 和原始来源地址。写入一条待确认的业务定义，禁止重命名、改公式、自动采纳或审批 |
 

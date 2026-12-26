@@ -21,7 +21,7 @@ def approve(root, stage):
         workflow.record_decision(root, stage, reviewer, "approve", "Isolated reconciliation fixture")
 
 
-def create_fixture(project, *, formal=True, share_programs=False):
+def create_fixture(project, *, formal=True, share_programs=False, with_ontology=False):
     project.mkdir(parents=True)
     book = Workbook()
     sheet = book.active
@@ -40,8 +40,8 @@ def create_fixture(project, *, formal=True, share_programs=False):
     manifest["mode"] = "synthetic_fixture"
     workflow._write_manifest(root, manifest)
 
-    def stage(number, title, payload, **kwargs):
-        rev = workflow.append_stage_artifact(root, number, f"{title}.json", payload, title, **kwargs)
+    def stage(number, title, payload, *, markdown=None, **kwargs):
+        rev = workflow.append_stage_artifact(root, number, f"{title}.json", payload, markdown or title, **kwargs)
         if number < 5:
             approve(root, number)
         return rev
@@ -55,7 +55,29 @@ def create_fixture(project, *, formal=True, share_programs=False):
     variables = [{"variable_id": name, "consumer_targets": consumers}
                  for name, consumers in (("shared", ["charge", "benefit"]), ("charge_input", ["charge", "benefit"]),
                                          ("benefit_input", ["benefit"]))]
-    design = stage(3, "design", {"design": {"targets": specs, "variables": variables}})
+    design_data = {"design": {"targets": specs, "variables": variables}}
+    if with_ontology:
+        semantic = "3" * 64
+        inputs = {name: {"module": "charge", "boundary_id": name, "binding": "request", "required": True,
+                         "allow_blank": False, "default_policy": None, "allowed_range": None, "external_policy": None,
+                         "variation_axes": {}, "value": {"name": name, "kind": "scalar", "shape": [], "axes": [],
+                                                         "unit": None, "sources": [address], "value_type": None}}
+                  for name, address in (("shared", "Model!A1"), ("charge_input", "Model!B1"))}
+        design_data.update(schema_version="step3.analysis_design.v1", source=manifest["source"], binding_sha256="4"*64,
+                           analysis={"artifacts": {"semantic_plan": {"sha256": semantic}}},
+                           ontology={"schema_version": "step3.ontology.v2", "source_sha256": source_sha,
+                                     "semantic_plan_sha256": semantic, "formula_language": "act.operators.v1",
+                                     "scope": "synthetic", "request_hashes": {}, "dependency_basis": "static",
+                                     "case_ids": [], "inputs": inputs, "calculations": {}, "review": [],
+                                     "outputs": {
+                                         "charge": {"refs": list(inputs), "selector": "CurrentCharge", "result_order": 0,
+                                                    "shape": [], "axes": [], "value_type": None, "unit": None,
+                                                    "start_cells": ["Model!D2"]},
+                                         "benefit": {"refs": ["shared"], "selector": "Benefit", "result_order": 1,
+                                                     "shape": [], "axes": [], "value_type": None, "unit": None,
+                                                     "start_cells": ["Model!E1"]}}})
+    markdown = "\n".join(f"Recorded design fact {index}" for index in range(90)) if with_ontology else None
+    design = stage(3, "design", design_data, markdown=markdown)
     design_sha = design["artifact"]["json_sha256"]
     bundle = root / "stage4" / "bundle"
     targets = ["CurrentCharge", "Benefit"]

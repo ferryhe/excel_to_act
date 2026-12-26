@@ -117,6 +117,12 @@ def test_workspace_restores_exact_scenarios_and_drafts_in_chromium(studio_workfl
     args = {"source": "submitted", "revision": old["revision"], "expected_sha": old["artifact"]["json_sha256"]}
     _, historical = asyncio.run(mcp.call_tool("read_scenarios", {**args, "offset": 65}))
     assert [case["id"] for case in historical["cases"]] == ["earlier-65", "earlier-66"]
+    _, submitted = asyncio.run(mcp.call_tool("read_scenarios", {"source": "submitted"}))
+    _, exact = asyncio.run(mcp.call_tool("read_scenarios", {"source": "submitted", "revision": current["revision"],
+                    "expected_sha": current["artifact"]["json_sha256"]}))
+    assert submitted["revision"] == submitted["boundaryRevision"] == current["revision"] - 1
+    assert submitted["sourceRevision"] == exact["sourceRevision"] == current["revision"]
+    assert submitted["sourceSha256"] == exact["sourceSha256"] == current["artifact"]["json_sha256"]
     records = workflow.load_workflow(root)[1]["stages"]["3"]["revisions"]
     earlier_boundary = next(row for row in records if row["revision"] == old["revision"] - 1)
     _, boundary = asyncio.run(mcp.call_tool("read_scenarios", {

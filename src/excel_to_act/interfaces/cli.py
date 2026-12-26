@@ -1104,6 +1104,7 @@ def mcp_serve(
     expected_manifest: str | None = typer.Option(None, "--expected-manifest", help="Require this workflow hash on each read"),
     allow_proposals: bool = typer.Option(False, "--allow-proposals", help="Allow pending definition suggestions"),
     studio_grant_file: Path | None = typer.Option(None, "--studio-grant-file", hidden=True),
+    studio_capture_file: Path | None = typer.Option(None, "--studio-capture-file", hidden=True),
 ) -> None:
     """Serve project tools over MCP stdio. Read-only by default."""
     try:
@@ -1114,8 +1115,9 @@ def mcp_serve(
         raise typer.BadParameter("Install the optional MCP extra: pip install 'excel-to-act[mcp]'") from exc
     try:
         grant = studio_grant_file.read_text(encoding="utf-8") if studio_grant_file else None
+        capture = studio_capture_file.read_text(encoding="utf-8") if studio_capture_file else None
         server = make_mcp(projects, project, port=studio_port, allow_proposals=allow_proposals,
-                          expected_manifest=expected_manifest, studio_grant=grant)
+                          expected_manifest=expected_manifest, studio_grant=grant, capture=capture)
     except (ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     server.run(transport="stdio")

@@ -527,6 +527,15 @@ aside #live-job .bar,aside #live-job details{padding:7px}
 .workspace-content:is([data-pane=json],[data-pane=graph],[data-pane=overview]){padding:12px}
 .workspace-case-list{overflow:auto;max-height:55vh}
 #workspace-panes.workspace-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.studio-analysis{max-height:calc(100dvh - 120px);overflow:auto;min-width:0;overflow-anchor:none}
+.studio-analysis header{position:sticky;top:0;z-index:1;background:var(--surface);padding:10px 14px}
+.analysis-content{display:grid;gap:12px}
+.analysis-content section{min-width:0}
+.analysis-content pre{max-height:20rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.analysis-table{overflow:auto}
+.analysis-table table{width:100%;border-collapse:collapse}
+.analysis-table td,.analysis-table th{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
+.analysis-table [aria-pressed=true]{background:var(--mint);color:var(--green)}
 @media(max-width:1099px){#workspace-panes.workspace-split{display:block}}
 #codex .guide-next{display:grid;gap:10px;padding:10px 0}
 #codex .guide-next h2{font-size:15px;line-height:1.55}

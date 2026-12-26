@@ -3101,7 +3101,7 @@ function setupLive(skipDraftRecovery = false) {
                 displayedReport, matrixRevision: live.matrix?.revision ?? null, keys: displayedReport ? [] : codexScope(), conversation: stageChat,
                 includeMatrix: canConfigureMatrix() && !baselineMode, issue: issue?.stage === stage ? issue.message : undefined };
         }, scope => typeof scope.stage === "number" ? t(stageNames[stagePage(scope.stage)]) : "", true, () => JSON.stringify([conversationView, page, current?.key, log.length, live.matrix?.revision, baselineMode, excelView,
-            boundaryView, $("dialog").open, $("matrix-editor").open]));
+            boundaryView, workspace?.analysisRequest, $("dialog").open, $("matrix-editor").open]));
     $("open-codex").hidden = !live.project;
     $("verify").disabled = !live.project;
     drawMessages();
@@ -3475,7 +3475,9 @@ function openStudioLink(params, fallback, fallbackTab, asTab = false) {
         if (["graph", "overview", "excel", "matrix", "approvals", "evidence"].includes(kind)) {
             const artifact = workspace.findView(kind === "excel" ? 1 : stage, kind);
             if (artifact) {
-                workspace.open({ ...artifact, key: node?.key });
+                const coordinates = kind === "excel" && params.get("workbookSha") === artifact.digest && params.get("sheet");
+                const key = coordinates ? JSON.stringify([coordinates, Number(params.get("row")), Number(params.get("column"))]) : node?.key;
+                workspace.open({ ...artifact, key });
                 return;
             }
         }
@@ -4505,12 +4507,13 @@ async function previewExcel(panel, tab) {
     };
     tab.localize();
     let grid;
-    async function load(sheet, row = 1) {
+    const [sourceSheet, sourceRow, sourceColumn] = tab.artifact.key ? JSON.parse(tab.artifact.key) : [];
+    async function load(sheet, row = 1, column = 1) {
         picker.disabled = true;
         pageButtons.forEach(b => b.disabled = true);
         status.textContent = t("正在读取工作簿…", "Reading workbook…");
         try {
-            grid = await api("/api/excel", { ...liveBinding(), op: "grid", sheet, row });
+            grid = await api("/api/excel", { ...liveBinding(), op: "grid", sheet, row, column });
             if (!panel.isConnected)
                 return;
             tab.selected = grid.sheet;
@@ -4529,8 +4532,8 @@ async function previewExcel(panel, tab) {
         }
     }
     picker.onchange = () => void load(picker.value);
-    pageButtons.forEach(b => b.onclick = () => void load(grid.sheet, Math.max(1, grid.row + Number(b.dataset.sheetPage) * grid.rowCount)));
-    await load(tab.selected || undefined, tab.scroll || 1);
+    pageButtons.forEach(b => b.onclick = () => void load(grid.sheet, Math.max(1, grid.row + Number(b.dataset.sheetPage) * grid.rowCount), grid.column));
+    await load(tab.selected || sourceSheet, tab.scroll || sourceRow || 1, sourceColumn || 1);
 }
 function paintExcelInspector() {
     const detail = $("excel-inspector"), cell = excelActive;
@@ -4923,6 +4926,17 @@ function currentConversationLink(value, scope) {
         return;
     return url;
 }
+function inputEvidenceLink(value) {
+    const url = new URL(value, location.origin);
+    return url.origin === location.origin && url.pathname === "/api/input-evidence" &&
+        url.searchParams.get("project") === live?.project && url.searchParams.has("run") && url.searchParams.has("sha");
+}
+function openConversationSource(link) {
+    const params = new URL(link.href).searchParams;
+    if (inputEvidenceLink(link.href))
+        return void openRecord(params.toString(), link.textContent);
+    openStudioLink(params, page, excelView ? "excel" : boundaryView ? "boundary" : undefined, true);
+}
 class ConversationUI {
     binding;
     capture;
@@ -4940,6 +4954,7 @@ class ConversationUI {
     preparing = false;
     clearComposer = false;
     visualScopes = new Map();
+    analysis = new Map();
     active;
     timer;
     connectionError;
@@ -5001,16 +5016,38 @@ class ConversationUI {
             }
             if (this.pending?.request === row.request)
                 this.acknowledge();
+            const original = this.visualScopes.get(row.request);
+            if ((row.presentation === "analysis" || row.presentation === undefined && row.analysis?.some(choice => !choice.reason)) &&
+                row.tools.some(tool => tool.resultId) &&
+                original !== undefined && original === this.view() && !row.actionPlan && !row.proposal &&
+                !this.analysis.has(row.request))
+                this.showAnalysis(row);
+            else
+                this.analysis.get(row.request)?.update(row);
             if (!conversationActive(row.status) && this.visualScopes.has(row.request)) {
-                const original = this.visualScopes.get(row.request);
                 this.visualScopes.delete(row.request);
                 if (this.workbook && row.actionPlan)
                     showActionPlan(row.actionPlan);
                 if (this.workbook && row.status === "completed" && !row.proposal && !row.actionPlan && !this.input.value && original === this.view() &&
-                    !row.links.length && !extractStudioLinks(row.answer).links.size && requestedVisual(row.message))
+                    !row.tools.some(tool => tool.resultId) && !row.links.length &&
+                    !extractStudioLinks(row.answer).links.size && requestedVisual(row.message))
                     projectMessage({ role: "assistant", content: row.answer });
             }
         }
+    }
+    showAnalysis(turn) {
+        if (!workspace)
+            return;
+        let pane = this.analysis.get(turn.request);
+        if (!pane) {
+            pane = new StudioAnalysis(turn, (known, more) => api("/api/conversation", {
+                ...this.binding, action: more ? "analysis-more" : "analysis", request: turn.request, known,
+                ...(more ? { result: more } : {}), ...(this.workbook ? { mcpGrant, fingerprint: data.fingerprint } : {})
+            }), this.workbook, () => this.capture().grantVersion);
+            this.analysis.set(turn.request, pane);
+        }
+        workspace.showAnalysis(pane.content);
+        pane.update(turn);
     }
     acknowledge() {
         try {
@@ -5270,7 +5307,7 @@ class ConversationUI {
         const link = event.target.closest("a");
         if (link && this.workbook) {
             event.preventDefault();
-            openStudioLink(new URL(link.href).searchParams, page, excelView ? "excel" : boundaryView ? "boundary" : undefined, true);
+            openConversationSource(link);
             return;
         }
         const button = event.target.closest("button");
@@ -5293,6 +5330,8 @@ class ConversationUI {
             void this.interrupt(turn.request);
         else if (d.conversationRetry && turn)
             this.retry(turn, d.conversationRetry);
+        else if (d.conversationAnalysis !== undefined && turn)
+            this.showAnalysis(turn);
         else if (d.conversationShow !== undefined && turn && this.workbook) {
             projectMessage({ role: "assistant", content: turn.answer });
         }
@@ -5327,6 +5366,9 @@ class ConversationUI {
             ["manifest", "fingerprint", "version", "stage", "stageRevision", "matrixRevision"].every(key => current[key] === original[key]);
     }
     draw() {
+        for (const pane of this.analysis.values())
+            if (pane.content.isConnected)
+                pane.refresh();
         this.sendButton.disabled = this.busy || this.connectionError === "expired" || (this.workbook && jobBusy) ||
             $("chat-mcp").disabled;
         this.cli.disabled = this.sendButton.disabled;
@@ -5352,7 +5394,8 @@ class ConversationUI {
             const lookup = this.workbook ? (turn.transport === "app" ? (value) => currentConversationLink(value, turn.scope) :
                 studioDisplayUrl) : sourceLink;
             const parsed = extractStudioLinks(turn.answer, lookup);
-            const verified = turn.links.map(link => `<a href="${esc(link.url)}">${esc(link.label)}</a>`);
+            const verified = turn.links.map(link => `<a href="${esc(link.url)}">${esc(inputEvidenceLink(link.url) ?
+                t("查看 Excel 逐项实算记录", "View Excel calculation records") : link.label)}</a>`);
             if (this.workbook)
                 for (const [url, title] of parsed.links) {
                     if (turn.transport === "app" && !turn.links.some(link => new URL(link.url, location.origin).href === url))
@@ -5378,7 +5421,8 @@ class ConversationUI {
         ${conversationActive(turn.status) && turn.transport === "app" && !this.stopping ? `<button type="button" data-conversation-interrupt>${t("中断", "Interrupt")}</button>` : ""}
         ${(turn.status === "interrupted" || turn.status === "error") && !this.busy ? `<button type="button" data-conversation-retry="${turn.transport}">${t("重试", "Retry")}</button>
           ${turn.transport === "app" ? `<button type="button" data-conversation-retry="cli">${t("使用 CLI 重试", "Retry with CLI")}</button>` : ""}` : ""}
-        ${turn.status === "completed" && turn.answer && this.workbook && !verified.length ? `<button type="button" data-conversation-show>${t("在中间展示", "Show in center")}</button>` : ""}
+        ${turn.tools.some(tool => tool.resultId) ? `<button type="button" data-conversation-analysis>${t("打开分析", "Open analysis")}</button>` : ""}
+        ${turn.status === "completed" && turn.answer && this.workbook && !verified.length && !turn.tools.some(tool => tool.resultId) ? `<button type="button" data-conversation-show>${t("在中间展示", "Show in center")}</button>` : ""}
         ${proposal ? `<button type="button" data-conversation-proposal data-action="chat-apply">${proposal.action === "configure" ? t("按方案生成草稿", "Generate draft") : t("预览情景修订", "Preview case changes")}</button>` : ""}
         ${turn.actionPlan ? `<button type="button" data-conversation-action-plan>${t("查看操作预览", "Review action preview")}</button>` : ""}
         ${this.suggestionScope(turn) ? `<button type="button" data-conversation-suggestions>${t("查看待确认建议", "Review suggestions")}</button>` : ""}
@@ -5495,8 +5539,10 @@ function drawActionPlan() {
         "invalidate-downstream": t("新版本或退回会使受影响的下游审批失效。", "A new revision or rejection invalidates affected downstream approvals."),
         "invalidate-delivery": t("受影响的现有交付需重新核验。", "Affected delivery must be verified again."),
         "native-excel": t("用本机 Excel 在工作簿副本上实算。", "Runs native Excel on a private workbook copy."),
+        "input-verification-evidence": t("保存独立的输入实算记录。", "Saves a separate record of the input verification."),
+        "choose-verification-output": t("Codex 将从封存工作簿中选择待验证的公式输出。", "Codex will select a formula output in the sealed workbook."),
         "external-excel": t("缺少已确认的外部输入时，可能需要在工作簿副本中用 Excel 重新采集。", "If confirmed external input evidence is missing, this can capture it with Excel on a private workbook copy.") };
-    const title = t(plan.label);
+    const title = plan.action === "verify-inputs" ? t(plan.label, "Identify and verify inputs in Excel") : t(plan.label);
     const stage = plan.stage === 0 ? t("计算分类", "Calculation classification") : t(stageNames[stagePage(plan.stage)]);
     const previouslyChecked = pane.querySelector("[data-plan-acknowledge]")?.checked;
     const canConfirm = plan.status === "pending" && !uncertain && !actionReceipt?.uncertain && !actionPending && !jobBusy;
@@ -5520,6 +5566,7 @@ function drawActionPlan() {
     <p data-plan-status="${plan.status}" role="status">${esc(uncertain ? t("确认结果待核对。请重新连接查看任务状态。", "Confirmation status is unknown. Reconnect to check the job.") : status[plan.status])}</p>
     ${review ? `<p data-plan-verdict="${review.decision}"><strong>${t("独立复核结论", "Independent review verdict")} · ${verdicts[review.decision]}</strong></p>
       ${excelFindings(review.checks)}<p class="matrix-note">${esc(review.answer)}</p>` : ""}
+    ${plan.job?.result?.recommendation ? evidenceMarkup(plan.job.result.recommendation) : ""}
     ${needsReason ? `<p>${t("请在对话中给出复核依据，再生成预览。", "Give your reason in the conversation and regenerate the preview.")}</p>` : ""}
     ${plan.status === "pending" && plan.formal && !uncertain ? `<label class="check"><input type="checkbox" data-plan-acknowledge
       ${previouslyChecked ? "checked" : ""}> ${t("我已核对项目、版本和影响，并确认执行此操作", "I have checked the project, versions and impact and approve this action")}</label>` : ""}
@@ -6915,7 +6962,7 @@ function setupStudioProject(context) {
         selected = step;
     if (!context.error)
         conversationUI = new ConversationUI(binding, () => ({ step: selected?.id ?? null,
-            configRevision: context.revision, grantVersion }), scope => scope.stepTitle ?? (scope.step ? titleOf(scope.step) : context.title));
+            configRevision: context.revision, grantVersion }), scope => scope.stepTitle ?? (scope.step ? titleOf(scope.step) : context.title), false, () => JSON.stringify([selected?.id, workspace?.activeArtifact, workspace?.analysisRequest, fileOpenRequest]));
     draw();
     if (linked)
         openArtifact(step.id, artifact, checksum);
@@ -6947,6 +6994,7 @@ class StudioWorkspace {
     openLatest;
     tabs = [];
     active;
+    analysis;
     split = false;
     mode = "steps";
     category = "";
@@ -7033,7 +7081,7 @@ class StudioWorkspace {
                 workspaceLabels()[artifact.view] || artifact.view;
         return [category && t(category.title, category.english ?? category.title),
             title, artifact.revision && "R" + artifact.revision,
-            artifact.key].filter(Boolean).join(" · ");
+            artifact.view !== "excel" && artifact.key].filter(Boolean).join(" · ");
     }
     heading(tab) {
         const a = tab.artifact, head = tab.content.querySelector("header");
@@ -7048,6 +7096,8 @@ class StudioWorkspace {
             details.title = a.digest;
     }
     open(artifact, text, scenario) {
+        this.analysis?.remove();
+        this.analysis = undefined;
         const same = this.tabs.find(tab => artifactId(tab.artifact) === artifactId(artifact));
         this.active = same ?? this.create({ ...artifact });
         if (!same)
@@ -7081,9 +7131,25 @@ class StudioWorkspace {
             toggleCodex(false, false);
         $("workspace-tabs").querySelector('[data-workspace-action="select"][aria-pressed="true"]')?.focus({ preventScroll: true });
     }
-    home() { this.active = undefined; this.draw(); }
-    get showingArtifact() { return !!this.active; }
-    get activeArtifact() { return this.active?.artifact; }
+    home() { this.analysis?.remove(); this.analysis = undefined; this.active = undefined; this.draw(); }
+    showAnalysis(pane) {
+        if (this.analysis === pane)
+            return;
+        this.analysis?.remove();
+        this.analysis = pane;
+        $("workspace-panes").append(pane);
+        this.draw();
+    }
+    closeAnalysis() {
+        if (!this.analysis)
+            return;
+        this.analysis.remove();
+        this.analysis = undefined;
+        this.draw();
+    }
+    get analysisRequest() { return this.analysis?.dataset.analysisTurn; }
+    get showingArtifact() { return !this.analysis && !!this.active; }
+    get activeArtifact() { return !this.analysis ? this.active?.artifact : undefined; }
     fileDigests(path) {
         return this.tabs.filter(tab => tab.artifact.view === "file" && tab.artifact.path === path && tab.ready && !tab.failed)
             .map(tab => tab.artifact.digest);
@@ -7125,6 +7191,10 @@ class StudioWorkspace {
         const at = Number(control.dataset.tab);
         const tab = this.tabs[at];
         const action = control.dataset.workspaceAction;
+        if (action === "home" || action === "select") {
+            this.analysis?.remove();
+            this.analysis = undefined;
+        }
         if (action === "home")
             this.active = undefined;
         if (action === "select")
@@ -7178,14 +7248,14 @@ class StudioWorkspace {
         step.hidden = this.mode !== "steps" || !content;
         step.innerHTML = content || "";
         const tabs = $("workspace-tabs");
-        tabs.hidden = !this.tabs.length;
-        const second = this.desktop.matches && this.split && this.tabs.find(tab => tab.pinned && tab !== this.active);
-        tabs.innerHTML = `<button data-workspace-action="home" aria-pressed="${!this.active}">${t("工作流", "Workflow")}</button>
+        tabs.hidden = !this.tabs.length && !this.analysis;
+        const second = !this.analysis && this.desktop.matches && this.split && this.tabs.find(tab => tab.pinned && tab !== this.active);
+        tabs.innerHTML = `<button data-workspace-action="home" aria-pressed="${!this.analysis && !this.active}">${t("工作流", "Workflow")}</button>
       ${this.tabs.map((tab, index) => {
             const a = tab.artifact;
             const versioned = a.view === "file" && this.tabs.some(other => other !== tab && other.artifact.path === a.path);
             const label = this.label(a) + (versioned ? " · " + a.digest.slice(0, 8) : "");
-            return `<span class="workspace-tab"><button data-workspace-action="select" data-tab="${index}" aria-pressed="${tab === this.active}">${esc(label)}</button>
+            return `<span class="workspace-tab"><button data-workspace-action="select" data-tab="${index}" aria-pressed="${!this.analysis && tab === this.active}">${esc(label)}</button>
           <button data-workspace-action="pin" data-tab="${index}" aria-pressed="${tab.pinned}" aria-label="${esc(t("固定", "Pin") + " " + label)}">${tab.pinned ? "●" : "○"}</button>
           <button data-workspace-action="close" data-tab="${index}" aria-label="${esc(t("关闭", "Close") + " " + label)}">×</button></span>`;
         }).join("")}
@@ -7194,14 +7264,14 @@ class StudioWorkspace {
         <button class="link" data-workspace-action="step">${t("在步骤中定位", "Locate step")}</button>` : ""}`;
         $("workspace-panes").classList.toggle("workspace-split", !!second);
         const main = $("main"), wasHidden = main.hidden;
-        main.hidden = !!this.active;
+        main.hidden = !!this.active || !!this.analysis;
         if (wasHidden && !main.hidden && live && !data.projectContext) {
             const choice = $("artifact-select");
             if (choice)
                 displayPane(choice.value);
         }
         for (const tab of this.tabs) {
-            const visible = tab === this.active || tab === second;
+            const visible = !this.analysis && (tab === this.active || tab === second);
             tab.content.hidden = !visible;
             tab.content.style.order = tab === second ? "1" : "0";
             if (visible && !tab.ready) {
@@ -7429,4 +7499,444 @@ function setupWorkflowWorkspace() {
     }, category => catalog.steps.filter(row => row.category === category || (category === "inputs" && row.stage === 3))
         .map(row => t(row.stage === 0 ? "计算分类" : stageNames[stagePage(row.stage)])).join(" · "), tab => (tab.artifact.view === "matrix" || tab.artifact.view === "graph") && !!(pendingDraft || saving));
     workspace.draw();
+}
+const analysisValue = (value) => value === undefined ? "—" : JSON.stringify(value);
+function analysisReason(reason) {
+    return {
+        invalidOutput: t("工具输出不符合声明的数据结构。", "Tool output does not match its declared schema."),
+        invalidSchema: t("工具声明的输出结构无效。", "The tool declared an invalid output schema."),
+        invalidFields: t("组件缺少字段、字段类型不符或对象键无效。", "Required fields, field types or object keys are invalid."),
+        invalidRange: t("工具返回的分页范围与记录不一致。", "The reported page range disagrees with the returned records."),
+        versionMismatch: t("结果来源或版本不一致。请重新查询。", "The result source or version differs. Query again."),
+        unknownComponent: t("项目配置指定的组件不可用。", "The component configured by the project is unavailable."),
+        incompatibleComponent: t("助手选择的组件不兼容，已保留原始结果。", "The selected component is incompatible. The original result is available."),
+        missingPayload: t("执行端没有提供可读的原始结果。", "The execution service did not provide a readable original result."),
+        toolError: t("工具查询失败。", "Tool query failed."),
+        pageInterrupted: t("续页未完成，已保留此前结果。", "The next page did not complete. Earlier results remain available."),
+    }[reason] || "";
+}
+function analysisTable(columns, rows, identity) {
+    return rows.length ? `<div class="analysis-table" data-analysis-scroll="table-${esc(identity)}"><table><thead><tr>
+    ${columns.map(name => `<th scope="col">${esc(name)}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map(row => `<tr>${row.map(value => `<td>${value}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
+        : `<p>${t("已加载范围内没有记录。", "There are no records in the loaded range.")}</p>`;
+}
+function analysisPages(pages) {
+    const total = pages[0]?.total;
+    const entries = new Map();
+    for (const page of pages)
+        if (page.total === total) {
+            page.items.forEach((row, index) => { if (!entries.has(page.offset + index))
+                entries.set(page.offset + index, row); });
+        }
+    return { rows: [...entries].sort(([a], [b]) => a - b).map(([, row]) => row), total };
+}
+function analysisMore(pages) {
+    const first = pages[0];
+    if (!first.group || !first.pageable || first.version === null || first.version === undefined)
+        return false;
+    if (first.component === "dependencies")
+        return ["upstream", "downstream"].some(side => {
+            const { rows, total } = analysisPages(pages.map(row => row.data[side]));
+            return rows.length < total;
+        });
+    const field = { table: first.rows, scenarios: "cases", reconciliation: "rows", report: "text" }[first.component];
+    if (!field)
+        return false;
+    const { rows, total } = analysisPages(pages.map(row => ({ offset: row.data.offset, total: row.data.total,
+        items: row.component === "report" ? Array.from(row.data.text) : row.data[field] })));
+    return rows.length < total;
+}
+const analysisComponentId = (row) => row.version == null ? row.resultId : row.group || row.resultId;
+class StudioAnalysis {
+    turn;
+    load;
+    workbook;
+    grantVersion;
+    content = document.createElement("section");
+    results = new Map();
+    field;
+    edge;
+    selected = new Map();
+    state;
+    pending = false;
+    signature = "";
+    scroll = 0;
+    openDetails = new Set();
+    renderKey = "";
+    localKey;
+    constructor(turn, load, workbook, grantVersion) {
+        this.turn = turn;
+        this.load = load;
+        this.workbook = workbook;
+        this.grantVersion = grantVersion;
+        this.content.className = "workspace-artifact panel studio-analysis";
+        this.content.dataset.analysisTurn = turn.request;
+        this.localKey = `studio.analysis.${turn.project}.${turn.request}`;
+        try {
+            const saved = JSON.parse(sessionStorage.getItem(this.localKey) || "{}");
+            this.field = saved.field;
+            this.edge = saved.edge;
+            this.scroll = saved.scroll ?? 0;
+            this.selected = new Map(saved.selected ?? []);
+        }
+        catch { /* Components remain usable without storage. */ }
+        this.content.onclick = event => {
+            const link = event.target.closest("a[data-analysis-link]");
+            if (link && this.workbook) {
+                event.preventDefault();
+                openConversationSource(link);
+                return;
+            }
+            const control = event.target.closest("button");
+            if (!control)
+                return;
+            if (control.hasAttribute("data-analysis-close"))
+                return workspace?.closeAnalysis();
+            const d = control.dataset;
+            if (d.analysisMore)
+                return void this.fetch(d.analysisMore);
+            if (d.analysisObject && d.analysisTrace)
+                this.edge = { trace: d.analysisTrace, key: d.analysisObject };
+            if (d.analysisRecord)
+                this.selected.set(d.analysisResult, d.analysisRecord);
+            this.save();
+            this.draw();
+        };
+        this.content.onchange = event => {
+            const field = event.target.closest("[data-analysis-field]");
+            if (field) {
+                this.field = field.value;
+                this.save();
+                this.draw();
+            }
+        };
+        this.content.addEventListener("scroll", () => {
+            this.scroll = this.content.scrollTop;
+            this.save();
+        });
+        this.content.addEventListener("toggle", event => {
+            const details = event.target;
+            if (details.dataset.analysisDetails) {
+                if (details.open)
+                    this.openDetails.add(details.dataset.analysisDetails);
+                else
+                    this.openDetails.delete(details.dataset.analysisDetails);
+            }
+        }, true);
+    }
+    save() {
+        try {
+            sessionStorage.setItem(this.localKey, JSON.stringify({ field: this.field, edge: this.edge, scroll: this.scroll,
+                selected: [...this.selected] }));
+        }
+        catch { /* The current pane still owns its controls. */ }
+    }
+    update(turn) {
+        this.turn = turn;
+        if (this.content.isConnected)
+            this.refresh();
+    }
+    refresh() {
+        const signature = this.currentSignature();
+        if (signature !== this.signature && !this.pending) {
+            this.signature = signature;
+            void this.fetch();
+        }
+        const local = JSON.stringify([studioLocale, !!$("chat-mcp").checked]);
+        if (local !== this.renderKey) {
+            this.renderKey = local;
+            this.draw();
+        }
+    }
+    currentSignature() {
+        const scope = this.workbook ? [mcpGrant, live.manifest, version, live.matrix?.revision] :
+            [$("chat-mcp").checked, this.grantVersion()];
+        return JSON.stringify([scope, this.turn.status, this.turn.tools.map(tool => tool.resultId).filter(Boolean)]);
+    }
+    async fetch(more) {
+        if (this.pending)
+            return;
+        this.pending = true;
+        const before = this.currentSignature();
+        try {
+            const reply = await this.load([...this.results.keys()], more);
+            this.state = reply;
+            if (reply.expired)
+                this.results.clear();
+            for (const result of reply.results)
+                this.results.set(result.resultId, result);
+        }
+        catch (error) {
+            if (error.status === 401 || error.status === 403) {
+                this.state = { results: [], expired: true };
+                this.results.clear();
+            }
+            else {
+                this.state = { ...this.state, results: [], reason: "pageInterrupted" };
+                this.signature = "";
+            }
+        }
+        finally {
+            this.pending = false;
+            if (this.content.isConnected) {
+                this.draw();
+                if (before !== this.currentSignature())
+                    this.refresh();
+            }
+        }
+    }
+    links(links = []) {
+        return links.map(({ url, label }) => `<a data-analysis-link href="${esc(url)}">${esc(inputEvidenceLink(url) ?
+            t("查看 Excel 逐项实算记录", "View Excel calculation records") : t(label, workspaceLabels()[label] || label))}</a>`).join(" · ");
+    }
+    range(size, total) {
+        const active = conversationActive(this.turn.status);
+        const incomplete = total === undefined || size < total;
+        return `<p class="muted">${esc(t(`已加载 ${size}${total === undefined ? "" : ` / ${total}`}`, `Loaded ${size}${total === undefined ? "" : ` / ${total}`}`))}${incomplete && total !== undefined
+            ? ` · ${active ? t("仍在查询", "Query in progress") : this.turn.status === "interrupted" ? t("已中断", "Interrupted") :
+                t("范围未完整", "Incomplete range")}` : ""}</p>`;
+    }
+    groups() {
+        const order = this.state?.choices?.map(choice => choice.result) || [];
+        const ranked = Array.from(this.results.values()).sort((a, b) => (order.includes(a.resultId) ? order.indexOf(a.resultId) : order.length) -
+            (order.includes(b.resultId) ? order.indexOf(b.resultId) : order.length));
+        const groups = new Map();
+        for (const row of ranked) {
+            if (!row.data && row.component !== "text" && row.component !== "error")
+                continue;
+            const id = analysisComponentId(row);
+            const prior = groups.get(id);
+            if (!prior)
+                groups.set(id, [row]);
+            else if (prior[0].version !== null && prior[0].version !== undefined && row.version === prior[0].version &&
+                row.component === prior[0].component)
+                prior.push(row);
+            else
+                groups.set(row.resultId, [{ ...row, group: undefined, reason: "versionMismatch" }]);
+        }
+        return Array.from(groups.values());
+    }
+    coverage(groups) {
+        const sources = groups.filter(rows => rows[0].component === "scenarios" && !rows[0].reason);
+        const drafts = sources.filter(rows => rows[0].data.source === "draft");
+        const submissions = sources.filter(rows => rows[0].data.source === "submitted");
+        if (drafts.length !== 1 || submissions.length !== 1)
+            return "";
+        const [draft, submitted] = [drafts[0], submissions[0]].map(rows => {
+            const inputs = rows[0].data.inputs;
+            const { rows: cases, total } = analysisPages(rows.map(row => ({
+                offset: row.data.offset, total: row.data.total, items: row.data.cases
+            })));
+            const actual = (input, test) => Object.hasOwn(test.values, input.address) ? test.values[input.address] : input.base;
+            const values = new Map();
+            for (const input of inputs) {
+                const tested = new Map();
+                for (const test of cases) {
+                    const token = analysisValue(actual(input, test));
+                    if (!tested.has(token))
+                        tested.set(token, []);
+                    tested.get(token).push(test.id);
+                }
+                values.set(input.address, tested);
+            }
+            const combinations = new Map();
+            const fields = [...inputs].sort((a, b) => a.address.localeCompare(b.address));
+            for (const test of cases) {
+                const key = JSON.stringify(fields.map(input => [input.address, actual(input, test)]));
+                if (!combinations.has(key))
+                    combinations.set(key, []);
+                combinations.get(key).push(test.id);
+            }
+            return { values, combinations, cases, total, links: rows[0].links, revision: rows[0].data.sourceRevision };
+        });
+        const addresses = [...new Set([...draft.values.keys(), ...submitted.values.keys()])];
+        const partial = draft.cases.length !== draft.total || submitted.cases.length !== submitted.total;
+        const vectors = [...draft.cases, ...submitted.cases].some(row => Object.keys(row.changedVectors || {}).length);
+        const scoped = this.field ? addresses.filter(address => address === this.field) : addresses;
+        const detail = scoped.flatMap(address => {
+            const d = draft.values.get(address) || new Map();
+            const s = submitted.values.get(address) || new Map();
+            return [...new Set([...s.keys(), ...d.keys()])].filter(value => !s.has(value) || !d.has(value)).map(value => [
+                `<code>${esc(address)}</code>`, esc(value), esc(s.get(value)?.join(", ") || "—"), esc(d.get(value)?.join(", ") || "—"),
+            ]);
+        });
+        const combinations = [...new Set([...submitted.combinations.keys(), ...draft.combinations.keys()])]
+            .filter(key => addresses.length > 1 && !this.field && (!submitted.combinations.has(key) || !draft.combinations.has(key)))
+            .map(key => [esc(JSON.parse(key).map(([address, value]) => address + " = " + analysisValue(value)).join(" · ")),
+            esc(submitted.combinations.get(key)?.join(", ") || "—"), esc(draft.combinations.get(key)?.join(", ") || "—")]);
+        return `<section class="panel pad" data-analysis-coverage><h2>${t("情景覆盖差异", "Scenario coverage difference")}</h2>
+      ${partial ? `<p class="warning">${t("两版仅比较已加载情景，未加载范围仍未知。", "This comparison covers loaded scenarios. Unloaded coverage is unknown.")}</p>` : ""}
+      ${vectors ? `<p>${t("外部向量只有变更计数，以下比较限于标量输入。", "External vectors provide change counts. This comparison covers scalar inputs.")}</p>` : ""}
+      <p>${t("已提交", "Submitted")}${submitted.revision != null ? ` · R${esc(String(submitted.revision))}` : ""} ·
+      ${submitted.cases.length} / ${submitted.total} · ${this.links(submitted.links)}
+      <br>${t("草稿", "Draft")} · ${draft.cases.length} / ${draft.total} · ${this.links(draft.links)}</p>
+      <label>${t("筛选输入", "Filter input")} <select data-analysis-field><option value="">${t("全部输入", "All inputs")}</option>
+      ${addresses.map(address => `<option value="${esc(address)}"${this.field === address ? " selected" : ""}>${esc(address)}</option>`).join("")}</select></label>
+      ${detail.length ? analysisTable([t("输入地址", "Input address"), t("实际测试值", "Tested value"),
+            t("已提交情景", "Submitted cases"), t("草稿情景", "Draft cases")], detail, "scenario-coverage") :
+            `<p>${t("已加载范围内未发现测试值差异。", "No test-value differences in the loaded scenarios.")}</p>`}
+      ${combinations.length ? analysisTable([t("输入值组合", "Input value combination"),
+            t("已提交情景", "Submitted cases"), t("草稿情景", "Draft cases")], combinations, "scenario-combinations") : ""}
+    </section>`;
+    }
+    component(pages, selected) {
+        const first = pages[0], a = first.data;
+        const identity = analysisComponentId(first);
+        if (first.component === "error" || first.component === "text")
+            return first.text ? `<pre>${esc(first.text)}</pre>` : "";
+        const raw = () => `<pre>${esc(JSON.stringify(a, null, 2))}</pre>`;
+        let body = "";
+        switch (first.component) {
+            case "table": {
+                const pagesMade = pages.map(row => ({ items: row.data[row.rows], offset: row.data.offset ?? 0,
+                    total: row.data.total ?? row.data[row.rows].length }));
+                const { rows, total } = analysisPages(pagesMade);
+                const suggested = this.state?.choices?.find(choice => pages.some(row => row.resultId === choice.result))?.key;
+                const selectedKey = this.selected.get(identity) ?? (suggested === undefined ? undefined : analysisValue(suggested));
+                const record = first.key && rows.find(row => analysisValue(row[first.key]) === selectedKey);
+                body = this.range(rows.length, a.total === undefined ? undefined : total) + analysisTable(first.columns.concat(first.key ? [t("记录", "Record")] : []), rows.map(row => first.columns.map(col => esc(analysisValue(row[col]))).concat(first.key ? [
+                    `<button type="button" data-analysis-result="${esc(identity)}" data-analysis-record="${esc(analysisValue(row[first.key]))}"
+              aria-pressed="${row === record}">${esc(analysisValue(row[first.key]))}</button>`
+                ] : [])), identity);
+                if (record)
+                    body += `<pre data-analysis-record-detail>${esc(JSON.stringify(record, null, 2))}</pre>`;
+                break;
+            }
+            case "scenarios": {
+                const { rows, total } = analysisPages(pages.map(row => ({ items: row.data.cases, offset: row.data.offset, total: row.data.total })));
+                const fields = a.inputs.filter(input => !this.field || this.field === input.address);
+                body = `<p>${a.source === "draft" ? t("未提交草稿", "Unsubmitted draft") : t("已提交情景", "Submitted scenarios")}</p>`
+                    + this.range(rows.length, total) + analysisTable([t("情景", "Scenario"), ...fields.map(field => field.address)], rows.map(row => [esc(String(row.id)), ...fields.map(field => esc(analysisValue(Object.hasOwn(row.values, field.address) ? row.values[field.address] : field.base)))]), identity);
+                break;
+            }
+            case "dependencies": {
+                body = `<h3>${esc(a.object.fields?.label || a.object.key)}</h3>
+          <p>${t("直接依赖来自公式或本体记录。数值影响仍需实算验证。", "Direct dependencies come from formulas or ontology records. Numerical impact requires a verified run.")}</p>`;
+                for (const direction of ["upstream", "downstream"]) {
+                    const { rows, total } = analysisPages(pages.map(row => row.data[direction]));
+                    body += `<h4>${direction === "upstream" ? t("上游输入", "Upstream inputs") : t("下游对象", "Downstream objects")}</h4>`
+                        + this.range(rows.length, total) + analysisTable([t("对象", "Object"), t("引用地址", "Source addresses"), t("行偏移", "Row offsets")], rows.map(row => [`<button type="button" data-analysis-trace="${esc(analysisComponentId(first))}" data-analysis-object="${esc(row.key)}"
+              aria-pressed="${this.edge?.trace === analysisComponentId(first) && this.edge.key === row.key}">${esc(row.fields?.label || row.key)}</button>`,
+                        esc(row.sources.join(" · ")), esc(row.offsets.join(" · "))]), identity + "-" + direction);
+                }
+                break;
+            }
+            case "cells": {
+                const linked = selected?.workbook && selected.workbook === a.workbookSha256;
+                const addresses = linked ? [...selected.object.sources, ...selected.root.sources] : [];
+                const cells = linked ? a.cells.filter(cell => addresses.includes(cell.address)) : a.cells;
+                body = `<p>${esc(a.sheet)} · ${t("保存时的值和封存公式", "Saved values and sealed formulas")}</p>` +
+                    (linked && !cells.length ? `<p>${t("此区域没有已选对象的精确地址。", "This window has no exact address for the selected object.")}</p>` : "") +
+                    analysisTable([t("单元格", "Cell"), t("公式", "Formula"), t("保存值", "Saved value")], cells.map(cell => [esc(cell.address), `<code>${esc(cell.formula)}</code>`, esc(cell.value || "—")]), identity);
+                break;
+            }
+            case "report": {
+                const { rows, total } = analysisPages(pages.map(row => ({ items: Array.from(row.data.text), offset: row.data.offset, total: row.data.total })));
+                body = this.range(rows.length, total) + pages.map(row => `<pre data-analysis-scroll="report-${esc(row.resultId)}" data-analysis-offset="${row.data.offset}">${esc(row.data.text)}</pre>`).join("");
+                break;
+            }
+            case "reconciliation": {
+                if (a.scope === "case_selection")
+                    return `<p>${t("需要选择已有情景。", "Select an existing saved case.")} ·
+          ${esc(a.caseIds.join(", "))}${a.caseTotal > a.caseIds.length ? ` · ${a.caseTotal}` : ""}</p>`;
+                if (a.status === "evidence_missing") {
+                    const reason = reconciliationMessage(a.evidence_reason || a.reason);
+                    body = `<p class="warning">${t("此运行缺少可核验的证据。", "This run lacks verifiable evidence.")}${a.case_id ? ` · ${esc(a.case_id)}` : ""}
+            ${reason ? `<br>${esc(reason)}` : ""}</p>`;
+                    break;
+                }
+                const { rows, total } = analysisPages(pages.map(row => ({ items: row.data.rows, offset: row.data.offset, total: row.data.total })));
+                if (a.scope === "input_verification") {
+                    const inputs = !selected ? rows : selected.workbook === a.workbookSha256 &&
+                        selected.root.sources.includes(String(a.targetAddress)) ? rows.filter(row => selected.object.sources.includes(String(row.address))) : [];
+                    const status = (row) => row.valid ? (row.changed ? t("有变化", "Changed") : t("无变化", "Unchanged")) :
+                        t("测试无效", "Invalid test");
+                    body = `<p>${t("已保存的 Excel 输入实算", "Saved Excel input verification")} · ${esc(String(a.target))} ·
+            <code>${esc(String(a.targetAddress))}</code></p>
+            <p>${t("基线", "Baseline")} ${esc(analysisValue(a.baseline))} ·
+              ${t("恢复后", "Restored")} ${esc(analysisValue(a.restored))}</p>` + this.range(rows.length, total) +
+                        (selected && !inputs.length ? `<p>${t("已加载回执没有与所选输入和输出匹配的测试。", "The loaded receipt has no test matching the selected input and output.")}</p>` :
+                            analysisTable([t("输入", "Input"), t("编号", "Case"), t("原值", "Base"), t("测试值", "Tested value"),
+                                t("Excel 实算输出", "Excel output"), t("结果", "Result")], inputs.map(row => [...["address", "case"].map(key => esc(String(row[key]))),
+                                ...["base", "value", "excel"].map(key => esc(analysisValue(row[key]))), esc(status(row))]), identity));
+                    break;
+                }
+                const targetRows = selected?.root.sources.length ? rows.filter(row => typeof row.address === "string" && selected.root.sources.includes(row.address)) : rows;
+                const reads = targetRows.some(row => a.dependencies[String(row.target)]?.active_reads?.some(read => selected?.object.sources.some(address => read.addresses.includes(address))));
+                body = `<p>${t("已保存的 Excel 实算与模型对账", "Saved Excel run and model reconciliation")}${a.case_id ? ` · ${esc(a.case_id)}` : ""}</p>`
+                    + this.range(rows.length, total) + (selected ? `<p>${reads ?
+                    t("此实算记录观察到所选输入被读取。", "This run observed a read of the selected input.") :
+                    t("已加载的运行记录未能核实所选输入。", "The loaded run records do not verify the selected input.")}</p>` : "")
+                    + analysisTable([t("输出", "Output"), t("来源地址", "Source address"), "Excel", t("模型", "Model"), t("差异", "Difference")], targetRows.map(row => ["target", "address", "excel", "python", "delta"].map(key => esc(analysisValue(row[key])))), identity);
+                break;
+            }
+            case "artifact":
+                body = first.links?.length ? "" : raw();
+                break;
+            default: return raw();
+        }
+        return body + `<details data-analysis-details="${esc(identity)}"${this.openDetails.has(identity) ? " open" : ""}>
+      <summary>${t("原始结果", "Original result")}</summary>${pages.map(row => `<pre data-analysis-scroll="raw-${esc(row.resultId)}">${esc(JSON.stringify(row.data, null, 2))}</pre>`).join("")}</details>`;
+    }
+    draw() {
+        const focus = document.activeElement;
+        const control = this.content.contains(focus) && Array.from(focus.attributes).filter(attr => attr.name.startsWith("data-analysis-"));
+        const scrolls = new Map(Array.from(this.content.querySelectorAll("[data-analysis-scroll]"), node => [node.dataset.analysisScroll, [node.scrollTop, node.scrollLeft]]));
+        const groups = this.groups();
+        const choices = this.state?.choices || [];
+        if (this.field === undefined)
+            this.field = choices.find(choice => typeof choice.key === "string" && groups.some(rows => rows[0].component === "scenarios" && rows.some(row => row.resultId === choice.result) &&
+                rows[0].data.inputs.some(input => input.address === choice.key)))?.key;
+        if (!this.edge)
+            for (const choice of choices) {
+                const trace = groups.find(rows => rows[0].component === "dependencies" && rows.some(row => row.resultId === choice.result) &&
+                    rows.some(row => [...row.data.upstream.items, ...row.data.downstream.items].some(node => node.key === choice.key)));
+                if (trace && typeof choice.key === "string") {
+                    this.edge = { trace: analysisComponentId(trace[0]), key: choice.key };
+                    break;
+                }
+            }
+        let selected;
+        const trace = groups.find(rows => rows[0].component === "dependencies" && analysisComponentId(rows[0]) === this.edge?.trace);
+        if (trace) {
+            const object = trace.flatMap(({ data: a }) => [...a.upstream.items, ...a.downstream.items]).find(node => node.key === this.edge.key);
+            if (object)
+                selected = { object, root: trace[0].data.object, workbook: trace[0].data.workbookSha256 };
+        }
+        const unavailable = this.state?.expired || !$("chat-mcp").checked;
+        this.content.innerHTML = `<header class="bar"><h2>${esc(this.turn.message)}</h2><button type="button" data-analysis-close>
+      ${t("返回工作台", "Back to workspace")}</button></header>
+      <div class="analysis-content pad">
+      ${unavailable ? `<p class="warning">${t("查询授权或来源版本已变化。重新查询以获取当前证据。", "The query grant or source version changed. Query again for current evidence.")}</p>
+        <p>${this.links((this.state?.links || this.turn.links).filter(link => inputEvidenceLink(link.url) ||
+            new URL(link.url, location.origin).searchParams.has(this.workbook ? "recordRevision" : "artifactSha256")))}</p>` :
+            `${this.state?.reason ? `<p class="warning">${esc(analysisReason(this.state.reason))}</p>` : ""}
+        ${!groups.length ? `<p>${conversationActive(this.turn.status) ? t("正在获取工具结果…", "Waiting for tool results…") :
+                t("没有可读取的原始工具结果。可以在对话中查看答复和可用的来源。", "No original tool result is available. The answer and available sources are in the conversation.")}</p>` : ""}
+        ${this.coverage(groups)}
+        ${groups.map(rows => {
+                const first = rows[0], reason = first.reason || choices.find(choice => choice.result === first.resultId)?.reason;
+                return `<section class="panel pad" data-analysis-component="${esc(first.component)}"><h3><code>${esc(first.service)}/${esc(first.tool)}</code></h3>
+            <p class="row"><small>${first.version !== null && first.version !== undefined ? `${t("来源版本", "Source version")} · ${esc(String(first.version))}` :
+                    t("本次查询范围 · 未提供来源版本", "This query only · no source version reported")}</small> ${this.links(first.links)}</p>
+            ${reason ? `<p class="warning">${esc(analysisReason(reason))}</p>` : ""}
+            ${this.component(rows, selected)}
+            ${!conversationActive(this.turn.status) && analysisMore(rows)
+                    ? `<button type="button" data-analysis-more="${esc(first.resultId)}">${t("读取下一页", "Load next page")}</button>` : ""}
+            </section>`;
+            }).join("")}`}
+      </div>`;
+        if (control && control.length) {
+            const selector = control.map(a => `[${a.name}="${CSS.escape(a.value)}"]`).join("");
+            this.content.querySelector(selector)?.focus({ preventScroll: true });
+        }
+        for (const node of this.content.querySelectorAll("[data-analysis-scroll]")) {
+            const position = scrolls.get(node.dataset.analysisScroll);
+            if (position)
+                node.scrollTo(position[1], position[0]);
+        }
+        if (this.content.scrollTop !== this.scroll)
+            this.content.scrollTop = this.scroll;
+    }
 }

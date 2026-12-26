@@ -11,8 +11,10 @@ from urllib.request import ProxyHandler, Request, build_opener
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
-from mcp.server.fastmcp import FastMCP
-from mcp.types import CallToolResult, ToolAnnotations
+from mcp.server.fastmcp import Context, FastMCP
+from mcp.types import CallToolRequest, CallToolRequestParams, CallToolResult, ClientRequest, ToolAnnotations
+
+from excel_to_act.views.studio_analysis import tool_error, validate_result
 
 
 @asynccontextmanager
@@ -55,24 +57,33 @@ async def call(definition, name, arguments, authorize):
             async for tool in _read_only_tools(session, definition["readOnlyTools"]):
                 if tool.name == name:
                     authorize()
-                    result = await session.call_tool(name, arguments=arguments)
+                    # Keep the listed schema and the original error response from this connection.
+                    reply = await session.send_request(ClientRequest(CallToolRequest(
+                        params=CallToolRequestParams(name=name, arguments=arguments))), CallToolResult)
+                    result = validate_result(reply.model_dump(mode="json", by_alias=True, exclude_none=True),
+                                             tool.outputSchema)
                     break
     except Exception as exc:
-        raise ValueError("项目查询未完成。请确认授权和 MCP 服务状态后重试。") from exc
+        if isinstance(exc, PermissionError):
+            raise
+        return tool_error("项目查询未完成。请确认授权和 MCP 服务状态后重试。")
     if result is None:
         raise PermissionError("MCP 服务没有当前获准的只读工具。")
-    return result.model_dump(mode="json", by_alias=True, exclude_none=True)
+    return result
 
 
-def make_bridge(port, context, grant):
+def make_bridge(port, context, grant, capture=None):
     bridge = FastMCP("studio-project", log_level="WARNING")
     loopback = build_opener(ProxyHandler({}))
 
     @bridge.tool(annotations=ToolAnnotations(readOnlyHint=True))
-    def query_project_tool(tool: str, arguments: dict) -> CallToolResult:
+    def query_project_tool(tool: str, arguments: dict, ctx: Context) -> CallToolResult:
         """Call one listed read-only tool for the current project using service-id/tool-name."""
+        body = {"context": context, "tool": tool, "arguments": arguments}
+        if capture:
+            body.update(capture=capture, callId=ctx.request_id)
         request = Request(f"http://127.0.0.1:{port}/api/project-query",
-                          data=json.dumps({"context": context, "tool": tool, "arguments": arguments}).encode(),
+                          data=json.dumps(body).encode(),
                           headers={"Authorization": f"Bearer {grant}", "Content-Type": "application/json"})
         try:
             with loopback.open(request, timeout=50) as response:

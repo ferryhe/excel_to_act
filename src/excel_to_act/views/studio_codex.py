@@ -92,13 +92,22 @@ def _executable() -> str:
     return found
 
 
-def _mcp_config(workflow: str, port: int, manifest: str, grant_file: Path) -> str:
+def _mcp_config(workflow: str, port: int, manifest: str, grant_file: Path, capture_file: Path | None = None) -> str:
     project = Path(workflow).resolve().parent
     args = ["-m", "excel_to_act.interfaces.cli", "mcp", "--projects", str(project.parent),
             "--project", project.name, "--studio-port", str(port), "--expected-manifest", manifest,
             "--studio-grant-file", str(grant_file)]
-    return ("mcp_servers.excel_to_act={command=" + json.dumps(sys.executable, ensure_ascii=False)
-            + ",args=" + json.dumps(args, ensure_ascii=False) + ",startup_timeout_sec=30,required=true}")
+    if capture_file:
+        args += ["--studio-capture-file", str(capture_file)]
+    return _stdio_config("excel_to_act", args)
+
+
+def _stdio_config(name, args):
+    source = Path(__file__).resolve().parents[2]
+    return (f"mcp_servers.{name}={{command=" + json.dumps(sys.executable, ensure_ascii=False)
+            + ",args=" + json.dumps(args, ensure_ascii=False)
+            + ",env={PYTHONPATH=" + json.dumps(str(source), ensure_ascii=False)
+            + "},startup_timeout_sec=30,required=true}")
 
 
 def _prompt(task, response_schema, *, excel_tools=False, project_tools=False, dynamic_tools=False):
@@ -141,11 +150,35 @@ def _prompt(task, response_schema, *, excel_tools=False, project_tools=False, dy
             "复核没有发现且证据充分时用 approve，有具体验收问题时用 reject，证据不足时用 uncertain。"
             "阶段复核限于当前产物的证据摘要，不代表重新执行模型或人类确认，不返回对象修订建议。\n"
         )
+    if "analysis" in response_schema["properties"]:
+        intro += (
+            "先读取同一项目的对话历史。追问已有答案中的单个事实（例如第二个来源的年份）时，直接用已给出的事实和来源，"
+            "不要重复查询，也不要切换分析界面。presentation 用 answer 回答单个事实或普通问答，"
+            "只有需要组织新的比较、关系或多项交互证据时才用 analysis。是否调用过工具与该选择无关。"
+        )
+        if excel_tools:
+            intro += (
+                "情景比较分别读 draft 和 submitted，从 offset=0 开始，"
+                "情景版本按 sourceRevision 表述。boundaryRevision 是输入边界的版本，与已提交情景来源版本分别标注。"
+                "只讨论已加载范围。查某输出依赖时，先 search_ontology 找准确键，再 trace_dependencies；"
+                "按同一来源的工作表和坐标读取目标公式和直接上游，用准确输出名称或地址调用 read_reconciliation。"
+                "input_verification 是已保存的第 3 步输入单变量实算，只说明报告里实际测试的值和输出，不是第 6 步正式对账。"
+                "如返回 caseIds，可选范围内的已保存 case_id 再读取。"
+                "无已保存实算请说明待验证；依赖和缓存值无法证明实算影响。"
+            )
+        intro += (
+            "新分析的工具返回 Studio evidence reference 时，"
+            "可在 analysis 里按显示顺序列 {result, component, key}。result 必须是本轮收到的原始引用；"
+            "component 可用 table、json、text、scenarios、dependencies、cells、reconciliation、report、artifact，"
+            "不确定可留空。key 仅用结果中已明确的对象键或输入地址，未选留空。"
+            "只回答一个已知事实时 analysis 留空。只作分析时不要请求任何操作。"
+            "工具结果由工作台展示，answer 给出解释与范围，不重复生成数据表。\n"
+        )
     return intro + json.dumps(task, ensure_ascii=False)
 
 
 def _invoke(task: dict, *, response_schema: dict = _OUTPUT, excel_tools: tuple[str, int, str, str] | None = None,
-            project_tools: tuple[int, str, str] | None = None) -> Any:
+            project_tools: tuple[int, str, str] | None = None, capture: str | None = None) -> Any:
     with TemporaryDirectory(prefix="excel-to-act-codex-") as work:
         schema = Path(work) / "response-schema.json"
         output = Path(work) / "response.json"
@@ -155,13 +188,15 @@ def _invoke(task: dict, *, response_schema: dict = _OUTPUT, excel_tools: tuple[s
             workflow, port, manifest, grant = excel_tools
             grant_file = Path(work) / "excel-query.txt"
             grant_file.write_text(grant, encoding="utf-8")
-            mcp_config = _mcp_config(workflow, port, manifest, grant_file)
+            capture_file = Path(work) / "studio-capture.txt" if capture else None
+            if capture_file:
+                capture_file.write_text(capture, encoding="utf-8")
+            mcp_config = _mcp_config(workflow, port, manifest, grant_file, capture_file)
         elif project_tools:
             binding = Path(work) / "project-query.json"
-            binding.write_text(json.dumps(project_tools), encoding="utf-8")
+            binding.write_text(json.dumps([*project_tools, capture] if capture else project_tools), encoding="utf-8")
             args = ["-m", "excel_to_act.interfaces.studio_project_mcp", str(binding)]
-            mcp_config = ("mcp_servers.studio_project={command=" + json.dumps(sys.executable, ensure_ascii=False)
-                          + ",args=" + json.dumps(args, ensure_ascii=False) + ",startup_timeout_sec=30,required=true}")
+            mcp_config = _stdio_config("studio_project", args)
         command = [
             _executable(), "--ask-for-approval", "never", "exec",
             "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
@@ -645,6 +680,9 @@ def _conversation(task, data, stage, invoke):
         task["task"] += (
             "只选择 workflowActions.available 中与用户本次明确要求的修改或执行匹配的一项，生成待确认预览。"
             "询问、解释和仅核对现有证据时用 answer。不要声称运行、提交或审批已发生。"
+            "只有用户明确要求开始识别和分类输入、倒推或进行新的 Excel 实算验证时选 verify-inputs。"
+            "该操作只生成预览，presentation 用 answer（若有该字段）。fields 和 inputs 留空，"
+            "outputs 只填写用户原文明确指定的单个 Excel 名称或地址，没有则留空。"
             "明确选了至少一个源输入和输出时，优先用 matrix-generate。inputs 保留准确的 Sheet!地址，"
             "outputs 保留准确的名称或地址。fields 用输入地址作为 name，value 写用户明确指定的变化值，"
             "多个值用换行分隔。没有给定变化值时该地址不必写入 fields，预览会列出 Excel 对应候选值。"

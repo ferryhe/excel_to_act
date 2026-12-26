@@ -39,6 +39,7 @@ let workspace:StudioWorkspace|undefined;
 class StudioWorkspace {
   private tabs:WorkspaceTab[]=[];
   private active:WorkspaceTab|undefined;
+  private analysis:HTMLElement|undefined;
   private split=false;
   private mode="steps";
   private category="";
@@ -122,7 +123,7 @@ class StudioWorkspace {
       workspaceLabels()[artifact.view] || artifact.view;
     return [category && t(category.title,category.english ?? category.title),
       title,artifact.revision && "R"+artifact.revision,
-      artifact.key].filter(Boolean).join(" · ");
+      artifact.view!=="excel" && artifact.key].filter(Boolean).join(" · ");
   }
 
   private heading(tab:WorkspaceTab) {
@@ -137,6 +138,8 @@ class StudioWorkspace {
   }
 
   open(artifact:WorkspaceArtifact,text?:string,scenario?:{caseId:string;query?:string}) {
+    this.analysis?.remove();
+    this.analysis=undefined;
     const same=this.tabs.find(tab=>artifactId(tab.artifact)===artifactId(artifact));
     this.active=same ?? this.create({...artifact});
     if (!same) this.tabs.push(this.active);
@@ -169,11 +172,28 @@ class StudioWorkspace {
     $("workspace-tabs").querySelector<HTMLElement>('[data-workspace-action="select"][aria-pressed="true"]')?.focus({preventScroll:true});
   }
 
-  home() { this.active=undefined; this.draw(); }
+  home() { this.analysis?.remove(); this.analysis=undefined; this.active=undefined; this.draw(); }
 
-  get showingArtifact() { return !!this.active; }
+  showAnalysis(pane:HTMLElement) {
+    if (this.analysis===pane) return;
+    this.analysis?.remove();
+    this.analysis=pane;
+    $("workspace-panes").append(pane);
+    this.draw();
+  }
 
-  get activeArtifact() { return this.active?.artifact; }
+  closeAnalysis() {
+    if (!this.analysis) return;
+    this.analysis.remove();
+    this.analysis=undefined;
+    this.draw();
+  }
+
+  get analysisRequest() { return this.analysis?.dataset.analysisTurn; }
+
+  get showingArtifact() { return !this.analysis && !!this.active; }
+
+  get activeArtifact() { return !this.analysis ? this.active?.artifact : undefined; }
 
   fileDigests(path:string) {
     return this.tabs.filter(tab=>tab.artifact.view==="file" && tab.artifact.path===path && tab.ready && !tab.failed)
@@ -222,6 +242,10 @@ class StudioWorkspace {
     const at=Number(control.dataset.tab);
     const tab=this.tabs[at];
     const action=control.dataset.workspaceAction;
+    if (action==="home" || action==="select") {
+      this.analysis?.remove();
+      this.analysis=undefined;
+    }
     if (action==="home") this.active=undefined;
     if (action==="select") this.active=tab;
     if (action==="pin" && tab) tab.pinned=!tab.pinned;
@@ -271,14 +295,14 @@ class StudioWorkspace {
     step.hidden=this.mode!=="steps" || !content;
     step.innerHTML=content || "";
     const tabs=$("workspace-tabs");
-    tabs.hidden=!this.tabs.length;
-    const second=this.desktop.matches && this.split && this.tabs.find(tab=>tab.pinned && tab!==this.active);
-    tabs.innerHTML=`<button data-workspace-action="home" aria-pressed="${!this.active}">${t("工作流","Workflow")}</button>
+    tabs.hidden=!this.tabs.length && !this.analysis;
+    const second=!this.analysis && this.desktop.matches && this.split && this.tabs.find(tab=>tab.pinned && tab!==this.active);
+    tabs.innerHTML=`<button data-workspace-action="home" aria-pressed="${!this.analysis && !this.active}">${t("工作流","Workflow")}</button>
       ${this.tabs.map((tab,index)=>{
         const a=tab.artifact;
         const versioned=a.view==="file" && this.tabs.some(other=>other!==tab && other.artifact.path===a.path);
         const label=this.label(a)+(versioned?" · "+a.digest.slice(0,8):"");
-        return `<span class="workspace-tab"><button data-workspace-action="select" data-tab="${index}" aria-pressed="${tab===this.active}">${esc(label)}</button>
+        return `<span class="workspace-tab"><button data-workspace-action="select" data-tab="${index}" aria-pressed="${!this.analysis && tab===this.active}">${esc(label)}</button>
           <button data-workspace-action="pin" data-tab="${index}" aria-pressed="${tab.pinned}" aria-label="${esc(t("固定","Pin")+" "+label)}">${tab.pinned?"●":"○"}</button>
           <button data-workspace-action="close" data-tab="${index}" aria-label="${esc(t("关闭","Close")+" "+label)}">×</button></span>`;
       }).join("")}
@@ -287,13 +311,13 @@ class StudioWorkspace {
         <button class="link" data-workspace-action="step">${t("在步骤中定位","Locate step")}</button>`:""}`;
     $("workspace-panes").classList.toggle("workspace-split",!!second);
     const main=$("main"), wasHidden=main.hidden;
-    main.hidden=!!this.active;
+    main.hidden=!!this.active || !!this.analysis;
     if (wasHidden && !main.hidden && live && !data.projectContext) {
       const choice=$<HTMLSelectElement>("artifact-select");
       if (choice) displayPane(choice.value);
     }
     for (const tab of this.tabs) {
-      const visible=tab===this.active || tab===second;
+      const visible=!this.analysis && (tab===this.active || tab===second);
       tab.content.hidden=!visible;
       tab.content.style.order=tab===second?"1":"0";
       if (visible && !tab.ready) {

@@ -238,7 +238,7 @@ def test_studio_projects_switch_reopen_restart_in_browser(tmp_path, registry, mo
     app = SimulatedApp()
     monkeypatch.setattr(Conversations, "app_server", lambda _: app)
 
-    def model(task, *, response_schema, project_tools):
+    def model(task, *, response_schema, project_tools, **_kwargs):
         assert task["task"] == "studio-project-question"
         assert task["projectContext"]["project"] == "research"
         grants.append(project_tools)
@@ -314,7 +314,7 @@ def test_studio_projects_switch_reopen_restart_in_browser(tmp_path, registry, mo
                       arguments={"query": "fixture"})
             assert app.tool_replies.get(timeout=8)["result"]["success"]
             app.finish(thread, turn, "Found a source")
-            page.get_by_role("link", name="Sources · Find").click()
+            page.locator("#codex-messages").get_by_role("link", name="Sources · Find").last.click()
             engine.expect(page.locator("#browse-step h3")).to_have_text("Find")
             engine.expect(page.locator("#browse-step")).to_contain_text("Sources")
             engine.expect(result).to_contain_text("Research artifact")

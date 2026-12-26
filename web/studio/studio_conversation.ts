@@ -94,8 +94,11 @@ interface ConversationScope {
 interface ConversationTurn {
   project:string; request:string; message:string; status:ConversationStatus; transport:ConversationTransport;
   scope:ConversationScope; cursor:string; answer:string; error?:string; notice?:string; thread?:string; turn?:string;
-  proposal?:ChatProposal; suggestions?:Suggestion[]; tools:{service:string; tool:string; callId:string; status:ConversationStatus}[];
+  proposal?:ChatProposal; suggestions?:Suggestion[]; tools:{service:string; tool:string; callId:string; status:ConversationStatus;
+    resultId?:string}[];
   links:{url:string; label:string}[];
+  presentation?:"answer"|"analysis";
+  analysis?:{result:string;reason?:string}[];
   actionPlan?:StudioActionPlan; actionError?:string;
 }
 interface ConversationState {turns:ConversationTurn[]; busy?:boolean; unchanged?:boolean; more?:boolean}
@@ -159,6 +162,18 @@ function currentConversationLink(value:string, scope:ConversationScope) {
   return url;
 }
 
+function inputEvidenceLink(value:string) {
+  const url=new URL(value,location.origin);
+  return url.origin===location.origin && url.pathname==="/api/input-evidence" &&
+    url.searchParams.get("project")===live?.project && url.searchParams.has("run") && url.searchParams.has("sha");
+}
+
+function openConversationSource(link:HTMLAnchorElement):void {
+  const params=new URL(link.href).searchParams;
+  if (inputEvidenceLink(link.href)) return void openRecord(params.toString(),link.textContent);
+  openStudioLink(params,page,excelView?"excel":boundaryView?"boundary":undefined,true);
+}
+
 class ConversationUI {
   private turns=new Map<string,ConversationTurn>();
   private list=document.createElement("div");
@@ -171,6 +186,7 @@ class ConversationUI {
   private preparing=false;
   private clearComposer=false;
   private visualScopes=new Map<string,string>();
+  private analysis=new Map<string,StudioAnalysis>();
   private active?:string;
   private timer?:number;
   private connectionError?:"offline"|"expired";
@@ -227,15 +243,35 @@ class ConversationUI {
         this.stopping=false;
       }
       if (this.pending?.request===row.request) this.acknowledge();
+      const original=this.visualScopes.get(row.request);
+      if ((row.presentation==="analysis" || row.presentation===undefined && row.analysis?.some(choice=>!choice.reason)) &&
+          row.tools.some(tool=>tool.resultId) &&
+          original!==undefined && original===this.view() && !row.actionPlan && !row.proposal &&
+          !this.analysis.has(row.request)) this.showAnalysis(row);
+      else this.analysis.get(row.request)?.update(row);
       if (!conversationActive(row.status) && this.visualScopes.has(row.request)) {
-        const original=this.visualScopes.get(row.request);
         this.visualScopes.delete(row.request);
         if (this.workbook && row.actionPlan) showActionPlan(row.actionPlan);
         if (this.workbook && row.status==="completed" && !row.proposal && !row.actionPlan && !this.input.value && original===this.view() &&
-            !row.links.length && !extractStudioLinks(row.answer).links.size && requestedVisual(row.message))
+            !row.tools.some(tool=>tool.resultId) && !row.links.length &&
+            !extractStudioLinks(row.answer).links.size && requestedVisual(row.message))
           projectMessage({role:"assistant",content:row.answer});
       }
     }
+  }
+
+  private showAnalysis(turn:ConversationTurn) {
+    if (!workspace) return;
+    let pane=this.analysis.get(turn.request);
+    if (!pane) {
+      pane=new StudioAnalysis(turn, (known, more)=>api<AnalysisResponse>("/api/conversation",{
+        ...this.binding, action:more?"analysis-more":"analysis", request:turn.request, known,
+        ...(more?{result:more}:{}), ...(this.workbook?{mcpGrant, fingerprint:data.fingerprint}:{})}), this.workbook,
+        ()=>this.capture().grantVersion);
+      this.analysis.set(turn.request,pane);
+    }
+    workspace.showAnalysis(pane.content);
+    pane.update(turn);
   }
 
   private acknowledge() {
@@ -454,7 +490,7 @@ class ConversationUI {
     const link=(event.target as Element).closest<HTMLAnchorElement>("a");
     if (link && this.workbook) {
       event.preventDefault();
-      openStudioLink(new URL(link.href).searchParams,page,excelView?"excel":boundaryView?"boundary":undefined,true);
+      openConversationSource(link);
       return;
     }
     const button=(event.target as Element).closest<HTMLButtonElement>("button");
@@ -471,6 +507,7 @@ class ConversationUI {
     }
     else if (d.conversationInterrupt!==undefined && turn) void this.interrupt(turn.request);
     else if (d.conversationRetry && turn) this.retry(turn,d.conversationRetry as ConversationTransport);
+    else if (d.conversationAnalysis!==undefined && turn) this.showAnalysis(turn);
     else if (d.conversationShow!==undefined && turn && this.workbook) {
       projectMessage({role:"assistant",content:turn.answer});
     } else if (d.conversationActionPlan!==undefined && turn?.actionPlan && this.workbook) {
@@ -503,6 +540,7 @@ class ConversationUI {
   }
 
   draw() {
+    for (const pane of this.analysis.values()) if (pane.content.isConnected) pane.refresh();
     this.sendButton.disabled=this.busy || this.connectionError==="expired" || (this.workbook && jobBusy) ||
       $<HTMLInputElement>("chat-mcp").disabled;
     this.cli.disabled=this.sendButton.disabled;
@@ -528,7 +566,8 @@ class ConversationUI {
       const lookup=this.workbook?(turn.transport==="app"? (value:string)=>currentConversationLink(value,turn.scope):
         studioDisplayUrl):sourceLink;
       const parsed=extractStudioLinks(turn.answer,lookup);
-      const verified=turn.links.map(link=>`<a href="${esc(link.url)}">${esc(link.label)}</a>`);
+      const verified=turn.links.map(link=>`<a href="${esc(link.url)}">${esc(inputEvidenceLink(link.url)?
+        t("查看 Excel 逐项实算记录","View Excel calculation records"):link.label)}</a>`);
       if (this.workbook) for (const [url,title] of parsed.links) {
         if (turn.transport==="app" && !turn.links.some(link=>new URL(link.url,location.origin).href===url))
           verified.push(`<a href="${esc(url)}">${esc(title || t("在中间展示","Show in center"))}</a>`);
@@ -552,7 +591,8 @@ class ConversationUI {
         ${conversationActive(turn.status) && turn.transport==="app" && !this.stopping?`<button type="button" data-conversation-interrupt>${t("中断","Interrupt")}</button>`:""}
         ${(turn.status==="interrupted" || turn.status==="error") && !this.busy?`<button type="button" data-conversation-retry="${turn.transport}">${t("重试","Retry")}</button>
           ${turn.transport==="app"?`<button type="button" data-conversation-retry="cli">${t("使用 CLI 重试","Retry with CLI")}</button>`:""}`:""}
-        ${turn.status==="completed" && turn.answer && this.workbook && !verified.length?`<button type="button" data-conversation-show>${t("在中间展示","Show in center")}</button>`:""}
+        ${turn.tools.some(tool=>tool.resultId)?`<button type="button" data-conversation-analysis>${t("打开分析","Open analysis")}</button>`:""}
+        ${turn.status==="completed" && turn.answer && this.workbook && !verified.length && !turn.tools.some(tool=>tool.resultId)?`<button type="button" data-conversation-show>${t("在中间展示","Show in center")}</button>`:""}
         ${proposal?`<button type="button" data-conversation-proposal data-action="chat-apply">${proposal.action==="configure"?t("按方案生成草稿","Generate draft"):t("预览情景修订","Preview case changes")}</button>`:""}
         ${turn.actionPlan?`<button type="button" data-conversation-action-plan>${t("查看操作预览","Review action preview")}</button>`:""}
         ${this.suggestionScope(turn)?`<button type="button" data-conversation-suggestions>${t("查看待确认建议","Review suggestions")}</button>`:""}
@@ -578,6 +618,7 @@ interface StudioActionPlan {
   recovery:{stage:number; report:string; detail?:string};
   job?:{id:string; status:string; error?:string; logs?:string[];
     result?:Pick<JobResult,"markdown"|"project"|"ontologyReady"> & {
+      recommendation?:string;
       review?:{decision:"approve"|"reject"|"uncertain";answer:string;checks?:ExcelChecks}}};
 }
 interface ActionSession {project:string; session:string; token:string}
@@ -675,9 +716,11 @@ function drawActionPlan() {
     "invalidate-downstream":t("新版本或退回会使受影响的下游审批失效。","A new revision or rejection invalidates affected downstream approvals."),
     "invalidate-delivery":t("受影响的现有交付需重新核验。","Affected delivery must be verified again."),
     "native-excel":t("用本机 Excel 在工作簿副本上实算。","Runs native Excel on a private workbook copy."),
+    "input-verification-evidence":t("保存独立的输入实算记录。","Saves a separate record of the input verification."),
+    "choose-verification-output":t("Codex 将从封存工作簿中选择待验证的公式输出。","Codex will select a formula output in the sealed workbook."),
     "external-excel":t("缺少已确认的外部输入时，可能需要在工作簿副本中用 Excel 重新采集。",
       "If confirmed external input evidence is missing, this can capture it with Excel on a private workbook copy.")};
-  const title=t(plan.label);
+  const title=plan.action==="verify-inputs"?t(plan.label,"Identify and verify inputs in Excel"):t(plan.label);
   const stage=plan.stage===0?t("计算分类","Calculation classification"):t(stageNames[stagePage(plan.stage)]);
   const previouslyChecked=pane.querySelector<HTMLInputElement>("[data-plan-acknowledge]")?.checked;
   const canConfirm=plan.status==="pending" && !uncertain && !actionReceipt?.uncertain && !actionPending && !jobBusy;
@@ -701,6 +744,7 @@ function drawActionPlan() {
     <p data-plan-status="${plan.status}" role="status">${esc(uncertain?t("确认结果待核对。请重新连接查看任务状态。","Confirmation status is unknown. Reconnect to check the job."):status[plan.status])}</p>
     ${review?`<p data-plan-verdict="${review.decision}"><strong>${t("独立复核结论","Independent review verdict")} · ${verdicts[review.decision]}</strong></p>
       ${excelFindings(review.checks)}<p class="matrix-note">${esc(review.answer)}</p>`:""}
+    ${plan.job?.result?.recommendation?evidenceMarkup(plan.job.result.recommendation):""}
     ${needsReason?`<p>${t("请在对话中给出复核依据，再生成预览。","Give your reason in the conversation and regenerate the preview.")}</p>`:""}
     ${plan.status==="pending" && plan.formal && !uncertain?`<label class="check"><input type="checkbox" data-plan-acknowledge
       ${previouslyChecked?"checked":""}> ${t("我已核对项目、版本和影响，并确认执行此操作","I have checked the project, versions and impact and approve this action")}</label>`:""}
