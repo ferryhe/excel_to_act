@@ -1,0 +1,1695 @@
+{
+  "schema_version": "test.excel_parity.term_life.v1",
+  "tool_version": "capture_term_life.v1",
+  "workbook": "term_life.xlsx",
+  "provenance": {
+    "source_sha256": "39552bf26a91bd164f2906b15b77573a755c15d873478b9a66371082d059aaf5",
+    "engine": "Microsoft Excel",
+    "calculation": "CalculateFullRebuild",
+    "open_update_links": 0,
+    "package_version": "0.1.0",
+    "capture_script_sha256": "7f5097d0520e2bfc2bdd5dc2fef1c00e01429eb0e13386c0d5d3aaf7844ce3b2",
+    "source_copy_sha256": "39552bf26a91bd164f2906b15b77573a755c15d873478b9a66371082d059aaf5",
+    "excel_version": "16.0",
+    "excel_build": "20625.0",
+    "ask_to_update_links": false,
+    "opened_read_only": true,
+    "captured_utc": "2026-12-26T06:32:26+00:00"
+  },
+  "scenarios": {
+    "baseline": {
+      "inputs": {
+        "Main!B2": {
+          "value2": 35.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B3": {
+          "value2": 1.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B4": {
+          "value2": 1.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B5": {
+          "value2": 3.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        }
+      },
+      "inputs_sha256": "a3763697448ba3f305f316457f5010d6fe8715138cd0d4dff5a5e685113d7dc0",
+      "calculation_state": 0,
+      "engine_settings": {
+        "xlm_preflight": "clear",
+        "automation_security": 3,
+        "events_enabled": false
+      },
+      "cells": {
+        "Main!B9": {
+          "formula": "=B6*B8",
+          "value2": 180.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B18": {
+          "formula": "=SUM(H12:H15)",
+          "value2": 537484.3200000001,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B19": {
+          "formula": "=SUM(I12:I15)",
+          "value2": 188862.16,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B20": {
+          "formula": "=SUM(J12:J15)",
+          "value2": 348622.16000000003,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B21": {
+          "formula": "=F15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B12": {
+          "formula": "=$B$2+A12-1",
+          "value2": 35.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C12": {
+          "formula": "=IF(A12<=$B$5,VLOOKUP(B12,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.004,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D12": {
+          "formula": "=IF(A12<=$B$5,$B$7,0)",
+          "value2": 1000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E12": {
+          "formula": "=D12*C12",
+          "value2": 4.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F12": {
+          "formula": "=D12-E12-G12",
+          "value2": 996.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G12": {
+          "formula": "=IF(A12=$B$5,D12-E12,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H12": {
+          "formula": "=D12*$B$9",
+          "value2": 180000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I12": {
+          "formula": "=E12*$B$6",
+          "value2": 40000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J12": {
+          "formula": "=H12-I12",
+          "value2": 140000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B13": {
+          "formula": "=$B$2+A13-1",
+          "value2": 36.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C13": {
+          "formula": "=IF(A13<=$B$5,VLOOKUP(B13,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.006,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D13": {
+          "formula": "=IF(A13<=$B$5,F12,0)",
+          "value2": 996.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E13": {
+          "formula": "=D13*C13",
+          "value2": 5.976,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F13": {
+          "formula": "=D13-E13-G13",
+          "value2": 990.024,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G13": {
+          "formula": "=IF(A13=$B$5,D13-E13,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H13": {
+          "formula": "=D13*$B$9",
+          "value2": 179280.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I13": {
+          "formula": "=E13*$B$6",
+          "value2": 59760.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J13": {
+          "formula": "=H13-I13",
+          "value2": 119520.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B14": {
+          "formula": "=$B$2+A14-1",
+          "value2": 37.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C14": {
+          "formula": "=IF(A14<=$B$5,VLOOKUP(B14,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.009,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D14": {
+          "formula": "=IF(A14<=$B$5,F13,0)",
+          "value2": 990.024,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E14": {
+          "formula": "=D14*C14",
+          "value2": 8.910216,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F14": {
+          "formula": "=D14-E14-G14",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G14": {
+          "formula": "=IF(A14=$B$5,D14-E14,0)",
+          "value2": 981.113784,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H14": {
+          "formula": "=D14*$B$9",
+          "value2": 178204.32,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I14": {
+          "formula": "=E14*$B$6",
+          "value2": 89102.16,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J14": {
+          "formula": "=H14-I14",
+          "value2": 89102.16,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B15": {
+          "formula": "=$B$2+A15-1",
+          "value2": 38.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C15": {
+          "formula": "=IF(A15<=$B$5,VLOOKUP(B15,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D15": {
+          "formula": "=IF(A15<=$B$5,F14,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E15": {
+          "formula": "=D15*C15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F15": {
+          "formula": "=D15-E15-G15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G15": {
+          "formula": "=IF(A15=$B$5,D15-E15,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H15": {
+          "formula": "=D15*$B$9",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I15": {
+          "formula": "=E15*$B$6",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J15": {
+          "formula": "=H15-I15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        }
+      }
+    },
+    "age_only": {
+      "inputs": {
+        "Main!B2": {
+          "value2": 36.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B3": {
+          "value2": 1.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B4": {
+          "value2": 1.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B5": {
+          "value2": 3.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        }
+      },
+      "inputs_sha256": "596cb1ec08595411035b35fb4602d132eb041a59e7f7b7380d3944dbde9db249",
+      "calculation_state": 0,
+      "engine_settings": {
+        "xlm_preflight": "clear",
+        "automation_security": 3,
+        "events_enabled": false
+      },
+      "cells": {
+        "Main!B9": {
+          "formula": "=B6*B8",
+          "value2": 180.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B18": {
+          "formula": "=SUM(H12:H15)",
+          "value2": 536229.72,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B19": {
+          "formula": "=SUM(I12:I15)",
+          "value2": 277517.02,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B20": {
+          "formula": "=SUM(J12:J15)",
+          "value2": 258712.7,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B21": {
+          "formula": "=F15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B12": {
+          "formula": "=$B$2+A12-1",
+          "value2": 36.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C12": {
+          "formula": "=IF(A12<=$B$5,VLOOKUP(B12,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.006,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D12": {
+          "formula": "=IF(A12<=$B$5,$B$7,0)",
+          "value2": 1000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E12": {
+          "formula": "=D12*C12",
+          "value2": 6.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F12": {
+          "formula": "=D12-E12-G12",
+          "value2": 994.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G12": {
+          "formula": "=IF(A12=$B$5,D12-E12,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H12": {
+          "formula": "=D12*$B$9",
+          "value2": 180000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I12": {
+          "formula": "=E12*$B$6",
+          "value2": 60000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J12": {
+          "formula": "=H12-I12",
+          "value2": 120000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B13": {
+          "formula": "=$B$2+A13-1",
+          "value2": 37.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C13": {
+          "formula": "=IF(A13<=$B$5,VLOOKUP(B13,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.009,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D13": {
+          "formula": "=IF(A13<=$B$5,F12,0)",
+          "value2": 994.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E13": {
+          "formula": "=D13*C13",
+          "value2": 8.946,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F13": {
+          "formula": "=D13-E13-G13",
+          "value2": 985.054,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G13": {
+          "formula": "=IF(A13=$B$5,D13-E13,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H13": {
+          "formula": "=D13*$B$9",
+          "value2": 178920.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I13": {
+          "formula": "=E13*$B$6",
+          "value2": 89460.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J13": {
+          "formula": "=H13-I13",
+          "value2": 89460.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B14": {
+          "formula": "=$B$2+A14-1",
+          "value2": 38.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C14": {
+          "formula": "=IF(A14<=$B$5,VLOOKUP(B14,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.013,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D14": {
+          "formula": "=IF(A14<=$B$5,F13,0)",
+          "value2": 985.054,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E14": {
+          "formula": "=D14*C14",
+          "value2": 12.805701999999998,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F14": {
+          "formula": "=D14-E14-G14",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G14": {
+          "formula": "=IF(A14=$B$5,D14-E14,0)",
+          "value2": 972.248298,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H14": {
+          "formula": "=D14*$B$9",
+          "value2": 177309.72,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I14": {
+          "formula": "=E14*$B$6",
+          "value2": 128057.01999999999,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J14": {
+          "formula": "=H14-I14",
+          "value2": 49252.70000000001,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B15": {
+          "formula": "=$B$2+A15-1",
+          "value2": 39.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C15": {
+          "formula": "=IF(A15<=$B$5,VLOOKUP(B15,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D15": {
+          "formula": "=IF(A15<=$B$5,F14,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E15": {
+          "formula": "=D15*C15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F15": {
+          "formula": "=D15-E15-G15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G15": {
+          "formula": "=IF(A15=$B$5,D15-E15,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H15": {
+          "formula": "=D15*$B$9",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I15": {
+          "formula": "=E15*$B$6",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J15": {
+          "formula": "=H15-I15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        }
+      }
+    },
+    "rate_only": {
+      "inputs": {
+        "Main!B2": {
+          "value2": 35.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B3": {
+          "value2": 1.5,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B4": {
+          "value2": 1.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B5": {
+          "value2": 3.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        }
+      },
+      "inputs_sha256": "c86a37a0a1d967fa4c624d30de8aedb5bc3eb23cfa389333ac5295df9dec27e9",
+      "calculation_state": 0,
+      "engine_settings": {
+        "xlm_preflight": "clear",
+        "automation_security": 3,
+        "events_enabled": false
+      },
+      "cells": {
+        "Main!B9": {
+          "formula": "=B6*B8",
+          "value2": 180.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B18": {
+          "formula": "=SUM(H12:H15)",
+          "value2": 536229.72,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B19": {
+          "formula": "=SUM(I12:I15)",
+          "value2": 282442.29,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B20": {
+          "formula": "=SUM(J12:J15)",
+          "value2": 253787.43000000002,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B21": {
+          "formula": "=F15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B12": {
+          "formula": "=$B$2+A12-1",
+          "value2": 35.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C12": {
+          "formula": "=IF(A12<=$B$5,VLOOKUP(B12,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.006,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D12": {
+          "formula": "=IF(A12<=$B$5,$B$7,0)",
+          "value2": 1000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E12": {
+          "formula": "=D12*C12",
+          "value2": 6.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F12": {
+          "formula": "=D12-E12-G12",
+          "value2": 994.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G12": {
+          "formula": "=IF(A12=$B$5,D12-E12,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H12": {
+          "formula": "=D12*$B$9",
+          "value2": 180000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I12": {
+          "formula": "=E12*$B$6",
+          "value2": 60000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J12": {
+          "formula": "=H12-I12",
+          "value2": 120000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B13": {
+          "formula": "=$B$2+A13-1",
+          "value2": 36.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C13": {
+          "formula": "=IF(A13<=$B$5,VLOOKUP(B13,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.009000000000000001,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D13": {
+          "formula": "=IF(A13<=$B$5,F12,0)",
+          "value2": 994.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E13": {
+          "formula": "=D13*C13",
+          "value2": 8.946000000000002,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F13": {
+          "formula": "=D13-E13-G13",
+          "value2": 985.054,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G13": {
+          "formula": "=IF(A13=$B$5,D13-E13,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H13": {
+          "formula": "=D13*$B$9",
+          "value2": 178920.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I13": {
+          "formula": "=E13*$B$6",
+          "value2": 89460.00000000001,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J13": {
+          "formula": "=H13-I13",
+          "value2": 89459.99999999999,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B14": {
+          "formula": "=$B$2+A14-1",
+          "value2": 37.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C14": {
+          "formula": "=IF(A14<=$B$5,VLOOKUP(B14,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.013499999999999998,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D14": {
+          "formula": "=IF(A14<=$B$5,F13,0)",
+          "value2": 985.054,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E14": {
+          "formula": "=D14*C14",
+          "value2": 13.298228999999997,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F14": {
+          "formula": "=D14-E14-G14",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G14": {
+          "formula": "=IF(A14=$B$5,D14-E14,0)",
+          "value2": 971.755771,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H14": {
+          "formula": "=D14*$B$9",
+          "value2": 177309.72,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I14": {
+          "formula": "=E14*$B$6",
+          "value2": 132982.28999999998,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J14": {
+          "formula": "=H14-I14",
+          "value2": 44327.43000000002,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B15": {
+          "formula": "=$B$2+A15-1",
+          "value2": 38.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C15": {
+          "formula": "=IF(A15<=$B$5,VLOOKUP(B15,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D15": {
+          "formula": "=IF(A15<=$B$5,F14,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E15": {
+          "formula": "=D15*C15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F15": {
+          "formula": "=D15-E15-G15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G15": {
+          "formula": "=IF(A15=$B$5,D15-E15,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H15": {
+          "formula": "=D15*$B$9",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I15": {
+          "formula": "=E15*$B$6",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J15": {
+          "formula": "=H15-I15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        }
+      }
+    },
+    "age_and_rate": {
+      "inputs": {
+        "Main!B2": {
+          "value2": 36.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B3": {
+          "value2": 1.5,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B4": {
+          "value2": 1.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B5": {
+          "value2": 3.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        }
+      },
+      "inputs_sha256": "0f34e2029eacbd820cb0865cb09d3f48681d872ea9e3ca9c58c3ef3e1cab3da1",
+      "calculation_state": 0,
+      "engine_settings": {
+        "xlm_preflight": "clear",
+        "automation_security": 3,
+        "events_enabled": false
+      },
+      "cells": {
+        "Main!B9": {
+          "formula": "=B6*B8",
+          "value2": 180.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B18": {
+          "formula": "=SUM(H12:H15)",
+          "value2": 534351.87,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B19": {
+          "formula": "=SUM(I12:I15)",
+          "value2": 414421.1925,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B20": {
+          "formula": "=SUM(J12:J15)",
+          "value2": 119930.67750000002,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B21": {
+          "formula": "=F15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B12": {
+          "formula": "=$B$2+A12-1",
+          "value2": 36.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C12": {
+          "formula": "=IF(A12<=$B$5,VLOOKUP(B12,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.009000000000000001,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D12": {
+          "formula": "=IF(A12<=$B$5,$B$7,0)",
+          "value2": 1000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E12": {
+          "formula": "=D12*C12",
+          "value2": 9.000000000000002,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F12": {
+          "formula": "=D12-E12-G12",
+          "value2": 991.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G12": {
+          "formula": "=IF(A12=$B$5,D12-E12,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H12": {
+          "formula": "=D12*$B$9",
+          "value2": 180000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I12": {
+          "formula": "=E12*$B$6",
+          "value2": 90000.00000000001,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J12": {
+          "formula": "=H12-I12",
+          "value2": 89999.99999999999,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B13": {
+          "formula": "=$B$2+A13-1",
+          "value2": 37.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C13": {
+          "formula": "=IF(A13<=$B$5,VLOOKUP(B13,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.013499999999999998,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D13": {
+          "formula": "=IF(A13<=$B$5,F12,0)",
+          "value2": 991.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E13": {
+          "formula": "=D13*C13",
+          "value2": 13.378499999999999,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F13": {
+          "formula": "=D13-E13-G13",
+          "value2": 977.6215,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G13": {
+          "formula": "=IF(A13=$B$5,D13-E13,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H13": {
+          "formula": "=D13*$B$9",
+          "value2": 178380.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I13": {
+          "formula": "=E13*$B$6",
+          "value2": 133785.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J13": {
+          "formula": "=H13-I13",
+          "value2": 44595.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B14": {
+          "formula": "=$B$2+A14-1",
+          "value2": 38.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C14": {
+          "formula": "=IF(A14<=$B$5,VLOOKUP(B14,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.0195,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D14": {
+          "formula": "=IF(A14<=$B$5,F13,0)",
+          "value2": 977.6215,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E14": {
+          "formula": "=D14*C14",
+          "value2": 19.06361925,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F14": {
+          "formula": "=D14-E14-G14",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G14": {
+          "formula": "=IF(A14=$B$5,D14-E14,0)",
+          "value2": 958.55788075,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H14": {
+          "formula": "=D14*$B$9",
+          "value2": 175971.87,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I14": {
+          "formula": "=E14*$B$6",
+          "value2": 190636.19249999998,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J14": {
+          "formula": "=H14-I14",
+          "value2": -14664.32249999998,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B15": {
+          "formula": "=$B$2+A15-1",
+          "value2": 39.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C15": {
+          "formula": "=IF(A15<=$B$5,VLOOKUP(B15,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D15": {
+          "formula": "=IF(A15<=$B$5,F14,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E15": {
+          "formula": "=D15*C15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F15": {
+          "formula": "=D15-E15-G15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G15": {
+          "formula": "=IF(A15=$B$5,D15-E15,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H15": {
+          "formula": "=D15*$B$9",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I15": {
+          "formula": "=E15*$B$6",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J15": {
+          "formula": "=H15-I15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        }
+      }
+    },
+    "rate_column": {
+      "inputs": {
+        "Main!B2": {
+          "value2": 35.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B3": {
+          "value2": 1.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B4": {
+          "value2": 2.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B5": {
+          "value2": 3.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        }
+      },
+      "inputs_sha256": "601f4c8a5ec8e3015406eca0793a5cde6fccdcf4ac3e7c713799776ac65a546c",
+      "calculation_state": 0,
+      "engine_settings": {
+        "xlm_preflight": "clear",
+        "automation_security": 3,
+        "events_enabled": false
+      },
+      "cells": {
+        "Main!B9": {
+          "formula": "=B6*B8",
+          "value2": 180.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B18": {
+          "formula": "=SUM(H12:H15)",
+          "value2": 538741.08,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B19": {
+          "formula": "=SUM(I12:I15)",
+          "value2": 89740.23999999999,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B20": {
+          "formula": "=SUM(J12:J15)",
+          "value2": 449000.83999999997,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B21": {
+          "formula": "=F15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B12": {
+          "formula": "=$B$2+A12-1",
+          "value2": 35.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C12": {
+          "formula": "=IF(A12<=$B$5,VLOOKUP(B12,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.002,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D12": {
+          "formula": "=IF(A12<=$B$5,$B$7,0)",
+          "value2": 1000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E12": {
+          "formula": "=D12*C12",
+          "value2": 2.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F12": {
+          "formula": "=D12-E12-G12",
+          "value2": 998.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G12": {
+          "formula": "=IF(A12=$B$5,D12-E12,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H12": {
+          "formula": "=D12*$B$9",
+          "value2": 180000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I12": {
+          "formula": "=E12*$B$6",
+          "value2": 20000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J12": {
+          "formula": "=H12-I12",
+          "value2": 160000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B13": {
+          "formula": "=$B$2+A13-1",
+          "value2": 36.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C13": {
+          "formula": "=IF(A13<=$B$5,VLOOKUP(B13,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.003,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D13": {
+          "formula": "=IF(A13<=$B$5,F12,0)",
+          "value2": 998.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E13": {
+          "formula": "=D13*C13",
+          "value2": 2.994,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F13": {
+          "formula": "=D13-E13-G13",
+          "value2": 995.006,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G13": {
+          "formula": "=IF(A13=$B$5,D13-E13,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H13": {
+          "formula": "=D13*$B$9",
+          "value2": 179640.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I13": {
+          "formula": "=E13*$B$6",
+          "value2": 29940.000000000004,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J13": {
+          "formula": "=H13-I13",
+          "value2": 149700.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B14": {
+          "formula": "=$B$2+A14-1",
+          "value2": 37.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C14": {
+          "formula": "=IF(A14<=$B$5,VLOOKUP(B14,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.004,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D14": {
+          "formula": "=IF(A14<=$B$5,F13,0)",
+          "value2": 995.006,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E14": {
+          "formula": "=D14*C14",
+          "value2": 3.980024,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F14": {
+          "formula": "=D14-E14-G14",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G14": {
+          "formula": "=IF(A14=$B$5,D14-E14,0)",
+          "value2": 991.025976,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H14": {
+          "formula": "=D14*$B$9",
+          "value2": 179101.08,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I14": {
+          "formula": "=E14*$B$6",
+          "value2": 39800.24,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J14": {
+          "formula": "=H14-I14",
+          "value2": 139300.84,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B15": {
+          "formula": "=$B$2+A15-1",
+          "value2": 38.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C15": {
+          "formula": "=IF(A15<=$B$5,VLOOKUP(B15,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D15": {
+          "formula": "=IF(A15<=$B$5,F14,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E15": {
+          "formula": "=D15*C15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F15": {
+          "formula": "=D15-E15-G15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G15": {
+          "formula": "=IF(A15=$B$5,D15-E15,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H15": {
+          "formula": "=D15*$B$9",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I15": {
+          "formula": "=E15*$B$6",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J15": {
+          "formula": "=H15-I15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        }
+      }
+    },
+    "last_maturity": {
+      "inputs": {
+        "Main!B2": {
+          "value2": 35.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B3": {
+          "value2": 1.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B4": {
+          "value2": 1.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B5": {
+          "value2": 4.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        }
+      },
+      "inputs_sha256": "852ae451292ec7453a67c6339e57ac030467ecc9f15f48036be88f588b87b6b5",
+      "calculation_state": 0,
+      "engine_settings": {
+        "xlm_preflight": "clear",
+        "automation_security": 3,
+        "events_enabled": false
+      },
+      "cells": {
+        "Main!B9": {
+          "formula": "=B6*B8",
+          "value2": 180.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B18": {
+          "formula": "=SUM(H12:H15)",
+          "value2": 714084.8011200001,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B19": {
+          "formula": "=SUM(I12:I15)",
+          "value2": 316406.95192,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B20": {
+          "formula": "=SUM(J12:J15)",
+          "value2": 397677.84920000006,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B21": {
+          "formula": "=F15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B12": {
+          "formula": "=$B$2+A12-1",
+          "value2": 35.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C12": {
+          "formula": "=IF(A12<=$B$5,VLOOKUP(B12,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.004,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D12": {
+          "formula": "=IF(A12<=$B$5,$B$7,0)",
+          "value2": 1000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E12": {
+          "formula": "=D12*C12",
+          "value2": 4.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F12": {
+          "formula": "=D12-E12-G12",
+          "value2": 996.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G12": {
+          "formula": "=IF(A12=$B$5,D12-E12,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H12": {
+          "formula": "=D12*$B$9",
+          "value2": 180000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I12": {
+          "formula": "=E12*$B$6",
+          "value2": 40000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J12": {
+          "formula": "=H12-I12",
+          "value2": 140000.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B13": {
+          "formula": "=$B$2+A13-1",
+          "value2": 36.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C13": {
+          "formula": "=IF(A13<=$B$5,VLOOKUP(B13,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.006,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D13": {
+          "formula": "=IF(A13<=$B$5,F12,0)",
+          "value2": 996.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E13": {
+          "formula": "=D13*C13",
+          "value2": 5.976,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F13": {
+          "formula": "=D13-E13-G13",
+          "value2": 990.024,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G13": {
+          "formula": "=IF(A13=$B$5,D13-E13,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H13": {
+          "formula": "=D13*$B$9",
+          "value2": 179280.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I13": {
+          "formula": "=E13*$B$6",
+          "value2": 59760.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J13": {
+          "formula": "=H13-I13",
+          "value2": 119520.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B14": {
+          "formula": "=$B$2+A14-1",
+          "value2": 37.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C14": {
+          "formula": "=IF(A14<=$B$5,VLOOKUP(B14,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.009,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D14": {
+          "formula": "=IF(A14<=$B$5,F13,0)",
+          "value2": 990.024,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E14": {
+          "formula": "=D14*C14",
+          "value2": 8.910216,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F14": {
+          "formula": "=D14-E14-G14",
+          "value2": 981.113784,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G14": {
+          "formula": "=IF(A14=$B$5,D14-E14,0)",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H14": {
+          "formula": "=D14*$B$9",
+          "value2": 178204.32,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I14": {
+          "formula": "=E14*$B$6",
+          "value2": 89102.16,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J14": {
+          "formula": "=H14-I14",
+          "value2": 89102.16,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!B15": {
+          "formula": "=$B$2+A15-1",
+          "value2": 38.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!C15": {
+          "formula": "=IF(A15<=$B$5,VLOOKUP(B15,Rates!$A$2:$C$6,$B$4+1,FALSE)*$B$3,0)",
+          "value2": 0.013,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!D15": {
+          "formula": "=IF(A15<=$B$5,F14,0)",
+          "value2": 981.113784,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!E15": {
+          "formula": "=D15*C15",
+          "value2": 12.754479192,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!F15": {
+          "formula": "=D15-E15-G15",
+          "value2": 0.0,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!G15": {
+          "formula": "=IF(A15=$B$5,D15-E15,0)",
+          "value2": 968.359304808,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!H15": {
+          "formula": "=D15*$B$9",
+          "value2": 176600.48112,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!I15": {
+          "formula": "=E15*$B$6",
+          "value2": 127544.79192,
+          "value2_type": "Double",
+          "excel_error_code": null
+        },
+        "Main!J15": {
+          "formula": "=H15-I15",
+          "value2": 49055.68920000001,
+          "value2_type": "Double",
+          "excel_error_code": null
+        }
+      }
+    }
+  }
+}
