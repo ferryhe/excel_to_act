@@ -129,6 +129,52 @@ blocked(lambda: run_model(**q), "Stale")
     assert b"asset changed" in subprocess.run(python + ["model.py"], cwd=out, capture_output=True).stderr
 
 
+def test_benchmark_records_the_exploratory_manifest(fixture_model):
+    root, domain, out = fixture_model
+    generalize.build_parametric_model(root, domain, out)
+    scripts = (Path(__file__).resolve().parents[1] / ".agents" / "skills"
+               / "excel-model-performance" / "scripts")
+    python = [sys.executable, "-I", "-B", "-S"]
+    data = subprocess.check_output([*python, "-c", """
+import json
+import sys
+sys.path.insert(0, sys.argv[1])
+from model import make_request
+print(json.dumps([dict(case_id=str(n), **make_request({"Amount": n})) for n in (1, 2)]))
+""", str(out)])
+    source = out.parent / "requests.json"
+    source.write_bytes(data)
+    before, after, rejected = [out.parent / name for name in ("before", "after", "rejected")]
+
+    def command(destination):
+        return [*python, str(scripts / "benchmark.py"), str(out), str(source), str(destination),
+                "--mode", "single", "--repeat", "6"]
+
+    for destination in (before, after):
+        subprocess.run(command(destination), check=True, timeout=30)
+        timing = json.loads((destination / "timing.json").read_bytes())
+        assert timing["model_manifest_sha256"] == hash_file(out / "manifest.json")
+        assert timing["model_sha256"] == hash_file(out / "model.py")
+    result = json.loads(subprocess.check_output([*python, str(scripts / "compare_runs.py"),
+                                                 str(before), str(after)], timeout=30))
+    assert result["timing_comparable"] and result["warm_speedup"] > 0
+
+    asset = out / "source_values.json"
+    original = asset.read_bytes()
+    asset.write_bytes(original + b" ")
+    refused = subprocess.run(command(rejected), capture_output=True, timeout=30)
+    assert refused.returncode and b"Model asset changed: source_values.json" in refused.stderr
+    assert not (rejected / "timing.json").exists()
+    asset.write_bytes(original)
+
+    manifest = out / "manifest.json"
+    manifest.write_bytes(manifest.read_bytes() + b" ")
+    rejected_manifest = out.parent / "rejected-manifest"
+    refused = subprocess.run(command(rejected_manifest), capture_output=True, timeout=30)
+    assert refused.returncode and b"Model manifest changed" in refused.stderr
+    assert not (rejected_manifest / "timing.json").exists()
+
+
 def _operator_definition(root):
     from excel_to_act.steps.step3.ontology import build_ontology
 

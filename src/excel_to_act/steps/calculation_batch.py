@@ -56,7 +56,8 @@ def run_batch_trial(root: Path, workers: int, log=lambda message: None) -> dict:
         raise ValueError("CPU batch differs from serial execution. No comparison has been saved.")
     stats = batch["stats"]
     summary = {"workers": workers, "workersUsed": stats["workers_used"],
-               "seconds": batch["seconds"], "formulaReuses": stats["formula_reuses"],
+               "seconds": batch["seconds"], "timer_scope": batch["timer_scope"],
+               "formulaReuses": stats["formula_reuses"],
                "requestReuses": stats["request_reuses"],
                "formulaReusesByAxes": stats.get("formula_reuses_by_axes", {}),
                "cases": len(requests), "matched": len(requests), "mismatchCount": 0,

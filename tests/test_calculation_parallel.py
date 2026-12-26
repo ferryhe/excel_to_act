@@ -84,6 +84,13 @@ def test_compact_spawned_batches_keep_per_request_branches_and_validate_shared_f
 
 
 def _exercise_spawn(tmp_path, compact):
+    requests = _write_standalone(tmp_path, compact)
+    (tmp_path / "requests.json").write_text(json.dumps(requests), encoding="utf-8")
+    subprocess.run([sys.executable, "-B", "-E", "-s", "-S", str(Path(__file__).resolve())],
+                   cwd=tmp_path, check=True, timeout=60)
+
+
+def _write_standalone(tmp_path, compact):
     from excel_to_act.steps.conversion_workflow import hash_file
     from excel_to_act.steps.step4 import modular_runtime
     from excel_to_act.steps.step4.modular_bundle import _adapter_source, _canonical_hash, _model_source, _write_programs
@@ -156,9 +163,7 @@ def run_pricing(values, functions):
         "source_sha256": source, "variable_input_contract_sha256": _canonical_hash(contract),
         "files": {path.name: hash_file(path) for path in tmp_path.iterdir()},
     }), encoding="utf-8")
-    (tmp_path / "requests.json").write_text(json.dumps(requests), encoding="utf-8")
-    subprocess.run([sys.executable, "-B", "-E", "-s", "-S", str(Path(__file__).resolve())],
-                   cwd=tmp_path, check=True, timeout=60)
+    return requests
 
 
 if __name__ == "__main__":
