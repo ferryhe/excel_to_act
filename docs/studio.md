@@ -94,6 +94,25 @@ $env:EXCEL_TO_ACT_TEST_NATIVE = "1"
 python -m pytest -q tests/test_studio_matrix_native.py::test_scalar_matrix_reconciles_full_native_excel
 ```
 
+## Codex conversation in live Studio
+
+Ordinary chat uses a local Codex App Server. Each project keeps its own conversation and shows pending, running, completed and interrupted turns. The **Options** menu includes **Use CLI**. Independent review and Excel recommendation use their existing isolated CLI paths.
+
+Sign in once with Codex CLI 0.177.3 or a compatible release. Studio uses a separate Codex profile under `%LOCALAPPDATA%\ExcelToAct\codex` on Windows or `~/.local/state/excel-to-act/codex` on macOS and Linux. Run the login command in a separate terminal, then close that terminal.
+
+```powershell
+$env:CODEX_HOME = Join-Path $env:LOCALAPPDATA 'ExcelToAct\codex'
+codex login
+```
+
+```sh
+CODEX_HOME="$HOME/.local/state/excel-to-act/codex" codex login
+```
+
+Set `EXCEL_TO_ACT_CODEX_HOME` in the environment that runs Studio if you use a different absolute profile directory. Use that same directory for its Codex login. Keep this profile outside the projects directory with Codex's default file-based login settings. If the separate login or read-only configuration is unavailable, Studio keeps the question and offers a retry or CLI fallback.
+
+Chat restores based on the current project configuration and evidence versions. Read-only tools still need authorization in the current Studio session. Reconnect checks the existing request before resubmitting it. Retry starts a new request with the selected scope.
+
 ## Optional project tools
 
 Install `python -m pip install -e ".[mcp]"`. Add `--chat-mcp` to `views serve`, then open **＋ Options** in step chat and enable read-only access for this project. Access is off by default. When enabled, Codex can use seven tools to receive workbook windows, reports, scenarios and ontology records beyond the initial chat context. The server grants access for the selected project and workflow version after an explicit opt-in. The tab retains the grant when reloading the same Excel project. Turning access off or opening another Studio project in the tab revokes permission for subsequent tool calls. A tool already running may finish. Independent review keeps its own evidence scope. External clients can run `excel-to-act mcp --projects ABSOLUTE_DIRECTORY --project PROJECT` over stdio. The optional `--allow-proposals` flag on the standalone command enables pending business definitions. Users still decide whether to accept them. See the [design and tool reference](design/workbench.md).

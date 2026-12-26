@@ -1865,6 +1865,7 @@ function historyPage() {
         }).join("") || ui `<p class="pad muted">尚无修订。选择图谱中的对象，点击「编辑定义」开始。</p>`}</div>`;
 }
 function show(next, tab) {
+    conversationView++;
     observer.disconnect();
     const priorPane = next === page && !tab && !boundaryView ? $("artifact-select")?.value : undefined;
     document.body.classList.remove("screen-wide");
@@ -2197,6 +2198,7 @@ let jobBusy = Boolean(jobId);
 let jobRequest;
 let pollTimer = 0, pollRevision = 0;
 let boundaryView = false;
+let conversationView = 0;
 let excelView = false;
 const viewKey = "excel-to-act.live.view." + live?.project;
 const mcpKey = viewKey + ".mcp." + live?.manifest + "." + live?.token;
@@ -2236,7 +2238,7 @@ async function api(path, body, token = live.token) {
     });
     const result = await response.json();
     if (!response.ok)
-        throw Error(result.error || "工作台请求失败 · " + response.status);
+        throw Object.assign(Error(result.error || "工作台请求失败 · " + response.status), { status: response.status });
     return result;
 }
 function liveBinding() {
@@ -2466,6 +2468,7 @@ function setJobBusy(busy) {
         document.querySelector(".excel-workspace").inert = busy;
         paintExcelSelections();
     }
+    conversationUI?.draw();
 }
 async function startJob(request) {
     if (jobBusy)
@@ -2931,6 +2934,7 @@ function setupLive(skipDraftRecovery = false) {
                     mcp.checked = !!mcpGrant;
                     mcp.disabled = false;
                     updateCodexContext();
+                    conversationUI?.draw();
                 });
             };
             updateCodexContext();
@@ -2999,6 +3003,17 @@ function setupLive(skipDraftRecovery = false) {
         }
     });
     $("chat-history").onclick = () => { setHistory(!historyOpen); drawMessages(); };
+    for (const id of ["main", "dialog", "matrix-editor"])
+        for (const type of ["input", "change"])
+            $(id).addEventListener(type, () => { conversationView++; });
+    if (live.project)
+        conversationUI = new ConversationUI({ project: live.project }, () => {
+            const stage = chatStage();
+            return { ...liveBinding(), stage, stageRevision: stageReport(stagePage(stage))?.revision ?? null,
+                matrixRevision: live.matrix?.revision ?? null, keys: codexScope(), conversation: stageChat,
+                includeMatrix: canConfigureMatrix() && !baselineMode, issue: issue?.stage === stage ? issue.message : undefined };
+        }, scope => typeof scope.stage === "number" ? t(stageNames[stagePage(scope.stage)]) : "", true, () => JSON.stringify([conversationView, page, current?.key, log.length, live.matrix?.revision, baselineMode, excelView,
+            boundaryView, $("dialog").open, $("matrix-editor").open]));
     $("open-codex").hidden = !live.project;
     $("verify").disabled = !live.project;
     drawMessages();
@@ -3083,7 +3098,10 @@ function setupLive(skipDraftRecovery = false) {
             return tell(t("请先缩小筛选范围至 512 个对象以内。", "Narrow the selection to 512 objects or fewer."));
         if (keys.length > 8 && !confirm(t(`向 Codex 提交 ${keys.length} 个对象？将分 ${Math.ceil(keys.length / 8)} 批运行，可能需要数分钟。`, `Send ${keys.length} objects to Codex? This runs in ${Math.ceil(keys.length / 8)} batches and may take several minutes.`)))
             return;
-        agentTask(mode, keys, message, mode === "chat" ? chatStage() : 3);
+        if (mode === "chat" && conversationUI && keys.length <= 8)
+            conversationUI.send(message);
+        else
+            agentTask(mode, keys, message, mode === "chat" ? chatStage() : 3);
     };
     setJobBusy(jobBusy);
     if (jobId)
@@ -3127,6 +3145,10 @@ function renderContextualActions() {
     messages.scrollTop = messages.scrollHeight;
 }
 function drawMessages() {
+    drawLegacyMessages();
+    conversationUI?.draw();
+}
+function drawLegacyMessages() {
     const messages = $("codex-messages");
     $("chat-more").replaceChildren();
     const configure = canConfigureMatrix();
@@ -3295,11 +3317,11 @@ function studioDisplayUrl(value) {
     url.host = location.host;
     return url;
 }
-function extractStudioLinks(content) {
+function extractStudioLinks(content, validate = studioDisplayUrl) {
     const links = new Map();
     const text = content.replace(/\[([^\]\r\n]+)\]\((https?:\/\/[^\s<>\[\]()]+)\)|(https?:\/\/[^\s<>()[\]`，。；、！？“”]+)/gi, (match, title, markdownUrl, plainUrl) => {
         const value = markdownUrl ?? plainUrl.replace(/[.,;:!?]+$/, "");
-        const url = studioDisplayUrl(value);
+        const url = validate(value);
         if (!url)
             return match;
         if (title || !links.has(url.href))
@@ -3311,24 +3333,29 @@ function extractStudioLinks(content) {
 function boundStudioLink(params) {
     return ["manifest", "fingerprint", "version", "matrixRevision"].some(name => params.has(name));
 }
-function openStudioLink(params, fallback, fallbackTab) {
+function currentStudioLink(params) {
+    return params.get("project") === live.project && params.get("manifest") === live.manifest &&
+        params.get("fingerprint") === data.fingerprint && params.get("version") === String(version) &&
+        (!params.has("matrixRevision") || params.get("matrixRevision") === String(live.matrix?.revision ?? ""));
+}
+function studioLinkTarget(params) {
     const rawStage = params.get("stage"), stage = Number(rawStage), view = params.get("view");
     const validStage = !!rawStage?.trim() && stageOrder.includes(stagePage(stage));
-    const bound = boundStudioLink(params);
     const graph = view === "graph" || view === "overview";
     const key = graph ? params.get("key") : null;
     const node = key === null ? undefined : nodes.get(key);
     const boundary = view === "boundary";
+    const available = validStage && isStudioView(view) && (!graph || (stage === 3 && model && (key === null || node))) &&
+        (!boundary || (stage === 3 && !!data.inputBoundary?.revision)) && (view !== "excel" || (stage === 3 && canBrowseExcel()));
+    return { stage, view, validStage, node, boundary, available };
+}
+function openStudioLink(params, fallback, fallbackTab) {
+    const { stage, view, validStage, node, boundary, available } = studioLinkTarget(params);
     let error = "";
-    if (bound && (params.get("project") !== live.project || params.get("manifest") !== live.manifest ||
-        params.get("fingerprint") !== data.fingerprint || params.get("version") !== String(version) ||
-        (params.has("matrixRevision") && params.get("matrixRevision") !== String(live.matrix?.revision ?? "")))) {
+    if (boundStudioLink(params) && !currentStudioLink(params)) {
         error = t("链接中的项目或版本与当前工作台不同。请获取新链接。", "The project or version in this link differs from the current workspace. Request a new link.");
     }
-    else if (view && (!validStage || !isStudioView(view) ||
-        (graph && (stage !== 3 || !model || (key !== null && !node))) ||
-        (boundary && (stage !== 3 || !data.inputBoundary?.revision)) ||
-        (view === "excel" && (stage !== 3 || !canBrowseExcel())))) {
+    else if (view && !available) {
         error = t("当前项目没有链接所指的内容。", "The content requested by this link is unavailable in this project.");
     }
     if (error || !validStage)
@@ -4641,15 +4668,506 @@ function conversationNotes(recent) {
     }
     messages.scrollTop = messages.scrollHeight;
 }
-function applyProposal() {
-    if (!proposal || !stageChat || baselineMode || !canConfigureMatrix() || jobBusy)
+function applyProposal(selected = proposal) {
+    if (!selected || !stageChat || baselineMode || !canConfigureMatrix() || jobBusy)
         return;
-    const { action, instruction, inputs, outputs } = proposal;
+    const { action, instruction, inputs, outputs } = selected;
     if (action === "repair") {
         matrixJob("diagnose", t("预览情景修订", "Preview case changes"), { message: instruction, excel: false });
         return;
     }
     matrixJob("generate", t("生成矩阵草稿", "Generate draft"), { auto: true, inputs, outputs: outputs.join("\n"), message: instruction });
+}
+let conversationUI;
+const conversationActive = (status) => status === "pending" || status === "running";
+function conversationLabel(status) {
+    return ({ pending: t("等待连接", "Connecting"), running: t("处理中", "Working"), completed: t("已完成", "Completed"),
+        interrupted: t("已中断", "Interrupted"), error: t("失败", "Failed") })[status];
+}
+function conversationError(code, transport) {
+    return ({ login: transport === "cli" ? t("请运行 codex login 后重试。", "Run codex login and retry.") :
+            t("请在 Studio 专用的 Codex 目录登录后重试。也可以使用 CLI。", "Sign in to the dedicated Studio Codex profile and retry, or use the CLI."),
+        profile: t("Studio 的 Codex 专用目录或只读配置不可用。", "The Studio Codex profile or read-only configuration is unavailable."),
+        connection: t("与 Codex 的连接已中断。", "The connection to Codex ended."),
+        startup: t("无法启动 Codex App Server。请检查 Codex CLI 版本。", "Could not start Codex App Server. Check the Codex CLI version."),
+        quota: t("Codex 已达到额度或速率限制。", "Codex reached a quota or rate limit."),
+        scope: t("项目版本或只读授权已变更。请刷新项目后重新提问。", "The project version or read-only permission changed. Refresh the project before asking again."),
+        timeout: t("Codex 等待超时。", "Codex timed out.") }[code] || t("Codex 未能完成请求。", "Codex could not complete the request."));
+}
+function sourceLink(value) {
+    let url;
+    try {
+        url = new URL(value);
+    }
+    catch {
+        return;
+    }
+    if (url.username || url.password || !["http:", "https:"].includes(url.protocol) ||
+        url.hostname === location.hostname || url.hostname === "localhost" || url.hostname === "[::1]" ||
+        url.hostname.startsWith("127."))
+        return;
+    return url;
+}
+function currentConversationLink(value, scope) {
+    const url = studioDisplayUrl(value);
+    if (!url || !currentStudioLink(url.searchParams) || scope.manifest !== live.manifest ||
+        scope.fingerprint !== data.fingerprint || scope.version !== version)
+        return;
+    const { stage, view, available } = studioLinkTarget(url.searchParams);
+    if (!available)
+        return;
+    const index = stagePage(stage);
+    if (studioArtifactViews.has(view) && !Object.hasOwn(artifactPanelChoices(index, stageReport(index), false).choices, view))
+        return;
+    return url;
+}
+class ConversationUI {
+    binding;
+    capture;
+    label;
+    workbook;
+    view;
+    turns = new Map();
+    list = document.createElement("div");
+    connection = document.createElement("div");
+    earlier = document.createElement("button");
+    pending;
+    receipt;
+    unreceived;
+    recoveryUnavailable = false;
+    preparing = false;
+    clearComposer = false;
+    visualScopes = new Map();
+    active;
+    timer;
+    connectionError;
+    stopping = false;
+    older = false;
+    key;
+    input = $("codex-input");
+    sendButton = document.querySelector('#codex-form button[value="chat"]');
+    cli = $("conversation-cli");
+    constructor(binding, capture, label, workbook = false, view = () => "") {
+        this.binding = binding;
+        this.capture = capture;
+        this.label = label;
+        this.workbook = workbook;
+        this.view = view;
+        this.key = `studio.conversation.pending.${binding.project}`;
+        try {
+            const draft = sessionStorage.getItem(this.key + ".composer");
+            if (draft && !this.input.value)
+                this.input.value = draft;
+            sessionStorage.removeItem(this.key + ".composer");
+        }
+        catch { /* Composer text is still available in this tab. */ }
+        this.cli.hidden = false;
+        this.cli.onclick = () => {
+            $("chat-options").open = false;
+            this.send(this.input.value.trim(), "cli");
+        };
+        this.list.id = "conversation-messages";
+        this.earlier.type = "button";
+        this.earlier.onclick = () => void this.load(this.turns.size);
+        this.connection.setAttribute("role", "status");
+        this.list.onclick = event => this.control(event);
+        void this.load();
+    }
+    call(body) {
+        const request = { ...this.binding, ...body, summary: true };
+        if (body.action === "state") {
+            const params = new URLSearchParams();
+            for (const [key, value] of Object.entries(request))
+                if (value !== undefined)
+                    params.set(key, String(value));
+            return api("/api/conversation?" + params);
+        }
+        return api("/api/conversation", request);
+    }
+    get busy() { return this.preparing || Boolean(this.active || this.pending); }
+    lastAnswer() { return Array.from(this.turns.values()).findLast(turn => turn.status === "completed")?.answer; }
+    merge(rows) {
+        for (const row of rows) {
+            if (row.project !== this.binding.project)
+                continue;
+            this.turns.set(row.request, row);
+            if (conversationActive(row.status))
+                this.active = row.request;
+            else if (this.active === row.request) {
+                this.active = undefined;
+                this.stopping = false;
+            }
+            if (this.pending?.request === row.request)
+                this.acknowledge();
+            if (!conversationActive(row.status) && this.visualScopes.has(row.request)) {
+                const original = this.visualScopes.get(row.request);
+                this.visualScopes.delete(row.request);
+                if (this.workbook && row.status === "completed" && !row.proposal && !this.input.value && original === this.view() &&
+                    !row.links.length && !extractStudioLinks(row.answer).links.size && requestedVisual(row.message))
+                    projectMessage({ role: "assistant", content: row.answer });
+            }
+        }
+    }
+    acknowledge() {
+        try {
+            sessionStorage.removeItem(this.key);
+        }
+        catch { /* The server receipt is already durable. */ }
+        const prompt = this.pending?.message;
+        if (this.clearComposer && prompt && this.input.value.trim() === prompt)
+            this.input.value = "";
+        this.pending = undefined;
+        this.receipt = undefined;
+    }
+    async load(offset = 0) {
+        try {
+            const state = await this.call({ action: "state", offset });
+            if (offset)
+                this.turns = new Map([...state.turns.map(row => [row.request, row]), ...this.turns]);
+            this.merge(state.turns);
+            this.older = !!state.more;
+            this.connectionError = undefined;
+            if (!offset) {
+                const saved = JSON.parse(sessionStorage.getItem(this.key + ".unreceived") || "null");
+                if (saved && !this.turns.has(saved.request))
+                    this.unreceived = saved;
+                const unknown = JSON.parse(sessionStorage.getItem(this.key) || "null");
+                if (unknown && !this.turns.has(unknown.request)) {
+                    const receipt = await this.call({ action: "state", request: unknown.request });
+                    this.merge(receipt.turns);
+                    if (!receipt.turns.length)
+                        this.rememberUnreceived(unknown);
+                }
+                sessionStorage.removeItem(this.key);
+            }
+            this.schedule();
+        }
+        catch (error) {
+            this.connectionFailed(error);
+        }
+        this.draw();
+    }
+    rememberUnreceived(saved) {
+        this.unreceived = saved;
+        this.recoveryUnavailable = false;
+        try {
+            sessionStorage.setItem(this.key + ".unreceived", JSON.stringify(saved));
+            sessionStorage.removeItem(this.key);
+        }
+        catch { /* The unsubmitted question remains visible in this tab. */ }
+    }
+    clearUnreceived() {
+        this.unreceived = undefined;
+        try {
+            sessionStorage.removeItem(this.key + ".unreceived");
+        }
+        catch { /* The receipt remains scoped on the server. */ }
+    }
+    schedule() {
+        window.clearTimeout(this.timer);
+        if (this.active && !this.connectionError)
+            this.timer = window.setTimeout(() => { void this.poll(); }, 250);
+    }
+    async poll() {
+        const request = this.active;
+        if (!request)
+            return;
+        try {
+            const reply = await this.call({ action: "state", request, wait: true, cursor: this.turns.get(request)?.cursor });
+            if (request !== this.active)
+                return;
+            if (!reply.unchanged && !reply.turns.length)
+                throw Error();
+            this.merge(reply.turns);
+            this.schedule();
+            if (!reply.unchanged)
+                this.draw();
+        }
+        catch (error) {
+            this.connectionFailed(error);
+            this.draw();
+        }
+    }
+    async send(message, transport = "app", scope = this.capture(), recovered) {
+        if (!message || this.busy || this.connectionError === "expired" || (this.workbook && jobBusy) ||
+            $("chat-mcp").disabled)
+            return;
+        const useMcp = recovered?.useMcp ?? (this.workbook ? stageChat && !!mcpGrant : $("chat-mcp").checked);
+        const grant = this.workbook && useMcp ? mcpGrant : undefined;
+        const start = { ...scope, message, request: recovered?.request ?? crypto.randomUUID(), transport,
+            locale: recovered?.locale ?? studioLocale, useMcp, mcpGrant: grant };
+        const originalView = this.view();
+        this.preparing = true;
+        this.draw();
+        try {
+            if (recovered) {
+                const state = await this.call({ action: "state", request: recovered.request });
+                if (state.turns.length) {
+                    this.clearUnreceived();
+                    this.merge(state.turns);
+                    this.schedule();
+                    return;
+                }
+            }
+            const grantProof = grant ? Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(grant))), value => value.toString(16).padStart(2, "0")).join("") : undefined;
+            const scopeStillValid = () => !recovered || this.canRestore(recovered, grant === mcpGrant ? grantProof : undefined);
+            if (!scopeStillValid()) {
+                this.recoveryUnavailable = true;
+                return;
+            }
+            if (this.workbook && !await flushDraft())
+                return;
+            if (!scopeStillValid()) {
+                this.recoveryUnavailable = true;
+                return;
+            }
+            if (this.workbook && !recovered)
+                start.version = version;
+            const { mcpGrant: _, ...safeStart } = start;
+            this.receipt = { ...safeStart, ...this.binding, grantProof };
+            try {
+                sessionStorage.setItem(this.key, JSON.stringify(this.receipt));
+            }
+            catch { /* Keep the input. */ }
+            this.pending = start;
+            this.clearComposer = !recovered;
+            if (recovered)
+                this.clearUnreceived();
+            this.visualScopes.set(start.request, originalView);
+        }
+        catch (error) {
+            this.connectionFailed(error);
+            return;
+        }
+        finally {
+            this.preparing = false;
+            if (!this.pending)
+                this.draw();
+        }
+        await this.submit(start);
+    }
+    canRestore(saved, grantProof) {
+        if (saved.project !== this.binding.project || !["app", "cli"].includes(saved.transport) ||
+            typeof saved.useMcp !== "boolean")
+            return false;
+        if (this.workbook) {
+            const report = typeof saved.stage === "number" ? stageReport(stagePage(saved.stage)) : undefined;
+            return !!report && saved.manifest === live.manifest && saved.fingerprint === data.fingerprint &&
+                saved.version === version && saved.stageRevision === (report.revision ?? null) &&
+                saved.matrixRevision === (live.matrix?.revision ?? null) && !saved.keys?.some(key => !nodes.has(key)) &&
+                (!saved.useMcp || (!!grantProof && grantProof === saved.grantProof));
+        }
+        const steps = data.projectContext.steps ?? [];
+        return (steps.length ? steps.some(step => step.id === saved.step) : saved.step === null) &&
+            saved.configRevision === data.projectContext.revision && saved.useMcp === $("chat-mcp").checked &&
+            (!saved.useMcp || (saved.context === this.binding.context && saved.grantVersion === this.capture().grantVersion));
+    }
+    async submit(start) {
+        this.connectionError = undefined;
+        this.draw();
+        try {
+            const reply = await this.call({ action: "start", ...start });
+            this.merge(reply.turns);
+            if (reply.busy) {
+                if (this.receipt)
+                    this.rememberUnreceived(this.receipt);
+                this.pending = undefined;
+                this.receipt = undefined;
+                this.visualScopes.delete(start.request);
+            }
+            this.schedule();
+        }
+        catch (error) {
+            this.connectionFailed(error);
+        }
+        this.draw();
+    }
+    async reconnect() {
+        this.connectionError = undefined;
+        const pending = this.pending;
+        if (!pending) {
+            if (this.active)
+                return this.poll();
+            return this.load();
+        }
+        try {
+            const state = await this.call({ action: "state", request: pending.request });
+            if (state.turns.length)
+                this.merge(state.turns);
+            else {
+                if (this.receipt)
+                    this.rememberUnreceived(this.receipt);
+                this.pending = undefined;
+                this.receipt = undefined;
+                this.visualScopes.delete(pending.request);
+            }
+            this.schedule();
+        }
+        catch (error) {
+            this.connectionFailed(error);
+        }
+        this.draw();
+    }
+    async interrupt(request) {
+        this.stopping = true;
+        this.draw();
+        try {
+            await this.call({ action: "interrupt", request });
+        }
+        catch (error) {
+            this.stopping = false;
+            this.connectionFailed(error);
+            this.draw();
+        }
+    }
+    connectionFailed(error) {
+        this.connectionError = error?.status === 403 || error?.status === 401 ? "expired" : "offline";
+    }
+    refresh() {
+        const draft = this.input.value;
+        try {
+            if (draft && draft.trim() !== this.pending?.message)
+                sessionStorage.setItem(this.key + ".composer", draft);
+        }
+        catch {
+            if (draft)
+                return tell(t("请复制输入框中的文字后刷新页面。", "Copy the text in the composer before refreshing."));
+        }
+        location.reload();
+    }
+    retry(turn, transport) {
+        const current = this.capture(), original = turn.scope;
+        if (!this.workbook)
+            return this.send(turn.message, transport, { ...current, step: original.step });
+        const report = typeof original.stage === "number" ? stageReport(stagePage(original.stage)) : undefined;
+        if (!report || original.keys?.some(key => !nodes.has(key))) {
+            if (!this.input.value)
+                this.input.value = turn.message;
+            tell(t("原步骤或对象已不可用。请选择当前范围后发送。", "The original step or object is unavailable. Select the current scope and send the question."));
+            return;
+        }
+        this.send(turn.message, transport, { ...current, stage: original.stage, stageRevision: report.revision ?? null,
+            keys: original.keys, conversation: original.conversation, includeMatrix: original.includeMatrix, issue: original.issue });
+    }
+    control(event) {
+        const link = event.target.closest("a");
+        if (link && this.workbook) {
+            event.preventDefault();
+            openStudioLink(new URL(link.href).searchParams, page, excelView ? "excel" : boundaryView ? "boundary" : undefined);
+            return;
+        }
+        const button = event.target.closest("button");
+        if (!button)
+            return;
+        const d = button.dataset;
+        const turn = this.turns.get(button.closest("[data-conversation-request]")?.dataset.conversationRequest);
+        if (d.conversationReconnect !== undefined)
+            void this.reconnect();
+        else if (d.conversationRefresh !== undefined)
+            this.refresh();
+        else if (d.conversationResend !== undefined && this.unreceived && !this.sendButton.disabled) {
+            const saved = this.unreceived;
+            const { project: _, context: __, grantProof: ___, ...scope } = saved;
+            if (!this.workbook && !saved.useMcp)
+                scope.grantVersion = this.capture().grantVersion;
+            void this.send(saved.message, saved.transport, scope, saved);
+        }
+        else if (d.conversationInterrupt !== undefined && turn)
+            void this.interrupt(turn.request);
+        else if (d.conversationRetry && turn)
+            this.retry(turn, d.conversationRetry);
+        else if (d.conversationShow !== undefined && turn && this.workbook) {
+            projectMessage({ role: "assistant", content: turn.answer });
+        }
+        else if (d.conversationProposal !== undefined && turn && this.canApply(turn)) {
+            event.stopPropagation();
+            applyProposal(turn.proposal);
+        }
+        else if (d.conversationSuggestions !== undefined && turn && this.suggestionScope(turn)) {
+            try {
+                loadPacket({ schema_version: aiVersion, fingerprint: turn.scope.fingerprint,
+                    suggestions: structuredClone(turn.suggestions) }, true);
+                save();
+                show("review");
+            }
+            catch (error) {
+                tell(error.message);
+            }
+        }
+    }
+    suggestionScope(turn) {
+        return this.workbook && !jobBusy && !!turn.suggestions?.length && turn.scope.version === version &&
+            turn.scope.manifest === live.manifest && turn.scope.fingerprint === data.fingerprint;
+    }
+    canApply(turn) {
+        const current = this.capture(), original = turn.scope;
+        return this.workbook && !!turn.proposal && !jobBusy && !pendingDraft && !saving && !baselineMode && canConfigureMatrix() &&
+            ["manifest", "fingerprint", "version", "stage", "stageRevision", "matrixRevision"].every(key => current[key] === original[key]);
+    }
+    draw() {
+        this.sendButton.disabled = this.busy || this.connectionError === "expired" || (this.workbook && jobBusy) ||
+            $("chat-mcp").disabled;
+        this.cli.disabled = this.sendButton.disabled;
+        this.cli.textContent = t("使用 CLI", "Use CLI");
+        this.earlier.hidden = !this.older;
+        this.earlier.textContent = t("加载更早的对话", "Load earlier conversation");
+        const log = $('codex-messages');
+        const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+        const focused = document.activeElement;
+        const focusRequest = focused?.closest("[data-conversation-request]")?.dataset.conversationRequest;
+        const focusControl = focused && Array.from(focused.attributes).find(attr => attr.name.startsWith("data-conversation-"));
+        this.list.replaceChildren(this.earlier, this.connection);
+        this.connection.innerHTML = this.connectionError === "expired"
+            ? `<p>${t("工作台会话已过期。刷新即可恢复对话。", "The Studio session expired. Refresh to recover the conversation.")} <button type="button" data-conversation-refresh>${t("刷新并恢复", "Refresh and recover")}</button></p>`
+            : this.connectionError === "offline" ? `<p>${t("连接已断开。", "The connection was lost.")} <button type="button" data-conversation-reconnect>${t("重连", "Reconnect")}</button></p>`
+                : this.pending || this.preparing ? `<p data-conversation-state="pending">${conversationLabel("pending")}</p>` :
+                    this.unreceived ? `<div><strong>${t("未提交的问题", "Unsubmitted question")}</strong><p>${esc(this.unreceived.message)}</p>
+          ${this.recoveryUnavailable ? `<p>${t("原范围或授权已变更。请选择当前范围后重新提问。", "The original scope or permission changed. Choose the current scope and send the question again.")}</p>` :
+                        `<button type="button" data-conversation-resend ${this.sendButton.disabled ? "disabled" : ""}>${t("发送这条问题", "Send this question")}</button>`}</div>` : "";
+        for (const turn of this.turns.values()) {
+            const status = this.stopping && this.active === turn.request ? t("正在中断", "Stopping") : conversationLabel(turn.status);
+            const label = this.label(turn.scope);
+            const lookup = this.workbook ? (turn.transport === "app" ? (value) => currentConversationLink(value, turn.scope) :
+                studioDisplayUrl) : sourceLink;
+            const parsed = extractStudioLinks(turn.answer, lookup);
+            const verified = turn.links.map(link => `<a href="${esc(link.url)}">${esc(link.label)}</a>`);
+            if (this.workbook)
+                for (const [url, title] of parsed.links) {
+                    if (turn.transport === "app" && !turn.links.some(link => new URL(link.url, location.origin).href === url))
+                        verified.push(`<a href="${esc(url)}">${esc(title || t("在中间展示", "Show in center"))}</a>`);
+                    else if (turn.transport === "cli" && new URL(url).searchParams.get("project") === this.binding.project)
+                        verified.push(button(title || t("在中间展示", "Show in center"), "studio-link", url, "link project-message"));
+                }
+            const proposal = this.canApply(turn) ? turn.proposal : undefined;
+            if (!this.workbook)
+                for (const [url, title] of parsed.links)
+                    verified.push(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(title || url)}</a>`);
+            const tools = turn.tools.map(tool => `<li data-conversation-tool="${esc(tool.callId)}"><code>${esc(tool.service)}/${esc(tool.tool)}</code> · ${conversationLabel(tool.status)}</li>`).join("");
+            this.list.insertAdjacentHTML("beforeend", `<section class="conversation-turn" data-conversation-request="${esc(turn.request)}">
+        <article class="message user"><strong>${t("你", "You")}</strong><p>${esc(turn.message)}</p></article>
+        <article class="message assistant"><strong>Codex</strong> <small data-conversation-state="${turn.status}">${esc(status)}${label ? ` · ${esc(label)}` : ""}${turn.transport === "cli" ? " · CLI" : ""}</small>
+        ${tools ? `<ul class="conversation-tools">${tools}</ul>` : ""}${turn.answer ? evidenceMarkup(parsed.text) : ""}
+        ${verified.length ? `<p class="row">${verified.join(" ")}</p>` : ""}
+        ${turn.error ? `<p role="alert">${esc(conversationError(turn.error, turn.transport))}</p>` : ""}
+        ${turn.status === "running" && turn.notice === "reconnecting" ? `<p>${t("Codex 正在重新连接。", "Codex is reconnecting.")}</p>` : ""}
+        ${proposal ? `<p>${esc(proposal.instruction)}</p>` : ""}
+        <div class="row">
+        ${conversationActive(turn.status) && turn.transport === "app" && !this.stopping ? `<button type="button" data-conversation-interrupt>${t("中断", "Interrupt")}</button>` : ""}
+        ${(turn.status === "interrupted" || turn.status === "error") && !this.busy ? `<button type="button" data-conversation-retry="${turn.transport}">${t("重试", "Retry")}</button>
+          ${turn.transport === "app" ? `<button type="button" data-conversation-retry="cli">${t("使用 CLI 重试", "Retry with CLI")}</button>` : ""}` : ""}
+        ${turn.status === "completed" && turn.answer && this.workbook && !verified.length ? `<button type="button" data-conversation-show>${t("在中间展示", "Show in center")}</button>` : ""}
+        ${proposal ? `<button type="button" data-conversation-proposal data-action="chat-apply">${proposal.action === "configure" ? t("按方案生成草稿", "Generate draft") : t("预览情景修订", "Preview case changes")}</button>` : ""}
+        ${this.suggestionScope(turn) ? `<button type="button" data-conversation-suggestions>${t("查看待确认建议", "Review suggestions")}</button>` : ""}
+        </div></article></section>`);
+        }
+        log.append(this.list);
+        if (focusControl) {
+            const parent = focusRequest ? this.list.querySelector(`[data-conversation-request="${CSS.escape(focusRequest)}"]`) : this.list;
+            parent?.querySelector(`[${focusControl.name}="${CSS.escape(focusControl.value)}"]`)?.focus({ preventScroll: true });
+        }
+        if (follow)
+            log.scrollTop = log.scrollHeight;
+    }
 }
 function submitChatMatrix() {
     const m = live.matrix;
@@ -4712,7 +5230,7 @@ function workflowProgress() {
       </li>`;
     }).join("")}</ol>`;
 }
-function artifactPanels(index, r, boundary) {
+function artifactPanelChoices(index, r, boundary) {
     const automatic = index === calculationPage;
     const design = index === 2 && !boundary && canBrowseExcel();
     const graph = design && current && designPhase(r) === 3;
@@ -4751,6 +5269,10 @@ function artifactPanels(index, r, boundary) {
         choices.progress = progressLabel;
     if (design && !choices.matrix)
         choices.matrix = t("输入、输出与情景", "Inputs, outputs and cases");
+    return { choices, graph, design, automatic };
+}
+function artifactPanels(index, r, boundary) {
+    const { choices, graph, design, automatic } = artifactPanelChoices(index, r, boundary);
     if (!Object.keys(choices).length)
         return live.project ? `<p class="screen-empty">${t("这一步还没有生成报告。", "No report yet for this step.")}</p>` : "";
     return `<section class="screen-bar"><label>${t("展示", "Display")}
@@ -5381,7 +5903,9 @@ function requestDisplay(message) {
         || /[？?]|为什么|怎么|是否|问题|有没有|哪里|原因|有哪些|如何|能不能|修改|编辑|设置|生成|复核一下|(?<!已)(?<!未)提交|并且|然后|解释|分析一下|\b(?:why|how|what|where|which|issues?|problems?|edit|change|explain|submit|approve|generate)\b/i.test(message))
         return false;
     if (/(上一条|刚才的|上一个|last (answer|response)|previous (answer|response))/.test(message.toLowerCase())) {
-        const previous = live.messages.findLast(m => m.role === "assistant" && !/^(已展示|Showing) · /.test(m.content));
+        const recent = conversationUI?.lastAnswer();
+        const previous = recent ? { role: "assistant", content: recent } :
+            live.messages.findLast(m => m.role === "assistant" && !/^(已展示|Showing) · /.test(m.content));
         if (!previous)
             return false;
         projectMessage(previous);
@@ -5597,6 +6121,7 @@ function setupStudioProject(context) {
     const picker = $("project-select");
     picker.replaceChildren(...live.projects.map(name => new Option(name, name, false, name === context.project)));
     const binding = { project: context.project, context: context.id };
+    const deepLink = new URLSearchParams(location.search);
     const locationFor = (project) => "/?" + new URLSearchParams({ project,
         ...(context.id ? { context: context.id } : {}) });
     picker.onchange = () => location.assign(locationFor(picker.value));
@@ -5611,18 +6136,16 @@ function setupStudioProject(context) {
     const available = Object.values(context.tools ?? {}).some(tool => tool.available);
     const checkbox = $("chat-mcp");
     checkbox.checked = false;
+    let grantVersion = 0;
     $("chat-mcp-option").hidden = !available;
-    $("chat-options").hidden = !available;
     const input = $("codex-input");
     const send = form.querySelector('button[value="chat"]');
     const nav = $("steps");
     const main = $("main");
     const directory = $("origin");
-    const messages = $("codex-messages");
     const key = `studio.project.step.${context.project}`;
     const steps = context.steps ?? [];
     let selected = steps.find(step => step.id === sessionStorage.getItem(key)) ?? steps[0];
-    let working = false;
     const titleOf = (id) => steps.find(step => step.id === id)?.title ?? id;
     const reasons = () => ({ notConfigured: t("未配置服务", "Service not configured"),
         invalidConfig: t("服务配置有误", "Invalid service configuration"),
@@ -5641,6 +6164,7 @@ function setupStudioProject(context) {
         $("chat-mcp-label").textContent = t("允许 Codex 只读查询此项目", "Allow read-only queries for this project");
         input.placeholder = t("提问，或说明要查看的内容…", "Ask about this project…");
         chatLabel();
+        conversationUI?.draw();
         nav.innerHTML = steps.map(step => `<button type="button" data-project-step="${esc(step.id)}"${step === selected ? ' class="active" aria-current="step"' : ""}>
       ${esc(step.title)}${step.tools.some(ref => !context.tools[ref].available) ?
             `<small>${esc(t("查询不可用", "Query unavailable"))}</small>` : ""}</button>`).join("");
@@ -5661,9 +6185,9 @@ function setupStudioProject(context) {
         <section class="panel pad" id="project-result" aria-live="polite" hidden></section>`}`;
         $("reopen-project").onclick = () => location.reload();
     }
-    function result(title, content, prose = false) {
+    function result(title, content) {
         const panel = $("project-result");
-        panel.innerHTML = `<h2>${esc(title)}</h2>${prose ? markdown(content) : `<pre>${esc(content)}</pre>`}`;
+        panel.innerHTML = `<h2>${esc(title)}</h2><pre>${esc(content)}</pre>`;
         panel.hidden = false;
     }
     nav.onclick = event => {
@@ -5675,26 +6199,29 @@ function setupStudioProject(context) {
         draw();
         nav.querySelector('[aria-current="step"]').focus();
     };
-    main.onclick = async (event) => {
-        const control = event.target.closest("[data-project-artifact]");
-        if (!control)
-            return;
+    async function openArtifact(path, sha) {
         const step = selected;
-        const path = control.dataset.projectArtifact;
         try {
-            const reply = await api("/api/project-artifact", { ...binding, step: step.id, path });
+            const reply = await api("/api/project-artifact", { ...binding, step: step.id, path,
+                ...(sha ? { artifactSha256: sha, projectRevision: context.revision } : {}) });
             if (step === selected)
                 result(path, reply.text);
         }
         catch (error) {
-            tell(error.message);
+            tell(sha ? t("无法打开链接指向的产物版本。", "The specified artifact version could not be opened.") : error.message);
         }
+    }
+    main.onclick = event => {
+        const control = event.target.closest("[data-project-artifact]");
+        if (control)
+            void openArtifact(control.dataset.projectArtifact);
     };
     checkbox.onchange = async () => {
         checkbox.disabled = send.disabled = true;
         try {
             const reply = await api("/api/project-access", { ...binding, enabled: checkbox.checked });
             checkbox.checked = reply.enabled;
+            grantVersion = reply.grantVersion;
         }
         catch (error) {
             checkbox.checked = false;
@@ -5702,40 +6229,14 @@ function setupStudioProject(context) {
         }
         finally {
             checkbox.disabled = false;
-            send.disabled = working;
+            conversationUI?.draw();
             chatLabel();
         }
     };
-    form.onsubmit = async (event) => {
+    form.onsubmit = event => {
         event.preventDefault();
-        const message = input.value.trim();
-        if (!message || working || checkbox.disabled)
-            return;
-        const step = selected;
-        const add = (role, value) => {
-            const article = document.createElement("article");
-            article.className = `message ${role}`;
-            article.innerHTML = role === "user" ? `<p>${esc(value)}</p>` : markdown(value);
-            messages.append(article);
-            messages.scrollTop = messages.scrollHeight;
-        };
-        working = send.disabled = true;
-        input.value = "";
-        add("user", message);
-        try {
-            const { answer } = await api("/api/project-chat", { ...binding, step: step?.id ?? null,
-                message, locale: studioLocale });
-            add("assistant", answer);
-            if (step === selected)
-                result(message, answer, true);
-        }
-        catch (error) {
-            tell(error.message);
-        }
-        finally {
-            working = false;
-            send.disabled = checkbox.disabled;
-        }
+        $("chat-options").open = false;
+        conversationUI?.send(input.value.trim());
     };
     input.onkeydown = event => {
         if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -5747,7 +6248,20 @@ function setupStudioProject(context) {
     $("codex").onkeydown = event => { if (event.key === "Escape")
         toggleCodex(false); };
     studioPreferences(draw);
+    const artifact = deepLink.get("artifact"), step = steps.find(row => row.id === deepLink.get("step"));
+    const checksum = deepLink.get("artifactSha256");
+    const linked = artifact && step && checksum && deepLink.get("projectRevision") === context.revision &&
+        step.artifacts.some(item => item.path === artifact && item.available);
+    if (linked)
+        selected = step;
+    if (!context.error)
+        conversationUI = new ConversationUI(binding, () => ({ step: selected?.id ?? null,
+            configRevision: context.revision, grantVersion }), scope => scope.stepTitle ?? (scope.step ? titleOf(scope.step) : context.title));
     draw();
+    if (linked)
+        void openArtifact(artifact, checksum);
+    else if (artifact)
+        tell(t("产物链接已失效。", "The artifact link is no longer current."));
     if (!context.error)
         toggleCodex(dockedCodex.matches, false);
 }

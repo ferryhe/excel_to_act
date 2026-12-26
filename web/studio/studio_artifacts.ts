@@ -49,7 +49,7 @@ function workflowProgress() {
     }).join("")}</ol>`;
 }
 
-function artifactPanels(index:number,r:StudioReport,boundary:boolean) {
+function artifactPanelChoices(index:number,r:StudioReport,boundary:boolean) {
   const automatic=index===calculationPage;
   const design=index===2 && !boundary && canBrowseExcel();
   const graph=design && current && designPhase(r)===3;
@@ -79,6 +79,10 @@ function artifactPanels(index:number,r:StudioReport,boundary:boolean) {
   if (index===4 && live.replay) choices.replay=t("独立实算对账","Independent recalculation")+" · "+live.replay.rows.length;
   if (progress) choices.progress=progressLabel;
   if (design && !choices.matrix) choices.matrix=t("输入、输出与情景","Inputs, outputs and cases");
+  return {choices,graph,design,automatic};
+}
+function artifactPanels(index:number,r:StudioReport,boundary:boolean) {
+  const {choices,graph,design,automatic}=artifactPanelChoices(index,r,boundary);
   if (!Object.keys(choices).length) return live.project?`<p class="screen-empty">${t("这一步还没有生成报告。","No report yet for this step.")}</p>`:"";
   return `<section class="screen-bar"><label>${t("展示","Display")}
     <select id="artifact-select">${Object.entries(choices).map(([k,v])=>`<option value="${k}">${esc(v)}</option>`).join("")}</select></label>
@@ -700,7 +704,9 @@ function requestDisplay(message:string) {
   if (!live?.project || !/^(?:请|帮我|能否|可以|麻烦|给我|想|我想|please\s+)*(?:展示|显示|打开|查看|看看|看一下|看下|看|切到|show\b|open\b|display\b|view\b)/i.test(message)
       || /[？?]|为什么|怎么|是否|问题|有没有|哪里|原因|有哪些|如何|能不能|修改|编辑|设置|生成|复核一下|(?<!已)(?<!未)提交|并且|然后|解释|分析一下|\b(?:why|how|what|where|which|issues?|problems?|edit|change|explain|submit|approve|generate)\b/i.test(message)) return false;
   if (/(上一条|刚才的|上一个|last (answer|response)|previous (answer|response))/.test(message.toLowerCase())) {
-    const previous=live.messages.findLast(m=>m.role==="assistant" && !/^(已展示|Showing) · /.test(m.content));
+    const recent=conversationUI?.lastAnswer();
+    const previous=recent?{role:"assistant" as const,content:recent}:
+      live.messages.findLast(m=>m.role==="assistant" && !/^(已展示|Showing) · /.test(m.content));
     if (!previous) return false;
     projectMessage(previous);
     $<HTMLTextAreaElement>("codex-input").value="";

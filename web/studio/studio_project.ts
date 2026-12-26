@@ -4,6 +4,7 @@ interface StudioProjectStep {
 }
 interface StudioProjectContext {
   id?: string; project: string; title: string; directory: string; error?: string; serviceError?: string;
+  revision?:string;
   categories?: {id: string; title: string}[]; steps?: StudioProjectStep[];
   services?: Record<string, {available: boolean; reason?: string}>;
   tools?: Record<string, {available: boolean; reason?: string}>;
@@ -26,6 +27,7 @@ function setupStudioProject(context: StudioProjectContext) {
   const picker = $<HTMLSelectElement>("project-select");
   picker.replaceChildren(...live.projects.map(name => new Option(name, name, false, name === context.project)));
   const binding = {project: context.project, context: context.id};
+  const deepLink=new URLSearchParams(location.search);
   const locationFor = (project: string) => "/?" + new URLSearchParams({project,
     ...(context.id ? {context: context.id} : {})});
   picker.onchange = () => location.assign(locationFor(picker.value));
@@ -41,18 +43,16 @@ function setupStudioProject(context: StudioProjectContext) {
   const available = Object.values(context.tools ?? {}).some(tool => tool.available);
   const checkbox = $<HTMLInputElement>("chat-mcp");
   checkbox.checked = false;
+  let grantVersion=0;
   $("chat-mcp-option").hidden = !available;
-  $("chat-options").hidden = !available;
   const input = $<HTMLTextAreaElement>("codex-input");
   const send = form.querySelector<HTMLButtonElement>('button[value="chat"]');
   const nav = $("steps");
   const main = $("main");
   const directory = $("origin");
-  const messages = $("codex-messages");
   const key = `studio.project.step.${context.project}`;
   const steps = context.steps ?? [];
   let selected = steps.find(step => step.id === sessionStorage.getItem(key)) ?? steps[0];
-  let working = false;
   const titleOf = (id: string) => steps.find(step => step.id === id)?.title ?? id;
   const reasons = () => ({ notConfigured:t("未配置服务","Service not configured"),
     invalidConfig:t("服务配置有误","Invalid service configuration"),
@@ -74,6 +74,7 @@ function setupStudioProject(context: StudioProjectContext) {
     $("chat-mcp-label").textContent = t("允许 Codex 只读查询此项目", "Allow read-only queries for this project");
     input.placeholder = t("提问，或说明要查看的内容…", "Ask about this project…");
     chatLabel();
+    conversationUI?.draw();
     nav.innerHTML = steps.map(step =>
       `<button type="button" data-project-step="${esc(step.id)}"${step === selected ? ' class="active" aria-current="step"' : ""}>
       ${esc(step.title)}${step.tools.some(ref => !context.tools[ref].available) ?
@@ -98,9 +99,9 @@ function setupStudioProject(context: StudioProjectContext) {
     $("reopen-project").onclick = () => location.reload();
   }
 
-  function result(title: string, content: string, prose = false) {
+  function result(title: string, content: string) {
     const panel = $("project-result");
-    panel.innerHTML = `<h2>${esc(title)}</h2>${prose ? markdown(content) : `<pre>${esc(content)}</pre>`}`;
+    panel.innerHTML = `<h2>${esc(title)}</h2><pre>${esc(content)}</pre>`;
     panel.hidden = false;
   }
 
@@ -112,46 +113,31 @@ function setupStudioProject(context: StudioProjectContext) {
     draw();
     nav.querySelector<HTMLElement>('[aria-current="step"]').focus();
   };
-  main.onclick = async event => {
-    const control = (event.target as Element).closest<HTMLElement>("[data-project-artifact]");
-    if (!control) return;
+  async function openArtifact(path:string, sha?:string) {
     const step = selected;
-    const path = control.dataset.projectArtifact;
     try {
-      const reply = await api<{text: string}>("/api/project-artifact", {...binding, step: step.id, path});
+      const reply = await api<{text: string}>("/api/project-artifact", {...binding, step: step.id, path,
+        ...(sha?{artifactSha256:sha,projectRevision:context.revision}:{})});
       if (step === selected) result(path, reply.text);
-    } catch (error) { tell(error.message); }
+    } catch (error) { tell(sha?t("无法打开链接指向的产物版本。","The specified artifact version could not be opened."):error.message); }
+  }
+  main.onclick = event => {
+    const control = (event.target as Element).closest<HTMLElement>("[data-project-artifact]");
+    if (control) void openArtifact(control.dataset.projectArtifact);
   };
   checkbox.onchange = async () => {
     checkbox.disabled = send.disabled = true;
     try {
-      const reply = await api<{enabled: boolean}>("/api/project-access", {...binding, enabled: checkbox.checked});
+      const reply = await api<{enabled: boolean; grantVersion:number}>("/api/project-access", {...binding, enabled: checkbox.checked});
       checkbox.checked = reply.enabled;
+      grantVersion=reply.grantVersion;
     } catch (error) { checkbox.checked = false; tell(error.message); }
-    finally { checkbox.disabled = false; send.disabled = working; chatLabel(); }
+    finally { checkbox.disabled = false; conversationUI?.draw(); chatLabel(); }
   };
-  form.onsubmit = async event => {
+  form.onsubmit = event => {
     event.preventDefault();
-    const message = input.value.trim();
-    if (!message || working || checkbox.disabled) return;
-    const step = selected;
-    const add = (role: "user" | "assistant", value: string) => {
-      const article = document.createElement("article");
-      article.className = `message ${role}`;
-      article.innerHTML = role === "user" ? `<p>${esc(value)}</p>` : markdown(value);
-      messages.append(article);
-      messages.scrollTop = messages.scrollHeight;
-    };
-    working = send.disabled = true;
-    input.value = "";
-    add("user", message);
-    try {
-      const {answer} = await api<{answer: string}>("/api/project-chat", {...binding, step: step?.id ?? null,
-        message, locale: studioLocale});
-      add("assistant", answer);
-      if (step === selected) result(message, answer, true);
-    } catch (error) { tell(error.message); }
-    finally { working = false; send.disabled = checkbox.disabled; }
+    $<HTMLDetailsElement>("chat-options").open=false;
+    conversationUI?.send(input.value.trim());
   };
   input.onkeydown = event => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -162,6 +148,15 @@ function setupStudioProject(context: StudioProjectContext) {
   $("codex-scrim").onclick = () => toggleCodex(false);
   $("codex").onkeydown = event => { if (event.key === "Escape") toggleCodex(false); };
   studioPreferences(draw);
+  const artifact=deepLink.get("artifact"), step=steps.find(row=>row.id===deepLink.get("step"));
+  const checksum=deepLink.get("artifactSha256");
+  const linked=artifact && step && checksum && deepLink.get("projectRevision")===context.revision &&
+      step.artifacts.some(item=>item.path===artifact && item.available);
+  if (linked) selected=step;
+  if (!context.error) conversationUI=new ConversationUI(binding,()=>({step:selected?.id ?? null,
+    configRevision:context.revision,grantVersion}),scope=>scope.stepTitle ?? (scope.step?titleOf(scope.step):context.title));
   draw();
+  if (linked) void openArtifact(artifact,checksum);
+  else if (artifact) tell(t("产物链接已失效。","The artifact link is no longer current."));
   if (!context.error) toggleCodex(dockedCodex.matches, false);
 }
