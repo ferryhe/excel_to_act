@@ -26,7 +26,7 @@
       <button class="primary" id="export">导出修订</button>
       <div id="live-controls" class="row" hidden>
         <label for="project-select" class="visually-hidden">切换项目</label>
-        <select id="project-select"></select>
+        <select id="project-select" autocomplete="off"></select>
         <button type="button" data-action="new-project">新建项目</button>
         <button id="verify" type="button" data-action="verify">核验流程</button>
         <button id="open-codex" type="button" class="primary" data-action="codex" aria-controls="codex" aria-expanded="false">打开 Codex</button>
@@ -93,7 +93,7 @@
         <details id="chat-options" class="stage-extras">
           <summary></summary>
           <div id="chat-menu">
-            <label id="chat-mcp-option" hidden><input type="checkbox" id="chat-mcp"><span id="chat-mcp-label"></span></label>
+            <label id="chat-mcp-option" hidden><input type="checkbox" id="chat-mcp" autocomplete="off"><span id="chat-mcp-label"></span></label>
             <div id="chat-screen"></div>
             <div id="chat-extra" class="row"></div>
             <div id="chat-more"></div>

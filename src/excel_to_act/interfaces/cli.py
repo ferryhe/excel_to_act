@@ -1103,6 +1103,7 @@ def mcp_serve(
     studio_port: int = typer.Option(8765, "--studio-port", min=1, max=65535, help="Local Studio link port"),
     expected_manifest: str | None = typer.Option(None, "--expected-manifest", help="Require this workflow hash on each read"),
     allow_proposals: bool = typer.Option(False, "--allow-proposals", help="Allow pending definition suggestions"),
+    studio_grant_file: Path | None = typer.Option(None, "--studio-grant-file", hidden=True),
 ) -> None:
     """Serve project tools over MCP stdio. Read-only by default."""
     try:
@@ -1112,8 +1113,9 @@ def mcp_serve(
             raise
         raise typer.BadParameter("Install the optional MCP extra: pip install 'excel-to-act[mcp]'") from exc
     try:
+        grant = studio_grant_file.read_text(encoding="utf-8") if studio_grant_file else None
         server = make_mcp(projects, project, port=studio_port, allow_proposals=allow_proposals,
-                          expected_manifest=expected_manifest)
+                          expected_manifest=expected_manifest, studio_grant=grant)
     except (ValueError, OSError) as exc:
         raise typer.BadParameter(str(exc)) from exc
     server.run(transport="stdio")
@@ -1121,10 +1123,12 @@ def mcp_serve(
 
 @views_app.command("serve")
 def views_serve(
-    projects: Path = typer.Option(Path("output"), "--projects", help="Directory containing PROJECT/workflow folders"),
+    projects: Path = typer.Option(Path("output"), "--projects", help="Directory containing Studio projects"),
     project: str = typer.Option("", "--project", help="Initially selected project"),
     port: int = typer.Option(8765, "--port", min=0, max=65535),
     chat_mcp: bool = typer.Option(False, "--chat-mcp", help="Offer read-only project access in Codex chat options"),
+    mcp_registry: Path | None = typer.Option(None, "--mcp-registry", exists=True, dir_okay=False,
+                                            resolve_path=True, help="Local registry of read-only MCP connections"),
     password_stdin: bool = typer.Option(False, "--password-stdin", help="Read the Studio password from standard input"),
 ) -> None:
     """Run the interactive local workflow and ontology editor."""
@@ -1136,7 +1140,8 @@ def views_serve(
         if not password_stdin and not sys.stderr.isatty():
             raise ValueError("Start Studio in a terminal or supply a password with --password-stdin.")
         password = sys.stdin.readline().rstrip("\r\n") if password_stdin else None
-        with make_server(projects, project, port, chat_mcp=chat_mcp, password=password) as server:
+        with make_server(projects, project, port, chat_mcp=chat_mcp, password=password,
+                         mcp_registry=mcp_registry) as server:
             if not password_stdin:
                 typer.echo(f"Studio login / 本次登录   studio   {server.password}", err=True)
             typer.echo(f"Excel-to-Act Studio  http://127.0.0.1:{server.server_port}/")

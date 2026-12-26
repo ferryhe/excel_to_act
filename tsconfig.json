@@ -9,5 +9,5 @@
   },
   "files": ["web/studio/studio_i18n.ts", "web/studio/studio.ts",
     "web/studio/studio_matrix.ts", "web/studio/studio_excel.ts",
-    "web/studio/studio_conversation.ts", "web/studio/studio_artifacts.ts"]
+    "web/studio/studio_conversation.ts", "web/studio/studio_artifacts.ts", "web/studio/studio_project.ts"]
 }

@@ -96,7 +96,37 @@ python -m pytest -q tests/test_studio_matrix_native.py::test_scalar_matrix_recon
 
 ## Optional project tools
 
-Install `python -m pip install -e ".[mcp]"`. Add `--chat-mcp` to `views serve`, then open **＋ Options** in step chat and enable read-only access for this project. Access is off by default. When enabled, Codex can use seven tools to receive workbook windows, reports, scenarios and ontology records beyond the initial chat context. The server grants access for the selected project and workflow version after an explicit opt-in. The tab retains the grant across reloads. Turning access off revokes the grant for future requests and retries. A request already in progress may finish. Independent review keeps its own evidence scope. External clients can run `excel-to-act mcp --projects ABSOLUTE_DIRECTORY --project PROJECT` over stdio. The optional `--allow-proposals` flag on the standalone command enables pending business definitions. Users still decide whether to accept them. See the [design and tool reference](design/workbench.md).
+Install `python -m pip install -e ".[mcp]"`. Add `--chat-mcp` to `views serve`, then open **＋ Options** in step chat and enable read-only access for this project. Access is off by default. When enabled, Codex can use seven tools to receive workbook windows, reports, scenarios and ontology records beyond the initial chat context. The server grants access for the selected project and workflow version after an explicit opt-in. The tab retains the grant when reloading the same Excel project. Turning access off or opening another Studio project in the tab revokes permission for subsequent tool calls. A tool already running may finish. Independent review keeps its own evidence scope. External clients can run `excel-to-act mcp --projects ABSOLUTE_DIRECTORY --project PROJECT` over stdio. The optional `--allow-proposals` flag on the standalone command enables pending business definitions. Users still decide whether to accept them. See the [design and tool reference](design/workbench.md).
+
+## Open a standalone project
+
+Each directory immediately under `--projects` can supply a [version 1 `studio.json`](../examples/studio/research/studio.json). The project picker also includes Excel projects with their original `workflow/workflow.json`. A directory with both descriptors opens the Excel workflow, whose records control progress and approval.
+
+```powershell
+excel-to-act views serve --projects examples/studio --project research
+```
+
+The example opens with two steps, two directory categories and a local Markdown artifact. `categories` and `steps` display in their declared order. Categories and steps have stable IDs. Each step names its category and can list prerequisites by step ID, artifacts by project-relative file path, and tools as `service-id/tool-name`. Declared artifacts can be opened as UTF-8 text up to 1 MB. Generic steps provide navigation and keep their navigation state when browsed or queried. Optional `views` records preserve table metadata for consumers of the project context.
+
+To enable the example's queries, supply a local Streamable HTTP or stdio MCP connection for each service. Save the following registry in an operator-controlled location outside shared project files and change the URLs to match the services you run. Each service must publish `search` with MCP's `readOnlyHint: true`. `readOnlyTools` is the explicit operator allowlist.
+
+```json
+{
+  "version": 1,
+  "servers": {
+    "library": {"url": "http://127.0.0.1:8801/mcp", "readOnlyTools": ["search"]},
+    "notes": {"url": "http://127.0.0.1:8802/mcp", "readOnlyTools": ["search"]}
+  }
+}
+```
+
+For a stdio registration, supply `command` and optional `args` in place of `url`. Use absolute paths for local server files. Keep connection credentials in the environment of the configured service. `studio.json` refers to service IDs and describes the project.
+
+```powershell
+excel-to-act views serve --projects examples/studio --project research --chat-mcp --mcp-registry C:/local/studio-mcp.json
+```
+
+Open **Options** in the Codex panel and allow read-only queries for this project. Codex uses the configured service ID to route even tools that share a name. It can answer follow-up questions during the current open project. **Reopen project** refreshes the directory, steps, tool availability and view metadata. Switching, reopening or restarting starts a fresh Agent context and requires a new opt-in. A malformed service registration identifies the field and leaves other registered services available. An offline service marks its affected steps while leaving the rest of the project browseable.
 
 ## Offline snapshot
 

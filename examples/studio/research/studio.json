@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "title": "Research sources",
+  "mcpServers": ["library", "notes"],
+  "categories": [
+    {"id": "sources", "title": "Sources"},
+    {"id": "analysis", "title": "Analysis"}
+  ],
+  "steps": [
+    {"id": "find", "title": "Search the library", "category": "sources", "tools": ["library/search"]},
+    {"id": "compare", "title": "Compare with notes", "category": "analysis", "after": ["find"],
+     "tools": ["notes/search"], "artifacts": ["summary.md"]}
+  ],
+  "views": {
+    "library/search": {"component": "table", "rows": "items", "key": "id", "columns": ["title", "year"]}
+  }
+}

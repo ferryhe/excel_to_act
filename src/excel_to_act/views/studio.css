@@ -129,6 +129,7 @@ dialog p{margin-top:10px}
 }
 @media(max-width:1110px){
  .shell{display:block}aside{padding:8px 12px;display:block;border-bottom:1px solid var(--line)}nav{display:flex;flex-wrap:wrap;margin:0}nav button{padding:6px 8px}nav button small,.caption,#origin{display:none}
+ .studio-project #model-caption,.studio-project #origin,.studio-project #steps button small{display:block}
  .workspace{height:calc(100vh - 260px)}.brand{min-width:0}#saved{display:none}
 }
 @media(max-width:880px){
@@ -477,6 +478,11 @@ dialog p{margin-top:10px}
 #steps .design-progress .done{border-color:var(--green)}
 #steps .design-progress .active{border-color:var(--blue)}
 #steps .design-progress b{width:17px;line-height:17px;font-size:11px}
+.studio-project #steps{display:grid;grid-template-columns:1fr}
+.studio-project #origin h3{font-size:13px;margin:6px 4px}
+.studio-project #steps button{display:flex;flex-wrap:wrap;width:100%;white-space:normal}
+.studio-project #steps button small{margin-left:0;color:var(--sub)}
+.studio-project #project-result pre{white-space:pre-wrap;overflow-wrap:anywhere}
 aside #live-job{margin:0 0 14px;font-size:12px;overflow-wrap:anywhere}
 aside #live-job .bar,aside #live-job details{padding:7px}
 #job-actions:empty,#chat-menu #tools:not(:has(button)){display:none}

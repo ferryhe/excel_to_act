@@ -107,6 +107,7 @@ interface Snapshot {
   stages: StudioReport[]; calculation?: CalculationReport; inputBoundary?: StudioReport; ontology?: Ontology; designDraft?: Design; suggestionPacket?: SuggestionPacket;
   source: {workbook_sha256?: string}; mode: string; nextPermittedStage?: number; activeDelivery: boolean | null;
   reportsOnly?: boolean;
+  projectContext?: StudioProjectContext;
   ontologyProvenance?: {kind: string; path: string; classificationRevision?: number; classificationSha256?: string}; live?: LiveStudio;
 }
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -1157,8 +1158,30 @@ let pollTimer = 0, pollRevision = 0;
 let boundaryView = false;
 let excelView = false;
 const viewKey = "excel-to-act.live.view." + live?.project;
+const mcpKey = viewKey+".mcp."+live?.manifest+"."+live?.token;
+const excelMcpTabKey = "excel-to-act.live.mcp-active";
 const jobKey = (project: string) => "excel-to-act.live.job." + project;
 const recoveryKey = "excel-to-act.live.recovery." + live?.project;
+
+interface ExcelMcpAccess { project: string; token: string; grant: string; storageKey: string }
+
+function activeExcelMcp(): ExcelMcpAccess | null {
+  try { return JSON.parse(sessionStorage.getItem(excelMcpTabKey) ?? "null"); }
+  catch { return null; }
+}
+
+function clearExcelMcp(access: ExcelMcpAccess) {
+  if (sessionStorage.getItem(access.storageKey) === access.grant) sessionStorage.removeItem(access.storageKey);
+  if (activeExcelMcp()?.grant === access.grant) sessionStorage.removeItem(excelMcpTabKey);
+}
+
+async function revokeExcelMcp(access: ExcelMcpAccess) {
+  const reply = await fetch("/api/chat-mcp", {method: "POST", keepalive: true,
+    headers: {"Content-Type": "application/json", "X-Studio-Token": access.token},
+    body: JSON.stringify({project: access.project, enabled: false, grant: access.grant})});
+  if (!reply.ok && reply.status !== 403) throw Error((await reply.json()).error);
+  clearExcelMcp(access);
+}
 
 async function api<T>(path: string, body?: unknown, token=live.token): Promise<T> {
   const headers: Metadata = {"X-Studio-Token": token};
@@ -1676,7 +1699,7 @@ function canConfigureMatrix() {
     live.actions.some(a=>a.id==="step3-input" && !a.disabledReason);
 }
 function updateCodexContext() {
-  if (!live) return;
+  if (!live || data.projectContext) return;
   const configure=canConfigureMatrix();
   const form=$("codex-form"), setup=$("codex-configure"), input=$<HTMLTextAreaElement>("codex-input");
   const wasConfiguring=!setup.hidden;
@@ -1768,18 +1791,23 @@ function setupLive(skipDraftRecovery=false) {
     $<HTMLDetailsElement>("job-detail").open=false;
     const menu=$<HTMLDetailsElement>("chat-options");
     if (live.chatMcp) {
-      const mcp=$<HTMLInputElement>("chat-mcp"), key=viewKey+".mcp."+live.manifest+"."+live.token;
-      mcpGrant=sessionStorage.getItem(key) || "";
+      const mcp=$<HTMLInputElement>("chat-mcp");
+      mcpGrant=sessionStorage.getItem(mcpKey) || "";
+      const access=(grant: string): ExcelMcpAccess => ({project: live.project, token: live.token, grant, storageKey: mcpKey});
+      if (mcpGrant) sessionStorage.setItem(excelMcpTabKey,JSON.stringify(access(mcpGrant)));
       mcp.checked=!!mcpGrant;
       mcp.onchange=()=>{
         mcp.disabled=true;
         const grant=mcpGrant;
         mcpGrant="";
-        sessionStorage.removeItem(key);
+        sessionStorage.removeItem(mcpKey);
         updateCodexContext();
         changingMcp=api<{grant:string}>("/api/chat-mcp",{...liveBinding(),enabled:mcp.checked,grant})
           .then(reply=>{
-            if (reply.grant) sessionStorage.setItem(key,reply.grant);
+            if (reply.grant) {
+              sessionStorage.setItem(mcpKey,reply.grant);
+              sessionStorage.setItem(excelMcpTabKey,JSON.stringify(access(reply.grant)));
+            } else clearExcelMcp(access(grant));
             mcpGrant=reply.grant;
           })
           .catch(error=>tell(trStatus(error.message)))
@@ -1816,8 +1844,21 @@ function setupLive(skipDraftRecovery=false) {
     `<option ${project === live.project ? "selected" : ""} value="${esc(project)}">${esc(project)}</option>`).join("")}`;
   select.onchange = async () => {
     const project = select.value;
-    if (await flushDraft()) reloadLive(project);
-    else select.value = live.project;
+    if (await flushDraft()) {
+      try {
+        await changingMcp;
+        const previous = activeExcelMcp();
+        if (previous && project !== live.project) {
+          await revokeExcelMcp(previous);
+          mcpGrant = "";
+          $<HTMLInputElement>("chat-mcp").checked = false;
+          updateCodexContext();
+        }
+        reloadLive(project);
+        return;
+      } catch (error) { tell(error.message); }
+    }
+    select.value = live.project;
   };
   window.addEventListener("beforeunload", event => {
     if (pendingDraft || saving) {event.preventDefault(); event.returnValue = "";}
@@ -1918,7 +1959,7 @@ function evidenceMarkup(content:string) {
   return feedback(content.slice(0,marker.index),true) +
     button(t("查看 Excel 逐项实算记录","View Excel calculation records"),"open-record",params.toString(),"link");
 }
-let chatting=false, historyOpen=false, moreHistory=(live?.messages.length||0)>=100;
+let chatting=false, historyOpen=false, moreHistory=(live?.messages?.length||0)>=100;
 function setHistory(open:boolean) {
   historyOpen=open;
   $("chat-history").setAttribute("aria-expanded",String(open));
@@ -2133,7 +2174,28 @@ function openStudioLink(params:URLSearchParams, fallback:Section|number, fallbac
   if (error) $("main").insertAdjacentHTML("afterbegin",`<p id="studio-link-error" class="warning" role="alert">${esc(error)}</p>`);
 }
 
-document.addEventListener("DOMContentLoaded", () => {
+if (live) window.addEventListener("pageshow", event => {
+  const restore = () => {
+    $<HTMLSelectElement>("project-select").value = live.project;
+    mcpGrant = data.projectContext ? "" : sessionStorage.getItem(mcpKey) || "";
+    $<HTMLInputElement>("chat-mcp").checked = !!mcpGrant;
+    updateCodexContext();
+  };
+  if (event.persisted) {
+    restore();
+    location.reload();
+  } else setTimeout(restore, 0);
+});
+
+document.addEventListener("DOMContentLoaded", async () => {
+if (live) {
+  const previous = activeExcelMcp();
+  if (previous && previous.project !== live.project) {
+    try { await revokeExcelMcp(previous); }
+    catch (error) { tell(error.message); }
+  }
+}
+if (data.projectContext) return setupStudioProject(data.projectContext);
 studioPreferences(changeStudioLanguage);
 if (model) indexModel();
 drawNavigation();

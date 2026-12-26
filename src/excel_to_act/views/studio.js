@@ -2181,8 +2181,32 @@ let pollTimer = 0, pollRevision = 0;
 let boundaryView = false;
 let excelView = false;
 const viewKey = "excel-to-act.live.view." + live?.project;
+const mcpKey = viewKey + ".mcp." + live?.manifest + "." + live?.token;
+const excelMcpTabKey = "excel-to-act.live.mcp-active";
 const jobKey = (project) => "excel-to-act.live.job." + project;
 const recoveryKey = "excel-to-act.live.recovery." + live?.project;
+function activeExcelMcp() {
+    try {
+        return JSON.parse(sessionStorage.getItem(excelMcpTabKey) ?? "null");
+    }
+    catch {
+        return null;
+    }
+}
+function clearExcelMcp(access) {
+    if (sessionStorage.getItem(access.storageKey) === access.grant)
+        sessionStorage.removeItem(access.storageKey);
+    if (activeExcelMcp()?.grant === access.grant)
+        sessionStorage.removeItem(excelMcpTabKey);
+}
+async function revokeExcelMcp(access) {
+    const reply = await fetch("/api/chat-mcp", { method: "POST", keepalive: true,
+        headers: { "Content-Type": "application/json", "X-Studio-Token": access.token },
+        body: JSON.stringify({ project: access.project, enabled: false, grant: access.grant }) });
+    if (!reply.ok && reply.status !== 403)
+        throw Error((await reply.json()).error);
+    clearExcelMcp(access);
+}
 async function api(path, body, token = live.token) {
     const headers = { "X-Studio-Token": token };
     if (body !== undefined && !(body instanceof File))
@@ -2744,7 +2768,7 @@ function canConfigureMatrix() {
         live.actions.some(a => a.id === "step3-input" && !a.disabledReason);
 }
 function updateCodexContext() {
-    if (!live)
+    if (!live || data.projectContext)
         return;
     const configure = canConfigureMatrix();
     const form = $("codex-form"), setup = $("codex-configure"), input = $("codex-input");
@@ -2843,19 +2867,26 @@ function setupLive(skipDraftRecovery = false) {
         $("job-detail").open = false;
         const menu = $("chat-options");
         if (live.chatMcp) {
-            const mcp = $("chat-mcp"), key = viewKey + ".mcp." + live.manifest + "." + live.token;
-            mcpGrant = sessionStorage.getItem(key) || "";
+            const mcp = $("chat-mcp");
+            mcpGrant = sessionStorage.getItem(mcpKey) || "";
+            const access = (grant) => ({ project: live.project, token: live.token, grant, storageKey: mcpKey });
+            if (mcpGrant)
+                sessionStorage.setItem(excelMcpTabKey, JSON.stringify(access(mcpGrant)));
             mcp.checked = !!mcpGrant;
             mcp.onchange = () => {
                 mcp.disabled = true;
                 const grant = mcpGrant;
                 mcpGrant = "";
-                sessionStorage.removeItem(key);
+                sessionStorage.removeItem(mcpKey);
                 updateCodexContext();
                 changingMcp = api("/api/chat-mcp", { ...liveBinding(), enabled: mcp.checked, grant })
                     .then(reply => {
-                    if (reply.grant)
-                        sessionStorage.setItem(key, reply.grant);
+                    if (reply.grant) {
+                        sessionStorage.setItem(mcpKey, reply.grant);
+                        sessionStorage.setItem(excelMcpTabKey, JSON.stringify(access(reply.grant)));
+                    }
+                    else
+                        clearExcelMcp(access(grant));
                     mcpGrant = reply.grant;
                 })
                     .catch(error => tell(trStatus(error.message)))
@@ -2903,10 +2934,24 @@ function setupLive(skipDraftRecovery = false) {
     select.innerHTML = `${live.project ? "" : ui `<option value="">选择项目</option>`}${live.projects.map(project => `<option ${project === live.project ? "selected" : ""} value="${esc(project)}">${esc(project)}</option>`).join("")}`;
     select.onchange = async () => {
         const project = select.value;
-        if (await flushDraft())
-            reloadLive(project);
-        else
-            select.value = live.project;
+        if (await flushDraft()) {
+            try {
+                await changingMcp;
+                const previous = activeExcelMcp();
+                if (previous && project !== live.project) {
+                    await revokeExcelMcp(previous);
+                    mcpGrant = "";
+                    $("chat-mcp").checked = false;
+                    updateCodexContext();
+                }
+                reloadLive(project);
+                return;
+            }
+            catch (error) {
+                tell(error.message);
+            }
+        }
+        select.value = live.project;
     };
     window.addEventListener("beforeunload", event => {
         if (pendingDraft || saving) {
@@ -3027,7 +3072,7 @@ function evidenceMarkup(content) {
     return feedback(content.slice(0, marker.index), true) +
         button(t("查看 Excel 逐项实算记录", "View Excel calculation records"), "open-record", params.toString(), "link");
 }
-let chatting = false, historyOpen = false, moreHistory = (live?.messages.length || 0) >= 100;
+let chatting = false, historyOpen = false, moreHistory = (live?.messages?.length || 0) >= 100;
 function setHistory(open) {
     historyOpen = open;
     $("chat-history").setAttribute("aria-expanded", String(open));
@@ -3263,7 +3308,35 @@ function openStudioLink(params, fallback, fallbackTab) {
     if (error)
         $("main").insertAdjacentHTML("afterbegin", `<p id="studio-link-error" class="warning" role="alert">${esc(error)}</p>`);
 }
-document.addEventListener("DOMContentLoaded", () => {
+if (live)
+    window.addEventListener("pageshow", event => {
+        const restore = () => {
+            $("project-select").value = live.project;
+            mcpGrant = data.projectContext ? "" : sessionStorage.getItem(mcpKey) || "";
+            $("chat-mcp").checked = !!mcpGrant;
+            updateCodexContext();
+        };
+        if (event.persisted) {
+            restore();
+            location.reload();
+        }
+        else
+            setTimeout(restore, 0);
+    });
+document.addEventListener("DOMContentLoaded", async () => {
+    if (live) {
+        const previous = activeExcelMcp();
+        if (previous && previous.project !== live.project) {
+            try {
+                await revokeExcelMcp(previous);
+            }
+            catch (error) {
+                tell(error.message);
+            }
+        }
+    }
+    if (data.projectContext)
+        return setupStudioProject(data.projectContext);
     studioPreferences(changeStudioLanguage);
     if (model)
         indexModel();
@@ -5267,4 +5340,174 @@ function renderCases(panel, inputs, cases) {
             const changed = Object.hasOwn(c.values, i.address);
             return `<td class="${changed ? "case-change" : ""}" title="${esc(i.address)}">${esc(changed ? c.values[i.address] : i.base)}</td>`;
         }).join("")}${vectors ? `<td>${esc(Object.entries(c.changedVectors || {}).map(([k, v]) => k + " × " + v).join(", "))}</td>` : ""}</tr>`));
+}
+function setupStudioProject(context) {
+    document.body.classList.add("live", "studio-project");
+    $("live-controls").hidden = false;
+    $("import").hidden = $("export").hidden = $("verify").hidden = true;
+    document.querySelector('#live-controls [data-action="new-project"]').hidden = true;
+    $("file").textContent = context.title;
+    document.title = `${context.title} · Studio`;
+    $("tools").hidden = true;
+    $("open-codex").hidden = !!context.error;
+    const form = $("codex-form");
+    form.querySelectorAll("#codex-scope, #codex-context, button[value=discover], button[value=review]")
+        .forEach(el => el.hidden = true);
+    $("chat-history").hidden = true;
+    const picker = $("project-select");
+    picker.replaceChildren(...live.projects.map(name => new Option(name, name, false, name === context.project)));
+    const binding = { project: context.project, context: context.id };
+    const locationFor = (project) => "/?" + new URLSearchParams({ project,
+        ...(context.id ? { context: context.id } : {}) });
+    picker.onchange = () => location.assign(locationFor(picker.value));
+    if (context.id) {
+        history.replaceState(null, "", locationFor(context.project));
+        window.addEventListener("pagehide", () => {
+            void fetch("/api/project-close", { method: "POST", keepalive: true,
+                headers: { "Content-Type": "application/json", "X-Studio-Token": live.token },
+                body: JSON.stringify(binding) }).catch(() => { });
+        }, { once: true });
+    }
+    const available = Object.values(context.tools ?? {}).some(tool => tool.available);
+    const checkbox = $("chat-mcp");
+    checkbox.checked = false;
+    $("chat-mcp-option").hidden = !available;
+    $("chat-options").hidden = !available;
+    const input = $("codex-input");
+    const send = form.querySelector('button[value="chat"]');
+    const nav = $("steps");
+    const main = $("main");
+    const directory = $("origin");
+    const messages = $("codex-messages");
+    const key = `studio.project.step.${context.project}`;
+    const steps = context.steps ?? [];
+    let selected = steps.find(step => step.id === sessionStorage.getItem(key)) ?? steps[0];
+    let working = false;
+    const titleOf = (id) => steps.find(step => step.id === id)?.title ?? id;
+    const reasons = () => ({ notConfigured: t("未配置服务", "Service not configured"),
+        invalidConfig: t("服务配置有误", "Invalid service configuration"),
+        offline: t("服务离线", "Service offline"), notAvailable: t("没有获准的只读工具", "Read-only tool unavailable") });
+    function chatLabel() {
+        $("chat-context").textContent = (selected?.title ?? context.title) +
+            (checkbox.checked ? t(" · 只读查询", " · Read-only access") : "");
+    }
+    function draw() {
+        document.querySelector(".shell aside .caption").textContent = t("项目步骤", "Project steps");
+        nav.setAttribute("aria-label", t("项目步骤", "Project steps"));
+        $("model-caption").textContent = t("项目目录", "Project directory");
+        $("model-caption").hidden = !!context.error;
+        directory.innerHTML = `<p>${esc(context.directory)}</p>${(context.categories ?? []).map(category => `<section data-category="${esc(category.id)}"><h3>${esc(category.title)}</h3></section>`).join("")}`;
+        $("chat-options").querySelector("summary").textContent = t("选项", "Options");
+        $("chat-mcp-label").textContent = t("允许 Codex 只读查询此项目", "Allow read-only queries for this project");
+        input.placeholder = t("提问，或说明要查看的内容…", "Ask about this project…");
+        chatLabel();
+        nav.innerHTML = steps.map(step => `<button type="button" data-project-step="${esc(step.id)}"${step === selected ? ' class="active" aria-current="step"' : ""}>
+      ${esc(step.title)}${step.tools.some(ref => !context.tools[ref].available) ?
+            `<small>${esc(t("查询不可用", "Query unavailable"))}</small>` : ""}</button>`).join("");
+        const details = selected ? `<p class="muted">${t("仅供导航", "Navigation only")}</p>
+      <p id="project-step-category">${t("目录分类", "Directory category")} · ${esc(context.categories.find(category => category.id === selected.category)?.title)}</p>
+      ${selected.after.length ? `<p>${t("前置步骤", "Prerequisites")} · ${esc(selected.after.map(titleOf).join(" · "))}</p>` : ""}
+      ${selected.tools.length ? `<h2>${t("工具", "Tools")}</h2><ul>${selected.tools.map(ref => {
+            const tool = context.tools[ref];
+            return `<li><code>${esc(ref)}</code> · ${esc(tool.available ? t("可用", "Available") : reasons()[tool.reason])}</li>`;
+        }).join("")}</ul>` : ""}
+      ${selected.artifacts.length ? `<h2>${t("产物", "Artifacts")}</h2><ul>${selected.artifacts.map(item => `<li>${item.available ? `<button type="button" data-project-artifact="${esc(item.path)}">${esc(item.path)}</button>` :
+            `${esc(item.path)} · ${t("未找到文件", "File missing")}`}</li>`).join("")}</ul>` : ""}` : "";
+        main.innerHTML = `<div class="bar heading"><h1>${esc(selected?.title ?? context.title)}</h1>
+      <button type="button" id="reopen-project">${t("重新打开项目", "Reopen project")}</button></div>
+      ${context.error ? `<p class="warning" role="alert">${esc(context.error)}</p>` :
+            `${context.serviceError ? `<p class="warning" role="alert">${esc(context.serviceError)}</p>` : ""}
+        ${details ? `<section class="panel pad" id="project-step">${details}</section>` : ""}
+        <section class="panel pad" id="project-result" aria-live="polite" hidden></section>`}`;
+        $("reopen-project").onclick = () => location.reload();
+    }
+    function result(title, content, prose = false) {
+        const panel = $("project-result");
+        panel.innerHTML = `<h2>${esc(title)}</h2>${prose ? markdown(content) : `<pre>${esc(content)}</pre>`}`;
+        panel.hidden = false;
+    }
+    nav.onclick = event => {
+        const button = event.target.closest("[data-project-step]");
+        if (!button)
+            return;
+        selected = steps.find(step => step.id === button.dataset.projectStep);
+        sessionStorage.setItem(key, selected.id);
+        draw();
+        nav.querySelector('[aria-current="step"]').focus();
+    };
+    main.onclick = async (event) => {
+        const control = event.target.closest("[data-project-artifact]");
+        if (!control)
+            return;
+        const step = selected;
+        const path = control.dataset.projectArtifact;
+        try {
+            const reply = await api("/api/project-artifact", { ...binding, step: step.id, path });
+            if (step === selected)
+                result(path, reply.text);
+        }
+        catch (error) {
+            tell(error.message);
+        }
+    };
+    checkbox.onchange = async () => {
+        checkbox.disabled = send.disabled = true;
+        try {
+            const reply = await api("/api/project-access", { ...binding, enabled: checkbox.checked });
+            checkbox.checked = reply.enabled;
+        }
+        catch (error) {
+            checkbox.checked = false;
+            tell(error.message);
+        }
+        finally {
+            checkbox.disabled = false;
+            send.disabled = working;
+            chatLabel();
+        }
+    };
+    form.onsubmit = async (event) => {
+        event.preventDefault();
+        const message = input.value.trim();
+        if (!message || working || checkbox.disabled)
+            return;
+        const step = selected;
+        const add = (role, value) => {
+            const article = document.createElement("article");
+            article.className = `message ${role}`;
+            article.innerHTML = role === "user" ? `<p>${esc(value)}</p>` : markdown(value);
+            messages.append(article);
+            messages.scrollTop = messages.scrollHeight;
+        };
+        working = send.disabled = true;
+        input.value = "";
+        add("user", message);
+        try {
+            const { answer } = await api("/api/project-chat", { ...binding, step: step?.id ?? null,
+                message, locale: studioLocale });
+            add("assistant", answer);
+            if (step === selected)
+                result(message, answer, true);
+        }
+        catch (error) {
+            tell(error.message);
+        }
+        finally {
+            working = false;
+            send.disabled = checkbox.disabled;
+        }
+    };
+    input.onkeydown = event => {
+        if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+            event.preventDefault();
+            form.requestSubmit(send);
+        }
+    };
+    $("codex-scrim").onclick = () => toggleCodex(false);
+    $("codex").onkeydown = event => { if (event.key === "Escape")
+        toggleCodex(false); };
+    studioPreferences(draw);
+    draw();
+    if (!context.error)
+        toggleCodex(dockedCodex.matches, false);
 }
