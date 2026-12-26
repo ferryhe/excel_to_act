@@ -184,6 +184,7 @@ def _snapshot(workflow: Path, ontology: Path | None, *, reports_only: bool = Fal
     origin = conversion.workflow_origin(manifest)
     status = _reports_only_status(manifest, origin) if reports_only else conversion.workflow_status(root)
     stages, report3 = [], {}
+    reconciliation_targets = []
     boundary_root, boundary_manifest = root, manifest
     for state in status["stages"]:
         stage = state["stage"]
@@ -193,6 +194,7 @@ def _snapshot(workflow: Path, ontology: Path | None, *, reports_only: bool = Fal
         if live and report:
             view["reportStatus"] = report.get("status")
             if stage == 4:
+                reconciliation_targets = report.get("target_names") or []
                 view["caseCount"] = report.get("verified_request_variant_count", 0)
                 if report.get("code_statistics"):
                     view["codeStatistics"] = report["code_statistics"]
@@ -200,6 +202,10 @@ def _snapshot(workflow: Path, ontology: Path | None, *, reports_only: bool = Fal
                     "axes" in (report.get("calculation_plan") or {}).get("summary", {}))
             if stage == 5 and origin == "native":
                 view["baselineOnly"] = bool(conversion._variation_gap(manifest, report))
+                if report.get("schema_version") == "step5.validation_report.v1" and view["status"] != "stale":
+                    view["reconciliation"] = {"cases": [item["case_id"] for item in report.get("cases", []) or []
+                                                         if isinstance(item, dict) and isinstance(item.get("case_id"), str)],
+                                              "targets": reconciliation_targets}
                 if report.get("execution_mode") == "exact_cases":
                     counts = report.get("compared") or {}
                     coverage = report.get("branch_coverage") or {}

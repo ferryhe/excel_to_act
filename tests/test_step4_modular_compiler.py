@@ -1114,11 +1114,7 @@ def test_translated_formula_rows_share_metadata_axis_reference_body() -> None:
     assert "Premium!B10" not in expressions[0] and "Premium!B11" not in expressions[0]
 
 
-def _compile_array_transpose(formula: str, inputs: list[dict[str, object]],
-                             output_shape: list[int],
-                             function_name: str = "transpose_array") -> tuple[dict[str, object],
-                                                                               dict[str, object],
-                                                                               str, dict[str, int]]:
+def _transpose_program(formula: str, inputs: list[dict[str, object]], output_shape: list[int], function_name: str):
     axes = [{"name": "array_row"}, {"name": "component"}]
     output_extent = {
         "ref": "Main!A1", "role": "formula_output",
@@ -1169,9 +1165,18 @@ def _compile_array_transpose(formula: str, inputs: list[dict[str, object]],
                "member_count": 1, "source_members": ["Main!A1"]}]}
     coverage = validate_family_coverage(plan, profile, trace)
     compiled = compile_mapped_families(plan, trace, lambda name, sheet, owner: "None")
+    driver = render_grouped_driver(plan, compiled)
+    return plan, trace, compiled, driver, coverage
+
+
+def _compile_array_transpose(formula: str, inputs: list[dict[str, object]],
+                             output_shape: list[int],
+                             function_name: str = "transpose_array") -> tuple[dict[str, object],
+                                                                               dict[str, object],
+                                                                               str, dict[str, int]]:
+    _, _, compiled, driver, coverage = _transpose_program(formula, inputs, output_shape, function_name)
     namespace = {"runtime": runtime}
     exec(compile(compiled["functions"][function_name], "formula_families.py", "exec"), namespace)
-    driver = render_grouped_driver(plan, compiled)
     exec(compile(driver, "pricing.py", "exec"), namespace)
     return namespace, compiled, driver, coverage
 
@@ -1210,12 +1215,15 @@ def test_transpose_mixed_raw_and_computed_columns_uses_table_view_and_preserves_
     assert coverage["active_formula_member_count"] == 48
 
 
-def test_transpose_computed_vertical_vector_preserves_one_by_24_shape() -> None:
-    inputs = [{"variable_id": "derived.j", "shape": [24], "axes": [{"name": "component"}],
+def _vertical_transpose_input():
+    return [{"variable_id": "derived.j", "shape": [24], "axes": [{"name": "component"}],
         "dependencies": [], "source_extents": [{"ref": "Main!J1:J24", "role": "logical_input",
             "coordinate_mapping": {"kind": "row_ordinal", "axes": [{"axis": "component", "dimension": 0,
                 "source_coordinate": "row", "origin": 1, "index_origin": 0}]}}]}]
-    namespace, compiled, driver, coverage = _compile_array_transpose("=TRANSPOSE(J1:J24)", inputs, [1, 24])
+
+
+def test_transpose_computed_vertical_vector_preserves_one_by_24_shape() -> None:
+    namespace, compiled, driver, coverage = _compile_array_transpose("=TRANSPOSE(J1:J24)", _vertical_transpose_input(), [1, 24])
     source = [10 * (index + 1) for index in range(24)]
     values = {"derived.j": source, "output.array": None}
     result = namespace["run_pricing"](values, namespace)["output.array"]
@@ -1883,8 +1891,7 @@ def test_106_year_projection_uses_one_named_axis_loop_and_family_function() -> N
     assert values["premium.gross_projection"] == [rate + 10 for rate in range(years)]
 
 
-def test_104_step_markov_projection_uses_snapshot_recurrence_loop() -> None:
-    steps = 104
+def _markov_recurrence_fixture(steps):
     stop = steps + 1
 
     def state(variable_id: str, col: str, family_id: str, equation_id: str,
@@ -1933,6 +1940,13 @@ def test_104_step_markov_projection_uses_snapshot_recurrence_loop() -> None:
             "source_family_ids": [left_family, right_family]}]},
     }
 
+    return plan, trace
+
+
+def test_104_step_markov_projection_uses_snapshot_recurrence_loop() -> None:
+    steps = 104
+    left_id, right_id = "markov.state_left", "markov.state_right"
+    plan, trace = _markov_recurrence_fixture(steps)
     compilation = compile_mapped_families(plan, trace, lambda name, sheet, owner: "None")
     driver = render_grouped_driver(plan, compilation)
 

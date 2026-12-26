@@ -60,6 +60,7 @@ interface StudioReport {
     formula_modules?: number; unique_formula_modules?: number; pricing_modules?: number; unique_pricing_modules?: number};
   comparison?: {cases:number; outputs:number; formulas:number; differences:number; covered:number; outcomes:number;
     outputScope?: OutputValidationScope};
+  reconciliation?: {cases: string[]; targets: string[]};
   branchGaps?: StudioReport["comparison"] & {exceptions:number; gaps: {arm:string;cell:string}[]};
   packageVersion?: string;
   agent?: Receipt; human?: Receipt; typesafe?: Receipt; delegate?: Receipt; guide?: StageGuide;
@@ -101,6 +102,7 @@ interface LiveStudio {
   lastProgress?: JobProgress & {elapsed:number;logs:string[]};
   discovery?: JobProgress & {elapsed:number;logs:string[]};
   version: number; messages: ChatMessage[]; job: string | null; manifest: string; verifiedAt?: string;
+  reconciliationJob?: string; failedReconciliationJob?: string;
 }
 interface Snapshot {
   title: string; fingerprint: string; origin: string; workflow: string; analysisPath: string;
@@ -453,6 +455,7 @@ function report(index: number, boundary=false, preferred?:string) {
       <div class="row">${!live&&index===2&&!data.stages[2].boundaryOnly&&(data.inputBoundary?.markdown||data.inputBoundary?.deferred)?button(boundary?"分析设计":"输入边界",boundary?"stage":"boundary","2"):""}
       ${!live&&index===2&&current?button("查看本体","page","graph","primary"):""}</div></div>
       ${live && r.stage===5 ? comparisonSummary(r.comparison)+outputScopeSummary(r.comparison) : ""}
+      ${live?.project && r.stage===5 && data.origin==="native" ? '<div id="reconciliation-panel"></div>' : ""}
       ${live && !automatic && r.markdown ? reportToolbar() : ""}
       <article class="report" id="stage-report">${automatic?calculationReport(calculation):r.deferred?t("正在加载报告…","Loading report…"):r.markdown?(live?"":markdown(r.markdown)) : esc(t("当前没有可核验的步骤报告。"))}</article>
       ${data.origin==="native" && r.stage===4?codeStatistics(r.codeStatistics)+calculationBatch(calculation.batch):""}</div>
@@ -467,6 +470,7 @@ function report(index: number, boundary=false, preferred?:string) {
     }
   };
   if (automatic) setupClassificationBrowser();
+  if ($("reconciliation-panel")) setupReconciliation(r);
   if (live) setupArtifacts(preferred);
   else renderFlows($("stage-report"));
 }
@@ -1101,6 +1105,11 @@ document.addEventListener("click", e=>{
       void jobControl(action === "job-pause" ? "pause" : "resume", b);
       break;
     case "job-retry": if (jobRequest) void startJob(jobRequest); break;
+    case "reconciliation-failure":
+      show(stagePage(5));
+      displayPane("report");
+      if ($("reconciliation-detail")) $<HTMLDetailsElement>("reconciliation-detail").open=true;
+      break;
     case "job-connect": void pollJob(); break;
     case "retry-save": void flushDraft(); break;
     case "recover-draft": recoveryMenu(); break;
@@ -1421,6 +1430,13 @@ async function startJob(request: JobRequest) {
       body instanceof File ? live.createToken : live.token);
     jobId = started.id;
     jobToken = started.jobToken ?? live.token;
+    if (request.route==="/api/run" && !(request.body instanceof File) &&
+        (request.body.action==="step5-variations" || request.body.action==="step5-baseline")) {
+      live.reconciliationJob=started.id;
+      live.failedReconciliationJob=undefined;
+      sessionStorage.removeItem(viewKey+".reconciliationFailure");
+      if ($("reconciliation-panel")) setupReconciliation(stageReport(stagePage(5)));
+    }
     if (!(request.body instanceof File) && request.body.op==="confirm" && request.body.reviewBoundary)
       sessionStorage.setItem(viewKey+".reviewJob",jobId);
     void pollJob();
@@ -1457,6 +1473,8 @@ function updateJob(state: JobState) {
     return;
   }
   const reviewBoundary=jobId && sessionStorage.getItem(viewKey+".reviewJob")===jobId;
+  const reconciliation=jobId && live.reconciliationJob===jobId ? jobId : undefined;
+  if (reconciliation) live.reconciliationJob=undefined;
   if (reviewBoundary) sessionStorage.removeItem(viewKey+".reviewJob");
   jobId = undefined;
   if (discovery) {
@@ -1465,6 +1483,11 @@ function updateJob(state: JobState) {
     return reloadLive();
   }
   if (state.status === "error") {
+    if (reconciliation) {
+      live.failedReconciliationJob=reconciliation;
+      sessionStorage.setItem(viewKey+".reconciliationFailure",reconciliation);
+      if ($("reconciliation-panel")) setupReconciliation(stageReport(stagePage(5)));
+    }
     if (typeof page==="number") issue={stage:stageReport(page).stage,message:state.error || ""};
     setJobBusy(false);
     if (jobRequest?.route==="/api/matrix" && !(jobRequest.body instanceof File) && jobRequest.body.op==="confirm" && $("matrix-submit")) {
@@ -1477,7 +1500,8 @@ function updateJob(state: JobState) {
       warning.scrollIntoView({block:"nearest"});
     }
     const failure=label + " · 任务失败";
-    jobUI(failure, (jobRequest ? button("重试", "job-retry") : "") + button("刷新工作台", "reload"), state.logs, state.elapsed,state);
+    jobUI(failure, (reconciliation ? button(t("查看失败对账明细","View failed reconciliation"), "reconciliation-failure") : "") +
+      (jobRequest ? button("重试", "job-retry") : "") + button("刷新工作台", "reload"), state.logs, state.elapsed,state);
     $("live-job").scrollIntoView({block:"start"});
     return;
   }
@@ -1800,6 +1824,7 @@ function setupLive(skipDraftRecovery=false) {
         mcp.disabled=true;
         const grant=mcpGrant;
         mcpGrant="";
+        resetReconciliation();
         sessionStorage.removeItem(mcpKey);
         updateCodexContext();
         changingMcp=api<{grant:string}>("/api/chat-mcp",{...liveBinding(),enabled:mcp.checked,grant})
@@ -1844,6 +1869,7 @@ function setupLive(skipDraftRecovery=false) {
     `<option ${project === live.project ? "selected" : ""} value="${esc(project)}">${esc(project)}</option>`).join("")}`;
   select.onchange = async () => {
     const project = select.value;
+    if (project !== live.project) resetReconciliation();
     if (await flushDraft()) {
       try {
         await changingMcp;
