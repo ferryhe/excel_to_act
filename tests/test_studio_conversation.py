@@ -362,9 +362,9 @@ def test_interleaved_project_tools_keep_typed_identity_and_recheck_grants(tmp_pa
         assert item["tool"] == "search" and item["service"] == expected
         assert item["result"]["structuredContent"]["items"][0]["id"] == expected
         assert item["result"]["content"][0]["type"] == "text"
-    assert final["links"][0]["label"] == "summary.md"
-    assert "project=research" in final["links"][0]["url"]
-    link = dict(parse_qsl(urlsplit(final["links"][0]["url"]).query))
+    saved_link = next(item for item in final["links"] if item["label"] == "summary.md")
+    assert "project=research" in saved_link["url"]
+    link = dict(parse_qsl(urlsplit(saved_link["url"]).query))
     artifact = {**binding, **link, "path": link["artifact"]}
     assert studio.post("project-artifact", artifact)["text"] == "Synthetic summary"
     (config.parent / "summary.md").write_text("Revised synthetic summary", encoding="utf-8")

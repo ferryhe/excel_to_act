@@ -13,7 +13,7 @@ from zipfile import BadZipFile
 
 from excel_to_act.views.studio import render_studio
 from excel_to_act.views.studio_live import Studio
-from excel_to_act.workbench.evidence import report_text, stage_report
+from excel_to_act.workbench.evidence import report_text, saved_report, stage_report
 
 
 def _accepts_gzip(headers):
@@ -158,8 +158,14 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
                     report = read_evidence(studio.root(params["project"]), params["run"], params["sha"])
                     return self._send(report, "text/plain")
                 if url.path == "/api/report":
-                    data = studio.snapshot(params["project"])
                     stage = params["stage"]
+                    if "revision" in params:
+                        view = "submitted" if params.get("view") == "submitted" else None
+                        content, _artifact, _manifest = saved_report(
+                            studio.root(params["project"]), stage if stage == "boundary" else int(stage),
+                            params["kind"], int(params["revision"]), params.get("sha"), view=view)
+                        return self._send(content, "application/json" if view else "text/plain")
+                    data = studio.snapshot(params["project"])
                     report = stage_report(data, "boundary" if stage == "boundary" else int(stage))
                     return self._send(report_text(report, params["kind"], params.get("sha")), "text/plain")
             if self.command == "POST" and url.path.startswith("/api/"):

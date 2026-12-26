@@ -175,6 +175,18 @@ def _reports_only_status(manifest: dict[str, Any], origin: str) -> dict[str, Any
             "mode": manifest.get("mode", "production"), "next_permitted_stage": None}
 
 
+def _scenario_availability(report):
+    if report.get("schema_version") == "step3.input_boundary.v1":
+        sample = report.get("sample_boundary") or {}
+        if not sample.get("request_cases"):
+            return "absent"
+        return "available" if sample.get("matrix_cases") else "unknown"
+    domain = ((report.get("design") or {}).get("tool_interface") or {}).get("support_domain") or {}
+    available = bool(report.get("input_boundary_reference") and domain.get("status") == "exact_cases"
+                     and domain.get("cases"))
+    return "available" if available else "absent"
+
+
 def _snapshot(workflow: Path, ontology: Path | None, *, reports_only: bool = False,
               live: bool = False) -> dict[str, Any]:
     root = workflow.expanduser().resolve()
@@ -251,7 +263,7 @@ def _snapshot(workflow: Path, ontology: Path | None, *, reports_only: bool = Fal
         state = {"stage": 7, "status": "unavailable", "revision": None,
                  "reasons": ["This six-stage workflow saved its final report at Step 6."]}
         stages.append(_stage_snapshot(root, state, None)[0])
-    boundary = status.get("input_boundary")
+    boundary, boundary_report = status.get("input_boundary"), {}
     if boundary_root != root:
         boundary = conversion.input_boundary_status(boundary_root, boundary_manifest)
     if boundary is not None:
@@ -294,6 +306,15 @@ def _snapshot(workflow: Path, ontology: Path | None, *, reports_only: bool = Fal
             data["nextPermittedStage"] = 0
     if not live:
         data["fingerprint"] = conversion.hash_bytes(conversion.json_bytes([manifest_hash, data]))
+
+    for state, report in ((stages[2], report3), (boundary, boundary_report)):
+        if state and state.get("jsonSha256") and report:
+            state["scenarioAvailability"] = _scenario_availability(report)
+
+    if not live:
+        from excel_to_act.workbench.evidence import workflow_workspace
+
+        data["workspace"] = workflow_workspace(root, manifest, data)
     return data
 
 

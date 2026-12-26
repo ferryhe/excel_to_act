@@ -37,7 +37,7 @@ nav button b.done{color:var(--green);background:var(--mint);border-color:transpa
 nav button small{margin-left:auto;font-size:11px}
 nav button svg{width:21px;height:21px;stroke:currentColor;stroke-width:1.7;fill:none}
 #origin{border-top:1px solid var(--line);margin: auto 10px 0;padding-top:14px;color:var(--sub);font-size:12px;overflow-wrap:anywhere}
-main{padding:22px 24px 28px;min-width:0}
+#main{padding:22px 24px 28px;min-width:0}
 .heading,.bar{justify-content:space-between;flex-wrap:wrap}
 .heading{margin-bottom:18px}
 .heading p{color:var(--sub);margin-top:3px;font-size:13px}
@@ -125,7 +125,7 @@ dialog p{margin-top:10px}
 .report td,.report th{min-width:86px;border:1px solid var(--line);padding:6px;text-align:left}
 .report th{background:var(--paper)}
 @media(max-width:1280px){
- .shell{grid-template-columns:170px minmax(0,1fr)}aside{padding-inline:6px}.brand{min-width:144px}main{padding:18px 14px}.workspace{gap:10px;grid-template-columns:205px minmax(0,1fr) 255px}.graph{padding-inline:8px}.graph .node{padding:7px}.bar{padding:12px}
+ .shell{grid-template-columns:170px minmax(0,1fr)}aside{padding-inline:6px}.brand{min-width:144px}#main{padding:18px 14px}.workspace{gap:10px;grid-template-columns:205px minmax(0,1fr) 255px}.graph{padding-inline:8px}.graph .node{padding:7px}.bar{padding:12px}
 }
 @media(max-width:1110px){
  .shell{display:block}aside{padding:8px 12px;display:block;border-bottom:1px solid var(--line)}nav{display:flex;flex-wrap:wrap;margin:0}nav button{padding:6px 8px}nav button small,.caption,#origin{display:none}
@@ -139,7 +139,7 @@ dialog p{margin-top:10px}
  header{height:auto;padding:12px;flex-wrap:wrap}.file{padding-left:8px}.actions{margin:0}.brand{font-size:15px}
  .workspace{display:flex;flex-direction:column}.workspace>.panel:first-child{max-height:300px}.filters{grid-template-columns:1fr}.workspace>.panel:last-child{max-height:none}
  .graph{display:flex;flex-direction:column;gap:10px}.graph svg{display:none}.graph section{width:100%;grid-template-columns:1fr 1fr;gap:8px}.graph section>small{grid-column:1/-1}.graph section:first-of-type:after,.graph section:last-of-type:before{content:"↓";grid-column:1/-1;color:var(--sub)}.graph section:has(.empty):after,.graph section:has(.empty):before{content:none}
- .review-item{flex-wrap:wrap}.review-item>div:first-child{flex-basis:100%}.report{padding:12px}main{padding:14px 10px}
+ .review-item{flex-wrap:wrap}.review-item>div:first-child{flex-basis:100%}.report{padding:12px}#main{padding:14px 10px}
 }
 .visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .live header{position:sticky;top:0;z-index:1;height:auto;min-height:64px;flex-wrap:wrap;padding-block:10px}
@@ -498,6 +498,28 @@ aside #live-job .bar,aside #live-job details{padding:7px}
 #matrix-editor .row{margin-top:6px;justify-content:start}
 #matrix-editor .bar{padding:4px 8px}
 .matrix-pane,.report-actions{border:0}
+.workspace-artifact .report-hit{background:var(--warn-bg);outline:1px solid var(--highlight-line)}
+#browse-modes{margin:0 0 12px}
+#browse-modes button,#workspace-tabs button{padding:5px 8px}
+#browse-modes [aria-pressed=true],#workspace-tabs [aria-pressed=true],.workspace-case-list [aria-pressed=true]{background:var(--mint);color:var(--green)}
+#steps .browse-selected{box-shadow:inset 3px 0 var(--focus)}
+#browse-directory{margin-bottom:12px}
+#browse-directory details,#browse-step{padding:6px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#browse-directory p,#browse-step p{margin-top:3px}
+#browse-directory p small,#browse-step p small{display:block;padding-inline:6px}
+#workspace-center,#workspace-panes{min-width:0}
+#workspace-tabs{padding:12px 14px;border-bottom:1px solid var(--line);background:var(--surface)}
+.workspace-tab{display:inline-flex;max-width:100%;gap:2px}
+.workspace-tab button:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.workspace-artifact{margin:12px;min-width:0;align-self:start}
+.workspace-artifact header{height:auto}
+.workspace-artifact header small{overflow-wrap:anywhere}
+.workspace-content{overflow:auto}
+.workspace-content>[role=alert],.workspace-content>p,.workspace-content>label{padding:12px}
+.workspace-content:is([data-pane=json],[data-pane=graph],[data-pane=overview]){padding:12px}
+.workspace-case-list{overflow:auto;max-height:55vh}
+#workspace-panes.workspace-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(max-width:1099px){#workspace-panes.workspace-split{display:block}}
 #codex .guide-next{display:grid;gap:10px;padding:10px 0}
 #codex .guide-next h2{font-size:15px;line-height:1.55}
 #codex .guide-next .row,#chat-menu .row{flex-wrap:wrap;gap:6px}

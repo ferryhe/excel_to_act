@@ -16,7 +16,7 @@ from excel_to_act.views import studio_drafts as drafts
 from excel_to_act.views.studio_excel import read_excel
 from excel_to_act.views.studio_live import Studio, excel_names
 from excel_to_act.workbench import ontology
-from excel_to_act.workbench.evidence import report_text, stage_report, submitted_cases
+from excel_to_act.workbench.evidence import report_text, saved_report, stage_report, submitted_cases
 
 
 Offset = Annotated[int, Field(ge=0)]
@@ -84,8 +84,8 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
             except OSError as exc:
                 raise PermissionError("项目查询未授权或已失效，请重新勾选。") from exc
 
-    def snapshot():
-        data = studio.snapshot(project)
+    def snapshot(*, include_workspace=False):
+        data = studio.snapshot(project, include_workspace=include_workspace)
         check_manifest(data["live"]["manifest"])
         return data
 
@@ -104,7 +104,7 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
     @server.tool(annotations=READ)
     def workflow_status() -> dict[str, Any]:
         """Get stage gates, review records, current binding and separate matrix revisions. No full recheck."""
-        data = snapshot()
+        data = snapshot(include_workspace=True)
         live = data["live"]
         boundary = data["inputBoundary"]
         matrix = live.get("matrix") or {}
@@ -112,6 +112,7 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
                 "reportsOnly": data["reportsOnly"], "workbook": data["title"],
                 "workbookSha256": data["source"].get("workbook_sha256"),
                 "steps": ordered_steps(data["stages"], data.get("calculation")),
+                "workspace": data["workspace"],
                 "stages": [_summary(s) for s in data["stages"]],
                 "inputBoundary": _summary(boundary) if boundary else None,
                 "ontology": (data["ontologyProvenance"] or {}).get("kind"),
@@ -123,8 +124,16 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
     @server.tool(annotations=READ)
     def read_stage_report(stage: Stage | Literal["boundary", "calculation"], kind: Literal["md", "json"] = "md",
                           offset: Offset = 0, limit: Annotated[int, Field(ge=1, le=16000)] = 6000,
-                          expected_sha: str | None = None) -> dict[str, Any]:
-        """Read a verified report in characters. Pass the returned sha256 as expected_sha for later pages."""
+                          expected_sha: str | None = None, revision: Annotated[int, Field(ge=1)] | None = None
+                          ) -> dict[str, Any]:
+        """Read a verified report. Use directory revision and digest for an exact saved version."""
+        if revision is not None:
+            number = 0 if stage == "calculation" else stage
+            text, artifact, manifest = saved_report(root, number, kind, revision, expected_sha,
+                                                    authorize=check_manifest)
+            return {"binding": {"project": project, "manifest": manifest}, "artifact": artifact, "kind": kind,
+                    "sha256": artifact["digest"], "offset": offset, "total": len(text),
+                    "text": text[offset:offset + limit]}
         data = snapshot()
         if stage == "calculation":
             report = data.get("calculation")
@@ -171,8 +180,18 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
 
     @server.tool(annotations=READ)
     def read_scenarios(source: Literal["submitted", "draft"], offset: Offset = 0,
-                       limit: PageSize = 10) -> dict[str, Any]:
+                       limit: PageSize = 10, revision: Annotated[int, Field(ge=1)] | None = None,
+                       expected_sha: str | None = None) -> dict[str, Any]:
         """Read submitted exact cases or an unsubmitted draft. Values are changes from the input baselines."""
+        if revision is not None:
+            if source != "submitted":
+                raise ValueError("请选择已保存的情景版本。")
+            matrix, artifact, manifest = saved_report(root, 3, "json", revision, expected_sha,
+                                                      view="submitted", authorize=check_manifest)
+            cases = matrix["cases"]
+            return {"binding": {"project": project, "manifest": manifest}, "artifact": artifact, "source": source,
+                    "revision": revision, "inputs": matrix["inputs"], "outputs": matrix["outputs"],
+                    "offset": offset, "total": len(cases), "cases": cases[offset:offset + limit]}
         data = snapshot()
         matrix = _matrix(data, source)
         cases = matrix["cases"]
@@ -184,17 +203,34 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
 
     @server.tool(annotations=READ)
     def display_artifact(view: View, stage: Stage | Literal["calculation"] = 3,
-                         key: ObjectKey | None = None) -> dict[str, Any]:
+                         key: ObjectKey | None = None,
+                         revision: Annotated[int, Field(ge=1)] | None = None,
+                         expected_sha: str | None = None) -> dict[str, Any]:
         """Return a revision-bound link to a local Studio view. The user opens the link. No action is run."""
-        data = snapshot()
+        data = snapshot(include_workspace=True)
         extra = {}
         if key and view not in ("overview", "graph"):
             raise ValueError("仅本体视图支持对象定位。")
+        if revision is not None:
+            if view == "boundary" and stage != 3:
+                raise ValueError("这个视图属于第 3 步。")
+            if view not in ("report", "json", "boundary", "submitted"):
+                raise ValueError("请选择已保存的报告或情景视图。")
+            number = 0 if stage == "calculation" else stage
+            kind = "md" if view in ("report", "boundary") else "json"
+            _, artifact, _ = saved_report(root, "boundary" if view == "boundary" else number,
+                                          kind, revision, expected_sha,
+                                          view="submitted" if view == "submitted" else None,
+                                          authorize=check_manifest)
+            return {"view": view, "artifact": artifact,
+                    "url": link(_binding(data), number, view, recordRevision=revision, recordSha=artifact["digest"])}
         if stage == "calculation":
             if view != "report" or (data.get("calculation") or {}).get("status") != "pass":
                 raise ValueError("请选择有效的计算分类与优化报告。")
             workflow.require_stage_approved(root, 3)
-            return {"view": view, "url": link(_binding(data), 0, view)}
+            artifact = next(row for row in data["workspace"]["artifacts"]
+                            if row["stage"] == 0 and row["view"] == view and row["state"] == "current")
+            return {"view": view, "artifact": artifact, "url": link(_binding(data), 0, view)}
         if view in ("report", "json", "approvals", "evidence"):
             stage_report(data, stage)
         else:
@@ -222,7 +258,18 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
                 _matrix(data, "submitted")
             elif view == "matrix":
                 extra["matrixRevision"] = _matrix(data, "draft")["revision"]
-        return {"view": view, "url": link(_binding(data), stage, view, **extra)}
+        category = "inputs" if view in ("boundary", "submitted") else None
+        artifact = next((row for row in data["workspace"]["artifacts"]
+                         if row["stage"] == (1 if view == "excel" else stage)
+                         and row["view"] == ("report" if view == "boundary" else view)
+                         and (category is None or row["category"] == category)
+                         and row["state"] in ("current", "draft")), None)
+        if view == "excel" and artifact is None:
+            raise ValueError("当前项目没有可浏览的封存工作簿。")
+        if artifact and key:
+            artifact = {**artifact, "key": key}
+        return {"view": view, **({"artifact": artifact} if artifact else {}),
+                "url": link(_binding(data), stage, view, **extra)}
 
     if allow_proposals:
         @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,

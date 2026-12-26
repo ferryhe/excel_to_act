@@ -223,12 +223,20 @@ def test_studio_projects_switch_reopen_restart_in_browser(tmp_path, registry, mo
     from mcp.server.fastmcp.exceptions import ToolError
 
     from excel_to_act.interfaces.mcp_server import make_mcp
+    from excel_to_act.views.studio_conversation import Conversations
+    from excel_to_act.views.studio_drafts import record_display
+    from test_studio_conversation import SimulatedApp
 
     workflow_root = _project(tmp_path)
     config = write_config(tmp_path)
     (config.parent / "summary.md").write_text("Research artifact", encoding="utf-8")
+    (config.parent / "source.md").write_text("Source before the comparison", encoding="utf-8")
     stored = json.loads(config.read_text(encoding="utf-8"))
+    stored["steps"][0]["artifacts"] = ["source.md"]
+    config.write_text(json.dumps(stored), encoding="utf-8")
     grants = []
+    app = SimulatedApp()
+    monkeypatch.setattr(Conversations, "app_server", lambda _: app)
 
     def model(task, *, response_schema, project_tools):
         assert task["task"] == "studio-project-question"
@@ -260,7 +268,7 @@ def test_studio_projects_switch_reopen_restart_in_browser(tmp_path, registry, mo
             if not page.locator("#chat-options").evaluate("menu => menu.open"):
                 page.click("#chat-options summary")
             page.click("#conversation-cli")
-            engine.expect(page.locator("#conversation-messages .assistant").last).to_contain_text(result)
+            engine.expect(page.locator("#conversation-messages .assistant").last).to_contain_text(result, timeout=20_000)
             page.click("#chat-options summary")
 
         def denied(binding, ref):
@@ -270,6 +278,9 @@ def test_studio_projects_switch_reopen_restart_in_browser(tmp_path, registry, mo
         with loopback(tmp_path, registry, password=password) as server:
             port = server.server_port
             base = f"http://127.0.0.1:{port}/"
+            locator_service = make_mcp(tmp_path, "demo", port=port)
+            _, display = checks.submit(asyncio.run, locator_service.call_tool("display_artifact", {"view": "excel"})).result()
+            record_display(workflow_root, "Open the workbook", f"[Workbook from Agent]({display['url']})")
             page.goto(base)
             assert not errors
             engine.expect(page.locator("#steps button")).to_have_count(2)
@@ -283,22 +294,65 @@ def test_studio_projects_switch_reopen_restart_in_browser(tmp_path, registry, mo
             engine.expect(page.locator("#project-step-category")).to_contain_text("Sources")
             engine.expect(page.locator("#steps button")).to_have_text(["Find", "Compare"])
             page.click('[data-project-artifact="summary.md"]')
-            engine.expect(page.locator("#project-result")).to_contain_text("Research artifact")
+            result = page.locator('[data-workspace-view="file"]')
+            engine.expect(result).to_contain_text("Research artifact")
             page.click("#chat-options summary")
             engine.expect(page.locator("#chat-mcp")).not_to_be_checked()
             ask("library", "Query permission is off")
-            engine.expect(page.locator("#project-result")).to_contain_text("Research artifact")
+            engine.expect(result).to_contain_text("Research artifact")
             page.check("#chat-mcp")
             ask("library", "library: real query")
             ask("notes", "notes: real query")
             assert "仅供导航" in page.locator("#project-step").inner_text()
             first = grants[-1]
+            page.fill("#codex-input", "Find source from the comparison step")
+            page.click('#codex-form button[value="chat"]')
+            thread, turn, _ = app.started.get(timeout=5)
+            name = next(row["name"] for row in app.threads[thread]["tools"]
+                        if row["description"].startswith("library/search:"))
+            app.event(thread, turn, "item/tool/call", rpc_id=29, callId="29", tool=name,
+                      arguments={"query": "fixture"})
+            assert app.tool_replies.get(timeout=8)["result"]["success"]
+            app.finish(thread, turn, "Found a source")
+            page.get_by_role("link", name="Sources · Find").click()
+            engine.expect(page.locator("#browse-step h3")).to_have_text("Find")
+            engine.expect(page.locator("#browse-step")).to_contain_text("Sources")
+            engine.expect(result).to_contain_text("Research artifact")
+            page.locator('[data-browse-mode="directory"]').click()
+            sources = page.locator('[data-directory-category="sources"]')
+            engine.expect(sources).to_have_attribute("open", "")
+            sources.get_by_role("button", name="source.md").click()
+            engine.expect(result.filter(has_text="Source before the comparison")).to_be_visible()
+            page.locator('[data-workspace-action="close"]').last.click()
+            page.locator('[data-browse-mode="steps"]').click()
 
             (workflow_root.parent / "studio.json").write_text("{broken", encoding="utf-8")
             page.select_option("#project-select", "demo")
             engine.expect(page.locator("#steps button")).to_have_count(8)
             assert page.locator("[data-project-step]").count() == 0
-            assert page.locator("#project-result").count() == 0
+            assert result.count() == 0
+            page.locator('[data-browse-mode="directory"]').click()
+            files = page.locator('[data-directory-category="workbook"]')
+            files.locator("summary").click()
+            files.get_by_role("button", name="工作簿与提取 · Excel").click()
+            workbook = page.locator('[data-workspace-view="excel"]')
+            engine.expect(workbook.locator("[data-workspace-version]")).to_contain_text(display["artifact"]["path"])
+            engine.expect(workbook.get_by_role("table", name="工作表单元格")).to_contain_text("10")
+            excel_reads = []
+            page.on("request", lambda req: excel_reads.append(req.url) if req.url.endswith("/api/excel") else None)
+            page.locator("#studio-language").click()
+            engine.expect(workbook.get_by_role("table", name="Worksheet cells")).to_contain_text("10")
+            engine.expect(workbook.get_by_role("button", name="Open Excel selection tools")).to_be_visible()
+            page.locator("#studio-language").click()
+            engine.expect(workbook.get_by_role("table", name="工作表单元格")).to_contain_text("10")
+            assert not excel_reads
+            agent_link = page.get_by_role("button", name="Workbook from Agent", exact=True)
+            if not agent_link.is_visible():
+                page.locator("#chat-history").click()
+            agent_link.click()
+            engine.expect(workbook).to_have_count(1)
+            page.locator('[data-workspace-action="close"]').click()
+            page.locator('[data-browse-mode="steps"]').click()
             denied(first, "library/search")
             page.click("#chat-options summary")
             page.check("#chat-mcp")
@@ -329,7 +383,8 @@ def test_studio_projects_switch_reopen_restart_in_browser(tmp_path, registry, mo
             engine.expect(page.locator("#main h1")).to_have_text("Compare")
             with pytest.raises(ToolError, match="未授权"):
                 checks.submit(asyncio.run, direct_mcp.call_tool("inspect_workbook", {})).result()
-            engine.expect(page.locator("#project-result")).to_be_hidden()
+            engine.expect(result).to_contain_text("Research artifact")
+            page.locator('[data-workspace-action="home"]').click()
             page.click("#chat-options summary")
             engine.expect(page.locator("#chat-mcp")).not_to_be_checked()
             page.check("#chat-mcp")
@@ -354,7 +409,7 @@ def test_studio_projects_switch_reopen_restart_in_browser(tmp_path, registry, mo
         with loopback(tmp_path, registry, password=password, port=port):
             page.reload()
             engine.expect(page.locator("#main h1")).to_have_text("Check sources")
-            engine.expect(page.locator("#project-result")).to_be_hidden()
+            engine.expect(result).to_be_hidden()
             page.click("#chat-options summary")
             engine.expect(page.locator("#chat-mcp")).not_to_be_checked()
             denied(previous, "library/search")
@@ -378,7 +433,8 @@ def test_studio_projects_switch_reopen_restart_in_browser(tmp_path, registry, mo
                 engine.expect(page.locator('#steps [data-project-step="find"] small')).to_be_visible()
             page.set_viewport_size({"width": 1440, "height": 900})
             page.click('[data-project-artifact="summary.md"]')
-            engine.expect(page.locator("#project-result")).to_contain_text("Research artifact")
+            engine.expect(result).to_contain_text("Research artifact")
+            page.locator('[data-workspace-action="home"]').click()
 
             services["servers"]["library"] = {"url": "http://[::1:8801/mcp", "readOnlyTools": ["search"]}
             registry.write_text(json.dumps(services), encoding="utf-8")

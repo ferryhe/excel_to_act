@@ -424,7 +424,7 @@ class ConversationUI {
     const link=(event.target as Element).closest<HTMLAnchorElement>("a");
     if (link && this.workbook) {
       event.preventDefault();
-      openStudioLink(new URL(link.href).searchParams,page,excelView?"excel":boundaryView?"boundary":undefined);
+      openStudioLink(new URL(link.href).searchParams,page,excelView?"excel":boundaryView?"boundary":undefined,true);
       return;
     }
     const button=(event.target as Element).closest<HTMLButtonElement>("button");
@@ -452,6 +452,7 @@ class ConversationUI {
           suggestions:structuredClone(turn.suggestions)},true);
         save();
         show("review");
+        workspace?.home();
       } catch (error) { tell(error.message); }
     }
   }

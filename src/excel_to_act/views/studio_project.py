@@ -322,24 +322,33 @@ class ProjectSessions:
             return {"answer": answer}
 
         def verified_links(ref, result):
+            if result.get("isError"):
+                return []
             data = result.get("structuredContent")
-            if result.get("isError") or not isinstance(data, dict):
-                return []
-            artifact = data.get("artifact")
-            candidates = [candidate for row in context["steps"] for candidate in row["artifacts"]
-                          if row is step and candidate["path"] == artifact and candidate["available"]]
-            if not candidates:
-                return []
+            artifact = data.get("artifact") if isinstance(data, dict) else None
+            declared = [row for row in context["steps"] if ref in row["tools"]]
+            location = step if step in declared else next(iter(declared), None)
+            links = []
+            if location:
+                category = next(row for row in context["categories"] if row["id"] == location["category"])
+                query = urlencode({"project": project, "step": location["id"], "category": category["id"],
+                                   "projectRevision": session["revision"]})
+                links.append({"url": "/?" + query, "label": f"{category['title']} · {location['title']}"})
+            rows = [row for row in context["steps"] if any(
+                candidate["path"] == artifact and candidate["available"] for candidate in row["artifacts"])]
+            owner = step if step in rows else rows[0] if len(rows) == 1 else None
+            if owner is None:
+                return links
             try:
                 content = _artifact_content(session["root"], artifact)
                 digest = sha256(content).hexdigest()
                 if data.get("artifactSha256", digest) != digest:
-                    return []
+                    return links
             except (OSError, ValueError):
-                return []
-            query = urlencode({"project": project, "step": step["id"], "artifact": artifact,
+                return links
+            query = urlencode({"project": project, "step": owner["id"], "artifact": artifact,
                                "projectRevision": session["revision"], "artifactSha256": digest})
-            return [{"url": "/?" + query, "label": artifact}]
+            return [{"url": "/?" + query, "label": artifact}, *links]
 
         return {"version": ["project", session["revision"], session["definitions"], bool(grant), tools],
                 "scope": {"configRevision": session["revision"], "authorized": bool(grant),
@@ -377,11 +386,20 @@ class ProjectSessions:
             path = body.get("path")
             if not step or not any(item["path"] == path for item in step["artifacts"]):
                 raise ValueError("当前步骤未声明此产物。")
-            content = _artifact_content(session["root"], path)
+            try:
+                content = _artifact_content(session["root"], path)
+            except FileNotFoundError as exc:
+                raise ValueError(f"已保存证据缺失 · {path}") from exc
+            digest = sha256(content).hexdigest()
             if "artifactSha256" in body and (body.get("projectRevision") != session["revision"]
-                    or body["artifactSha256"] != sha256(content).hexdigest()):
+                    or body["artifactSha256"] != digest):
                 raise PermissionError("产物版本已更改，请重新获取链接。")
-            return {"text": content.decode("utf-8")}
+            reply = {"artifactSha256": digest, "category": step["category"]}
+            known = body.get("knownArtifactSha256", [])
+            _require(isinstance(known, list), "knownArtifactSha256", "应为数组")
+            if digest not in known:
+                reply["text"] = content.decode("utf-8")
+            return reply
         if operation != "project-chat":
             raise ValueError("不支持的项目操作。")
         if not step and (context["steps"] or body.get("step") is not None):

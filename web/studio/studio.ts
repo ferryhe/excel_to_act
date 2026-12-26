@@ -110,7 +110,8 @@ interface Snapshot {
   source: {workbook_sha256?: string}; mode: string; nextPermittedStage?: number; activeDelivery: boolean | null;
   reportsOnly?: boolean;
   projectContext?: StudioProjectContext;
-  ontologyProvenance?: {kind: string; path: string; classificationRevision?: number; classificationSha256?: string}; live?: LiveStudio;
+  workspace?: StudioCatalog;
+  ontologyProvenance?: {kind: string; path: string; sha256?:string; classificationRevision?: number; classificationSha256?: string}; live?: LiveStudio;
 }
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const data: Snapshot = JSON.parse($("studio-data").textContent);
@@ -124,8 +125,9 @@ if (data.origin === "legacy") stageNames[5] = "旧版最终报告";
 // Keep the saved page indices and API stage IDs to preserve existing links and reports.
 const calculationPage = stageNames.length;
 stageNames.push("计算分类与优化建议");
-const stageOrder = data.stages.map((_, index) => index);
-if (data.origin === "native") stageOrder.splice(3, 0, calculationPage);
+const stageOrder = data.workspace?.steps.map(step=>step.stage?step.stage-1:calculationPage)
+  ?? data.stages.map((_, index) => index);
+if (!data.workspace && data.origin === "native") stageOrder.splice(3, 0, calculationPage);
 const calculation: CalculationReport = data.calculation ?? {stage:0,status:"missing",schemaVersion:"",reasons:[],markdown:""};
 const stageNumber = (index: number) => stageOrder.indexOf(index) + 1;
 const stagePage = (stage: number) => stage === 0 ? calculationPage : stage > data.stages.length ? -1 : stage - 1;
@@ -195,12 +197,12 @@ function values(n: GraphNode): Metadata { return {...n.base,...edits.get(n.key)}
 function excelName(n: GraphNode) {
   return live?.cellNames?.[n.sources.join("|")];
 }
-function unnamed(n:GraphNode, label:string) {
-  return !n.row?.label && !edits.get(n.key)?.label && (label===n.id || n.sources.includes(label));
+function unnamed(n:GraphNode, label:string, includeEdits=true) {
+  return !n.row?.label && (!includeEdits || !edits.get(n.key)?.label) && (label===n.id || n.sources.includes(label));
 }
-function displayName(n: GraphNode) {
-  const label=values(n).label;
-  return unnamed(n,label) ? excelName(n)?.[0] || label : label;
+function displayName(n: GraphNode, includeEdits=true) {
+  const label=includeEdits?values(n).label:n.base.label;
+  return unnamed(n,label,includeEdits) ? excelName(n)?.[0] || label : label;
 }
 function tell(text: string) {
   clearTimeout(timer);
@@ -528,18 +530,19 @@ function approvals(r: StudioReport) {
         </div>${note ? note.length > 160 ? ui`<details><summary>查看复核意见</summary>${markdown(note)}</details>` : `<p>${esc(note)}</p>` : ""}</div></li>`;
     }).join("")}</ol></section>`;
 }
-function reportToolbar() {
-  return ui`<div class="report-tools">
-    <label>跳到章节 <select id="report-section"><option value="">选择章节</option></select></label>
-    <div class="row" role="search" aria-label="检索当前报告">
-      <input id="report-search" type="search" aria-label="检索报告" placeholder="检索报告">
-      <button type="button" id="report-prev" aria-label="上一个匹配项" disabled>↑</button>
-      <button type="button" id="report-next" aria-label="下一个匹配项" disabled>↓</button>
-      <span class="muted" id="report-hits" role="status"></span>
+function reportToolbar(prefix="") {
+  return `<div class="report-tools">
+    <label><span></span> <select id="${prefix}report-section"><option value=""></option></select></label>
+    <div class="row" role="search">
+      <input id="${prefix}report-search" type="search">
+      <button type="button" id="${prefix}report-prev" disabled>↑</button>
+      <button type="button" id="${prefix}report-next" disabled>↓</button>
+      <span class="muted" id="${prefix}report-hits" role="status"></span>
     </div>
   </div>`;
 }
 const reportPages=new Map<string,Promise<string[]>>();
+const reportCacheKey=(stage:number, revision:number, digest:string)=>JSON.stringify([live?.project,stage,revision,digest]);
 async function fetchRecord(params:URLSearchParams) {
   params.set("project", live.project);
   const path=params.has("run")?"/api/input-evidence":"/api/report";
@@ -561,22 +564,28 @@ async function openRecord(query:string,title:string) {
 async function loadPagedReport(r:StudioReport,boundary:boolean) {
   const article=$("stage-report");
   const params=new URLSearchParams({stage:boundary?"boundary":String(r.stage),kind:"md",sha:r.mdSha256});
-  if (!reportPages.has(r.mdSha256)) {
-    reportPages.set(r.mdSha256,fetchRecord(params).then(async response=>{
+  if (r.revision) params.set("revision",String(r.revision));
+  const cache=reportCacheKey(r.stage,r.revision,r.mdSha256);
+  if (!reportPages.has(cache)) {
+    reportPages.set(cache,fetchRecord(params).then(async response=>{
       return (await response.text()).split(/\r?\n/);
     }));
   }
   let lines:string[];
-  try { lines=await reportPages.get(r.mdSha256); }
+  try { lines=await reportPages.get(cache); }
   catch (error) {
-    reportPages.delete(r.mdSha256);
+    reportPages.delete(cache);
     article.textContent=trStatus((error as Error).message);
     return;
   }
   if (!article.isConnected) return;
-  article.insertAdjacentHTML("beforebegin",reportToolbar()+`<div class="report-tools">
-    <button id="page-back">${t("上一页","Previous")}</button><span id="report-range"></span>
-    <button id="page-forward">${t("下一页","Next")}</button></div>`);
+  paintPagedReport(article,lines);
+}
+function paintPagedReport(article:HTMLElement,lines:string[],prefix="",tab?:WorkspaceTab) {
+  const find=<T extends HTMLElement>(id:string)=>article.parentElement.querySelector<T>("#"+prefix+id);
+  article.insertAdjacentHTML("beforebegin",reportToolbar(prefix)+`<div class="report-tools">
+    <button id="${prefix}page-back">${t("上一页","Previous")}</button><span id="${prefix}report-range"></span>
+    <button id="${prefix}page-forward">${t("下一页","Next")}</button></div>`);
   const size=200, headings:number[]=[], prefixes:string[]=[];
   // Repeat the header or opening code fence if a page starts in the middle of a block.
   let header="",code=false;
@@ -588,7 +597,7 @@ async function loadPagedReport(r:StudioReport,boundary:boolean) {
     else header="";
     if (/^#+ /.test(line)) headings.push(n);
   });
-  const back=$<HTMLButtonElement>("page-back"), forward=$<HTMLButtonElement>("page-forward");
+  const back=find<HTMLButtonElement>("page-back"), forward=find<HTMLButtonElement>("page-forward");
   let start=-1;
   function paint(n:number) {
     const offset=Math.floor(n/size)*size;
@@ -602,19 +611,24 @@ async function loadPagedReport(r:StudioReport,boundary:boolean) {
       article.scrollTop=0;
       back.disabled=start===0;
       forward.disabled=start+size>=lines.length;
-      $("report-range").textContent=`${start+1}–${Math.min(start+size,lines.length)} / ${lines.length}`;
+      find("report-range").textContent=`${start+1}–${Math.min(start+size,lines.length)} / ${lines.length}`;
     }
     return article.querySelector<HTMLElement>(`[data-line="${n}"]`);
   }
   back.onclick=()=>paint(start-size);
   forward.onclick=()=>paint(start+size);
-  paint(0);
-  enableReportToolbar({lines,headings,paint});
+  paint(Number(tab?.selected)||0);
+  if (tab) {
+    article.scrollTop=tab.scroll ?? 0;
+    article.onscroll=()=>{tab.selected=String(start);tab.scroll=article.scrollTop;};
+  }
+  enableReportToolbar({lines,headings,paint},article,prefix,tab);
 }
-function enableReportToolbar(paged?:{lines:string[];headings:number[];paint:(n:number)=>HTMLElement}) {
-  const article = $("stage-report");
+function enableReportToolbar(paged?:{lines:string[];headings:number[];paint:(n:number)=>HTMLElement},
+                             article=$("stage-report"),prefix="",tab?:WorkspaceTab) {
+  const control=<T extends HTMLElement>(id:string)=>article.parentElement.querySelector<T>("#"+prefix+id);
   const headings = [...article.querySelectorAll<HTMLElement>("h2,h3")];
-  const select = $<HTMLSelectElement>("report-section");
+  const select = control<HTMLSelectElement>("report-section");
   if (paged) paged.headings.forEach(n=>select.add(new Option(paged.lines[n].replace(/^#+ /,""),String(n))));
   else headings.forEach((heading, index) => select.add(new Option(heading.textContent, String(index))));
   select.disabled = select.options.length===1;
@@ -622,9 +636,28 @@ function enableReportToolbar(paged?:{lines:string[];headings:number[];paint:(n:n
     const n=Number(select.value);
     if (select.value !== "") scrollToPart(paged?paged.paint(n):headings[n]);
   };
-  const find = $<HTMLInputElement>("report-search"), prev = $<HTMLButtonElement>("report-prev"), next = $<HTMLButtonElement>("report-next");
+  const find = control<HTMLInputElement>("report-search"), prev = control<HTMLButtonElement>("report-prev"),
+    next = control<HTMLButtonElement>("report-next");
   const blocks = [...article.querySelectorAll<HTMLElement>("p,h2,h3,pre,td,th")];
   let matches:number[] = [], active = 0;
+  function localize() {
+    select.previousElementSibling.textContent=t("跳到章节");
+    select.options[0].textContent=t("选择章节");
+    find.parentElement.setAttribute("aria-label",t("检索当前报告"));
+    find.setAttribute("aria-label",t("检索报告"));
+    find.placeholder=t("检索报告");
+    prev.setAttribute("aria-label",t("上一个匹配项"));
+    next.setAttribute("aria-label",t("下一个匹配项"));
+    if (!matches.length && find.value.trim()) control("report-hits").textContent=t("无匹配");
+    const back=control("page-back"), forward=control("page-forward");
+    if (back) back.textContent=t("上一页","Previous");
+    if (forward) forward.textContent=t("下一页","Next");
+    article.querySelectorAll("[data-mermaid-source]").forEach(summary=>{
+      summary.textContent=t("查看 Mermaid 源码","Mermaid source");
+    });
+  }
+  if (tab) tab.localize=localize;
+  localize();
   function scrollToPart(part: HTMLElement) {
     article.scrollTop += part.getBoundingClientRect().top - article.getBoundingClientRect().top - 12;
   }
@@ -633,7 +666,7 @@ function enableReportToolbar(paged?:{lines:string[];headings:number[];paint:(n:n
     active = (index + matches.length) % matches.length;
     const match=paged?paged.paint(matches[active]):blocks[matches[active]];
     if (match) {match.classList.add("report-hit");scrollToPart(match);}
-    $("report-hits").textContent = `${active + 1} / ${matches.length}`;
+    control("report-hits").textContent = `${active + 1} / ${matches.length}`;
   }
   function search() {
     if (!article.isConnected) return;
@@ -646,14 +679,22 @@ function enableReportToolbar(paged?:{lines:string[];headings:number[];paint:(n:n
     active = 0;
     prev.disabled = next.disabled = !matches.length;
     if (matches.length) reveal(0);
-    else $("report-hits").textContent = query ? t("无匹配") : "";
+    else control("report-hits").textContent = query ? t("无匹配") : "";
   };
   let timer:number;
   find.oninput=()=>{
+    if (tab) tab.query=find.value;
     clearTimeout(timer);
     if (paged) timer=window.setTimeout(search,150);
     else search();
   };
+  if (tab?.query) {
+    const scroll=article.scrollTop, start=Number(tab.selected)||0;
+    find.value=tab.query;
+    search();
+    paged?.paint(start);
+    article.scrollTop=scroll;
+  }
   prev.onclick = () => reveal(active - 1);
   next.onclick = () => reveal(active + 1);
   find.onkeydown = event => {
@@ -1024,7 +1065,7 @@ document.addEventListener("click", e=>{
       const url=studioDisplayUrl(value);
       if (!url) break;
       if (!dockedCodex.matches) toggleCodex(false,false);
-      openStudioLink(url.searchParams,page,excelView?"excel":boundaryView?"boundary":undefined);
+      openStudioLink(url.searchParams,page,excelView?"excel":boundaryView?"boundary":undefined,true);
       window.scrollTo(0,0);
       break;
     }
@@ -1034,9 +1075,31 @@ document.addEventListener("click", e=>{
       b.setAttribute("aria-pressed",String(expanded));
       break;
     }
-    case "stage": show(Number(value)); if (live) window.scrollTo(0,0); break;
-    case "workflow-progress": show(stageOrder.find(i=>!stageComplete(stageReport(i))) ?? stageOrder.at(-1),"progress"); break;
+    case "stage": {
+      const target=data.workspace?.steps.find(step=>step.stage===stageReport(Number(value)).stage);
+      if (target) workspace?.selectStep(target.id);
+      if (workspace?.showingArtifact && b.closest("#steps")) break;
+      show(Number(value));
+      workspace?.home();
+      if (live) window.scrollTo(0,0);
+      break;
+    }
+    case "workflow-progress": show(stageOrder.find(i=>!stageComplete(stageReport(i))) ?? stageOrder.at(-1),"progress"); workspace?.home(); break;
     case "excel-open": openExcelView(value); break;
+    case "workspace-editor":
+      workspace?.home();
+      if (value==="excel") openExcelView();
+      else if (value==="matrix") {show(2);openMatrixEditor();}
+      else {
+        current=nodes.get(b.dataset.objectKey) ?? current;
+        show("graph");
+      }
+      break;
+    case "workspace-evidence": {
+      const artifact=workspace?.findArtifact(...JSON.parse(value) as [number,string,number,string]);
+      if (artifact) workspace.open(artifact);
+      break;
+    }
     case "mapping-cell":
       $<HTMLDialogElement>("dialog").close();
       openExcelView("mapping", value);
@@ -1048,10 +1111,10 @@ document.addEventListener("click", e=>{
       else matrixJob("checkMappings",t("检查缺失映射","Check missing mappings"),{focus:value});
       break;
     case "excel-back": show(2); window.scrollTo(0,0); break;
-    case "boundary": show(2,"boundary"); break;
-    case "page": show(value as Section); break;
+    case "boundary": show(2,"boundary"); workspace?.home(); break;
+    case "page": show(value as Section); workspace?.home(); break;
     case "tab": reviewPage(value); if (live) renderContextualActions(); break;
-    case "select": select(n); break;
+    case "select": select(n); workspace?.home(); break;
     case "back": if (trail.length) focusNode(trail.pop()); break;
     case "object-slice": list(Number(value)); break;
     case "filter":
@@ -1084,6 +1147,7 @@ document.addEventListener("click", e=>{
     case "codex-review":
       if (!dockedCodex.matches) toggleCodex(false, false);
       show("review","ai");
+      workspace?.home();
       window.scrollTo(0,0);
       $("main").querySelector("h1").tabIndex = -1;
       $("main").querySelector("h1").focus({preventScroll:true});
@@ -1109,6 +1173,7 @@ document.addEventListener("click", e=>{
     case "reconciliation-failure":
       show(stagePage(5));
       displayPane("report");
+      if (workspace?.showingArtifact) workspace.home();
       if ($("reconciliation-detail")) $<HTMLDetailsElement>("reconciliation-detail").open=true;
       break;
     case "job-connect": void pollJob(); break;
@@ -2100,7 +2165,9 @@ $("steps").innerHTML=stageOrder.map(i=>{
     t(state==="recorded"?"已记录":state ? guideLabels[state] : statuses[s.status] || s.status);
   const done = stageComplete(s);
   const name = i===calculationPage?t("计算分类",t(stageNames[i])):t(stageNames[i]);
-  return `<button data-action="stage" data-value="${i}" title="${esc(waiting||label)}">
+  const navigation=data.workspace?.steps.find(row=>row.stage===s.stage);
+  return `<button data-action="stage" data-value="${i}" data-browse-step="${esc(navigation?.id)}"
+    ${next===stageNumber(i)?' data-workflow-current="true"':""} title="${esc(waiting||label)}">
     <b class="${done?"done":""}">${stageNumber(i)}</b><span>${esc(name)}</span>
     <small class="${live ? "step-state" : ""} ${waiting?"waiting":state || ""}">${live ? esc(label) : done?"✓":s.status==="pending"?"—":s.status==="stale"?esc(t("失效")):s.revision?"R"+esc(s.revision):"·"}</small></button>`;
 }).join("");
@@ -2144,6 +2211,7 @@ function changeStudioLanguage() {
   drawNavigation();
   setSaved(savedLabel);
   show(page, excelView ? "excel" : boundaryView ? "boundary" : undefined);
+  workspace?.draw();
   if (live) {
     const firstProject = $<HTMLSelectElement>("project-select").options[0];
     if (firstProject && !firstProject.value) firstProject.textContent = t("选择项目");
@@ -2203,25 +2271,51 @@ function studioLinkTarget(params:URLSearchParams) {
     (!boundary || (stage===3 && !!data.inputBoundary?.revision)) && (view!=="excel" || (stage===3 && canBrowseExcel()));
   return {stage,view,validStage,node,boundary,available};
 }
-function openStudioLink(params:URLSearchParams, fallback:Section|number, fallbackTab?:string) {
+function openStudioLink(params:URLSearchParams, fallback:Section|number, fallbackTab?:string, asTab=false) {
   const {stage,view,validStage,node,boundary,available}=studioLinkTarget(params);
   let error="";
-  if (boundStudioLink(params) && !currentStudioLink(params)) {
+  $("studio-link-error")?.remove();
+  const exact=params.has("recordRevision") || params.has("recordSha");
+  if (workspace && exact) {
+    const artifact=params.get("project")===live?.project &&
+      ["report","json","boundary","submitted"].includes(view) &&
+      workspace.findArtifact(stage,boundary?"report":view,Number(params.get("recordRevision")),params.get("recordSha"));
+    if (artifact && (!boundary || artifact.category==="inputs")) {
+      workspace.open(artifact);
+      if (!$("main").firstElementChild) show(fallback,fallbackTab);
+      return;
+    }
+    error=t("找不到链接所指的已保存版本。","The exact saved version in this link is unavailable.");
+  } else if (boundStudioLink(params) && !currentStudioLink(params)) {
     error=t("链接中的项目或版本与当前工作台不同。请获取新链接。","The project or version in this link differs from the current workspace. Request a new link.");
   } else if (view && !available) {
     error=t("当前项目没有链接所指的内容。","The content requested by this link is unavailable in this project.");
   }
-  if (error || !validStage) show(fallback,fallbackTab);
+  if (!error && asTab && available && workspace && view) {
+    const row=boundary?data.inputBoundary:stageReport(stagePage(stage));
+    const kind=boundary?"report":view;
+    const bound=workspace.findArtifact(stage,kind,row?.revision,kind==="report"?row?.mdSha256:row?.jsonSha256);
+    if (bound) {workspace.open(bound);return;}
+    if (["graph","overview","excel","matrix","approvals","evidence"].includes(kind)) {
+      const artifact=workspace.findView(kind==="excel"?1:stage,kind);
+      if (artifact) {workspace.open({...artifact,key:node?.key});return;}
+    }
+  }
+  if (error || !validStage) {
+    if (!workspace?.showingArtifact || !$("main").firstElementChild) show(fallback,fallbackTab);
+  }
   else if (view==="graph") {
+    workspace?.home();
     if (node) current=node;
     show("graph");
   } else {
+    workspace?.home();
     show(stagePage(stage),view==="excel"?"excel":boundary?"boundary":undefined);
     const artifact=boundary?"report":view;
     if (artifact && studioArtifactViews.has(artifact) && !displayPane(artifact,node))
       error=t("当前项目没有链接所指的内容。","The content requested by this link is unavailable in this project.");
   }
-  if (error) $("main").insertAdjacentHTML("afterbegin",`<p id="studio-link-error" class="warning" role="alert">${esc(error)}</p>`);
+  if (error) $("workspace-panes").insertAdjacentHTML("beforebegin",`<p id="studio-link-error" class="warning" role="alert">${esc(error)}</p>`);
 }
 
 if (live) window.addEventListener("pageshow", event => {
@@ -2249,6 +2343,7 @@ if (data.projectContext) return setupStudioProject(data.projectContext);
 studioPreferences(changeStudioLanguage);
 if (model) indexModel();
 drawNavigation();
+setupWorkflowWorkspace();
 $("fixture-mode").hidden = !live || data.mode !== "synthetic_fixture";
 if (current) {
   $("import").onclick=()=>$<HTMLInputElement>("upload").click();

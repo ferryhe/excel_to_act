@@ -155,11 +155,21 @@ def test_studio_actions_extract_index_and_submit_input_boundary(
     assert conversion.workflow_status(root)["next_step"] == 4
     repaired = studio_actions.calculation_plan.calculate(root)
     assert repaired["revision"] == plan["revision"] + 1
+    from excel_to_act.workbench.evidence import saved_report
+
+    with pytest.raises(ValueError, match="没有此已保存版本"):
+        saved_report(root, 0, "json", 1, conversion.hash_file(orphan))
+    with pytest.raises(ValueError, match="摘要校验失败"):
+        saved_report(root, 0, "md", plan["revision"], plan["artifact"]["md_sha256"])
     (root / repaired["artifact"]["ontology"]).write_text("{}")
     stale = studio.snapshot("project")
     assert stale["calculation"]["status"] == "stale" and stale["ontology"] == original
     assert conversion.workflow_status(root)["next_step"] == 4
     repaired = studio_actions.calculation_plan.calculate(root)
+    history = conversion.load_workflow(root)[1]["calculation_plan_history"]
+    earlier = history[-1]
+    _, artifact, _ = saved_report(root, 0, "md", earlier["revision"], earlier["artifact"]["md_sha256"])
+    assert artifact["state"] == "history"
     with monkeypatch.context() as patch:
         patch.setattr(studio_actions.calculation_plan, "build_plan", lambda *_: pytest.fail("reclassified at generation"))
         generated = studio_actions.run_action(root, data, "step4-generate", {}, None, messages.append)
