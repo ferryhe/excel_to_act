@@ -6,6 +6,7 @@ from ast import literal_eval
 from bisect import bisect_left, bisect_right
 from functools import partial
 from heapq import heappop, heappush
+from itertools import product
 import re
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -26,6 +27,7 @@ _HELPERS = {"if": "excel_if", "iferror": "excel_iferror", "ifna": "excel_ifna",
             "and": "excel_and", "or": "excel_or", "sum": "excel_sum",
             "min": "minimum", "max": "maximum", "lookup": "vlookup"}
 _CALLS = {name: (_HELPERS.get(op, op), *ARITY[op]) for op, name in CALLS.items()}
+_AGGREGATES = {"SUM", "MIN", "MAX", "SUMPRODUCT"}
 _FUNCTION_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -580,6 +582,7 @@ def lower_mapped_reference(
     axis_alignments: _ReferenceAlignment | None = None,
     source_literals: set[str] | None = None,
     on_logical_rank: Callable[[int], None] | None = None,
+    aggregate_operand: bool = False,
 ) -> str:
     """Lower a concrete source reference to declared named variables and logical indices."""
     rows = _resolved_source_cells(reference, owner_variable_id, semantic_plan, source_index, source_literals)
@@ -598,11 +601,13 @@ def lower_mapped_reference(
 
     if len(rows) == 1 and len(rows[0]) == 1:
         cell = rows[0][0]
-        if cell.role == "source_literal":
-            return f"runtime.source_literal(values, {cell.source_address!r})"
-        if cell.role == "adapter_metadata":
-            return (f"runtime.adapter_metadata(values, {cell.metadata_group!r}, "
-                    f"{_index_expression(cell, owner_axes, owner_indices, explicit_alignment(0, 0, cell))})")
+        if cell.role in {"source_literal", "adapter_metadata"}:
+            if cell.role == "source_literal":
+                expression = f"runtime.source_literal(values, {cell.source_address!r})"
+            else:
+                index = _index_expression(cell, owner_axes, owner_indices, explicit_alignment(0, 0, cell))
+                expression = f"runtime.adapter_metadata(values, {cell.metadata_group!r}, {index})"
+            return f"runtime.reference_argument({expression})" if aggregate_operand else expression
         if on_logical_rank is not None:
             on_logical_rank(len(cell.indices))
         return (f"runtime.logical_reference(values[{cell.variable_id!r}], "
@@ -620,7 +625,14 @@ def lower_mapped_reference(
             logical_size = 1
             for start, end in zip(starts, ends):
                 logical_size *= end - start + 1
-            if logical_size == len(rows) * len(rows[0]):
+            source_size = len(rows) * len(rows[0])
+            # Aggregates must visit the worksheet's first error even when logical axes are swapped.
+            if logical_size == source_size and (not aggregate_operand or all(
+                cell.indices == logical for cell, logical in zip(
+                    (cell for row in rows for cell in row),
+                    product(*(range(start, end + 1) for start, end in zip(starts, ends))),
+                )
+            )):
                 start_expr = _index_expression(first, owner_axes, owner_indices,
                                                explicit_alignment(0, 0, first))
                 logical_shape = tuple(end - start + 1 for start, end in zip(starts, ends))
@@ -848,16 +860,19 @@ def compile_mapped_families(
                                                    "reference": token})
 
             def reference_resolver(reference: CellRange, sheet: str, owner: str,
-                                   on_logical_rank: Callable[[int], None] | None = None) -> str:
+                                   on_logical_rank: Callable[[int], None] | None = None,
+                                   *, absolute: bool = False, aggregate_operand: bool = False) -> str:
                 nonlocal reference_counter
-                occurrence = reference_counter
-                reference_counter += 1
+                occurrence = None if absolute else reference_counter
+                if not absolute:
+                    reference_counter += 1
                 try:
                     return lower_mapped_reference(
                         reference, owner_variable_id=variable_id, owner_indices=output.indices,
-                        owner_axes=output.axes, semantic_plan=semantic_plan, source_index=source_index,
+                        owner_axes=() if absolute else output.axes, semantic_plan=semantic_plan, source_index=source_index,
                         reference_occurrence=occurrence, axis_alignments=axis_alignments,
                         source_literals=source_literals, on_logical_rank=on_logical_rank,
+                        aggregate_operand=aggregate_operand,
                     )
                 except CalculationBlocked as exc:
                     unsupported_references.append({"source_family_id": family_id,
@@ -912,6 +927,7 @@ def compile_mapped_families(
                 reference_resolver, family_name_resolver, index_parameters=index_parameters,
                 resolve_metadata_column=lambda ref: _row_offset_column(ref, variables, source_index),
                 resolve_worksheet_reference=worksheet_resolver,
+                resolve_aggregate_reference=partial(reference_resolver, aggregate_operand=True),
             )
             header, original_body = source.split("\n", 1)
             original_parameters = header[len("def compiled_formula("):-2].split(", ")[1:]
@@ -2273,13 +2289,15 @@ def _emit_node(
     resolve_reference: Callable[[CellRange, str, str], str],
     resolve_name: Callable[[str, str, str], str],
     resolve_worksheet_reference: Callable[..., str],
+    resolve_aggregate_reference: Callable[..., str],
     resolve_metadata_column: Callable[[CellRange], str | None] | None = None,
+    aggregate_operand: str | None = None,
     logical_operand: bool = False,
     worksheet_operand: bool = False,
 ) -> str:
     emit = partial(_emit_node, sheet=sheet, owner=owner, resolve_reference=resolve_reference,
                    resolve_name=resolve_name, resolve_worksheet_reference=resolve_worksheet_reference,
-                   resolve_metadata_column=resolve_metadata_column)
+                   resolve_aggregate_reference=resolve_aggregate_reference, resolve_metadata_column=resolve_metadata_column)
     kind = node[0]
     if logical_operand and (kind in {"name", "reference"} or node[:2] == ("call", "INDIRECT")):
         expression = emit(node, worksheet_operand=worksheet_operand)
@@ -2290,11 +2308,15 @@ def _emit_node(
         reference = node[1]
         if not isinstance(reference, CellRange):
             raise CalculationBlocked(f"invalid source reference at {owner}")
-        resolver = resolve_worksheet_reference if worksheet_operand else resolve_reference
-        return resolver(reference, sheet, owner)
+        if worksheet_operand:
+            return resolve_worksheet_reference(reference, sheet, owner)
+        if aggregate_operand:
+            return resolve_aggregate_reference(reference, sheet, owner)
+        return resolve_reference(reference, sheet, owner)
     if kind == "name":
         try:
-            return resolve_name(str(node[1]), sheet, owner)
+            expression = resolve_name(str(node[1]), sheet, owner)
+            return f"runtime.reference_argument({expression})" if aggregate_operand else expression
         except CalculationBlocked:
             return f"runtime.unsupported_name({str(node[1])!r})"
     if kind == "unsupported_reference":
@@ -2315,12 +2337,16 @@ def _emit_node(
         right = emit(end, worksheet_operand=True)
         return f"runtime.range_between(lambda: {left}, lambda: {right})"
     if kind == "unary":
-        expression = emit(node[2])
-        return f"runtime.unary({node[1]!r}, lambda: {expression})"
+        expression = emit(node[2], aggregate_operand=aggregate_operand)
+        helper = "aggregate_unary" if aggregate_operand else "unary"
+        product = ", product=True" if aggregate_operand == "SUMPRODUCT" else ""
+        return f"runtime.{helper}({node[1]!r}, lambda: {expression}{product})"
     if kind == "binary":
-        left = emit(node[2])
-        right = emit(node[3])
-        return f"runtime.binary({node[1]!r}, lambda: {left}, lambda: {right})"
+        left = emit(node[2], aggregate_operand=aggregate_operand)
+        right = emit(node[3], aggregate_operand=aggregate_operand)
+        helper = "aggregate_binary" if aggregate_operand else "binary"
+        product = ", product=True" if aggregate_operand == "SUMPRODUCT" else ""
+        return f"runtime.{helper}({node[1]!r}, lambda: {left}, lambda: {right}{product})"
     if kind == "call":
         name = str(node[1]).upper()
         if name.startswith("_XLFN."):
@@ -2332,6 +2358,10 @@ def _emit_node(
         args = node[2]
         if not minimum <= len(args) <= maximum:
             raise CalculationBlocked(f"invalid active {name} argument count at {owner}")
+        if (aggregate_operand and name == "INDIRECT" and args[0][0] == "literal" and isinstance(args[0][1], str)
+                and (reference := _parse_reference(args[0][1], sheet)) is not None):
+            # The literal coordinate does not shift with the owning formula.
+            return resolve_aggregate_reference(reference, sheet, owner, absolute=True)
         if (name == "OFFSET" and args[0][0] == "reference"
                 and all(arg[0] == "literal"
                         and (type(arg[1]) is int or (type(arg[1]) is float and arg[1].is_integer()))
@@ -2340,16 +2370,21 @@ def _emit_node(
             # A literal displacement identifies one worksheet rectangle before any values are read.
             return resolve_worksheet_reference(
                 args[0][1], sheet, owner, tuple(int(arg[1]) for arg in args[1:]), reference_only=worksheet_operand)
+        error_handler = name in {"IFERROR", "IFNA"}
         emitted = [
             emit(arg, logical_operand=name in {"AND", "OR"} or (logical_operand and name == "IF" and i > 0),
-                 worksheet_operand=_worksheet_operand(name, i, worksheet_operand))
+                 worksheet_operand=_worksheet_operand(name, i, worksheet_operand),
+                 aggregate_operand=name if name in _AGGREGATES else
+                 (aggregate_operand if error_handler or name == "TRANSPOSE" or (name == "IF" and i > 0) else None))
             for i, arg in enumerate(args)
         ]
         if name == "IF" and len(emitted) == 2:
             emitted.append("runtime.literal(False)")
         if name == "INDIRECT":
-            return (f"runtime.indirect(lambda: {emitted[0]}, "
-                    "lambda target: runtime.lookup_name(values, target))")
+            lookup = "runtime.lookup_name(values, target)"
+            if aggregate_operand:
+                lookup = f"runtime.reference_argument({lookup})"
+            return f"runtime.indirect(lambda: {emitted[0]}, lambda target: {lookup})"
         if name == "OFFSET":
             call_args = ", ".join(f"lambda: {arg}" for arg in emitted)
             if worksheet_operand:
@@ -2358,6 +2393,8 @@ def _emit_node(
         call_args = ", ".join(f"lambda: {arg}" for arg in emitted)
         if len(node) == 4:
             call_args += f", hits=values.get('__branches__'), site={node[3]!r}"
+        if aggregate_operand and (error_handler or name == "TRANSPOSE"):
+            call_args += ", aggregate_operand=True"
         return f"runtime.{helper}({call_args})"
     raise CalculationBlocked(f"formula node is not supported at {owner}: {kind}")
 
@@ -2373,6 +2410,7 @@ def compile_formula_function(
     *,
     resolve_metadata_column: Callable[[CellRange], str | None] | None = None,
     resolve_worksheet_reference: Callable[..., str] | None = None,
+    resolve_aggregate_reference: Callable[..., str] | None = None,
 ) -> str:
     """Return Python source for a direct formula expression over named variables.
 
@@ -2396,10 +2434,16 @@ def compile_formula_function(
             return f"runtime.offset(lambda: {bound}, {args})"
         return bound
 
+    def direct_aggregate_reference(reference, sheet, owner, *, absolute=False):
+        expression = resolve_reference(reference, sheet, owner)
+        shape = "" if reference.single else f", {_source_shape(reference)!r}"
+        return f"runtime.reference_argument({expression}{shape})"
+
     node = _Parser(formula, sheet).parse() if isinstance(formula, str) else formula
     expression = _emit_node(node, sheet=sheet, owner=owner,
                             resolve_reference=resolve_reference, resolve_name=resolve_name,
                             resolve_worksheet_reference=resolve_worksheet_reference or direct_worksheet_reference,
+                            resolve_aggregate_reference=resolve_aggregate_reference or direct_aggregate_reference,
                             resolve_metadata_column=resolve_metadata_column)
     parameters = ", ".join(("values", *index_parameters))
     # A worksheet formula returns values, even when its selected branch is a

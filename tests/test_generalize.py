@@ -234,6 +234,29 @@ print(json.dumps([evaluate(int(arg)) for arg in sys.argv[1:]]))
     ]
 
 
+@pytest.mark.parametrize("fixture_model", [
+    '=SUM(TRUE,"50%"*4,SUMPRODUCT("2"*B1,3),SUMPRODUCT(+TRUE,3),'
+    'IFERROR(TRANSPOSE(TRUE),2),PV(0,"2",-1),IF(A1=1,0,IFERROR(PV(-1,360,-1000),99)))',
+], indirect=True)
+def test_exploratory_aggregation_keeps_scalar_conversion_and_branches(fixture_model):
+    root, domain, out = fixture_model
+    definition = root.parent / "aggregation-ontology.json"
+    definition.write_text(json.dumps({"ontology": _operator_definition(root)}), encoding="utf-8")
+    generalize.build_parametric_model(root, domain, out, definition)
+    root.rename(root.with_name("offline"))
+    subprocess.run([sys.executable, "-B", "-E", "-s", "-S", "-c", """
+from model import make_request, run_model
+
+first = run_model(**make_request({"Amount": 1}))
+assert first["targets"] == {"Result": 18}
+assert first["branch_hits"] == {"result:1:iferror": 1, "result:2:if": 1}
+second = run_model(**make_request({"Amount": 2}, {"rate": [5, 7]}))
+assert second["targets"] == {"Result": 135}
+assert second["branch_hits"] == {"result:1:iferror": 1, "result:2:if": 2, "result:3:iferror": 2}
+assert run_model(**make_request({"Amount": 1})) == first
+"""], cwd=out, check=True)
+
+
 def test_generalize_compiles_operator_program_and_checks_bindings(fixture_model, monkeypatch):
     from excel_to_act.steps.step3.portable import export_portable
 

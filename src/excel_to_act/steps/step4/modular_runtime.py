@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache, partial
 import math
 import operator as op
@@ -189,7 +189,7 @@ def logical_reference(data: Any, start: tuple[int, ...], shape: tuple[int, ...],
 
 
 def table_view(rows: list[list[Any]]) -> TableView:
-    """Materialize a small cross-variable table from already mapped scalar cells."""
+    """Materialize mapped scalar cells in worksheet order."""
     return TableView(tuple(tuple(reference_value(item) for item in row) for row in rows))
 
 
@@ -680,12 +680,60 @@ def _flatten(value: Any) -> list[Any]:
     return [literal(value)]
 
 
+_AGGREGATE_NUMBER_TEXT = re.compile(r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]*)(?:\.[0-9]*)?(?:[Ee][+-]?[0-9]+)?%?")
+
+
+def _aggregate_text_number(value: str) -> float:
+    text = value.strip()
+    if not _AGGREGATE_NUMBER_TEXT.fullmatch(text):
+        raise ValueError(value)
+    number = float(text.removesuffix("%").replace(",", ""))
+    if not math.isfinite(number):
+        raise ValueError(value)
+    return number / 100 if text.endswith("%") else number
+
+
+def reference_argument(value: Any, source_shape: tuple[int, int] | None = None) -> Any:
+    if isinstance(value, LogicalReference):
+        if value.source_shape is None and source_shape is not None:
+            return replace(value, source_shape=source_shape)
+        return value
+    if isinstance(value, (TableView, ColumnOverlayTable)):
+        return value
+    if isinstance(value, (tuple, list)):
+        # Bare named vectors are header rows in the approved binding format.
+        return TableView((tuple(value),))
+    return logical_reference(value, (), ())
+
+
+def _aggregate_arithmetic_operand(value: Any, *, numeric: bool, product: bool) -> Any:
+    value = _error_handler_value(value)
+    if product and isinstance(value, (list, tuple, TableView, ColumnOverlayTable)):
+        raise CalculationBlocked("generated SUMPRODUCT arithmetic requires scalar operands")
+    if numeric and isinstance(value, str):
+        return _numeric_text_value(value)
+    return value
+
+
+def _numeric_text_value(value: str) -> Any:
+    try:
+        return _aggregate_text_number(value)
+    except ValueError:
+        return ExcelError("#VALUE!")
+
+
 _COMPARISONS = {"=": op.eq, "<>": op.ne, "<": op.lt, ">": op.gt, "<=": op.le, ">=": op.ge}
 
 
 def binary(operator: str, left: Callable[[], Any], right: Callable[[], Any]) -> Any:
     # Both operands are precedents, even when IFERROR will handle the left error.
     return binary_values(operator, reference_value(force(left)), reference_value(force(right)))
+
+
+def aggregate_binary(operator: str, left: Callable[[], Any], right: Callable[[], Any], *, product=False) -> Any:
+    numeric = operator != "&" and operator not in _COMPARISONS
+    return binary_values(operator, _aggregate_arithmetic_operand(force(left), numeric=numeric, product=product),
+                         _aggregate_arithmetic_operand(force(right), numeric=numeric, product=product))
 
 
 def binary_values(operator: str, a: Any, b: Any) -> Any:
@@ -755,15 +803,36 @@ def unary(operator: str, value: Callable[[], Any]) -> Any:
     return ExcelError("#VALUE!")
 
 
+def aggregate_unary(operator: str, value: Callable[[], Any], *, product=False) -> Any:
+    item = _aggregate_arithmetic_operand(force(value), numeric=operator != "+", product=product)
+    if operator == "+" and not isinstance(item, (list, tuple, TableView, ColumnOverlayTable)):
+        return 0 if item is None else item
+    return unary(operator, lambda: item)
+
+
 def pv(rate, periods, payment):
     """Present value of level payments in arrears with zero terminal balance."""
     try:
-        r, n, p = (_number(force(arg)) for arg in (rate, periods, payment))
+        numbers = []
+        error = None
+        for arg in (rate, periods, payment):
+            try:
+                value = force(arg)
+                if type(value) is not float:
+                    value = _error_handler_value(value)
+                    value = _number(_numeric_text_value(value) if isinstance(value, str) else value)
+                numbers.append(value)
+            except ExcelError as exc:
+                # Resolve the remaining active inputs before publishing the first error.
+                error = error or exc
+        if error is not None:
+            return error
+        r, n, p = numbers
+        if r == -1 and n:
+            return ExcelError("#DIV/0!")
         if r <= -1:
             return ExcelError("#NUM!")
         return -p * n if not r else p * math.expm1(-n * math.log1p(r)) / r
-    except ExcelError as exc:
-        return exc
     except (OverflowError, ValueError):
         return ExcelError("#NUM!")
 
@@ -785,56 +854,107 @@ def _error_handler_value(value: Any) -> Any:
     return reference_value(value)
 
 
-def excel_iferror(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=None, site=None) -> Any:
+def excel_iferror(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=None, site=None,
+                  aggregate_operand=False) -> Any:
     try:
         result = force(value)
-        failed = isinstance(_error_handler_value(result), ExcelError)
+        tested = _aggregate_branch_value(result) if aggregate_operand else _error_handler_value(result)
+        failed = isinstance(tested, ExcelError)
     except ExcelError:
         failed = True
     if hits is not None:
         hits[site] = hits.get(site, 0) | (2 if failed else 1)
-    return force(fallback) if failed else result
+    if failed:
+        result = force(fallback)
+        return _aggregate_branch_value(result) if aggregate_operand else result
+    return tested if aggregate_operand else result
 
 
-def excel_ifna(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=None, site=None) -> Any:
+def excel_ifna(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=None, site=None,
+               aggregate_operand=False) -> Any:
     try:
         result = force(value)
-        tested = _error_handler_value(result)
+        tested = _aggregate_branch_value(result) if aggregate_operand else _error_handler_value(result)
     except ExcelError as exc:
         result = tested = exc
     failed = isinstance(tested, ExcelError) and tested.code == "#N/A"
     if hits is not None:
         hits[site] = hits.get(site, 0) | (2 if failed else 1)
-    return force(fallback) if failed else result
+    if failed:
+        result = force(fallback)
+        return _aggregate_branch_value(result) if aggregate_operand else result
+    return tested if aggregate_operand else result
+
+
+def _aggregate_branch_value(value: Any) -> Any:
+    if isinstance(value, LogicalReference) and (not value.shape or math.prod(value.shape) == 1):
+        item = _error_handler_value(value)
+    elif isinstance(value, ColumnOverlayTable) and value.row_count == value.column_count == 1:
+        item = value.cell(1, 0)
+    else:
+        rows = value.rows if isinstance(value, TableView) else value
+        if not (isinstance(rows, (tuple, list)) and len(rows) == 1
+                and isinstance(rows[0], (tuple, list)) and len(rows[0]) == 1):
+            return value
+        item = rows[0][0]
+    return 0 if item is None else item
+
+
+def _aggregate_items(value: Any) -> list[Any]:
+    if isinstance(value, ColumnOverlayTable):
+        return [item for row in _overlay_rows(value) for item in row]
+    return _flatten(value)
+
+
+def _overlay_rows(value: ColumnOverlayTable):
+    return zip(*(value.column(i) for i in range(1, value.column_count + 1)))
+
+
+def _aggregate(reducer, values: Iterable[Callable[[], Any]]) -> Any:
+    numbers = []
+    direct_error = None
+    reference_error = None
+    for value in map(force, values):
+        if type(value) in (int, float):
+            numbers.append(float(value))
+            continue
+        direct = not isinstance(value, (LogicalReference, TableView, ColumnOverlayTable, list, tuple))
+        if isinstance(value, LogicalReference) and not value.shape:
+            items = (reference_value(value),)
+        else:
+            items = _aggregate_items(value)
+        # Read each active argument even when an earlier operand already has an Excel error.
+        if direct_error is not None:
+            continue
+        for item in items:
+            if type(item) in (int, float):
+                numbers.append(float(item))
+            elif isinstance(item, ExcelError):
+                if direct:
+                    direct_error = item
+                else:
+                    reference_error = reference_error or item
+                break
+            elif direct and isinstance(item, str):
+                try:
+                    numbers.append(_aggregate_text_number(item))
+                except ValueError:
+                    direct_error = ExcelError("#VALUE!")
+            elif direct and isinstance(item, bool):
+                numbers.append(float(item))
+    return direct_error or reference_error or (reducer(numbers) if numbers else 0)
 
 
 def minimum(*values: Callable[[], Any]) -> Any:
-    flattened = [item for value in values for item in _flatten(value)]
-    error = _first_error(flattened)
-    if error:
-        return error
-    numbers = [_number(item) for item in flattened if isinstance(item, (int, float, bool))]
-    return min(numbers) if numbers else 0
+    return _aggregate(min, values)
 
 
 def maximum(*values: Callable[[], Any]) -> Any:
-    flattened = [item for value in values for item in _flatten(value)]
-    error = _first_error(flattened)
-    if error:
-        return error
-    numbers = [_number(item) for item in flattened if isinstance(item, (int, float, bool))]
-    return max(numbers) if numbers else 0
+    return _aggregate(max, values)
 
 
 def excel_sum(*values: Callable[[], Any]) -> Any:
-    flattened = [item for value in values for item in _flatten(value)]
-    error = _first_error(flattened)
-    if error:
-        return error
-    try:
-        return sum(_number(item) for item in flattened if isinstance(item, (int, float, bool)))
-    except ExcelError as exc:
-        return exc
+    return _aggregate(sum, values)
 
 
 def _vector(value: Any) -> list[Any]:
@@ -843,21 +963,43 @@ def _vector(value: Any) -> list[Any]:
     return _flatten(value)
 
 
+def _aggregate_shape(value: Any, size: int) -> tuple[int, int]:
+    if isinstance(value, LogicalReference):
+        return value.source_shape or (value.shape if len(value.shape) == 2 else (size, 1))
+    if isinstance(value, ColumnOverlayTable):
+        return value.row_count, value.column_count
+    rows = value.rows if isinstance(value, TableView) else value
+    if isinstance(rows, (list, tuple)) and rows and isinstance(rows[0], (list, tuple)):
+        return len(rows), len(rows[0])
+    return size, 1
+
+
 def sumproduct(*values: Callable[[], Any]) -> Any:
-    vectors = [_vector(force(value)) for value in values]
+    vectors, shapes = [], []
+    direct_error = None
+    for value in map(force, values):
+        vector = _aggregate_items(value)
+        vectors.append(vector)
+        shapes.append(_aggregate_shape(value, len(vector)))
+        if isinstance(value, ExcelError):
+            direct_error = direct_error or value
     if not vectors:
         return 0
-    if any(len(vector) != len(vectors[0]) for vector in vectors):
-        return ExcelError("#VALUE!")
+    if direct_error is not None:
+        return direct_error
+    if any(shape != shapes[0] or math.prod(shape) != len(vector) for shape, vector in zip(shapes, vectors)):
+        return next((item for vector in vectors for item in vector if isinstance(item, ExcelError)),
+                    ExcelError("#VALUE!"))
     total = 0.0
     for row in zip(*vectors):
-        error = _first_error(row)
-        if error:
-            return error
-        try:
-            product = math.prod(_number(value) for value in row)
-        except ExcelError as exc:
-            return exc
+        product = 1.0
+        for item in row:
+            if type(item) in (int, float):
+                product *= item
+            elif isinstance(item, ExcelError):
+                return item
+            else:
+                product *= 0.0
         total += product
     return total
 
@@ -1032,12 +1174,10 @@ def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callabl
     return 0 if result is None or result == "" else result
 
 
-def transpose(value: Callable[[], Any]) -> Any:
+def transpose(value: Callable[[], Any], *, aggregate_operand=False) -> Any:
     rows = force(value)
     if isinstance(rows, ExcelError):
         return rows
-    if isinstance(rows, ColumnOverlayTable):
-        raise CalculationBlocked("TRANSPOSE cannot materialize an unresolved lazy table overlay")
     if isinstance(rows, LogicalReference):
         # Excel returns zero when TRANSPOSE materializes a truly blank cell
         # reference. Keep source_values unchanged; this coercion belongs only
@@ -1060,6 +1200,10 @@ def transpose(value: Callable[[], Any]) -> Any:
         # A TableView contains worksheet references, just like a logical
         # reference. Excel materializes blank references as zero in TRANSPOSE.
         normalized = [[0 if item is None else item for item in row] for row in rows.rows]
+    elif isinstance(rows, ColumnOverlayTable):
+        if not aggregate_operand:
+            raise CalculationBlocked("TRANSPOSE cannot materialize an unresolved lazy table overlay")
+        normalized = [[0 if item is None else item for item in row] for row in _overlay_rows(rows)]
     elif isinstance(rows, tuple):
         normalized = [list(row) if isinstance(row, (tuple, list)) else [row] for row in rows]
     elif not isinstance(rows, list):
@@ -1071,11 +1215,12 @@ def transpose(value: Callable[[], Any]) -> Any:
         return []
     if any(len(row) != len(normalized[0]) for row in normalized):
         return ExcelError("#VALUE!")
-    return [list(column) for column in zip(*normalized)]
+    result = [list(column) for column in zip(*normalized)]
+    return _aggregate_branch_value(result) if aggregate_operand else result
 
 
 def indirect(value: Callable[[], Any], resolve: Callable[[str], Any]) -> Any:
-    name = force(value)
+    name = reference_value(force(value))
     if _error(name):
         return name
     if not isinstance(name, str):
@@ -1107,7 +1252,7 @@ def unsupported_range() -> Any:
 _SCALAR_HELPERS = {
     "reference_value", "logical_reference", "literal", "binary", "unary", "minimum", "maximum",
     "excel_sum", "pv", "excel_if", "excel_iferror", "excel_ifna", "excel_and", "excel_or",
-    "logical_reference_operand", "lookup_name",
+    "logical_reference_operand", "lookup_name", "reference_argument", "aggregate_binary", "aggregate_unary",
 }
 
 
