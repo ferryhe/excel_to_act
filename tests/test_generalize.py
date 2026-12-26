@@ -153,6 +153,41 @@ def _operator_definition(root):
     return build_ontology(plan, trace, report)
 
 
+@pytest.mark.parametrize("fixture_model", [
+    "=IF(A1=0,10,IFERROR(SUM(OFFSET(B1,A1,0,1,1)),99))",
+], indirect=True)
+def test_exploratory_offset_selector_remains_request_local(fixture_model):
+    root, domain, out = fixture_model
+    rules = json.loads(domain.read_text(encoding="utf-8"))
+    rules["fields"]["Amount"]["minimum"] = -1
+    domain.write_text(json.dumps(rules), encoding="utf-8")
+    definition = root.parent / "offset-ontology.json"
+    definition.write_text(json.dumps({"ontology": _operator_definition(root)}), encoding="utf-8")
+    generalize.build_parametric_model(root, domain, out, definition)
+    root.rename(root.with_name("offline"))
+    command = [sys.executable, "-B", "-E", "-s", "-S", "-c", """
+import json
+import sys
+from model import make_request, run_model
+
+def evaluate(selector):
+    result = run_model(**make_request({"Amount": selector}))
+    return {"selector": selector, "targets": result["targets"], "branch_hits": result["branch_hits"]}
+
+print(json.dumps([evaluate(int(arg)) for arg in sys.argv[1:]]))
+"""]
+    selectors = ["0", "1", "-1", "0"]
+    sequential = json.loads(subprocess.check_output(command + selectors, cwd=out))
+    independent = [json.loads(subprocess.check_output(command + [selector], cwd=out))[0]
+                   for selector in selectors]
+    assert sequential == independent == [
+        {"selector": 0, "targets": {"Result": 10}, "branch_hits": {"result:1:if": 1}},
+        {"selector": 1, "targets": {"Result": 3}, "branch_hits": {"result:1:if": 2, "result:2:iferror": 1}},
+        {"selector": -1, "targets": {"Result": 99}, "branch_hits": {"result:1:if": 2, "result:2:iferror": 2}},
+        {"selector": 0, "targets": {"Result": 10}, "branch_hits": {"result:1:if": 1}},
+    ]
+
+
 def test_generalize_compiles_operator_program_and_checks_bindings(fixture_model, monkeypatch):
     from excel_to_act.steps.step3.portable import export_portable
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from ast import literal_eval
 from bisect import bisect_left, bisect_right
+from functools import partial
 from heapq import heappop, heappush
 import re
 from dataclasses import dataclass
@@ -246,8 +248,12 @@ def _index_expression(cell: SourceCell, owner_axes: tuple[str | None, ...],
             result.append(str(index))
             continue
         delta = index - owner_indices[owner_dimension]
-        result.append(f"i{owner_dimension}" if delta == 0 else f"(i{owner_dimension} {'+' if delta > 0 else '-'} {abs(delta)})")
+        result.append(_shifted_index(owner_dimension, delta))
     return "(" + ", ".join(result) + ("," if len(result) == 1 else "") + ")"
+
+
+def _shifted_index(dimension: int, delta: int) -> str:
+    return f"i{dimension}" if delta == 0 else f"(i{dimension} {'+' if delta > 0 else '-'} {abs(delta)})"
 
 
 def _resolved_source_cells(
@@ -306,18 +312,24 @@ def _resolved_source_cells(
     return rows
 
 
-def _reference_nodes(node: Any) -> list[CellRange]:
+def _worksheet_operand(name: str, index: int, parent: bool) -> bool:
+    return (name == "OFFSET" and index == 0) or (parent and name == "IF" and index > 0)
+
+
+def _reference_nodes(node: Any, worksheet: bool = False) -> list[tuple[CellRange, bool]]:
     kind = node[0]
     if kind == "reference":
-        return [node[1]]
+        return [(node[1], worksheet)]
     if kind == "range":
-        return _reference_nodes(node[1]) + _reference_nodes(node[2])
+        return _reference_nodes(node[1], True) + _reference_nodes(node[2], True)
     if kind == "unary":
         return _reference_nodes(node[2])
     if kind == "binary":
         return _reference_nodes(node[2]) + _reference_nodes(node[3])
     if kind == "call":
-        return [reference for argument in node[2] for reference in _reference_nodes(argument)]
+        name = str(node[1]).upper().removeprefix("_XLFN.")
+        return [reference for index, argument in enumerate(node[2])
+                for reference in _reference_nodes(argument, _worksheet_operand(name, index, worksheet))]
     return []
 
 
@@ -366,20 +378,26 @@ def _active_trace_name(trace: dict[str, Any], name: str) -> bool:
                for item in trace.get("names", []))
 
 
-_VALUE_SLOT = re.compile(r"values\[(?P<quote>['\"])(?P<variable>[^'\"]+)\1\]")
+_VALUE_SLOT = re.compile(
+    r"values\[(?P<quote>['\"])(?P<variable>[^'\"]+)(?P=quote)\]"
+    r"|(?P<worksheet>runtime\.mapped_worksheet_reference\(values, )"
+    r"(?P<anchor>'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\")"
+)
 
 
 def _parameterize_variable_ids(source: str) -> tuple[str, tuple[str, ...]]:
-    """Replace concrete variable names with ordered logical input slots."""
+    """Replace variable names and dynamic reference anchors with ordered input slots."""
     variables: list[str] = []
     slots: dict[str, int] = {}
 
     def replace(match: re.Match[str]) -> str:
-        variable_id = match.group("variable")
-        if variable_id not in slots:
-            slots[variable_id] = len(variables)
-            variables.append(variable_id)
-        return f"values[refs[{slots[variable_id]}]]"
+        variable = match.group("variable")
+        binding = variable if variable is not None else literal_eval(match.group("anchor"))
+        if binding not in slots:
+            slots[binding] = len(variables)
+            variables.append(binding)
+        slot = f"refs[{slots[binding]}]"
+        return f"values[{slot}]" if variable is not None else match.group("worksheet") + slot
 
     return _VALUE_SLOT.sub(replace, source), tuple(variables)
 
@@ -404,6 +422,7 @@ def _ast_skeleton(node: Any) -> Any:
 
 
 _ReferenceAlignment = dict[tuple[str, int, int, int, str, int], dict[tuple[tuple[int, ...], int], int]]
+_WorksheetAlignment = dict[tuple[str, int, int], int]
 
 
 def bind_ontology(model: ModelOntology, plan: dict, plan_sha256: str, *,
@@ -452,7 +471,7 @@ def _infer_group_axis_alignments(
     formula_by_address: dict[str, tuple],
     source_index: dict[tuple[str, int, int], list[SourceCell]],
     source_literals: set[str] | None = None,
-) -> _ReferenceAlignment:
+) -> tuple[_ReferenceAlignment, _WorksheetAlignment]:
     """Infer index coupling only when translated formulas demonstrate a constant offset."""
     mappings = semantic_plan.get("source_mappings", [])
     groups: dict[tuple[str, Any], list[dict[str, Any]]] = {}
@@ -475,8 +494,10 @@ def _infer_group_axis_alignments(
 
     observations: dict[tuple[str, int, int, int, str, int], list[tuple[tuple[int, ...], int]]] = {}
     alignments: _ReferenceAlignment = {}
+    worksheet_axes: dict[tuple[str, int, int], set[int]] = {}
     for members in groups.values():
         metadata_tracks: dict[tuple[Any, ...], list[tuple[int, int, int]]] = {}
+        worksheet_tracks: dict[tuple[Any, ...], list[tuple[str, int]]] = {}
         for member in members:
             target = member["target"]
             variable_id = member["variable_id"]
@@ -487,7 +508,18 @@ def _infer_group_axis_alignments(
             if len(output_unique) != 1:
                 continue
             output = next(iter(output_unique.values()))
-            for occurrence, reference in enumerate(_reference_nodes(member["formula"])):
+            for occurrence, (reference, worksheet) in enumerate(_reference_nodes(member["formula"])):
+                if worksheet:
+                    target_coords = (target.min_row, target.min_col)
+                    source_coords = (reference.min_row, reference.min_col)
+                    for coordinate in (0, 1):
+                        fixed = 1 - coordinate
+                        for dimension, index in enumerate(output.indices):
+                            track = (variable_id, occurrence, coordinate, dimension, target.sheet.casefold(),
+                                     target_coords[fixed], target_coords[coordinate] - index,
+                                     reference.sheet.casefold(), source_coords[fixed],
+                                     source_coords[coordinate] - index, _source_shape(reference))
+                            worksheet_tracks.setdefault(track, []).append((member["address"], index))
                 try:
                     referenced_rows = _resolved_source_cells(reference, variable_id, semantic_plan,
                                                              source_index, source_literals)
@@ -507,6 +539,11 @@ def _infer_group_axis_alignments(
                                          reference.min_row + row_offset - target.min_row)
                                 metadata_tracks.setdefault(track, []).append(
                                     (target.min_row, output.indices[0], source_index_value))
+
+        for (_variable, occurrence, coordinate, dimension, *_coordinates), points in worksheet_tracks.items():
+            if len({index for _address, index in points}) > 1:
+                for address, _index in points:
+                    worksheet_axes.setdefault((_address_key(address), occurrence, coordinate), set()).add(dimension)
 
         for (marker, *_source_coordinates), points in metadata_tracks.items():
             ordered = sorted(set(points))
@@ -528,7 +565,7 @@ def _infer_group_axis_alignments(
                 choices.append(owner_dimension)
         if len(choices) == 1:
             alignments[marker] = dict.fromkeys(pairs, choices[0])
-    return alignments
+    return alignments, {key: next(iter(axes)) for key, axes in worksheet_axes.items() if len(axes) == 1}
 
 
 def lower_mapped_reference(
@@ -542,6 +579,7 @@ def lower_mapped_reference(
     reference_occurrence: int | None = None,
     axis_alignments: _ReferenceAlignment | None = None,
     source_literals: set[str] | None = None,
+    on_logical_rank: Callable[[int], None] | None = None,
 ) -> str:
     """Lower a concrete source reference to declared named variables and logical indices."""
     rows = _resolved_source_cells(reference, owner_variable_id, semantic_plan, source_index, source_literals)
@@ -565,6 +603,8 @@ def lower_mapped_reference(
         if cell.role == "adapter_metadata":
             return (f"runtime.adapter_metadata(values, {cell.metadata_group!r}, "
                     f"{_index_expression(cell, owner_axes, owner_indices, explicit_alignment(0, 0, cell))})")
+        if on_logical_rank is not None:
+            on_logical_rank(len(cell.indices))
         return (f"runtime.logical_reference(values[{cell.variable_id!r}], "
                 f"{_index_expression(cell, owner_axes, owner_indices, explicit_alignment(0, 0, cell))}, ())")
     if len(variable_ids) == 1:
@@ -590,8 +630,12 @@ def lower_mapped_reference(
                     if any(cell.metadata_group != first.metadata_group or cell.role != "adapter_metadata"
                            for row in rows for cell in row):
                         raise CalculationBlocked("metadata reference crosses adapter groups")
+                    if on_logical_rank is not None:
+                        on_logical_rank(dimensions)
                     return (f"runtime.adapter_metadata_reference(values, {first.metadata_group!r}, "
                             f"{start_expr}, {shape_expr}, source_shape={source_shape_expr})")
+                if on_logical_rank is not None:
+                    on_logical_rank(dimensions)
                 return (f"runtime.logical_reference(values[{variable_id!r}], {start_expr}, "
                         f"{shape_expr}, source_shape={source_shape_expr})")
     matrix = [
@@ -636,6 +680,78 @@ def _row_offset_column(
         if source_index.get((sheet, row + 1 + index - start, col)) != [expected]:
             return None
     return f"[{prefix}, *values[{series.variable_id!r}][{start}:{stop}]]"
+
+
+def _compact_worksheet_axis(cells, axis):
+    """Remove runs whose source and logical coordinates both advance by one."""
+    fixed_axis = 1 - axis
+    lines = {}
+    previous = None
+    for position in sorted(cells, key=lambda point: (point[fixed_axis], point[axis])):
+        binding = cells[position]
+        if isinstance(binding, dict) or binding[0] != "variable" or not binding[2]:
+            continue
+        _, variable, indices = binding
+        coordinate, fixed = position[axis], position[fixed_axis]
+        if previous is not None:
+            old_position, old_variable, old_indices = previous
+            old_coordinate = old_position[axis]
+            if (coordinate == old_coordinate + 1 and fixed == old_position[fixed_axis] and variable == old_variable
+                    and len(indices) == len(old_indices)):
+                changed = [index for index, (old, new) in enumerate(zip(old_indices, indices)) if old != new]
+                if len(changed) == 1 and indices[changed[0]] == old_indices[changed[0]] + 1:
+                    dimension = changed[0]
+                    runs = lines.setdefault(str(fixed), [])
+                    if old_position in cells:
+                        runs.append([old_coordinate, coordinate, variable, old_indices, dimension])
+                        del cells[old_position]
+                        del cells[position]
+                    elif runs[-1][1] == old_coordinate and runs[-1][4] == dimension:
+                        runs[-1][1] = coordinate
+                        del cells[position]
+        previous = position, variable, indices
+    return lines
+
+
+def _compact_worksheet_bindings(cells):
+    columns = _compact_worksheet_axis(cells, 0)
+    rows = _compact_worksheet_axis(cells, 1)
+    return {"cells": {f"{row}:{col}": binding for (row, col), binding in cells.items()}, "columns": columns,
+            **({"rows": rows} if rows else {})}
+
+
+def _worksheet_bindings(source_index, source_literals, worksheet_owners, semantic_plan):
+    """Project existing coordinate bindings only for sheets used by dynamic references."""
+    def binding(cell):
+        if cell.role == "adapter_metadata":
+            return "metadata", cell.metadata_group, cell.indices
+        return "variable", cell.variable_id, cell.indices
+
+    sheets = {sheet: {} for sheet in worksheet_owners}
+    for (sheet, row, col), candidates in source_index.items():
+        if sheet not in sheets:
+            continue
+        position = (row, col)
+        if len(candidates) == 1:
+            sheets[sheet][position] = binding(candidates[0])
+        else:
+            by_owner = {}
+            for owner in sorted(worksheet_owners[sheet]):
+                reference = CellRange(sheet, row, col, row, col)
+                try:
+                    cells = _resolved_source_cells(reference, owner, semantic_plan, source_index, source_literals)
+                except CalculationBlocked:
+                    continue
+                by_owner[owner] = binding(cells[0][0])
+            sheets[sheet][position] = by_owner
+    for address in sorted(source_literals):
+        sheet, _, coordinate = address.rpartition("!")
+        if sheet in sheets:
+            reference = _parse_reference(coordinate, sheet)
+            if reference is not None:
+                position = (reference.min_row, reference.min_col)
+                sheets[sheet].setdefault(position, ("literal", address, ()))
+    return {sheet: _compact_worksheet_bindings(cells) for sheet, cells in sheets.items()}
 
 
 def compile_mapped_families(
@@ -683,8 +799,8 @@ def compile_mapped_families(
                 raise CalculationBlocked(f"Missing ontology program at {address}")
     source_literals = {_address_key(address) for address in semantic_plan.get("adapter_source_literals", [])
                        if isinstance(address, str)}
-    axis_alignments = _infer_group_axis_alignments(semantic_plan, formula_by_address, source_index,
-                                                   source_literals)
+    axis_alignments, worksheet_alignments = _infer_group_axis_alignments(
+        semantic_plan, formula_by_address, source_index, source_literals)
     body_to_function: dict[tuple[str, str, str], str] = {}
     functions: dict[str, str] = {}
     mapping_to_function: dict[str, str] = {}
@@ -694,6 +810,7 @@ def compile_mapped_families(
     compiled_members = 0
     unsupported_references: list[dict[str, str]] = []
     unsupported_names: list[dict[str, str]] = []
+    worksheet_owners: dict[str, set[str]] = {}
 
     for mapping in semantic_plan.get("source_mappings", []):
         family_id = mapping.get("source_family_id")
@@ -730,7 +847,8 @@ def compile_mapped_families(
                                                    "formula_cell": key,
                                                    "reference": token})
 
-            def reference_resolver(reference: CellRange, sheet: str, owner: str) -> str:
+            def reference_resolver(reference: CellRange, sheet: str, owner: str,
+                                   on_logical_rank: Callable[[int], None] | None = None) -> str:
                 nonlocal reference_counter
                 occurrence = reference_counter
                 reference_counter += 1
@@ -739,7 +857,7 @@ def compile_mapped_families(
                         reference, owner_variable_id=variable_id, owner_indices=output.indices,
                         owner_axes=output.axes, semantic_plan=semantic_plan, source_index=source_index,
                         reference_occurrence=occurrence, axis_alignments=axis_alignments,
-                        source_literals=source_literals,
+                        source_literals=source_literals, on_logical_rank=on_logical_rank,
                     )
                 except CalculationBlocked as exc:
                     unsupported_references.append({"source_family_id": family_id,
@@ -758,10 +876,42 @@ def compile_mapped_families(
                                               "reason": str(exc)})
                     raise
 
+            def worksheet_resolver(reference: CellRange, sheet: str, owner: str,
+                                   offset: tuple[int, ...] = (), *, reference_only: bool = False) -> str:
+                # Keep the active-trace check and reference-occurrence bookkeeping.
+                dimensions = [worksheet_alignments.get((key, reference_counter, axis)) for axis in (0, 1)]
+                ranks: list[int] = []
+                reference_resolver(reference, sheet, owner, ranks.append)
+                source_sheet = reference.sheet.casefold()
+                worksheet_owners.setdefault(source_sheet, set()).add(variable_id)
+                row, col = reference.min_row, reference.min_col
+                shape = _source_shape(reference)
+                if offset:
+                    row, col = row + offset[0], col + offset[1]
+                    height, width = shape
+                    shape = (offset[2] if len(offset) > 2 else height,
+                             offset[3] if len(offset) > 3 else width)
+                if dimensions == [None, None]:
+                    anchor = repr(f"{source_sheet}!{row}:{col}")
+                else:
+                    coords = [str(value) if dimension is None else _shifted_index(
+                        dimension, value - output.indices[dimension])
+                        for value, dimension in zip((row, col), dimensions)]
+                    anchor = f"({source_sheet!r}, {', '.join(coords)})"
+                rank = ranks[0] if ranks else None
+                mode = ""
+                if offset and 1 not in shape:
+                    rank = 2
+                if offset:
+                    mode = ", scalar=False" if reference_only else ", materialize=True"
+                return (f"runtime.mapped_worksheet_reference(values, {anchor}, {shape!r}, "
+                        f"{variable_id!r}, {rank!r}{mode})")
+
             source = compile_formula_function(
                 "compiled_formula", formula, parsed.sheet, address,
                 reference_resolver, family_name_resolver, index_parameters=index_parameters,
                 resolve_metadata_column=lambda ref: _row_offset_column(ref, variables, source_index),
+                resolve_worksheet_reference=worksheet_resolver,
             )
             header, original_body = source.split("\n", 1)
             original_parameters = header[len("def compiled_formula("):-2].split(", ")[1:]
@@ -814,6 +964,8 @@ def compile_mapped_families(
 
     schedule = _build_execution_schedule(semantic_plan, trace, source_index)
     return {"functions": functions, "source_family_to_function": mapping_to_function,
+            "worksheet_bindings": _worksheet_bindings(source_index, source_literals, worksheet_owners, semantic_plan)
+            if worksheet_owners else {},
             "source_family_owners": {item["source_family_id"]: item["variable_id"]
                                      for item in semantic_plan.get("source_mappings", [])},
             "source_family_bindings": source_bindings,
@@ -2109,6 +2261,10 @@ def _literal(value: Any) -> Any:
     return value
 
 
+def _source_shape(reference: CellRange) -> tuple[int, int]:
+    return reference.max_row - reference.min_row + 1, reference.max_col - reference.min_col + 1
+
+
 def _emit_node(
     node: Any,
     *,
@@ -2116,14 +2272,17 @@ def _emit_node(
     owner: str,
     resolve_reference: Callable[[CellRange, str, str], str],
     resolve_name: Callable[[str, str, str], str],
+    resolve_worksheet_reference: Callable[..., str],
     resolve_metadata_column: Callable[[CellRange], str | None] | None = None,
     logical_operand: bool = False,
+    worksheet_operand: bool = False,
 ) -> str:
+    emit = partial(_emit_node, sheet=sheet, owner=owner, resolve_reference=resolve_reference,
+                   resolve_name=resolve_name, resolve_worksheet_reference=resolve_worksheet_reference,
+                   resolve_metadata_column=resolve_metadata_column)
     kind = node[0]
     if logical_operand and (kind in {"name", "reference"} or node[:2] == ("call", "INDIRECT")):
-        expression = _emit_node(node, sheet=sheet, owner=owner,
-                                resolve_reference=resolve_reference, resolve_name=resolve_name,
-                                resolve_metadata_column=resolve_metadata_column)
+        expression = emit(node, worksheet_operand=worksheet_operand)
         return f"runtime.logical_reference_operand({expression})"
     if kind == "literal":
         return f"runtime.literal({_literal(node[1])!r})"
@@ -2131,7 +2290,8 @@ def _emit_node(
         reference = node[1]
         if not isinstance(reference, CellRange):
             raise CalculationBlocked(f"invalid source reference at {owner}")
-        return resolve_reference(reference, sheet, owner)
+        resolver = resolve_worksheet_reference if worksheet_operand else resolve_reference
+        return resolver(reference, sheet, owner)
     if kind == "name":
         try:
             return resolve_name(str(node[1]), sheet, owner)
@@ -2147,30 +2307,19 @@ def _emit_node(
             column = resolve_metadata_column(start[1])
             if column is not None:
                 # Keep the reference positions used by index alignment for the row argument.
+                anchor = resolve_worksheet_reference(start[1], sheet, owner)
                 resolve_reference(start[1], sheet, owner)
-                resolve_reference(start[1], sheet, owner)
-                rows = _emit_node(end[2][1], sheet=sheet, owner=owner, resolve_reference=resolve_reference,
-                                  resolve_name=resolve_name, resolve_metadata_column=resolve_metadata_column)
-                return f"runtime.range_to_row_offset(lambda: {column}, lambda: {rows})"
-        left = _emit_node(node[1], sheet=sheet, owner=owner,
-                          resolve_reference=resolve_reference, resolve_name=resolve_name,
-                          resolve_metadata_column=resolve_metadata_column)
-        right = _emit_node(node[2], sheet=sheet, owner=owner,
-                           resolve_reference=resolve_reference, resolve_name=resolve_name,
-                           resolve_metadata_column=resolve_metadata_column)
+                rows = emit(end[2][1])
+                return f"runtime.range_to_row_offset(lambda: {column}, lambda: {rows}, lambda: {anchor})"
+        left = emit(start, worksheet_operand=True)
+        right = emit(end, worksheet_operand=True)
         return f"runtime.range_between(lambda: {left}, lambda: {right})"
     if kind == "unary":
-        expression = _emit_node(node[2], sheet=sheet, owner=owner,
-                                 resolve_reference=resolve_reference, resolve_name=resolve_name,
-                                 resolve_metadata_column=resolve_metadata_column)
+        expression = emit(node[2])
         return f"runtime.unary({node[1]!r}, lambda: {expression})"
     if kind == "binary":
-        left = _emit_node(node[2], sheet=sheet, owner=owner,
-                          resolve_reference=resolve_reference, resolve_name=resolve_name,
-                          resolve_metadata_column=resolve_metadata_column)
-        right = _emit_node(node[3], sheet=sheet, owner=owner,
-                           resolve_reference=resolve_reference, resolve_name=resolve_name,
-                           resolve_metadata_column=resolve_metadata_column)
+        left = emit(node[2])
+        right = emit(node[3])
         return f"runtime.binary({node[1]!r}, lambda: {left}, lambda: {right})"
     if kind == "call":
         name = str(node[1]).upper()
@@ -2183,11 +2332,17 @@ def _emit_node(
         args = node[2]
         if not minimum <= len(args) <= maximum:
             raise CalculationBlocked(f"invalid active {name} argument count at {owner}")
+        if (name == "OFFSET" and args[0][0] == "reference"
+                and all(arg[0] == "literal"
+                        and (type(arg[1]) is int or (type(arg[1]) is float and arg[1].is_integer()))
+                        for arg in args[1:])
+                and all(arg[1] > 0 for arg in args[3:])):
+            # A literal displacement identifies one worksheet rectangle before any values are read.
+            return resolve_worksheet_reference(
+                args[0][1], sheet, owner, tuple(int(arg[1]) for arg in args[1:]), reference_only=worksheet_operand)
         emitted = [
-            _emit_node(arg, sheet=sheet, owner=owner,
-                       resolve_reference=resolve_reference, resolve_name=resolve_name,
-                       resolve_metadata_column=resolve_metadata_column,
-                       logical_operand=name in {"AND", "OR"} or (logical_operand and name == "IF" and i > 0))
+            emit(arg, logical_operand=name in {"AND", "OR"} or (logical_operand and name == "IF" and i > 0),
+                 worksheet_operand=_worksheet_operand(name, i, worksheet_operand))
             for i, arg in enumerate(args)
         ]
         if name == "IF" and len(emitted) == 2:
@@ -2197,6 +2352,8 @@ def _emit_node(
                     "lambda target: runtime.lookup_name(values, target))")
         if name == "OFFSET":
             call_args = ", ".join(f"lambda: {arg}" for arg in emitted)
+            if worksheet_operand:
+                call_args += ", materialize=False"
             return f"runtime.offset({call_args})"
         call_args = ", ".join(f"lambda: {arg}" for arg in emitted)
         if len(node) == 4:
@@ -2215,20 +2372,34 @@ def compile_formula_function(
     index_parameters: tuple[str, ...] = (),
     *,
     resolve_metadata_column: Callable[[CellRange], str | None] | None = None,
+    resolve_worksheet_reference: Callable[..., str] | None = None,
 ) -> str:
     """Return Python source for a direct formula expression over named variables.
 
-    The callbacks must lower source coordinates to logical variable/index access. They
-    are deliberately outside the generated pricing code, where workbook addresses
-    are retained only for input and reconciliation adapters.
+    The callbacks lower ordinary references to logical variable/index access.
+    Dynamic references also retain the worksheet coordinates used to check OFFSET bounds.
     """
     if not _FUNCTION_NAME.fullmatch(function_name):
         raise ValueError(f"invalid generated function name: {function_name!r}")
     if any(not _FUNCTION_NAME.fullmatch(name) for name in index_parameters):
         raise ValueError("generated index parameter is not a Python identifier")
+
+    def direct_worksheet_reference(reference, sheet, owner, offset=(), *, reference_only=False):
+        base = resolve_reference(reference, sheet, owner)
+        start = (reference.min_row, reference.min_col)
+        bound = (f"runtime.worksheet_reference(lambda: {base}, {reference.sheet.casefold()!r}, "
+                 f"{start!r}, {_source_shape(reference)!r})")
+        if offset:
+            args = ", ".join(f"lambda: {value!r}" for value in offset)
+            if reference_only:
+                args += ", materialize=False"
+            return f"runtime.offset(lambda: {bound}, {args})"
+        return bound
+
     node = _Parser(formula, sheet).parse() if isinstance(formula, str) else formula
     expression = _emit_node(node, sheet=sheet, owner=owner,
                             resolve_reference=resolve_reference, resolve_name=resolve_name,
+                            resolve_worksheet_reference=resolve_worksheet_reference or direct_worksheet_reference,
                             resolve_metadata_column=resolve_metadata_column)
     parameters = ", ".join(("values", *index_parameters))
     # A worksheet formula returns values, even when its selected branch is a

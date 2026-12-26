@@ -446,11 +446,16 @@ class FormulaEvaluator:
         if kind == "range":
             left = self._evaluate(node[1], sheet, owner)
             right = self._evaluate(node[2], sheet, owner)
+            if isinstance(left, ExcelError):
+                return left
+            if isinstance(right, ExcelError):
+                return right
             if not isinstance(left, CellRange) or not left.single or not isinstance(right, CellRange):
                 raise CalculationBlocked(f"unsupported range expression in {owner}")
             if left.sheet.casefold() != right.sheet.casefold():
                 raise CalculationBlocked(f"cross-sheet range operator is unsupported in {owner}")
-            result = CellRange(left.sheet, left.min_row, left.min_col, right.max_row, right.max_col)
+            result = CellRange(left.sheet, min(left.min_row, right.min_row), min(left.min_col, right.min_col),
+                               max(left.max_row, right.max_row), max(left.max_col, right.max_col))
             self.dynamic_ranges.append({"formula_cell": owner, "left": left.address, "right": right.address,
                                         "selected_range": result.address})
             return result

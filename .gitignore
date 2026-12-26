@@ -42,6 +42,8 @@ htmlcov/
 *.xls
 !examples/**
 !tests/fixtures/encrypted.xlsx
+!tests/fixtures/excel_parity/A.xlsx
+!tests/fixtures/excel_parity/B.xlsx
 
 # Local env / secrets
 .env
