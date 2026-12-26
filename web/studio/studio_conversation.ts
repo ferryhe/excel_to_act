@@ -83,28 +83,46 @@ function applyProposal(selected=proposal) {
 
 type ConversationTransport = "app" | "cli";
 type ConversationStatus = "pending" | "running" | "completed" | "interrupted" | "error";
+interface ConversationReport {stage:number;revision?:number;digest?:string;view:string}
 interface ConversationScope {
   stage?:Stage; step?:string; stepTitle?:string; keys?:string[]; manifest?:string; fingerprint?:string; version?:number;
   stageRevision?:number; matrixRevision?:string; configRevision?:string;
   grantVersion?:number;
   conversation?:boolean; includeMatrix?:boolean; issue?:string;
+  displayedReport?:ConversationReport;
 }
 interface ConversationTurn {
   project:string; request:string; message:string; status:ConversationStatus; transport:ConversationTransport;
   scope:ConversationScope; cursor:string; answer:string; error?:string; notice?:string; thread?:string; turn?:string;
   proposal?:ChatProposal; suggestions?:Suggestion[]; tools:{service:string; tool:string; callId:string; status:ConversationStatus}[];
   links:{url:string; label:string}[];
+  actionPlan?:StudioActionPlan; actionError?:string;
 }
 interface ConversationState {turns:ConversationTurn[]; busy?:boolean; unchanged?:boolean; more?:boolean}
 interface ConversationStart extends ConversationScope {
   message:string; request:string; transport:ConversationTransport; locale:string; useMcp?:boolean; mcpGrant?:string;
+  actionSession?:string;
 }
-interface SavedConversation extends Omit<ConversationStart,"mcpGrant"> {
+interface SavedConversation extends Omit<ConversationStart,"mcpGrant"|"actionSession"> {
   project:string; context?:string; grantProof?:string;
 }
 let conversationUI:ConversationUI|undefined;
 
 const conversationActive=(status:ConversationStatus)=>status==="pending" || status==="running";
+
+function conversationReport():ConversationReport|undefined {
+  const artifact=workspace?.activeArtifact;
+  if (artifact) {
+    const {stage,revision,digest,view}=artifact;
+    if (revision && typeof stage==="number" && ["report","json","submitted","approvals","evidence"].includes(view))
+      return {stage,revision,digest,view};
+  } else if ($("projected-message")?.dataset.preview==="1") {
+    return {stage:3,view:"design-preview"};
+  } else if (boundaryView && data.inputBoundary?.revision) {
+    const {stage,revision,mdSha256:digest}=data.inputBoundary;
+    return {stage,revision,digest,view:"report"};
+  }
+}
 function conversationLabel(status:ConversationStatus) {
   return ({pending:t("等待连接","Connecting"),running:t("处理中","Working"),completed:t("已完成","Completed"),
     interrupted:t("已中断","Interrupted"),error:t("失败","Failed")})[status];
@@ -212,7 +230,8 @@ class ConversationUI {
       if (!conversationActive(row.status) && this.visualScopes.has(row.request)) {
         const original=this.visualScopes.get(row.request);
         this.visualScopes.delete(row.request);
-        if (this.workbook && row.status==="completed" && !row.proposal && !this.input.value && original===this.view() &&
+        if (this.workbook && row.actionPlan) showActionPlan(row.actionPlan);
+        if (this.workbook && row.status==="completed" && !row.proposal && !row.actionPlan && !this.input.value && original===this.view() &&
             !row.links.length && !extractStudioLinks(row.answer).links.size && requestedVisual(row.message))
           projectMessage({role:"assistant",content:row.answer});
       }
@@ -246,6 +265,14 @@ class ConversationUI {
         sessionStorage.removeItem(this.key);
       }
       this.schedule();
+      if (!offset && this.workbook) {
+        const ref=sessionStorage.getItem(actionRetryKey());
+        if (ref) {
+          sessionStorage.removeItem(actionRetryKey());
+          const turn=this.turns.get(ref) || (await this.call({action:"state",request:ref})).turns[0];
+          if (turn) this.retry(turn,turn.transport,true);
+        }
+      }
     } catch (error) { this.connectionFailed(error); }
     this.draw();
   }
@@ -287,7 +314,7 @@ class ConversationUI {
         $<HTMLInputElement>("chat-mcp").disabled) return;
     const useMcp=recovered?.useMcp ?? (this.workbook?stageChat && !!mcpGrant:$<HTMLInputElement>("chat-mcp").checked);
     const grant=this.workbook && useMcp?mcpGrant:undefined;
-    const start={...scope,message,request:recovered?.request ?? crypto.randomUUID(),transport,
+    const start:ConversationStart={...scope,message,request:recovered?.request ?? crypto.randomUUID(),transport,
       locale:recovered?.locale ?? studioLocale,useMcp,mcpGrant:grant};
     const originalView=this.view();
     this.preparing=true;
@@ -315,7 +342,8 @@ class ConversationUI {
         return;
       }
       if (this.workbook && !recovered) start.version=version;
-      const {mcpGrant:_,...safeStart}=start;
+      if (this.workbook && ["native","attached"].includes(data.origin)) start.actionSession=await openActionSession();
+      const {mcpGrant:_,actionSession:__,...safeStart}=start;
       this.receipt={...safeStart,...this.binding,grantProof};
       try { sessionStorage.setItem(this.key,JSON.stringify(this.receipt)); } catch { /* Keep the input. */ }
       this.pending=start;
@@ -339,6 +367,7 @@ class ConversationUI {
       const report=typeof saved.stage==="number"?stageReport(stagePage(saved.stage)):undefined;
       return !!report && saved.manifest===live.manifest && saved.fingerprint===data.fingerprint &&
         saved.version===version && saved.stageRevision===(report.revision ?? null) &&
+        JSON.stringify(saved.displayedReport)===JSON.stringify(this.capture().displayedReport) &&
         saved.matrixRevision===(live.matrix?.revision ?? null) && !saved.keys?.some(key=>!nodes.has(key)) &&
         (!saved.useMcp || (!!grantProof && grantProof===saved.grantProof));
     }
@@ -407,7 +436,7 @@ class ConversationUI {
     location.reload();
   }
 
-  private retry(turn:ConversationTurn,transport:ConversationTransport) {
+  private retry(turn:ConversationTurn,transport:ConversationTransport,regenerate=false) {
     const current=this.capture(), original=turn.scope;
     if (!this.workbook) return this.send(turn.message,transport,{...current,step:original.step});
     const report=typeof original.stage==="number"?stageReport(stagePage(original.stage)):undefined;
@@ -416,7 +445,8 @@ class ConversationUI {
       tell(t("原步骤或对象已不可用。请选择当前范围后发送。","The original step or object is unavailable. Select the current scope and send the question."));
       return;
     }
-    this.send(turn.message,transport,{...current,stage:original.stage,stageRevision:report.revision ?? null,
+    this.send(turn.message,transport,{...current,stage:original.stage,step:actionStep(original.stage as number),stageRevision:report.revision ?? null,
+      displayedReport:regenerate?current.displayedReport:original.displayedReport ?? current.displayedReport,
       keys:original.keys,conversation:original.conversation,includeMatrix:original.includeMatrix,issue:original.issue});
   }
 
@@ -443,6 +473,9 @@ class ConversationUI {
     else if (d.conversationRetry && turn) this.retry(turn,d.conversationRetry as ConversationTransport);
     else if (d.conversationShow!==undefined && turn && this.workbook) {
       projectMessage({role:"assistant",content:turn.answer});
+    } else if (d.conversationActionPlan!==undefined && turn?.actionPlan && this.workbook) {
+      showActionPlan(turn.actionPlan);
+      void actionPlanCommand("state");
     } else if (d.conversationProposal!==undefined && turn && this.canApply(turn)) {
       event.stopPropagation();
       applyProposal(turn.proposal);
@@ -512,6 +545,7 @@ class ConversationUI {
         ${tools?`<ul class="conversation-tools">${tools}</ul>`:""}${turn.answer?evidenceMarkup(parsed.text):""}
         ${verified.length?`<p class="row">${verified.join(" ")}</p>`:""}
         ${turn.error?`<p role="alert">${esc(conversationError(turn.error,turn.transport))}</p>`:""}
+        ${turn.actionError?`<p role="alert">${esc(trStatus(turn.actionError))}</p>`:""}
         ${turn.status==="running" && turn.notice==="reconnecting"?`<p>${t("Codex 正在重新连接。","Codex is reconnecting.")}</p>`:""}
         ${proposal?`<p>${esc(proposal.instruction)}</p>`:""}
         <div class="row">
@@ -520,6 +554,7 @@ class ConversationUI {
           ${turn.transport==="app"?`<button type="button" data-conversation-retry="cli">${t("使用 CLI 重试","Retry with CLI")}</button>`:""}`:""}
         ${turn.status==="completed" && turn.answer && this.workbook && !verified.length?`<button type="button" data-conversation-show>${t("在中间展示","Show in center")}</button>`:""}
         ${proposal?`<button type="button" data-conversation-proposal data-action="chat-apply">${proposal.action==="configure"?t("按方案生成草稿","Generate draft"):t("预览情景修订","Preview case changes")}</button>`:""}
+        ${turn.actionPlan?`<button type="button" data-conversation-action-plan>${t("查看操作预览","Review action preview")}</button>`:""}
         ${this.suggestionScope(turn)?`<button type="button" data-conversation-suggestions>${t("查看待确认建议","Review suggestions")}</button>`:""}
         </div></article></section>`);
     }
@@ -529,6 +564,319 @@ class ConversationUI {
       parent?.querySelector<HTMLElement>(`[${focusControl.name}="${CSS.escape(focusControl.value)}"]`)?.focus({preventScroll:true});
     }
     if (follow) log.scrollTop=log.scrollHeight;
+  }
+}
+
+type ActionPlanStatus = "pending"|"running"|"done"|"error"|"cancelled"|"invalidated"|"stale"|"unavailable";
+interface StudioActionPlan {
+  id:string; request?:string; action:string; project:string; step:string; stage:number; label:string; formal:boolean;
+  status:ActionPlanStatus; reason?:string; effects:string[]; downstream:number[];
+  scope:{object:string; report:string; case?:string; field?:string};
+  versions:{source:string; manifest:string; fingerprint:string; version:number; matrixRevision?:string;
+            reportRevision?:number; reportJson?:string; reportMarkdown?:string};
+  before:Record<string,unknown>; after:Record<string,unknown>;
+  recovery:{stage:number; report:string; detail?:string};
+  job?:{id:string; status:string; error?:string; logs?:string[];
+    result?:Pick<JobResult,"markdown"|"project"|"ontologyReady"> & {
+      review?:{decision:"approve"|"reject"|"uncertain";answer:string;checks?:ExcelChecks}}};
+}
+interface ActionSession {project:string; session:string; token:string}
+interface ActionRow {view:string; caseId:string; address:string; artifact?:WorkspaceArtifact; query?:string}
+interface StoredActionPlan {plan:StudioActionPlan; row?:ActionRow; uncertain?:boolean; message?:string}
+const actionSessionKey="studio.action.session";
+const actionTabKey="studio.action.tab";
+const actionStep=(stage:number)=>stage===0?"calculation":`step-${stage}`;
+const actionPlanKey=()=>`studio.action.preview.${live.project}`;
+const actionReceiptKey=(project=live.project)=>`studio.action.receipt.${project}`;
+const actionRetryKey=()=>`studio.action.regenerate.${live.project}`;
+let openingActionSession:Promise<string>|undefined;
+let selectedAction:StoredActionPlan|undefined;
+let actionReceipt:StoredActionPlan|undefined;
+let confirmedHere:StoredActionPlan|undefined;
+let actionTimer:number|undefined;
+let actionPending=false;
+let hideActionPlan=false;
+
+function actionSession():ActionSession|undefined {
+  try { return JSON.parse(sessionStorage.getItem(actionSessionKey) || "null"); }
+  catch { return; }
+}
+
+async function leaveActionSession(nextProject:string) {
+  const current=actionSession();
+  if (current && current.project!==nextProject) {
+    const {project,session,token}=current;
+    try { await api("/api/action-plan",{project,session,action:"close"},token); }
+    catch (error) { if (error.status!==403 && error.status!==401) throw error; }
+    sessionStorage.removeItem(actionSessionKey);
+    sessionStorage.removeItem(`studio.action.preview.${current.project}`);
+  }
+}
+
+async function openActionSession() {
+  if (!openingActionSession) openingActionSession=(async()=>{
+    await leaveActionSession(live.project);
+    const session=actionSession()?.session || sessionStorage.getItem(actionTabKey) || crypto.randomUUID();
+    await api("/api/action-plan",{project:live.project,session,action:"open"});
+    sessionStorage.setItem(actionTabKey,session);
+    sessionStorage.setItem(actionSessionKey,JSON.stringify({project:live.project,session,token:live.token}));
+    return session;
+  })().catch(error=>{openingActionSession=undefined;throw error;});
+  return openingActionSession;
+}
+
+function planText(value:unknown):string {
+  if (value==null || value==="") return "—";
+  if (typeof value==="boolean") return value?t("是","Yes"):t("否","No");
+  if (Array.isArray(value)) return value.map(planText).join(" · ") || "—";
+  if (typeof value==="object") return Object.entries(value).map(([key,item])=>key+" · "+planText(item)).join("\n") || "—";
+  return ({"input-boundary":t("输入边界","Input boundary"),"design-report":t("设计报告","Design report"),
+    "completed-step":t("整步报告","Step completion report"),"ontology-draft":t("本体草稿","Ontology draft"),
+    "scenario-selection":t("输入输出选择","Input and output selection"),"scenario-case":t("情景变化","Scenario change"),
+    "scenario-review":t("情景复核","Scenario review"),approve:t("通过","Approve"),reject:t("退回","Reject")}[String(value)] ||
+    trStatus(String(value)));
+}
+
+function planValues(values:Record<string,unknown>) {
+  const labels:Metadata={inputs:t("输入","Inputs"),outputs:t("输出","Outputs"),cases:t("情景数","Cases"),
+    revision:t("报告版本","Report revision"),status:t("当前状态","Status"),value:t("取值","Value"),
+    action:t("操作","Action"),report:t("报告","Report"),review:t("复核","Review"),excel:t("Excel 实算","Excel recalculation"),
+    human:t("人工决定","Human decision"),agent:t("独立复核","Independent review"),reason:t("依据","Reason"),
+    modelRevision:t("模型版本","Model revision"),designRevision:t("设计版本","Design revision"),
+    designApprovals:t("设计审批","Design approvals"),draftVersion:t("草稿版本","Draft version")};
+  return Object.entries(values).map(([key,value])=>`<dt>${esc(labels[key] || key)}</dt><dd>${esc(planText(value))}</dd>`).join("");
+}
+
+function saveActionPlan() {
+  const serialize=(stored:StoredActionPlan)=>JSON.stringify(stored,(key,value:unknown)=>key==="markdown"?undefined:value);
+  if (selectedAction) sessionStorage.setItem(actionPlanKey(),serialize(selectedAction));
+  else sessionStorage.removeItem(actionPlanKey());
+  if (actionReceipt) sessionStorage.setItem(actionReceiptKey(),serialize(actionReceipt));
+}
+
+function drawActionPlan() {
+  const pane=$("studio-action-plan");
+  if (!pane) return;
+  pane.hidden=!selectedAction || hideActionPlan;
+  if (pane.hidden) return;
+  const {plan,row,uncertain,message}=selectedAction;
+  const status:Record<ActionPlanStatus,string>={pending:t("待确认","Awaiting confirmation"),running:t("执行中","Running"),
+    done:t("已执行","Completed"),error:t("执行失败","Failed"),cancelled:t("已取消","Cancelled"),
+    invalidated:t("授权已变化","Authorization changed"),stale:t("版本已变化","Versions changed"),
+    unavailable:t("此预览已失效或服务已重启。若已确认，先核对步骤报告和任务结果。",
+      "This preview is unavailable. If you confirmed it, check the step report and job outcome before issuing another action.")};
+  const effects:Metadata={"draft-only":t("仅影响草稿。已提交报告与审批保留。","Draft only. Submitted reports and approvals stay in place."),
+    "clear-matrix-review":t("应用后重新复核情景草稿。","Review the scenario draft again after applying this change."),
+    "replace-draft":t("替换草稿前会备份现有草稿。","The existing draft is backed up before replacement."),
+    "new-draft":t("创建情景草稿。","Creates a scenario draft."),
+    "replace-current-design":t("新输入边界将成为本步骤的当前记录。原设计保留在历史中。",
+      "The new input boundary replaces the current design for this step. The earlier design remains in history."),
+    "retire-design-approvals":t("原设计审批不再适用于当前步骤。","Its approvals no longer apply to the current step."),
+    "invalidate-downstream":t("新版本或退回会使受影响的下游审批失效。","A new revision or rejection invalidates affected downstream approvals."),
+    "invalidate-delivery":t("受影响的现有交付需重新核验。","Affected delivery must be verified again."),
+    "native-excel":t("用本机 Excel 在工作簿副本上实算。","Runs native Excel on a private workbook copy."),
+    "external-excel":t("缺少已确认的外部输入时，可能需要在工作簿副本中用 Excel 重新采集。",
+      "If confirmed external input evidence is missing, this can capture it with Excel on a private workbook copy.")};
+  const title=t(plan.label);
+  const stage=plan.stage===0?t("计算分类","Calculation classification"):t(stageNames[stagePage(plan.stage)]);
+  const previouslyChecked=pane.querySelector<HTMLInputElement>("[data-plan-acknowledge]")?.checked;
+  const canConfirm=plan.status==="pending" && !uncertain && !actionReceipt?.uncertain && !actionPending && !jobBusy;
+  const needsReason=["human-approve","human-reject"].includes(plan.action) && !plan.after.reason;
+  const review=plan.job?.result?.review;
+  const verdicts={approve:t("通过","Approved"),reject:t("退回","Rejected"),uncertain:t("证据不足","Insufficient evidence")};
+  const rejected=plan.status==="done" && (plan.action==="human-reject" || review?.decision==="reject");
+  pane.innerHTML=`<header class="row spread"><h3>${t("操作预览","Action preview")} · ${esc(title)}</h3>
+    <button type="button" class="link" data-plan-control="hide" aria-label="${t("收起预览","Hide preview")}">×</button></header>
+    <p><strong>${esc(plan.project)}</strong> · ${esc(stage)} · <code>${esc(plan.step)}</code><br>
+    ${esc(planText(plan.scope.report))} · ${esc(planText(plan.scope.object))}${plan.scope.case?" · "+esc(plan.scope.case):""}
+    ${plan.scope.field?" · "+esc(plan.scope.field):""}</p>
+    <details><summary>${t("源版本","Source versions")} · ${t("草稿","Draft")} ${plan.versions.version}${plan.versions.reportRevision?" · R"+plan.versions.reportRevision:""}</summary>
+      <dl>${planValues({[t("工作簿","Workbook")]:plan.versions.source,[t("工作流","Workflow")]:plan.versions.manifest,
+        [t("本体","Ontology")]:plan.versions.fingerprint,[t("情景矩阵","Scenario matrix")]:plan.versions.matrixRevision,
+        [t("报告数据","Report data")]:plan.versions.reportJson,[t("报告正文","Report text")]:plan.versions.reportMarkdown})}</dl></details>
+    <div class="action-plan-values"><section><h4>${t("变更前","Before")}</h4><dl>${planValues(plan.before)}</dl></section>
+      <section><h4>${t("变更后","After")}</h4><dl>${planValues(plan.after)}</dl></section></div>
+    ${plan.effects.length?`<ul>${plan.effects.map(effect=>`<li>${esc(effects[effect])}</li>`).join("")}</ul>`:""}
+    ${plan.downstream.length?`<p>${t("受影响步骤","Affected steps")} · ${esc(plan.downstream.map(s=>t(stageNames[stagePage(s)])).join(" · "))}</p>`:""}
+    <p data-plan-status="${plan.status}" role="status">${esc(uncertain?t("确认结果待核对。请重新连接查看任务状态。","Confirmation status is unknown. Reconnect to check the job."):status[plan.status])}</p>
+    ${review?`<p data-plan-verdict="${review.decision}"><strong>${t("独立复核结论","Independent review verdict")} · ${verdicts[review.decision]}</strong></p>
+      ${excelFindings(review.checks)}<p class="matrix-note">${esc(review.answer)}</p>`:""}
+    ${needsReason?`<p>${t("请在对话中给出复核依据，再生成预览。","Give your reason in the conversation and regenerate the preview.")}</p>`:""}
+    ${plan.status==="pending" && plan.formal && !uncertain?`<label class="check"><input type="checkbox" data-plan-acknowledge
+      ${previouslyChecked?"checked":""}> ${t("我已核对项目、版本和影响，并确认执行此操作","I have checked the project, versions and impact and approve this action")}</label>`:""}
+    ${plan.reason || plan.job?.error || message?`<p role="alert">${esc(trStatus(plan.reason || plan.job?.error || message))}</p>`:""}
+    ${["running","error"].includes(plan.status) && plan.job?.logs?.length?`<details><summary>${t("任务记录","Job log")}</summary><p>${esc(plan.job.logs.join("\n"))}</p></details>`:""}
+    <div class="row">${plan.status==="pending" && !uncertain?`<button type="button" data-plan-control="cancel" ${actionPending?"disabled":""}>${t("取消","Cancel")}</button>
+      <button type="button" class="primary" data-plan-control="confirm" ${(canConfirm && !needsReason && (!plan.formal || previouslyChecked))?"":"disabled"}>${t("确认执行","Confirm and run")}</button>`:""}
+      ${uncertain || message || plan.status==="running"?`<button type="button" data-plan-control="state" ${actionPending?"disabled":""}>${t("查询状态","Check status")}</button>`:""}
+      ${actionReceipt && actionReceipt!==selectedAction?`<button type="button" data-plan-control="receipt">${t("查看最近的执行收据","Show latest action receipt")}</button>`:""}
+      ${plan.job?.result?.markdown?`<button type="button" data-plan-control="design">${t("查看设计预览","Show design preview")}</button>`:""}
+      ${plan.job?.result?.project?`<button type="button" data-plan-control="conversion">${t("打开新转换","Open new conversion")}</button>`:""}
+      ${plan.request && ["stale","invalidated","unavailable","error","cancelled"].includes(plan.status)?`<button type="button" data-plan-control="regenerate">${t("用原问题重新预览","Regenerate from original question")}</button>`:""}
+      ${rejected || ["error","unavailable"].includes(plan.status)?`<button type="button" data-plan-control="recover">${t("返回处理步骤","Open recovery step")}</button>`:""}
+      ${row?`<button type="button" data-plan-control="return">${t("返回情景差异","Return to scenario difference")}</button>`:""}
+    </div>`;
+  const acknowledge=pane.querySelector<HTMLInputElement>("[data-plan-acknowledge]");
+  if (acknowledge) acknowledge.onchange=()=>{
+    pane.querySelector<HTMLButtonElement>('[data-plan-control="confirm"]').disabled=!acknowledge.checked || !canConfirm || needsReason;
+  };
+}
+
+function showActionPlan(plan:StudioActionPlan,row?:ActionRow) {
+  if (selectedAction?.plan.id!==plan.id) {
+    $("studio-action-plan")?.replaceChildren();
+    selectedAction=actionReceipt?.plan.id===plan.id?actionReceipt:{plan};
+  }
+  if (row) selectedAction.row=row;
+  hideActionPlan=false;
+  saveActionPlan();
+  drawActionPlan();
+  toggleCodex(true,false);
+}
+
+function monitorActionReceipt() {
+  clearTimeout(actionTimer);
+  if (actionReceipt?.plan.status!=="running") return;
+  actionTimer=window.setTimeout(()=>{
+    if (actionPending) monitorActionReceipt();
+    else void actionPlanCommand("state",false,actionReceipt);
+  },900);
+}
+
+async function actionPlanCommand(action:"state"|"confirm"|"cancel",acknowledged=false,target=selectedAction) {
+  if (actionPending || !target) return;
+  const {plan}=target;
+  const checkingReceipt=target.uncertain;
+  actionPending=true;
+  target.message="";
+  if (action==="confirm") {
+    if (jobBusy || actionReceipt?.uncertain || !await flushDraft()) { actionPending=false; return; }
+    actionReceipt=target;
+    confirmedHere=target;
+    target.uncertain=true;
+    saveActionPlan();
+  }
+  drawActionPlan();
+  try {
+    const session=await openActionSession();
+    const result=await api<{plan:StudioActionPlan}>("/api/action-plan",{project:live.project,session,
+      id:plan.id,action,confirmed:action==="confirm",acknowledged});
+    target.plan={...plan,...result.plan};
+    target.uncertain=false;
+    if (target.plan.status==="running") actionReceipt=target;
+    saveActionPlan();
+    if (target.plan.status==="running") {
+      if (!jobBusy) setJobBusy(true);
+      monitorActionReceipt();
+    } else if (plan.status==="running" || (target.plan.status==="done" && (action==="confirm" || checkingReceipt))) {
+      if (target.plan.status==="done") {
+        const output=target.plan.job?.result;
+        if (target===confirmedHere && target===selectedAction && output?.project) reloadLive(output.project);
+        else if (target===confirmedHere && target===selectedAction && output?.markdown && !output.ontologyReady) {
+          setJobBusy(false);
+          showJobDesignPreview(output.markdown);
+        } else reloadLive();
+      }
+      else if (!jobId) setJobBusy(false);
+    }
+  } catch (error) {
+    target.message=error.message;
+  } finally {
+    actionPending=false;
+    drawActionPlan();
+  }
+}
+
+function setupActionPlan() {
+  if (!["native","attached"].includes(data.origin) || !live.project) return;
+  const pane=document.createElement("section");
+  pane.id="studio-action-plan";
+  pane.className="panel pad";
+  pane.hidden=true;
+  $("codex-messages").after(pane);
+  pane.onclick=event=>{
+    const control=(event.target as Element).closest<HTMLButtonElement>("[data-plan-control]")?.dataset.planControl;
+    if (!control || !selectedAction) return;
+    const {plan,row}=selectedAction;
+    if (control==="hide") {
+      hideActionPlan=true;
+      drawActionPlan();
+      return;
+    }
+    if (control==="confirm" || control==="cancel" || control==="state")
+      void actionPlanCommand(control,pane.querySelector<HTMLInputElement>("[data-plan-acknowledge]")?.checked);
+    if (control==="receipt" && actionReceipt) {
+      showActionPlan(actionReceipt.plan,actionReceipt.row);
+      void actionPlanCommand("state");
+    }
+    if (control==="design" && plan.job?.result?.markdown) showJobDesignPreview(plan.job.result.markdown);
+    if (control==="conversion" && plan.job?.result?.project) reloadLive(plan.job.result.project);
+    if (control==="return" && row) returnToActionRow(row);
+    if (control==="recover") {
+      workspace?.home();
+      show(stagePage(plan.recovery.stage),plan.recovery.report==="input-boundary"?"boundary":undefined);
+      if (plan.recovery.report==="scenario-review") openMatrixEditor();
+      if (plan.job?.error) tell(trStatus(plan.job.error));
+    }
+    if (control==="regenerate" && plan.request) {
+      sessionStorage.setItem(actionRetryKey(),plan.request);
+      reloadLive();
+    }
+  };
+  try {
+    selectedAction=JSON.parse(sessionStorage.getItem(actionPlanKey()) || "null");
+    actionReceipt=JSON.parse(sessionStorage.getItem(actionReceiptKey()) || "null");
+    if (!selectedAction || actionReceipt?.plan.id===selectedAction.plan.id) selectedAction=actionReceipt;
+    if (actionReceipt?.uncertain || actionReceipt?.plan.status==="running") void actionPlanCommand("state",false,actionReceipt);
+    else if (selectedAction) void actionPlanCommand("state");
+  } catch { /* The original question remains in conversation history. */ }
+}
+
+function openCaseAction(row:ActionRow,item:MatrixInput,value:Scalar) {
+  matrixModal(t("修改情景取值","Change scenario value"),
+    `<p>${esc(row.caseId)} · ${esc(row.address)}</p><label>${t("新取值","New value")}
+    <input name="value" value="${esc(String(value))}" required></label>`,t("查看预览","Preview"),form=>{
+      const next=String(new FormData(form).get("value"));
+      parseMatrixValue(item,next);
+      void (async()=>{
+        try {
+          if (!await flushDraft()) return;
+          await changingMcp;
+          const session=await openActionSession();
+          const {plan}=await api<{plan:StudioActionPlan}>("/api/action-plan",{...liveBinding(),session,action:"preview",
+            matrixRevision:live.matrix.revision,step:"step-3",mcpGrant:mcpGrant || undefined,
+            intent:{id:"matrix-case",fields:{case:row.caseId,address:row.address,value:next}}});
+          showActionPlan(plan,row);
+        } catch (error) { tell(trStatus(error.message)); }
+      })();
+    });
+}
+
+function returnToActionRow(row:ActionRow) {
+  if (!dockedCodex.matches) toggleCodex(false,false);
+  if (row.artifact) {
+    const artifact=row.view==="matrix"?workspace?.findView(3,"matrix") || row.artifact:row.artifact;
+    workspace?.open(artifact,undefined,{caseId:row.caseId,query:row.query});
+  } else {
+    workspace?.home();
+    if (page!==stagePage(3)) show(stagePage(3));
+    displayPane(row.view);
+  }
+  const locate=()=>{
+    const rows=document.querySelectorAll<HTMLElement>(`[data-scenario-case="${CSS.escape(row.caseId)}"]`);
+    const match=[...rows].find(item=>item.getClientRects().length && !item.closest("[hidden]"));
+    if (!match) return false;
+    const cell=match.querySelector<HTMLElement>(`[data-case-address="${CSS.escape(row.address)}"]`) || match;
+    cell.tabIndex=-1;
+    cell.focus({preventScroll:true});
+    cell.scrollIntoView({block:"nearest"});
+    return true;
+  };
+  if (!locate()) {
+    const observer=new MutationObserver(()=>{if (locate()) observer.disconnect();});
+    observer.observe($("workspace-panes"),{childList:true,subtree:true});
+    observer.observe($("main"),{childList:true,subtree:true});
+    window.setTimeout(()=>observer.disconnect(),4000);
   }
 }
 function submitChatMatrix() {

@@ -1475,6 +1475,7 @@ function setJobBusy(busy: boolean) {
     paintExcelSelections();
   }
   conversationUI?.draw();
+  drawActionPlan();
 }
 async function startJob(request: JobRequest) {
   if (jobBusy) return tell("请等待当前任务结束。");
@@ -1611,10 +1612,7 @@ function updateJob(state: JobState) {
   }
   if (state.result?.ontologyReady) return reloadLive(project);
   if (state.result?.markdown) {
-    if (page!==2 || boundaryView || excelView) show(2);
-    setHistory(false);
-    projectMessage({role:"assistant",content:state.result.markdown},true);
-    drawMessages();
+    showJobDesignPreview(state.result.markdown);
     return;
   }
   const {revision,artifact}=state.result || {};
@@ -1626,6 +1624,12 @@ function updateJob(state: JobState) {
       sessionStorage.setItem(viewKey+".advance",op==="generate" && !auto && Array.isArray(inputs) && !inputs.length ? "inputs" : "next");
   }
   reloadLive(project);
+}
+function showJobDesignPreview(markdown:string) {
+  if (page!==2 || boundaryView || excelView) show(2);
+  setHistory(false);
+  projectMessage({role:"assistant",content:markdown},true);
+  drawMessages();
 }
 async function jobControl(route: "pause" | "resume", control: HTMLButtonElement) {
   if (!jobId) return;
@@ -1909,6 +1913,7 @@ function setupLive(skipDraftRecovery=false) {
             mcp.disabled=false;
             updateCodexContext();
             conversationUI?.draw();
+            if (selectedAction?.plan.status==="pending") void actionPlanCommand("state");
           });
       };
       updateCodexContext();
@@ -1949,6 +1954,7 @@ function setupLive(skipDraftRecovery=false) {
           $<HTMLInputElement>("chat-mcp").checked = false;
           updateCodexContext();
         }
+        await leaveActionSession(project);
         reloadLive(project);
         return;
       } catch (error) { tell(error.message); }
@@ -1961,10 +1967,12 @@ function setupLive(skipDraftRecovery=false) {
   $("chat-history").onclick=()=>{ setHistory(!historyOpen); drawMessages(); };
   for (const id of ["main","dialog","matrix-editor"]) for (const type of ["input","change"])
     $(id).addEventListener(type,()=>{ conversationView++; });
+  setupActionPlan();
   if (live.project) conversationUI=new ConversationUI({project:live.project},()=>{
-    const stage=chatStage();
-    return {...liveBinding(),stage,stageRevision:stageReport(stagePage(stage))?.revision ?? null,
-      matrixRevision:live.matrix?.revision ?? null,keys:codexScope(),conversation:stageChat,
+    const displayedReport=conversationReport();
+    const stage=displayedReport?.stage ?? chatStage();
+    return {...liveBinding(),stage,step:actionStep(stage),stageRevision:stageReport(stagePage(stage))?.revision ?? null,
+      displayedReport,matrixRevision:live.matrix?.revision ?? null,keys:displayedReport?[]:codexScope(),conversation:stageChat,
       includeMatrix:canConfigureMatrix() && !baselineMode,issue:issue?.stage===stage?issue.message:undefined};
   },scope=>typeof scope.stage==="number"?t(stageNames[stagePage(scope.stage)]):"",true,
     ()=>JSON.stringify([conversationView,page,current?.key,log.length,live.matrix?.revision,baselineMode,excelView,
@@ -2219,6 +2227,7 @@ function changeStudioLanguage() {
     updateCodexContext();
     drawMessages();
     localizeJob();
+    drawActionPlan();
   }
 }
 
@@ -2333,6 +2342,8 @@ if (live) window.addEventListener("pageshow", event => {
 
 document.addEventListener("DOMContentLoaded", async () => {
 if (live) {
+  try { await leaveActionSession(live.project); }
+  catch (error) { tell(error.message); }
   const previous = activeExcelMcp();
   if (previous && previous.project !== live.project) {
     try { await revokeExcelMcp(previous); }

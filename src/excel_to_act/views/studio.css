@@ -228,6 +228,14 @@ dialog p{margin-top:10px}
 .codex-head{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;background:var(--surface);border-bottom:1px solid var(--line)}
 .codex-head small{display:block;margin-top:2px}
 #codex-messages{padding:14px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+#codex:has(#studio-action-plan:not([hidden])){grid-template-rows:auto minmax(0,1fr) auto auto auto}
+#studio-action-plan{margin:0 12px 8px;max-height:55dvh;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+#studio-action-plan h3,#studio-action-plan h4{margin:0}
+#studio-action-plan dl{margin:4px 0 10px}
+#studio-action-plan dt{font-weight:600}
+#studio-action-plan dd{margin:0 0 6px;white-space:pre-line}
+#studio-action-plan .row{flex-wrap:wrap}
+.action-plan-values{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:8px}
 .message{border-radius:10px;margin:0 0 10px;padding:12px;background:var(--surface);border:1px solid var(--line);overflow-wrap:anywhere}
 .message.user{background:var(--mint);border-color:var(--line);margin-left:18px}
 .message p{margin:6px 0}

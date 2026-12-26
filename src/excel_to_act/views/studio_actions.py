@@ -31,6 +31,19 @@ def _field(name: str, label: str, value: str = "", *, kind: str = "text", requir
     return {"name": name, "label": label, "type": kind, "value": value, "required": required}
 
 
+def action_fields(spec: dict, fields: dict) -> dict:
+    if not isinstance(fields, dict) or fields.keys() - {f["name"] for f in spec["fields"]}:
+        raise ValueError("表单字段无效")
+    values = {}
+    for field in spec["fields"]:
+        value = fields.get(field["name"], field["value"])
+        if (not isinstance(value, str) or (field.get("required") and not value.strip())
+                or (field["type"] == "select" and value not in field["options"])):
+            raise ValueError("请核对 " + field["label"])
+        values[field["name"]] = value
+    return values
+
+
 def batch_action() -> dict:
     return {"id": "calculation-batch", "stage": 4, "label": "运行 CPU 批量试算",
             "description": "用当前模型批量计算已确认的请求，逐项对比串行结果。不会写入审批或替代 Excel 对账。",
@@ -163,12 +176,13 @@ def _index(root: Path, manifest: dict, log: Log) -> dict:
     return step2_checkpoint.create_checkpoint(index, base, root)
 
 
-def _prepare(root: Path, log: Log, *, scope: Path | None = None, initialize_policy: bool = True) -> dict:
+def _prepare(root: Path, log: Log, *, scope: Path | None = None, initialize_policy: bool = True,
+             out: Path | None = None) -> dict:
     manifest, rev = conversion.require_stage_approved(root, 2)
     report = conversion.read_json(root / rev["artifact"]["json"])
     index = checked_path(report["index"], "第 2 步索引")
     base = Path(conversion.read_json(index)["step1_root"])
-    out = _new_dir(root, "analysis-")
+    out = out if out is not None else _new_dir(root, "analysis-")
     log("正在绑定源分析与已确认的索引。")
     _checked(step3.prepare_analysis(index, base, out, source_id=manifest["source"]["source_id"],
                                     scope_path=scope, workflow_path=root, initialize_policy=initialize_policy), log)
@@ -178,10 +192,13 @@ def _prepare(root: Path, log: Log, *, scope: Path | None = None, initialize_poli
     return {"status": "pass", "analysis": str(out)}
 
 
-def _latest_analysis(root: Path, log: Log) -> Path:
+def _latest_analysis(root: Path, log: Log, *, scratch: Path | None = None) -> Path:
     manifest, revision = conversion.require_stage_approved(root, 2)
     index = conversion.read_json(root / revision["artifact"]["json"])["index"]
-    results = sorted(_work_dir(root).glob("analysis-*/validation.json"),
+    work = root / "studio-work"
+    if scratch is None or work.exists():
+        work = _work_dir(root)
+    results = sorted(work.glob("analysis-*/validation.json"),
                      key=lambda path: path.stat().st_mtime_ns, reverse=True)
     for result in results:
         try:
@@ -192,7 +209,7 @@ def _latest_analysis(root: Path, log: Log) -> Path:
         if (binding["index_path"] == index["path"] and binding["index_sha256"] == index["sha256"]
                 and conversion.read_json(result).get("status") == "pass"):
             return result.parent
-    return Path(_prepare(root, log, initialize_policy=False)["analysis"])
+    return Path(_prepare(root, log, initialize_policy=False, out=scratch / "analysis" if scratch else None)["analysis"])
 
 
 def _selector_target(workbook: Any, selector: str) -> tuple[str, str]:
@@ -254,11 +271,12 @@ def _submit_inputs(root: Path, manifest: dict, selectors: str, log: Log, *, base
     return input_boundary.create_input_boundary(analysis, root, targets, catalog)
 
 
-def _draft_inputs(root: Path, manifest: dict, selectors: str, log: Log) -> tuple[Path, Path, Path]:
+def _draft_inputs(root: Path, manifest: dict, selectors: str, log: Log,
+                  *, scratch: Path | None = None) -> tuple[Path, Path, Path]:
     names = [line.strip() for line in selectors.splitlines() if line.strip()]
     if not names or len(names) != len(set(names)):
         raise ValueError("请为每个输出填写一个不同的公式单元格或定义名称。")
-    analysis = _latest_analysis(root, log)
+    analysis = _latest_analysis(root, log, scratch=scratch)
     state = conversion.read_json(analysis / "analysis.json")
     source = manifest["source"]
     workbook = load_workbook(source["step1_source_copy_path"], read_only=True)
@@ -270,7 +288,7 @@ def _draft_inputs(root: Path, manifest: dict, selectors: str, log: Log) -> tuple
         raise ValueError("多个输出指向同一单元格。")
     scenario = {"scenario_id": "saved", "selectors": {"mode": "saved_workbook"}, "overrides": {}}
     scenario["scenario_sha256"] = conversion.hash_bytes(conversion.json_bytes(scenario))
-    out = _new_dir(root, "boundary-")
+    out = scratch if scratch is not None else _new_dir(root, "boundary-")
     targets = out / "targets.json"
     targets.write_bytes(conversion.json_bytes({
         "schema_version": "step3.input_targets.v1",
@@ -282,7 +300,7 @@ def _draft_inputs(root: Path, manifest: dict, selectors: str, log: Log) -> tuple
                      "shape": [], "start_cells": [address]}
                     for i, (name, address) in enumerate(selections)],
     }))
-    draft_dir = _evidence_dir(root, "input-draft-")
+    draft_dir = scratch / "catalog" if scratch is not None else _evidence_dir(root, "input-draft-")
     log("正在从输出反查输入并起草目录。")
     draft = _checked(drafts.draft_input_catalog(analysis, targets, draft_dir), log)
     return analysis, targets, Path(draft["catalog"])

@@ -143,7 +143,7 @@ function displayPane(kind:string, focus?:GraphNode) {
     else if (kind==="matrix") {
       const m=live.matrix, scope=outputScope();
       el.innerHTML=outputWarning()+`<h2>${esc(scope.matrixLabel)}</h2><p>${t("输出","Outputs")} · ${esc((m?.outputs||excelSelections()).join(" · ")||"—")}</p>`;
-      if (m?.revision) renderCases(el,m.inputs.filter(i=>i.enabled),m.cases);
+      if (m?.revision) renderCases(el,m.inputs.filter(i=>i.enabled),m.cases,{view:"matrix"});
       else el.innerHTML+=`<p>${t("输入","Inputs")} · ${esc(excelInputs().join(" · ")||"—")}</p>`;
     }
     else if (kind==="gaps") {
@@ -852,21 +852,38 @@ async function submittedCases(panel:HTMLElement) {
     const {inputs,cases}=await api<{inputs:MatrixInput[];cases:MatrixCase[]}>("/api/submitted-cases",liveBinding());
     if (!panel.isConnected) return;
     panel.innerHTML=`<h2>${t("输入边界","Input boundary")} R${data.inputBoundary.revision}</h2>`;
-    renderCases(panel,inputs,cases);
+    renderCases(panel,inputs,cases,{view:"submitted"});
   } catch(e) {
     panel.textContent=trStatus(e.message);
     delete panel.dataset.ready;
   }
 }
 
-function renderCases(panel:HTMLElement,inputs:MatrixInput[],cases:MatrixCase[]) {
+function renderCases(panel:HTMLElement,inputs:MatrixInput[],cases:MatrixCase[],origin?:Omit<ActionRow,"caseId"|"address">) {
     const names=inputs.map(i=>live.cellNames?.[i.address]?.[0]||i.name);
     const kinds=matrixKinds();
     const vectors=cases.some(c=>Object.keys(c.changedVectors||{}).length);
     const labels=[t("情景","Case"),t("类型","Type"),...names,...(vectors?[t("向量变化","Vector changes")]:[])];
+    const draft=live?.matrix;
+    const editable=origin && data.origin==="native" && draft?.revision && !draft.published &&
+      live.actions.some(a=>a.id==="step3-input"&&!a.disabledReason);
+    const known=editable?new Map(draft.cases.map(row=>[row.id,row])):undefined;
+    const draftInputs=editable?new Map(draft.inputs.filter(item=>item.enabled).map(item=>[item.address,item])):undefined;
     panel.innerHTML+=`<div class="bar"><h2>${cases.length} ${t("个情景","cases")}</h2>${tag(t("只读","Read only"))}</div>`+
-      matrixTable(labels,cases.map(c=>`<tr><td>${esc(c.id)}</td><td>${esc(kinds[c.kind]||c.kind)}</td>${inputs.map(i=>{
+      matrixTable(labels,cases.map(c=>`<tr data-scenario-case="${esc(c.id)}"><td>${esc(c.id)}</td><td>${esc(kinds[c.kind]||c.kind)}</td>${inputs.map(i=>{
         const changed=Object.hasOwn(c.values,i.address);
-        return `<td class="${changed?"case-change":""}" title="${esc(i.address)}">${esc(changed?c.values[i.address]:i.base)}</td>`;
+        const edit=changed && c.id!=="saved" && draftInputs?.get(i.address) && known.get(c.id)?.values[i.address]===c.values[i.address];
+        const hint=changed?`${i.address} · ${t("基线","Baseline")} ${i.base}`:i.address;
+        return `<td data-case-address="${esc(i.address)}" class="${changed?"case-change":""}" title="${esc(hint)}">
+          ${esc(changed?c.values[i.address]:i.base)} ${edit?`<button type="button" class="link" data-case-preview
+          aria-label="${esc(t("预览情景改动","Preview scenario change")+" · "+c.id+" · "+i.address)}">${t("更改","Change")}</button>`:""}</td>`;
       }).join("")}${vectors?`<td>${esc(Object.entries(c.changedVectors||{}).map(([k,v])=>k+" × "+v).join(", "))}</td>`:""}</tr>`));
+    panel.querySelectorAll<HTMLButtonElement>("[data-case-preview]").forEach(button=>{
+      button.onclick=()=>{
+        if (jobBusy) return;
+        const caseId=button.closest<HTMLElement>("[data-scenario-case]").dataset.scenarioCase;
+        const address=button.closest<HTMLElement>("[data-case-address]").dataset.caseAddress;
+        openCaseAction({...origin,caseId,address},draftInputs.get(address),known.get(caseId).values[address]);
+      };
+    });
 }

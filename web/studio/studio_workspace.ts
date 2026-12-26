@@ -136,7 +136,7 @@ class StudioWorkspace {
     if (a.digest) details.title=a.digest;
   }
 
-  open(artifact:WorkspaceArtifact,text?:string) {
+  open(artifact:WorkspaceArtifact,text?:string,scenario?:{caseId:string;query?:string}) {
     const same=this.tabs.find(tab=>artifactId(tab.artifact)===artifactId(artifact));
     this.active=same ?? this.create({...artifact});
     if (!same) this.tabs.push(this.active);
@@ -153,6 +153,15 @@ class StudioWorkspace {
       this.active.ready=false;
       this.active.failed=false;
     }
+    if (scenario) {
+      this.active.selected=scenario.caseId;
+      this.active.query=scenario.query ?? this.active.query;
+      const search=this.active.content.querySelector<HTMLInputElement>('input[type="search"]');
+      if (search && this.active.query!==undefined) {
+        search.value=this.active.query;
+        search.dispatchEvent(new Event("input"));
+      }
+    }
     this.category=artifact.category;
     this.step=artifact.step;
     this.draw();
@@ -163,6 +172,8 @@ class StudioWorkspace {
   home() { this.active=undefined; this.draw(); }
 
   get showingArtifact() { return !!this.active; }
+
+  get activeArtifact() { return this.active?.artifact; }
 
   fileDigests(path:string) {
     return this.tabs.filter(tab=>tab.artifact.view==="file" && tab.artifact.path===path && tab.ready && !tab.failed)
@@ -331,7 +342,9 @@ function workspaceCases(panel:HTMLElement, inputs:MatrixInput[], cases:MatrixCas
     tab.query=field.value;
     const shown=cases.filter(row=>row.id.toLowerCase().includes(field.value.trim().toLowerCase()));
     list.replaceChildren();
-    renderCases(list,inputs,shown);
+    const current=workspace.findArtifact(3,tab.artifact.view,tab.artifact.revision,tab.artifact.digest);
+    renderCases(list,inputs,shown,current && ["current","draft"].includes(current.state)?
+      {view:tab.artifact.view,artifact:tab.artifact,query:tab.query}:undefined);
     for (const [index,row] of [...list.querySelectorAll("tbody tr")].entries()) {
       const name=row.firstElementChild, id=shown[index].id;
       const select=document.createElement("button");

@@ -634,8 +634,33 @@ def _conversation(task, data, stage, invoke):
     if "candidates" in task:
         task["task"] += _CANDIDATE_GUIDANCE
     fields = {"type": "array", "items": _TEXT}
-    schema = _schema(answer=_TEXT, instruction=_TEXT, inputs=fields, outputs=fields,
-                     action={"type": "string", "enum": actions})
+    plans = data.get("actionPlans") or {}
+    available = plans.get("available") or {}
+    properties = {"answer": _TEXT, "instruction": _TEXT, "inputs": fields, "outputs": fields}
+    if plans.get("reviewBlocked"):
+        task["task"] += plans["reviewBlocked"]
+    if available:
+        actions.extend(available)
+        task["workflowActions"] = plans
+        task["task"] += (
+            "只选择 workflowActions.available 中与用户本次明确要求的修改或执行匹配的一项，生成待确认预览。"
+            "询问、解释和仅核对现有证据时用 answer。不要声称运行、提交或审批已发生。"
+            "明确选了至少一个源输入和输出时，优先用 matrix-generate。inputs 保留准确的 Sheet!地址，"
+            "outputs 保留准确的名称或地址。fields 用输入地址作为 name，value 写用户明确指定的变化值，"
+            "多个值用换行分隔。没有给定变化值时该地址不必写入 fields，预览会列出 Excel 对应候选值。"
+            "仅需修改现有矩阵单个情景值时，优先用 matrix-case，fields 精确填写 case、address、value。"
+            "有历史方案且用户更改其中一项时保留原要求，按其新取值生成新方案。"
+            "ontology-edit 的 fields 为 object（带类型键）、field（字段 ID）、value。"
+            "matrix-review 可在明确要求用 Excel 校验时设置字段 excel 为 true。"
+            "matrix-submit 仅提交已复核矩阵的输入边界。step3-input 的 fields 为 outputs（用换行分隔）。"
+            "agent-review 是独立复核，human-approve 与 human-reject 为人工决定预览，"
+            "reason 只引用用户在本轮或前文给出的依据，未提供时为空。不要将 Codex 的判断写成人的决定。"
+            "审批绑定 workflowActions.report 对应的当前记录。计算和提交需要由用户另行确认。"
+            "其他工作流动作只填写实际需要的表单字段。fields 是 {name,value} 的数组。"
+            "请在答复中简述拟议的明确范围与取值。信息不足时提问，切勿猜测坐标、案例 ID 或版本。"
+        )
+        properties["fields"] = {"type": "array", "items": _schema(name=_TEXT, value=_TEXT)}
+    schema = _schema(**properties, action={"type": "string", "enum": actions})
     if port := data.get("chat_mcp_port"):
         result = invoke(task, response_schema=schema,
                          excel_tools=(data["workflow"], port, data["live"]["manifest"], data["chat_mcp_grant"]))
@@ -645,15 +670,28 @@ def _conversation(task, data, stage, invoke):
             or result.get("action") not in actions):
         raise ValueError("Codex 的回复缺少有效结论。")
     reply = {"answer": result["answer"], "decision": "uncertain", "suggestions": []}
-    if result["action"] != "answer":
-        if not _short_text(result.get("instruction"), 2000):
-            raise ValueError("Codex 的回复缺少有效结论。")
+    action = result["action"]
+    if action != "answer":
         for name in ("inputs", "outputs"):
             values = result.get(name)
             if (not isinstance(values, list) or len(values) > 64
                     or not all(_short_text(v, 250) and len(v.splitlines()) == 1 for v in values)):
                 raise ValueError("请核对输入和输出。")
-        reply["proposal"] = {k: result[k] for k in ("action", "instruction", "inputs", "outputs")}
+        if action in available:
+            rows = result.get("fields")
+            if (not isinstance(rows, list) or len(rows) > 64 or any(not isinstance(row, dict)
+                    or set(row) != {"name", "value"} or not _short_text(row["name"], 250)
+                    or not isinstance(row["value"], str) or len(row["value"]) > 2000 for row in rows)):
+                raise ValueError("请核对改动字段和取值。")
+            values = {row["name"]: row["value"] for row in rows}
+            if len(values) != len(rows):
+                raise ValueError("改动字段不能重复。")
+            reply["actionIntent"] = {"id": action, "fields": values,
+                                     "inputs": result["inputs"], "outputs": result["outputs"]}
+        else:
+            if not _short_text(result.get("instruction"), 2000):
+                raise ValueError("Codex 的回复缺少有效结论。")
+            reply["proposal"] = {k: result[k] for k in ("action", "instruction", "inputs", "outputs")}
     return reply
 
 
