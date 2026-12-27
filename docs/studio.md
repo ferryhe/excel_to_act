@@ -49,6 +49,14 @@ Native workflows show eight steps. The automatic planning step adds no human dec
 
 For an exact-case design, “Show the scenario matrix” opens the submitted cases read-only, with changes from the baseline highlighted. “Show the draft matrix” opens the editor. A separate, unsubmitted matrix draft does not change the confirmed scope. Submitting a new boundary starts a new round of scope review.
 
+### Plan execution
+
+Open **Execution plan** from the ontology or the **Display** menu in Step 3 after submitting a native design with a v2 ontology. Inspect the calculation IDs, prerequisites, row offsets and any declared recurrence boundaries. Enter calculation IDs in execution order and assign each calculation to one partition. The preview shows which partitions depend on each other and which can run in the same wave according to the recorded dependencies. Keep coupled recurrences together and follow the same-row prerequisites.
+
+Choose **Preview execution plan** to check the layout and see which saved evidence the change affects. **Confirm and submit this preview** creates a new Step 3 design revision for independent review and human approval. Open **Execution plan** again to inspect the settings saved with that revision. The workflow keeps the older reports and decisions. Its calculation classification and any generation and reconciliation evidence tied to the earlier design become stale.
+
+CPU and GPU labels record the intended target. The current workflow continues to generate Python and verify results through its existing reconciliation steps. A new configuration is optional. If a later semantic revision changes the calculation IDs or dependencies, the Step 3 report revalidates the saved settings. Update the settings in the revised design input or remove its optional `execution_plan` entry before starting a new plan from the new ontology.
+
 ## Select inputs and outputs and design scenarios
 
 In Step 3, **Suggest and verify inputs and outputs** asks Codex for one main business output independently of saved choices and chat history. A formula can be an output of one module and an input to another. The workbench distinguishes direct copies from same-sheet and cross-sheet calculations. Formula components help explain the result and are not automatically selected.

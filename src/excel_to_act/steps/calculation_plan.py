@@ -193,7 +193,10 @@ def save_plan(root, manifest, plan, ontology=None, *, refresh=False):
                 and pointer["summary"] == plan["summary"]
                 and all(pointer["artifact"][k + "_sha256"] == workflow.hash_bytes(data)
                         for k, data in payloads.items())):
-            return pointer
+            with workflow._manifest_commit_lock(root):
+                if workflow.load_workflow(root)[1] != manifest:
+                    raise ValueError("Workflow changed during calculation planning.")
+                return pointer
         if not refresh and is_legacy(pointer["summary"]):
             raise ValueError(_LEGACY_REFRESH)
         if not refresh:
@@ -214,13 +217,14 @@ def save_plan(root, manifest, plan, ontology=None, *, refresh=False):
         artifact[ext] = str(target.relative_to(root))
         artifact[ext + "_sha256"] = workflow.hash_bytes(data)
     pointer = {"revision": number, "binding": binding, "artifact": artifact, "summary": plan["summary"]}
-    if workflow.load_workflow(root)[1] != manifest:
-        raise ValueError("Workflow changed during calculation planning.")
     history = manifest.get("calculation_plan_history", [])
     if manifest.get("calculation_plan"):
         history = [*history, manifest["calculation_plan"]]
-    workflow._write_manifest(root, {**manifest, "calculation_plan": pointer,
-                                    **({"calculation_plan_history": history} if history else {})})
+    with workflow._manifest_commit_lock(root):
+        if workflow.load_workflow(root)[1] != manifest:
+            raise ValueError("Workflow changed during calculation planning.")
+        workflow._write_manifest(root, {**manifest, "calculation_plan": pointer,
+                                        **({"calculation_plan_history": history} if history else {})})
     return pointer
 
 

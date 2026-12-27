@@ -400,6 +400,37 @@ def _formal_design_summary(design: dict) -> dict:
     }
 
 
+def _versioned_execution_review(plan: dict) -> dict:
+    def selected(row, fields):
+        result = {}
+        for key in fields:
+            if key in row:
+                value = row[key]
+                result[key] = ([_design_review_text(item) for item in value] if isinstance(value, list)
+                               else value if type(value) is bool else _design_review_text(value))
+        return result
+
+    return {
+        **selected(plan, ("schema_version", "backend_status", "dependency_basis", "order")),
+        "partitions": [selected(row, ("id", "device", "objects", "prerequisite_partitions", "wave"))
+                       for row in plan.get("partitions", [])],
+        "prerequisites": [
+            {"consumer": _design_review_text(consumer),
+             **selected(dep, ("ref", "offsets", "offsets_complete", "snapshot_same_row"))}
+            for consumer, obj in plan.get("objects", {}).items() for dep in obj.get("prerequisites", [])
+        ],
+        "cross_partition_dependencies": [
+            selected(row, ("prerequisite", "consumer", "offsets", "from_partition", "to_partition"))
+            for row in plan.get("cross_partition_dependencies", [])
+        ],
+        "recurrences": [selected(row, ("objects", "partition", "row_order")) for row in plan.get("recurrences", [])],
+        "declared_recurrences": [
+            selected(row, ("group", "objects", "axis", "start", "stop_exclusive", "snapshot_before_update"))
+            for row in plan.get("declared_recurrences", [])
+        ],
+    }
+
+
 def _design_review_evidence(report: dict) -> dict:
     design = report["design"]
     ontology = report.get("ontology") or {}
@@ -432,6 +463,9 @@ def _design_review_evidence(report: dict) -> dict:
         "evidence_policy": {key: value for key, value in policy.items() if type(value) is bool},
         "formal_design": _formal_design_summary(design),
     }
+    execution_plan = report.get("execution_plan") or {}
+    if execution_plan.get("schema_version") == "step3.execution_plan.v1":
+        result["formal_design"]["execution_plan"].update(_versioned_execution_review(execution_plan))
     ledger = design.get("coverage")
     if isinstance(ledger, dict):
         result["known_design_path_count"] = len(ledger["known_path_ids"]) if "known_path_ids" in ledger else None
@@ -599,10 +633,13 @@ def _review_stage(data: dict, stage: int | str, log: Callable[[str], None]) -> d
     elif stage == 6:
         smoke = summary.get("smoke", {})
         eligible &= smoke.get("exit_code") == 0 and smoke.get("package_copy_verified") is True
+    criteria = _CHECKS[stage]
+    if stage == 3 and (report.get("execution_plan") or {}).get("schema_version") == "step3.execution_plan.v1":
+        criteria += "核对本次版本的对象顺序、行偏移、递推约束及跨分区依赖。CPU/GPU 只记录目标意图。"
     log("Codex 正在独立复核当前步骤产物。")
     result = _validated(_invoke({
         "task": "独立复核当前步骤的结构化检查和报告摘要。引用证据，列出会影响验收的问题。",
-        "language": data.get("locale"), "criteria": _CHECKS[stage], "checks": summary, "report_excerpt": preamble,
+        "language": data.get("locale"), "criteria": criteria, "checks": summary, "report_excerpt": preamble,
     }), [])
     if result["decision"] == "approve" and not eligible:
         result["answer"] = "当前产物尚未通过必要的本地检查。Codex 的分析如下。\n" + result["answer"]

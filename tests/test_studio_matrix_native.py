@@ -1,7 +1,10 @@
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+import json
 import os
 from pathlib import Path
 import shutil
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +17,7 @@ from excel_to_act.steps.step3 import calculation
 from excel_to_act.steps.step7 import workflow as final_report
 from excel_to_act.views import studio_actions, studio_matrix, studio_matrix_native
 from excel_to_act.views.studio_live import Studio
+from test_studio_live import reconciliation_client, reconciliation_server, request_body
 
 
 @pytest.fixture
@@ -224,6 +228,7 @@ def test_scalar_matrix_runs_all_eight_steps_with_native_excel(scalar_model, monk
 
 @pytest.mark.parametrize("scalar_model,selector,second_reviewer", [
     (True, "Result", "human"), (False, "Model!B1", "human"), (True, "Result", "delegate"),
+    (True, "Result", "concurrent-plan"),
 ], indirect=["scalar_model"])
 def test_scalar_bundle_generation_and_reconciliation_without_excel(scalar_model, monkeypatch, selector,
                                                                    second_reviewer):
@@ -368,8 +373,8 @@ def _reconcile_scalar_matrix(root, monkeypatch, selector):
 
 
 def _exercise_isolated_delivery(root, monkeypatch, selector, compared, *, second_reviewer="human"):
-    def run(action):
-        return studio_actions.run_action(root, {"origin": "native"}, action, {}, None, print)
+    def run(action, **fields):
+        return studio_actions.run_action(root, {"origin": "native"}, action, fields, None, print)
 
     _approve(root, 5)
     with pytest.raises(ValueError, match="is synthetic"):
@@ -412,6 +417,9 @@ def _exercise_isolated_delivery(root, monkeypatch, selector, compared, *, second
             run("step6-deliver")
         _approve(root, 6)
         assert run("step7-report")["reason"] == "no effective delivery record"
+        if second_reviewer == "concurrent-plan":
+            _confirm_plan_during_readback(root, patch, run, candidate)
+            return
         delivery = _assert_pass(run("step6-deliver"))["delivery"]
         assert delivery["package_sha256"] == candidate["package_sha256"]
         assert delivery["readback"]["files"] == candidate["files"]
@@ -460,6 +468,73 @@ def _exercise_isolated_delivery(root, monkeypatch, selector, compared, *, second
                for revision in stage["revisions"] for receipt in revision["decisions"])
     with pytest.raises(ValueError, match="is synthetic"):
         seven_stage.require_delivery(root)
+
+
+def _confirm_plan_during_readback(root, monkeypatch, run, old_candidate):
+    before = workflow.load_workflow(root)[1]
+    old_design = workflow.current_revision(before, 3)
+    readback, resume = Event(), Event()
+    run_entry = seven_stage._run_entry
+
+    def read_existing_package(*args, **kwargs):
+        readback.set()
+        assert resume.wait(20)
+        return run_entry(*args, **kwargs)
+
+    with reconciliation_server(root.parent.parent, project=root.parent.name) as server:
+        fetch, page = reconciliation_client(server, project=root.parent.name)
+
+        def plan(action, **fields):
+            code, _, raw = fetch("/api/execution-plan", request_body(page, action=action, **fields))
+            assert code == 200, raw
+            return json.loads(raw)
+
+        settings = plan("open")["settings"]
+        settings["partitions"][0]["device"] = "gpu"
+        proof = plan("preview", settings=settings)["preview"]
+        with monkeypatch.context() as pause:
+            pause.setattr(seven_stage, "_run_entry", read_existing_package)
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                pending = executor.submit(run, "step6-deliver")
+                try:
+                    assert readback.wait(10)
+                    saved = plan("confirm", settings=settings, preview=proof)
+                    assert saved["revision"] == old_design["revision"] + 1
+                finally:
+                    resume.set()
+                with pytest.raises(ValueError, match="Workflow changed before publication"):
+                    pending.result()
+
+    _, current = workflow.load_workflow(root)
+    assert workflow.current_revision(current, 3)["revision"] == saved["revision"]
+    assert current["stages"]["3"]["revisions"][old_design["revision"] - 1] == old_design
+    assert current["delivery"] is None and current["delivery_history"] == before["delivery_history"]
+    assert [workflow.stage_status(root, current, step)["status"] for step in (3, 4, 5)] == [
+        "awaiting_confirmation", "stale", "stale",
+    ]
+    assert (root / "deliveries" / old_candidate["version"] / "model.py").is_file()
+    earlier_result_path, = (root / "deliveries" / ".readback" / old_candidate["version"]).glob("*.json")
+    with pytest.raises(ValueError, match="stage 3 is awaiting_confirmation"):
+        run("step6-deliver")
+
+    _approve(root, 3)
+    _assert_pass(run("calculation-plan"))
+    _assert_pass(run("step4-generate"))
+    _approve(root, 4)
+    compared = _assert_pass(run("step5-variations"))
+    assert workflow.read_json(root / compared["artifact"]["json"])["mismatch_count"] == 0
+    _approve(root, 5)
+    candidate = _assert_pass(run("step6-candidate", version="synthetic-replanned"))
+    _approve(root, 6)
+    restored = _assert_pass(run("step6-deliver"))["delivery"]
+    assert restored["version"] == "synthetic-replanned"
+    assert restored["readback"]["result_sha256"] == workflow.read_json(root / candidate["artifact"]["json"])[
+        "smoke"]["result_sha256"]
+    earlier_result = workflow.read_json(earlier_result_path)
+    current_result = workflow.read_json(Path(restored["readback"]["result_path"]))
+    assert current_result["targets"] == earlier_result["targets"] == {"Result": 12}
+    assert current_result["branch_hits"] == earlier_result["branch_hits"]
+    assert seven_stage.require_delivery(root) == restored
 
 
 @pytest.mark.parametrize("workers", [True, 0, -1, 5, 1.5])
