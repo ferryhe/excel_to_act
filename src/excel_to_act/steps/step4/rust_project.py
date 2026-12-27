@@ -3,10 +3,9 @@
 import math
 from pathlib import Path
 
-from openpyxl.utils.cell import get_column_letter
-
 from excel_to_act.steps import conversion_workflow as workflow
-from excel_to_act.steps.step3.calculation import ExcelError, _parse_reference
+from excel_to_act.steps.step3.calculation import ExcelError
+from excel_to_act.steps.step4.exact_case_schedule import range_cells, scalar_bindings, scheduled_cells
 from excel_to_act.steps.step4.modular_compiler import _address_key
 
 
@@ -29,14 +28,6 @@ def _literal(value):
     raise ValueError('the CPU subset requires a finite number, boolean, blank or Excel error')
 
 
-def _range_cells(ref):
-    if ref.min_col != ref.max_col and ref.min_row != ref.max_row:
-        raise ValueError(f'only a one-dimensional SUM range is supported: {ref.address}')
-    return [f'{ref.sheet.casefold()}!{get_column_letter(col)}{row}'
-            for row in range(ref.min_row, ref.max_row + 1)
-            for col in range(ref.min_col, ref.max_col + 1)]
-
-
 def _expression(node, read, name):
     kind, *args = node
     if kind == 'literal':
@@ -53,7 +44,7 @@ def _expression(node, read, name):
     if kind == 'call':
         op, children = args[:2]
         if op == 'SUM' and len(children) == 1 and children[0][0] == 'reference':
-            return 'sum(&[' + ', '.join(map(read, _range_cells(children[0][1]))) + '])'
+            return 'sum(&[' + ', '.join(map(read, range_cells(children[0][1]))) + '])'
         if op in ('IF', 'IFERROR', 'IFNA'):
             first, second, *rest = [_expression(child, read, name) for child in children]
             if op == 'IF':
@@ -66,35 +57,7 @@ def _expression(node, read, name):
 
 
 def _scheduled_cells(plan, formulas, edges):
-    order = {key: index for index, key in enumerate(plan['order'])}
-    groups = {key: group['objects'][0] for group in plan['recurrences'] for key in group['objects']}
-
-    def key(cell):
-        owner = cell['variable_id']
-        group = groups.get(owner)
-        indices = cell['indices']
-        if owner not in order or len(indices) > 1 or cell['role'] != 'ordinary_formula':
-            raise ValueError(f'{owner} at {cell["address"]}: unsupported Rust shape or formula binding')
-        if group and len(indices) != 1:
-            raise ValueError(f'{owner} at {cell["address"]}: ordered recurrence requires one logical row axis')
-        return order[group or owner], indices[0] if indices else 0, order[owner], cell['address']
-
-    cells = sorted(formulas, key=key)
-    slots = {cell['address']: index for index, cell in enumerate(cells)}
-    for edge in edges:
-        consumer = _address_key(edge['consumer'])
-        if consumer not in slots:
-            continue
-        owner = cells[slots[consumer]]['variable_id']
-        ref = _parse_reference(edge['prerequisite'], '')
-        try:
-            prerequisites = _range_cells(ref) if ref and ref.sheet else []
-        except ValueError as exc:
-            raise ValueError(f'{owner} at {consumer}: {exc}') from exc
-        for prerequisite in prerequisites:
-            if prerequisite in slots and slots[consumer] <= slots[prerequisite]:
-                raise ValueError(f'{owner} at {consumer}: reviewed row order reads {prerequisite} before it is available')
-    return cells, slots
+    return scheduled_cells(plan, formulas, edges, backend='Rust')
 
 
 def _case_source(plan, layout, case, programs, number):
@@ -115,8 +78,7 @@ def _case_source(plan, layout, case, programs, number):
         if address in raw and source_literal(*raw[address]) != source_literal(qualified, value):
             raise ValueError(f'Case {case["id"]}, source {qualified}: approved raw input differs from the case trace')
         raw[address] = (qualified, value)
-    bindings = {(item['variable_id'], tuple(item['indices'])): item['address']
-                for item in (*layout['raw_bindings'], *case['metadata']['fixed_raw_bindings'], *cells)}
+    bindings = scalar_bindings(layout, case['metadata'], cells)
     names = case['metadata']['named_bindings']
     lines = [f'fn run_{number}() -> Result<Vec<Value>, String> {{', '    let mut values: Vec<Value> = Vec::new();']
 

@@ -1,0 +1,51 @@
+"""Coordinates and dependency order shared by finite backend trials."""
+
+from openpyxl.utils.cell import get_column_letter
+
+from excel_to_act.steps.step3.calculation import _parse_reference
+from excel_to_act.steps.step4.modular_compiler import _address_key
+
+
+def range_cells(ref):
+    if ref.min_col != ref.max_col and ref.min_row != ref.max_row:
+        raise ValueError(f'only a one-dimensional SUM range is supported: {ref.address}')
+    return [f'{ref.sheet.casefold()}!{get_column_letter(col)}{row}'
+            for row in range(ref.min_row, ref.max_row + 1)
+            for col in range(ref.min_col, ref.max_col + 1)]
+
+
+def scheduled_cells(plan, formulas, edges, *, backend):
+    order = {key: index for index, key in enumerate(plan['order'])}
+    groups = {key: group['objects'][0] for group in plan['recurrences'] for key in group['objects']}
+
+    def key(cell):
+        owner = cell['variable_id']
+        group = groups.get(owner)
+        indices = cell['indices']
+        if owner not in order or len(indices) > 1 or cell['role'] != 'ordinary_formula':
+            raise ValueError(f'{owner} at {cell["address"]}: unsupported {backend} shape or formula binding')
+        if group and len(indices) != 1:
+            raise ValueError(f'{owner} at {cell["address"]}: ordered recurrence requires one logical row axis')
+        return order[group or owner], indices[0] if indices else 0, order[owner], cell['address']
+
+    cells = sorted(formulas, key=key)
+    slots = {cell['address']: index for index, cell in enumerate(cells)}
+    for edge in edges:
+        consumer = _address_key(edge['consumer'])
+        if consumer not in slots:
+            continue
+        owner = cells[slots[consumer]]['variable_id']
+        ref = _parse_reference(edge['prerequisite'], '')
+        try:
+            prerequisites = range_cells(ref) if ref and ref.sheet else []
+        except ValueError as exc:
+            raise ValueError(f'{owner} at {consumer}: {exc}') from exc
+        for prerequisite in prerequisites:
+            if prerequisite in slots and slots[consumer] <= slots[prerequisite]:
+                raise ValueError(f'{owner} at {consumer}: reviewed row order reads {prerequisite} before it is available')
+    return cells, slots
+
+
+def scalar_bindings(layout, metadata, cells):
+    return {(item['variable_id'], tuple(item['indices'])): item['address']
+            for item in (*layout['raw_bindings'], *metadata['fixed_raw_bindings'], *cells)}

@@ -80,8 +80,10 @@ function artifactPanelChoices(index:number,r:StudioReport,boundary:boolean) {
   if (progress) choices.progress=progressLabel;
   if (design && !choices.matrix) choices.matrix=t("输入、输出与情景","Inputs, outputs and cases");
   if (design && canEditExecutionPlan()) choices["execution-plan"]=t("执行计划","Execution plan");
-  if (r.stage===4 && data.origin==="native" && live.project && data.ontology)
+  if (r.stage===4 && data.origin==="native" && live.project && data.ontology) {
     choices.rust=t("Rust 实算与对账","Rust execution and comparison");
+    choices.gpu=t("GPU 实算与对账","GPU execution and comparison");
+  }
   return {choices,graph,design,automatic};
 }
 function artifactPanels(index:number,r:StudioReport,boundary:boolean) {
@@ -101,6 +103,7 @@ function artifactPanels(index:number,r:StudioReport,boundary:boolean) {
     ${design?'<section class="panel pad" data-pane="matrix"></section>':""}
     ${choices["execution-plan"]?'<section class="panel pad" data-pane="execution-plan"></section>':""}
     ${choices.rust?'<section class="panel pad" data-pane="rust"></section>':""}
+    ${choices.gpu?'<section class="panel pad" data-pane="gpu"></section>':""}
     ${r.revision && !automatic?`<section data-pane="json" class="panel pad json-tree"></section>
       <div data-pane="approvals">${approvals(r)}</div>`:""}`;
 }
@@ -131,8 +134,8 @@ function displayPane(kind:string, focus?:GraphNode) {
   for (const el of document.querySelectorAll<HTMLElement>("#main [data-pane]")) {
     el.hidden=el.dataset.pane!==kind;
     if (el.hidden || $("main").hidden) continue;
-    if (kind==="rust") {
-      void openRustTrial(el);
+    if (kind==="rust" || kind==="gpu") {
+      void openBackendTrial(el,kind);
       continue;
     }
     if (kind==="overview") paintDependencies(el,focus);
@@ -165,52 +168,85 @@ function displayPane(kind:string, focus?:GraphNode) {
   return true;
 }
 
-interface RustComparison {
-  output_id:string; selector:string; rust:unknown; excel:unknown; python:unknown;
+interface BackendComparison {
+  rust?:unknown; actual?:unknown; excel:unknown; python:unknown;
   excel_difference:number|null; python_difference:number|null; excel_status:string; python_status:string;
 }
-interface RustTrial {
+interface BackendTrial {
   status:string; message?:string; trial?:string;
-  build?:{status:string; message?:string; toolchain?:{rustc:string; target:string}};
-  run?:{status:string; message?:string; cases:{case_id:string; status:string; targets?:Record<string,unknown>}[]};
-  reconciliation?:{status:string; message?:string; cases:{case_id:string; outputs:RustComparison[]}[]};
+  build?:{status:string; message?:string; lowering_seconds?:number; device_setup_seconds?:number;
+    toolchain?:{rustc?:string; target?:string; device?:string;
+    pytorch?:string; cuda_toolkit?:string; precision?:string}};
+  run?:{status:string; message?:string; backend?:string; timing?:Record<string,number>;
+    partitions?:{id:string; device:string; actual:string|null; objects:string[]}[];
+    cases:{case_id:string; status:string; targets?:Record<string,unknown>}[]};
+  reconciliation?:{status:string; message?:string; cases:{case_id:string;
+    outputs:(BackendComparison&{selector:string; output_id:string})[];
+    cells?:(BackendComparison&{address:string})[]}[]};
 }
-async function openRustTrial(panel:HTMLElement) {
-  const path="/api/rust-trial";
+async function openBackendTrial(panel:HTMLElement, backend:"rust"|"gpu") {
+  const gpu=backend==="gpu", path=`/api/${backend}-trial`;
+  const title=gpu?t("GPU 实算与对账","GPU execution and comparison"):t("Rust 实算与对账","Rust execution and comparison");
   const status=(value:string)=>({missing:t("尚未运行","Pending"),running:t("运行中","Running"),
     pass:t("通过","Pass"),fail:t("失败","Fail"),blocked:t("受阻","Blocked"),stale:t("证据已失效","Stale"),
+    fallback:t("CPU 回退","CPU fallback"),
     interrupted:t("任务已中断","Interrupted")}[value]||value);
   const display=(value:unknown)=>value===null?"—":esc(JSON.stringify(value) ?? "—");
   const pending=document.createElement("p");
   pending.setAttribute("role","status");
-  pending.textContent=t("正在核验 Rust 证据…","Checking Rust evidence…");
+  pending.textContent=gpu?t("正在核验 GPU 证据…","Checking GPU evidence…"):t("正在核验 Rust 证据…","Checking Rust evidence…");
   panel.replaceChildren(pending);
   try {
-    const result=await api<RustTrial>(path,{...liveBinding(),action:"open"});
+    const result=await api<BackendTrial>(path,{...liveBinding(),action:"open"});
     if (!pending.isConnected) return;
     const {build,run,reconciliation}=result;
     const steps=[[t("构建","Build"),build],[t("运行","Run"),run],[t("对账","Comparison"),reconciliation]] as const;
-    panel.innerHTML=`<h2>${t("Rust 实算与对账","Rust execution and comparison")}</h2>
+    const blocked=jobBusy||result.status==="running"?"disabled":"";
+    const actual=gpu?(run?.backend==="cpu"?t("CPU 回退","CPU fallback"):"CUDA / CPU"):"Rust";
+    const values=(row:BackendComparison)=>`<td>${display(gpu?row.actual:row.rust)}</td><td>${display(row.excel)}</td>
+      <td>${display(row.excel_difference)} · ${esc(status(row.excel_status))}</td>
+      <td>${display(row.python)}</td><td>${display(row.python_difference)} · ${esc(status(row.python_status))}</td>`;
+    const table=(heading:string, rows:string)=>`<div class="matrix-table"><table><thead><tr><th scope="col">${heading}</th>
+      <th scope="col">${esc(actual)}</th><th scope="col">Excel</th><th scope="col">${gpu?t("与 Excel 的差值","Difference from Excel"):t("Rust − Excel 差值","Rust − Excel difference")}</th>
+      <th scope="col">Python</th><th scope="col">${gpu?t("与 Python 的差值","Difference from Python"):t("Rust − Python 差值","Rust − Python difference")}</th>
+      </tr></thead><tbody>${rows}</tbody></table></div>`;
+    const timing=run?.timing, toolchain=build?.toolchain;
+    const durations=timing?([
+      [t("代码生成","Code generation"),build?.lowering_seconds],
+      [t("设备初始化","Device setup"),build?.device_setup_seconds],
+      [t("主机到显卡","Host to device"),timing.host_to_device_seconds],
+      [t("首次内核调用（含编译或缓存加载）","First kernel call (includes compile or cache load)"),timing.first_kernel_call_seconds],
+      [t("后续 CUDA 计算","Subsequent CUDA compute"),timing.cuda_compute_seconds],
+      [t("显卡到主机","Device to host"),timing.device_to_host_seconds],
+      [t("CPU 计算","CPU compute"),timing.cpu_compute_seconds],
+      [t("端到端运行","End-to-end execution"),timing.end_to_end_seconds],
+    ] as const).filter(([,value])=>value!==undefined):[];
+    panel.innerHTML=`<h2>${esc(title)}</h2>
       <p role="status">${esc(status(result.status))}${result.message?` · ${esc(result.message)}`:""}</p>
-      <button type="button" class="primary" data-rust-run ${jobBusy||result.status==="running"?"disabled":""}>${t("构建、运行并对账","Build, run and compare")}</button>
+      <button type="button" class="primary" data-backend-run ${blocked}>${gpu?t("运行 CUDA 试算","Run CUDA trial"):t("构建、运行并对账","Build, run and compare")}</button>
+      ${gpu?`<button type="button" data-backend-run="cpu" ${blocked}>${t("使用已批准的 Python CPU 回退","Run approved Python CPU fallback")}</button>`:""}
       <ul>${steps.filter(([,record])=>record).map(([label,record])=>
         `<li>${esc(label)} · ${esc(status(record.status))}${record.message?` · ${esc(record.message)}`:""}</li>`).join("")}</ul>
-      ${build?.toolchain?`<p>${esc(build.toolchain.rustc.split("\n")[0])} · ${esc(build.toolchain.target)}</p>`:""}
+      ${toolchain?.rustc?`<p>${esc(toolchain.rustc.split("\n")[0])} · ${esc(toolchain.target)}</p>`:""}
+      ${toolchain?.device?`<p>${esc(toolchain.device)} · PyTorch ${esc(toolchain.pytorch)} · CUDA ${esc(toolchain.cuda_toolkit)} · ${esc(toolchain.precision)}</p>`:""}
+      ${run?.partitions?.length?`<ul>${run.partitions.map(part=>`<li>${esc(part.id)} · ${esc(part.device.toUpperCase())} →
+        ${esc(part.actual?.toUpperCase()||t("未执行","Unrun"))} · ${esc(part.objects.join(", "))}</li>`).join("")}</ul>`:""}
+      ${durations.length?`<p>${durations.map(([label,value])=>`${esc(label)} ${value?.toFixed(6)} s`).join(" · ")}</p>`:""}
       ${reconciliation?.cases.length?reconciliation.cases.map(item=>`<h3>${esc(item.case_id)}</h3>
-        <div class="matrix-table"><table><thead><tr><th scope="col">${t("输出","Output")}</th><th scope="col">Rust</th>
-          <th scope="col">Excel</th><th scope="col">${t("Rust − Excel 差值","Rust − Excel difference")}</th>
-          <th scope="col">Python</th><th scope="col">${t("Rust − Python 差值","Rust − Python difference")}</th></tr></thead>
-          <tbody>${item.outputs.map(row=>`<tr><th scope="row">${esc(row.selector)} · ${esc(row.output_id)}</th>
-          <td>${display(row.rust)}</td><td>${display(row.excel)}</td><td>${display(row.excel_difference)} · ${esc(status(row.excel_status))}</td>
-          <td>${display(row.python)}</td><td>${display(row.python_difference)} · ${esc(status(row.python_status))}</td></tr>`).join("")}</tbody></table></div>`).join(""):
+        ${table(t("输出","Output"),item.outputs.map(row=>`<tr><th scope="row">${esc(row.selector)} · ${esc(row.output_id)}</th>${values(row)}</tr>`).join(""))}
+        ${item.cells?.some(row=>row.excel_status!=="pass"||row.python_status!=="pass")?
+          `<details><summary>${t("公式单元格差异","Formula-cell mismatches")}</summary>${table(t("单元格","Cell"),item.cells
+            .filter(row=>row.excel_status!=="pass"||row.python_status!=="pass")
+            .map(row=>`<tr><th scope="row">${esc(row.address)}</th>${values(row)}</tr>`).join(""))}</details>`:""}`).join(""):
         (run?.cases||[]).map(item=>`<h3>${esc(item.case_id)} · ${esc(status(item.status))}</h3>
           <ul>${Object.entries(item.targets||{}).map(([key,value])=>`<li>${esc(key)} · ${display(value)}</li>`).join("")}</ul>`).join("")}
       ${result.trial?`<p>${t("本地证据目录","Local evidence folder")} · <code>${esc(result.trial)}</code></p>`:""}`;
-    panel.querySelector<HTMLButtonElement>("[data-rust-run]").onclick=()=>{
+    const buttons=panel.querySelectorAll<HTMLButtonElement>("[data-backend-run]");
+    buttons.forEach(button=>button.onclick=()=>{
       if (jobBusy) return;
-      panel.querySelector<HTMLButtonElement>("[data-rust-run]").disabled=true;
-      void startJob({route:path,label:t("Rust 实算与对账","Rust execution and comparison"),body:{action:"run"}});
-    };
+      buttons.forEach(item=>item.disabled=true);
+      void startJob({route:path,label:title,body:gpu?{action:"run",fallback:button.dataset.backendRun==="cpu"}:{action:"run"}});
+    });
   } catch (error) {
     if (pending.isConnected) panel.innerHTML=`<p role="alert">${esc((error as Error).message)}</p>`;
   }
@@ -296,8 +332,8 @@ async function openExecutionPlan(panel:HTMLElement) {
     panel.innerHTML=`<h2>${t("执行计划","Execution plan")} · R${revision}</h2>
       <p>${opened.saved?t("当前设计已保存执行计划。","This design has a saved execution plan."):
         t("可从本体依赖起草一份计划。","Draft a plan from the ontology prerequisites.")}</p>
-      <p>${t("CPU 和 GPU 记录目标设备。可使用已复核的 CPU 计划试跑 Rust。",
-        "CPU and GPU indicate the target device. A reviewed CPU plan can drive the Rust trial.")}</p>
+      <p>${t("CPU 和 GPU 记录目标设备。可使用批准的计划试跑 Rust 或 CUDA。",
+        "CPU and GPU indicate the target device. Approved plans can drive the Rust or CUDA trial.")}</p>
       ${executionContextMarkup(opened.context)}
       ${opened.plan?`<details><summary>${t("查看已保存的计划","View saved plan")}</summary>${executionResultMarkup(opened.plan)}</details>`:""}
       <fieldset data-plan-editor>

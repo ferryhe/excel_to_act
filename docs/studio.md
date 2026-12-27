@@ -55,7 +55,7 @@ Open **Execution plan** from the ontology or the **Display** menu in Step 3 afte
 
 Choose **Preview execution plan** to check the layout and see which saved evidence the change affects. **Confirm and submit this preview** creates a new Step 3 design revision for independent review and human approval. Open **Execution plan** again to inspect the settings saved with that revision. The workflow keeps the older reports and decisions. Its calculation classification and any generation and reconciliation evidence tied to the earlier design become stale.
 
-CPU and GPU labels record the intended target. A reviewed CPU plan can drive the Rust trial. The regular workflow generates Python and verifies results through its existing reconciliation steps. If a later semantic revision changes the calculation IDs or dependencies, the Step 3 report revalidates the saved settings. Update the settings in the revised design input or remove its optional `execution_plan` entry before starting a new plan from the new ontology.
+CPU and GPU labels record the intended target. An approved CPU plan can drive the Rust trial. A plan with eligible GPU calculations can drive the CUDA trial. The regular workflow generates Python and verifies results through its existing reconciliation steps. If a later semantic revision changes the calculation IDs or dependencies, the Step 3 report revalidates the saved settings. Update the settings in the revised design input or remove its optional `execution_plan` entry before starting a new plan from the new ontology.
 
 ## Select inputs and outputs and design scenarios
 
@@ -115,6 +115,16 @@ target/HOST_TARGET/debug/excel-to-act-model requests/0.json
 On Windows the executable has an `.exe` suffix. Pass an approved request as JSON. Changes to whitespace, object key order or string escaping are accepted when the parsed request matches an approved case. The trial uses and verifies the original saved request files for formal evidence. Each successful invocation emits the case ID and typed results under the approved output selectors. An Excel error is returned as `{"excel_error":"#DIV/0!"}`.
 
 The comparison section uses the current full Python and native Microsoft Excel case receipts. Each row reports the case, output identifier and selector, Rust, Excel and Python values, and signed Rust-minus-reference differences where the values are numeric. Matching uses the approved absolute and relative tolerances and the existing shape and Excel error rules. Missing evidence blocks comparison. A changed bound file or workflow revision makes the displayed result stale. Rebuild after restoring or refreshing that evidence. The Rust trial records its build, run and comparison results in its own directory. Python approvals and delivery continue through the regular workflow.
+
+## GPU execution and comparison
+
+In the model generation step, choose **GPU execution and comparison**, then **Run CUDA trial**. The trial uses the approved Step 3 execution plan, current classification, matching approved Python model and complete native Excel receipts for the same frozen cases. It uses CUDA-enabled PyTorch with Jiterator on the Studio server and binary64 on the selected NVIDIA device. PyTorch is optional for this trial.
+
+CUDA runs finite numeric scalar formulas with direct cell references, unary signs and `+`, `-` and `*`. Each kernel evaluates one formula across at least two approved scenarios with matching active formula coordinates. One formula can read up to eight distinct scalar coordinates. CPU work also supports a single static row or column `SUM`, and runs each approved recurrence in ascending order. Keep recurrence objects in a CPU partition. The trial blocks unsupported operations and shapes and identifies the affected calculation when available.
+
+The result displays the planned and actual device for each partition, the observed toolchain, synchronized timings and differences from Python and Excel at the approved tolerance. All active formula cells and named or direct-address outputs are compared. **Run approved Python CPU fallback** explicitly reruns the approved model in a separate process and records **CPU fallback** when it matches. A CUDA pass requires a completed real kernel and matching results. The generated kernels, checked revision, exact-case comparison and timings are saved under `workflow/gpu/trial-*`. Changed inputs, receipts or revisions invalidate the saved result. The normal Python workflow handles approvals and delivery.
+
+The [CUDA trial measurements](gpu-trial-measurement.md) record the tested model, hardware, transfer and runtime costs and replay commands.
 
 ## Native Excel evidence and tests
 

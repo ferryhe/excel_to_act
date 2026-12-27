@@ -823,15 +823,16 @@ class Studio:
             if not matrix or matrix["revision"] != body["revision"]:
                 raise ValueError("情景矩阵已更新，请刷新。")
             return matrix["inputs"]
-        if operation == "rust-trial" and body.get("action") == "open":
-            from excel_to_act.steps.step5.rust_trial import status
+        if operation in ("rust-trial", "gpu-trial") and body.get("action") == "open":
+            from excel_to_act.steps.step5 import gpu_trial, rust_trial
 
             if workflow.hash_file(root / workflow.MANIFEST_NAME) != body.get("manifest"):
                 raise ValueError("工作流已发生变化，请刷新")
             with self.lock:
                 job = self.jobs.get(self.active.get(root))
-                running = job is not None and job.operation == "rust-trial"
-            return status(root, running=running)
+                running = job is not None and job.operation == operation
+            backend = rust_trial if operation == "rust-trial" else gpu_trial
+            return backend.status(root, running=running)
         with self.lock:
             if root in self.active:
                 raise ValueError("当前项目有任务正在执行")
@@ -853,6 +854,17 @@ class Studio:
 
                 def trial(log):
                     return {"rustStatus": run(root, log, expected_manifest=live["manifest"])["status"]}
+
+                return self._start_operation(root, data, operation, body, execute=trial)
+            if operation == "gpu-trial" and body.get("action") == "run" and data["origin"] == "native":
+                from excel_to_act.steps.step5.gpu_trial import run
+
+                fallback = body.get("fallback", False)
+                if type(fallback) is not bool:
+                    raise ValueError("Choose whether to run the approved Python CPU fallback.")
+
+                def trial(log):
+                    return {"gpuStatus": run(root, log, expected_manifest=live["manifest"], fallback=fallback)["status"]}
 
                 return self._start_operation(root, data, operation, body, execute=trial)
             return self._start_operation(root, data, operation, body)
