@@ -158,6 +158,7 @@ jobs:
         run: |
           python -m pytest --junitxml="$RUNNER_TEMP/studio-browser.xml" \
             tests/test_execution_design.py::test_execution_plan_in_chromium \
+            tests/test_gpu_trial.py::test_studio_backend_trial_reenables_visible_pane_in_chromium \
             tests/test_studio_analysis.py \
             tests/test_studio_browser.py::test_studio_round_trip \
             tests/test_studio_browser.py::test_live_reconciliation_is_lazy_read_only_and_drops_outdated_responses \
