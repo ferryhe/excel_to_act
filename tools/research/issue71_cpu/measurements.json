@@ -1,0 +1,1585 @@
+{
+  "cold_full_detail_comparisons": {
+    "batch": {
+      "cases": 400,
+      "first_difference": null,
+      "formula_values": 626400,
+      "max_abs_vs_serial": 0.0,
+      "worst_vs_serial": null
+    },
+    "period": {
+      "cases": 400,
+      "first_difference": null,
+      "formula_values": 626400,
+      "max_abs_vs_serial": 0.0,
+      "worst_vs_serial": null
+    },
+    "serial": {
+      "cases": 400,
+      "first_difference": null,
+      "formula_values": 626400,
+      "max_abs_vs_serial": 0.0,
+      "worst_vs_serial": null
+    }
+  },
+  "decision": "stop",
+  "freeze": {
+    "assets": {
+      "design.json": "8bb47a789b4e191285da9f925886b6f12271c44e178e62ef0b4519d68e9aca12",
+      "experiment-axes.json": "884cbea4c865fd855f86e746f54243c2b1be77f7280d7911c74c9c8782657878",
+      "generated/bundle/family_manifest.json": "5aee8001b6cc4842fec84c240a262b9383443e7a9f1126e14b631dd934d4259b",
+      "generated/bundle/formula_families.py": "44332422c86b5c50592961b94d31eb70b58bb12d1d6c89166e7ec90fd0a56003",
+      "generated/bundle/input_adapter.py": "a6e65df6c8a32d8b8280aaba7c74d245234ea0c7d906232dae9d5786458566c7",
+      "generated/bundle/input_layout.json": "6f453ea88bd80c5faa410a3baadbb137febcb8c855b41197eba28750a02c72e5",
+      "generated/bundle/model.py": "b36a002f4bfdfaafb55766dd82572f15108d5c047fa37e18eb2430fcded77ec4",
+      "generated/bundle/model_manifest.json": "bd2d8c66106fa2c7606fce423b51629335ddea86642c5e076c51b7cb7c8751c2",
+      "generated/bundle/modular_runtime.py": "5edb27bf155113917090c5d172ca49e2c0f0f0c8918cb75b2dc58c4b65854965",
+      "generated/bundle/pricing.py": "b724d252b87c8523672658ef88cb6ce7730215a97e4fdbdd5f25dd812fe1b1cb",
+      "generated/bundle/source_map.json": "d46179c2f467aa409604b5dd13aeee05ab3dddfe919aa320180e21872b5eea73",
+      "generated/bundle/source_values.json": "54d2a5be8c21efc51f7f521bd6062a5fdb2b60b1e0713ab4fd6dd99aaeb6ceeb",
+      "native/formulas.json": "e4387e2dce1123b4a92dd12362fd9c02bc05e516afcb9627740cc4511c4c46bb",
+      "native/p001-s1.json": "1c78646fdf5bbb25f938a5f1aca1b542b888100e3602224020930443af0e666f",
+      "native/p001-s2.json": "06ded7ba987cd535e3599955b4128253eaeff94631b469f1a3f0f45c5698c4b3",
+      "native/p002-s1.json": "a1743f7b94b213ca6e1047fd0dc213133f0c7b1458ed3172acde7445f5aed09d",
+      "native/p002-s2.json": "14cb9969c1cdadb25ccfa1f8d129b6d918eb835bfaa5e00b6b5569c92dbe239c",
+      "native/provenance.json": "5ddcacc4adfc00d8e72fea9bc1da6aa5d392b1943651f91ee091bf4d552b5474",
+      "profile.json": "d92dfb382aa0fe21455ea1817e4e9429c015597c03c512a60e658b0729ad6ffb",
+      "research-interface.json": "711e300b40dad029d1d678340ae8e4cf9624c0768684d70bee68e78511818e49",
+      "term-life-issue71.xlsx": "72b2e7eb655746fcef0eb536f11c1e98d10b6722a0846be17a0bfd6fc1fbde27",
+      "trace.json": "2f85dfcaa93b5f0e4fa38faec21111feddf8b4a0c169a706b3441d6d7c2c10e1"
+    },
+    "config": {
+      "cases": 400,
+      "cold": "Popen start through exit, including import, validation, full write and pool exit",
+      "cold_ratio_max": 1.1,
+      "detail": "full",
+      "host_psutil_version": "7.2.2",
+      "memory": "sum of root and current descendants' working sets at one sample time",
+      "partitions": [
+        100,
+        100,
+        100,
+        100
+      ],
+      "peak_ratio_max": 1.1,
+      "periods": 120,
+      "sample_seconds": 0.01,
+      "shared_pages": "working sets can count shared physical pages more than once",
+      "tolerance": 1e-12,
+      "warm_calls": 5,
+      "warm_ratio_max": 0.8,
+      "workers": 4
+    },
+    "fixture_sha256": "39552bf26a91bd164f2906b15b77573a755c15d873478b9a66371082d059aaf5",
+    "frozen_utc": "2026-12-27T05:14:06Z",
+    "harness": {
+      "design.py": "64ebb46e84eef6f93cf61c8c34eb443566e013f8a25fd10e1c1f2c60cd35c4aa",
+      "measure.py": "3d57b2bba93461b5715052187623826a5cc1f88661da60c89e6d12113183f90b",
+      "period_batch.py": "88f1ad7993ab55844fc94e5c0c6d84ab884f4cd7896cadbc7e869a39750cc8cf",
+      "prepare.py": "3711069df7f85782b537bfe1985ec77b81f86bf2e2b58347fac9ede45af124a8",
+      "replay.py": "19b0fb152df84fcc66cdc67c1816a45bded81502049918bae1d0048f50702aee",
+      "verify.py": "7f5b56812a36d024e2fc413b80e1239c8fba0404d9b3b4be0ac136d1e02f89e2"
+    },
+    "host": {
+      "architecture": "AMD64",
+      "logical_cpus": 20,
+      "physical_cpus": 20,
+      "processor": "Intel64 Family 6 Model 198 Stepping 2, GenuineIntel",
+      "processor_name": "Intel(R) Core(TM) Ultra 7 265KF",
+      "ram_bytes": 34051989504,
+      "system": "Windows-10-10.0.26300-SP0"
+    },
+    "inputs": {
+      "large.json": "a0928aea70c4ec7ec492ec886b2a95d81c4e77b3b820b576f977b660f18ffd0e",
+      "small.json": "f36067dafbcfddb359f40844680bd9267798f85dcdf7001aaeacd3a7693d1266"
+    },
+    "python": {
+      "flags": [
+        "-I",
+        "-B",
+        "-S"
+      ],
+      "sha256": "5f7b89a612c9b8af1d6456cdfcd1dbe5ca630849e79aebced9bee9a6694952ec",
+      "version": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]"
+    },
+    "source_head": "c6ee6f3eaae8aa8f9a5b19e73566bb21cedbcf64",
+    "version": "issue71.term-life.cpu.v1"
+  },
+  "full_parity": true,
+  "large_full_detail_comparisons": {
+    "batch": {
+      "cases": 400,
+      "first_difference": null,
+      "formula_values": 626400,
+      "max_abs_vs_serial": 0.0,
+      "worst_vs_serial": null
+    },
+    "period": {
+      "cases": 400,
+      "first_difference": null,
+      "formula_values": 626400,
+      "max_abs_vs_serial": 0.0,
+      "worst_vs_serial": null
+    },
+    "serial": {
+      "cases": 400,
+      "first_difference": null,
+      "formula_values": 626400,
+      "max_abs_vs_serial": 0.0,
+      "worst_vs_serial": null
+    }
+  },
+  "native_provenance": {
+    "ask_to_update_links": false,
+    "calculation": "CalculateFullRebuild",
+    "capture_helper_sha256": "736326de64e8fbfa5b162e55f9d6a0ddfd3ff046a4e7530e903fd28988be71f6",
+    "capture_seconds": 61.27926030009985,
+    "capture_sha256": "3711069df7f85782b537bfe1985ec77b81f86bf2e2b58347fac9ede45af124a8",
+    "captured_utc": "2026-12-27T05:14:06+00:00",
+    "copy_sha256": "72b2e7eb655746fcef0eb536f11c1e98d10b6722a0846be17a0bfd6fc1fbde27",
+    "engine": "Microsoft Excel",
+    "excel_build": "20625.0",
+    "excel_version": "16.0",
+    "open_update_links": 0,
+    "opened_read_only": true,
+    "parent_fixture_sha256": "39552bf26a91bd164f2906b15b77573a755c15d873478b9a66371082d059aaf5",
+    "project_version": "0.1.0",
+    "source_sha256": "72b2e7eb655746fcef0eb536f11c1e98d10b6722a0846be17a0bfd6fc1fbde27"
+  },
+  "native_status": "pass",
+  "original_reports_sha256": {
+    "freeze.json": "2f700abb6fb4ca9fcbfd29755dc8bd7c1e7a70a7cbab007203dbe8e3bedcbd70",
+    "results.json": "df69e9b4ee58eca714d7930267d7be8690e275e969229892d6b3238d487eef67"
+  },
+  "performance": {
+    "actual_worker_comparison": true,
+    "gates": {
+      "cold": true,
+      "peak": false,
+      "warm": true
+    },
+    "paths": {
+      "batch": {
+        "actual_workers": [
+          4
+        ],
+        "api": {
+          "cold_timer_scope": null,
+          "main_pid": 15500,
+          "max_rss_sample": {
+            "duration": 0.025532300118356943,
+            "time": 1240211.34974675,
+            "total_bytes": 521564160,
+            "working_sets": {
+              "15500": 152829952,
+              "41048": 100397056,
+              "51044": 82726912,
+              "63808": 87764992,
+              "7388": 97845248
+            }
+          },
+          "process_end_to_end_seconds": null,
+          "rss_interval_seconds": {
+            "max": 0.03248045011423528,
+            "median": 0.017757699824869633,
+            "min": 0.011512000113725662
+          },
+          "rss_monitor_errors": [],
+          "rss_window": "api_window",
+          "samples": [
+            {
+              "api_window": [
+                1240204.6926912,
+                1240206.9183201
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 15500,
+              "mode": "batch",
+              "peak_working_set_bytes": 436195328,
+              "periods": 120,
+              "result_bytes": 37795489,
+              "result_sha256": "aeffcf9034073a3909efc42dbdb3f18bc487bc6897c4a786ebf190b096374ee6",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 114,
+              "sample": 0,
+              "seconds": 2.225601299898699,
+              "stats": {
+                "baseline_cases": 400,
+                "fallback_reasons": {},
+                "formula_reuses": 47820,
+                "formula_reuses_by_axes": {
+                  "P": 300,
+                  "T": 47520
+                },
+                "partitions": [
+                  100,
+                  100,
+                  100,
+                  100
+                ],
+                "request_reuses": 0,
+                "worker_pids": [
+                  7388,
+                  41048,
+                  51044,
+                  63808
+                ],
+                "workers_used": 4
+              },
+              "timer_scope": "batch_api",
+              "workers": 4
+            },
+            {
+              "api_window": [
+                1240207.4399685,
+                1240209.5494707
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 15500,
+              "mode": "batch",
+              "peak_working_set_bytes": 463548416,
+              "periods": 120,
+              "result_bytes": 37795489,
+              "result_sha256": "aeffcf9034073a3909efc42dbdb3f18bc487bc6897c4a786ebf190b096374ee6",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 112,
+              "sample": 1,
+              "seconds": 2.109457999933511,
+              "stats": {
+                "baseline_cases": 400,
+                "fallback_reasons": {},
+                "formula_reuses": 47820,
+                "formula_reuses_by_axes": {
+                  "P": 300,
+                  "T": 47520
+                },
+                "partitions": [
+                  100,
+                  100,
+                  100,
+                  100
+                ],
+                "request_reuses": 0,
+                "worker_pids": [
+                  7388,
+                  41048,
+                  51044,
+                  63808
+                ],
+                "workers_used": 4
+              },
+              "timer_scope": "batch_api",
+              "workers": 4
+            },
+            {
+              "api_window": [
+                1240210.0469188,
+                1240212.0011134
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 15500,
+              "mode": "batch",
+              "peak_working_set_bytes": 521564160,
+              "periods": 120,
+              "result_bytes": 37795489,
+              "result_sha256": "aeffcf9034073a3909efc42dbdb3f18bc487bc6897c4a786ebf190b096374ee6",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 104,
+              "sample": 2,
+              "seconds": 1.9541764000896364,
+              "stats": {
+                "baseline_cases": 400,
+                "fallback_reasons": {},
+                "formula_reuses": 47820,
+                "formula_reuses_by_axes": {
+                  "P": 300,
+                  "T": 47520
+                },
+                "partitions": [
+                  100,
+                  100,
+                  100,
+                  100
+                ],
+                "request_reuses": 0,
+                "worker_pids": [
+                  7388,
+                  41048,
+                  51044,
+                  63808
+                ],
+                "workers_used": 4
+              },
+              "timer_scope": "batch_api",
+              "workers": 4
+            },
+            {
+              "api_window": [
+                1240212.550434,
+                1240214.6392867
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 15500,
+              "mode": "batch",
+              "peak_working_set_bytes": 465850368,
+              "periods": 120,
+              "result_bytes": 37795489,
+              "result_sha256": "aeffcf9034073a3909efc42dbdb3f18bc487bc6897c4a786ebf190b096374ee6",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 111,
+              "sample": 3,
+              "seconds": 2.0888376000802964,
+              "stats": {
+                "baseline_cases": 400,
+                "fallback_reasons": {},
+                "formula_reuses": 47820,
+                "formula_reuses_by_axes": {
+                  "P": 300,
+                  "T": 47520
+                },
+                "partitions": [
+                  100,
+                  100,
+                  100,
+                  100
+                ],
+                "request_reuses": 0,
+                "worker_pids": [
+                  7388,
+                  41048,
+                  51044,
+                  63808
+                ],
+                "workers_used": 4
+              },
+              "timer_scope": "batch_api",
+              "workers": 4
+            },
+            {
+              "api_window": [
+                1240215.1567768,
+                1240217.1578657
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 15500,
+              "mode": "batch",
+              "peak_working_set_bytes": 509517824,
+              "periods": 120,
+              "result_bytes": 37795489,
+              "result_sha256": "aeffcf9034073a3909efc42dbdb3f18bc487bc6897c4a786ebf190b096374ee6",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 111,
+              "sample": 4,
+              "seconds": 2.0010460999328643,
+              "stats": {
+                "baseline_cases": 400,
+                "fallback_reasons": {},
+                "formula_reuses": 47820,
+                "formula_reuses_by_axes": {
+                  "P": 300,
+                  "T": 47520
+                },
+                "partitions": [
+                  100,
+                  100,
+                  100,
+                  100
+                ],
+                "request_reuses": 0,
+                "worker_pids": [
+                  7388,
+                  41048,
+                  51044,
+                  63808
+                ],
+                "workers_used": 4
+              },
+              "timer_scope": "batch_api",
+              "workers": 4
+            },
+            {
+              "api_window": [
+                1240217.6310343,
+                1240219.7034078
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 15500,
+              "mode": "batch",
+              "peak_working_set_bytes": 485814272,
+              "periods": 120,
+              "result_bytes": 37795489,
+              "result_sha256": "aeffcf9034073a3909efc42dbdb3f18bc487bc6897c4a786ebf190b096374ee6",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 111,
+              "sample": 5,
+              "seconds": 2.072356899967417,
+              "stats": {
+                "baseline_cases": 400,
+                "fallback_reasons": {},
+                "formula_reuses": 47820,
+                "formula_reuses_by_axes": {
+                  "P": 300,
+                  "T": 47520
+                },
+                "partitions": [
+                  100,
+                  100,
+                  100,
+                  100
+                ],
+                "request_reuses": 0,
+                "worker_pids": [
+                  7388,
+                  41048,
+                  51044,
+                  63808
+                ],
+                "workers_used": 4
+              },
+              "timer_scope": "batch_api",
+              "workers": 4
+            }
+          ]
+        },
+        "cold": {
+          "cold_timer_scope": "process_end_to_end",
+          "main_pid": 46128,
+          "max_rss_sample": {
+            "duration": 0.02408479992300272,
+            "time": 1240222.4097829,
+            "total_bytes": 442142720,
+            "working_sets": {
+              "30764": 33292288,
+              "46128": 249065472,
+              "50488": 33107968,
+              "59200": 33177600,
+              "62060": 93499392
+            }
+          },
+          "process_end_to_end_seconds": 2.857980400091037,
+          "rss_interval_seconds": {
+            "max": 0.028048699954524636,
+            "median": 0.01978130009956658,
+            "min": 0.012818300165235996
+          },
+          "rss_monitor_errors": [],
+          "rss_window": "process_end_to_end",
+          "samples": [
+            {
+              "api_window": [
+                1240220.3905913,
+                1240222.5995668
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 46128,
+              "mode": "batch",
+              "peak_working_set_bytes": 442142720,
+              "periods": 120,
+              "result_bytes": 37795489,
+              "result_sha256": "aeffcf9034073a3909efc42dbdb3f18bc487bc6897c4a786ebf190b096374ee6",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 142,
+              "sample": 0,
+              "seconds": 2.208965600002557,
+              "stats": {
+                "baseline_cases": 400,
+                "fallback_reasons": {},
+                "formula_reuses": 47820,
+                "formula_reuses_by_axes": {
+                  "P": 300,
+                  "T": 47520
+                },
+                "partitions": [
+                  100,
+                  100,
+                  100,
+                  100
+                ],
+                "request_reuses": 0,
+                "worker_pids": [
+                  30764,
+                  50488,
+                  59200,
+                  62060
+                ],
+                "workers_used": 4
+              },
+              "timer_scope": "batch_api",
+              "workers": 4
+            }
+          ]
+        },
+        "cold_seconds": 2.857980400091037,
+        "first_seconds": 2.225601299898699,
+        "peak_bytes": 521564160,
+        "result_bytes": 37795489,
+        "warm_median_seconds": 2.072356899967417,
+        "warm_range_seconds": [
+          1.9541764000896364,
+          2.109457999933511
+        ]
+      },
+      "period": {
+        "actual_workers": [
+          4
+        ],
+        "api": {
+          "cold_timer_scope": null,
+          "main_pid": 3964,
+          "max_rss_sample": {
+            "duration": 0.03185930009931326,
+            "time": 1240233.95656645,
+            "total_bytes": 604811264,
+            "working_sets": {
+              "22060": 74985472,
+              "25936": 74858496,
+              "3964": 305713152,
+              "62764": 74788864,
+              "67772": 74465280
+            }
+          },
+          "process_end_to_end_seconds": null,
+          "rss_interval_seconds": {
+            "max": 0.033813149901106954,
+            "median": 0.020062749972566962,
+            "min": 0.011201049899682403
+          },
+          "rss_monitor_errors": [],
+          "rss_window": "api_window",
+          "samples": [
+            {
+              "api_window": [
+                1240223.2498786,
+                1240224.7447586
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 3964,
+              "mode": "period",
+              "peak_working_set_bytes": 603545600,
+              "periods": 120,
+              "result_bytes": 37217889,
+              "result_sha256": "3cbe1572701f9b0093be90da6b25cd38fa1b4373f7238168f04127b628f4ca3e",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 70,
+              "sample": 0,
+              "seconds": 1.4948746000882238,
+              "stats": {
+                "baseline_cases": 0,
+                "fallback_reasons": {},
+                "formula_reuses": 0,
+                "formula_reuses_by_axes": {},
+                "partitions": [
+                  100,
+                  100,
+                  100,
+                  100
+                ],
+                "period_cases": 400,
+                "period_formula_cells": 624000,
+                "period_iterations": 48000,
+                "worker_pids": [
+                  22060,
+                  25936,
+                  62764,
+                  67772
+                ],
+                "workers_used": 4
+              },
+              "timer_scope": "batch_api",
+              "workers": 4
+            },
+            {
+              "api_window": [
+                1240225.2441306,
+                1240226.5912735
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 3964,
+              "mode": "period",
+              "peak_working_set_bytes": 588410880,
+              "periods": 120,
+              "result_bytes": 37217889,
+              "result_sha256": "3cbe1572701f9b0093be90da6b25cd38fa1b4373f7238168f04127b628f4ca3e",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 63,
+              "sample": 1,
+              "seconds": 1.3471345999278128,
+              "stats": {
+                "baseline_cases": 0,
+                "fallback_reasons": {},
+                "formula_reuses": 0,
+                "formula_reuses_by_axes": {},
+                "partitions": [
+                  100,
+                  100,
+                  100,
+                  100
+                ],
+                "period_cases": 400,
+                "period_formula_cells": 624000,
+                "period_iterations": 48000,
+                "worker_pids": [
+                  22060,
+                  25936,
+                  62764,
+                  67772
+                ],
+                "workers_used": 4
+              },
+              "timer_scope": "batch_api",
+              "workers": 4
+            },
+            {
+              "api_window": [
+                1240227.0578471,
+                1240228.3916297
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 3964,
+              "mode": "period",
+              "peak_working_set_bytes": 593879040,
+              "periods": 120,
+              "result_bytes": 37217889,
+              "result_sha256": "3cbe1572701f9b0093be90da6b25cd38fa1b4373f7238168f04127b628f4ca3e",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 59,
+              "sample": 2,
+              "seconds": 1.3337675998918712,
+              "stats": {
+                "baseline_cases": 0,
+                "fallback_reasons": {},
+                "formula_reuses": 0,
+                "formula_reuses_by_axes": {},
+                "partitions": [
+                  100,
+                  100,
+                  100,
+                  100
+                ],
+                "period_cases": 400,
+                "period_formula_cells": 624000,
+                "period_iterations": 48000,
+                "worker_pids": [
+                  22060,
+                  25936,
+                  62764,
+                  67772
+                ],
+                "workers_used": 4
+              },
+              "timer_scope": "batch_api",
+              "workers": 4
+            },
+            {
+              "api_window": [
+                1240228.8691992,
+                1240230.2012898
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 3964,
+              "mode": "period",
+              "peak_working_set_bytes": 589651968,
+              "periods": 120,
+              "result_bytes": 37217889,
+              "result_sha256": "3cbe1572701f9b0093be90da6b25cd38fa1b4373f7238168f04127b628f4ca3e",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 61,
+              "sample": 3,
+              "seconds": 1.332082999870181,
+              "stats": {
+                "baseline_cases": 0,
+                "fallback_reasons": {},
+                "formula_reuses": 0,
+                "formula_reuses_by_axes": {},
+                "partitions": [
+                  100,
+                  100,
+                  100,
+                  100
+                ],
+                "period_cases": 400,
+                "period_formula_cells": 624000,
+                "period_iterations": 48000,
+                "worker_pids": [
+                  22060,
+                  25936,
+                  62764,
+                  67772
+                ],
+                "workers_used": 4
+              },
+              "timer_scope": "batch_api",
+              "workers": 4
+            },
+            {
+              "api_window": [
+                1240230.6906256,
+                1240232.0955053
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 3964,
+              "mode": "period",
+              "peak_working_set_bytes": 593272832,
+              "periods": 120,
+              "result_bytes": 37217889,
+              "result_sha256": "3cbe1572701f9b0093be90da6b25cd38fa1b4373f7238168f04127b628f4ca3e",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 71,
+              "sample": 4,
+              "seconds": 1.404869900085032,
+              "stats": {
+                "baseline_cases": 0,
+                "fallback_reasons": {},
+                "formula_reuses": 0,
+                "formula_reuses_by_axes": {},
+                "partitions": [
+                  100,
+                  100,
+                  100,
+                  100
+                ],
+                "period_cases": 400,
+                "period_formula_cells": 624000,
+                "period_iterations": 48000,
+                "worker_pids": [
+                  22060,
+                  25936,
+                  62764,
+                  67772
+                ],
+                "workers_used": 4
+              },
+              "timer_scope": "batch_api",
+              "workers": 4
+            },
+            {
+              "api_window": [
+                1240232.5769401,
+                1240233.9767014
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 3964,
+              "mode": "period",
+              "peak_working_set_bytes": 604811264,
+              "periods": 120,
+              "result_bytes": 37217889,
+              "result_sha256": "3cbe1572701f9b0093be90da6b25cd38fa1b4373f7238168f04127b628f4ca3e",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 67,
+              "sample": 5,
+              "seconds": 1.399751199875027,
+              "stats": {
+                "baseline_cases": 0,
+                "fallback_reasons": {},
+                "formula_reuses": 0,
+                "formula_reuses_by_axes": {},
+                "partitions": [
+                  100,
+                  100,
+                  100,
+                  100
+                ],
+                "period_cases": 400,
+                "period_formula_cells": 624000,
+                "period_iterations": 48000,
+                "worker_pids": [
+                  22060,
+                  25936,
+                  62764,
+                  67772
+                ],
+                "workers_used": 4
+              },
+              "timer_scope": "batch_api",
+              "workers": 4
+            }
+          ]
+        },
+        "cold": {
+          "cold_timer_scope": "process_end_to_end",
+          "main_pid": 68092,
+          "max_rss_sample": {
+            "duration": 0.013289900030940771,
+            "time": 1240236.21135465,
+            "total_bytes": 588820480,
+            "working_sets": {
+              "28464": 74350592,
+              "54888": 74670080,
+              "65040": 75108352,
+              "67224": 74711040,
+              "68092": 289980416
+            }
+          },
+          "process_end_to_end_seconds": 2.1615438000299037,
+          "rss_interval_seconds": {
+            "max": 0.02995045017451048,
+            "median": 0.019165450241416693,
+            "min": 0.011631199857220054
+          },
+          "rss_monitor_errors": [],
+          "rss_window": "process_end_to_end",
+          "samples": [
+            {
+              "api_window": [
+                1240234.6501374,
+                1240236.1357433
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 68092,
+              "mode": "period",
+              "peak_working_set_bytes": 588820480,
+              "periods": 120,
+              "result_bytes": 37217889,
+              "result_sha256": "3cbe1572701f9b0093be90da6b25cd38fa1b4373f7238168f04127b628f4ca3e",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 110,
+              "sample": 0,
+              "seconds": 1.4855973001103848,
+              "stats": {
+                "baseline_cases": 0,
+                "fallback_reasons": {},
+                "formula_reuses": 0,
+                "formula_reuses_by_axes": {},
+                "partitions": [
+                  100,
+                  100,
+                  100,
+                  100
+                ],
+                "period_cases": 400,
+                "period_formula_cells": 624000,
+                "period_iterations": 48000,
+                "worker_pids": [
+                  28464,
+                  54888,
+                  65040,
+                  67224
+                ],
+                "workers_used": 4
+              },
+              "timer_scope": "batch_api",
+              "workers": 4
+            }
+          ]
+        },
+        "cold_seconds": 2.1615438000299037,
+        "first_seconds": 1.4948746000882238,
+        "peak_bytes": 604811264,
+        "result_bytes": 37217889,
+        "warm_median_seconds": 1.3471345999278128,
+        "warm_range_seconds": [
+          1.332082999870181,
+          1.404869900085032
+        ]
+      },
+      "serial": {
+        "actual_workers": [
+          0
+        ],
+        "api": {
+          "cold_timer_scope": null,
+          "main_pid": 53972,
+          "max_rss_sample": {
+            "duration": 0.019640800077468157,
+            "time": 1240196.2429257,
+            "total_bytes": 312799232,
+            "working_sets": {
+              "53972": 312799232
+            }
+          },
+          "process_end_to_end_seconds": null,
+          "rss_interval_seconds": {
+            "max": 0.03570475010201335,
+            "median": 0.02153897495009005,
+            "min": 0.011632799869403243
+          },
+          "rss_monitor_errors": [],
+          "rss_window": "api_window",
+          "samples": [
+            {
+              "api_window": [
+                1240150.6098153,
+                1240157.5426176
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 53972,
+              "mode": "serial",
+              "peak_working_set_bytes": 312115200,
+              "periods": 120,
+              "result_bytes": 37795489,
+              "result_sha256": "aeffcf9034073a3909efc42dbdb3f18bc487bc6897c4a786ebf190b096374ee6",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 310,
+              "sample": 0,
+              "seconds": 6.931857201969251,
+              "stats": {
+                "baseline_cases": 400,
+                "evaluator_pid": 53972,
+                "fallback_reasons": {},
+                "worker_pids": [],
+                "workers_used": 0
+              },
+              "timer_scope": "serial_api_cumulative",
+              "workers": 0
+            },
+            {
+              "api_window": [
+                1240158.1806054,
+                1240165.3537938
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 53972,
+              "mode": "serial",
+              "peak_working_set_bytes": 312479744,
+              "periods": 120,
+              "result_bytes": 37795489,
+              "result_sha256": "aeffcf9034073a3909efc42dbdb3f18bc487bc6897c4a786ebf190b096374ee6",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 337,
+              "sample": 1,
+              "seconds": 7.172225500224158,
+              "stats": {
+                "baseline_cases": 400,
+                "evaluator_pid": 53972,
+                "fallback_reasons": {},
+                "worker_pids": [],
+                "workers_used": 0
+              },
+              "timer_scope": "serial_api_cumulative",
+              "workers": 0
+            },
+            {
+              "api_window": [
+                1240166.0121582,
+                1240173.1874674
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 53972,
+              "mode": "serial",
+              "peak_working_set_bytes": 312561664,
+              "periods": 120,
+              "result_bytes": 37795489,
+              "result_sha256": "aeffcf9034073a3909efc42dbdb3f18bc487bc6897c4a786ebf190b096374ee6",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 322,
+              "sample": 2,
+              "seconds": 7.174423898104578,
+              "stats": {
+                "baseline_cases": 400,
+                "evaluator_pid": 53972,
+                "fallback_reasons": {},
+                "worker_pids": [],
+                "workers_used": 0
+              },
+              "timer_scope": "serial_api_cumulative",
+              "workers": 0
+            },
+            {
+              "api_window": [
+                1240173.816306,
+                1240180.8357745
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 53972,
+              "mode": "serial",
+              "peak_working_set_bytes": 312614912,
+              "periods": 120,
+              "result_bytes": 37795489,
+              "result_sha256": "aeffcf9034073a3909efc42dbdb3f18bc487bc6897c4a786ebf190b096374ee6",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 332,
+              "sample": 3,
+              "seconds": 7.018477701814845,
+              "stats": {
+                "baseline_cases": 400,
+                "evaluator_pid": 53972,
+                "fallback_reasons": {},
+                "worker_pids": [],
+                "workers_used": 0
+              },
+              "timer_scope": "serial_api_cumulative",
+              "workers": 0
+            },
+            {
+              "api_window": [
+                1240181.4763042,
+                1240188.530786
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 53972,
+              "mode": "serial",
+              "peak_working_set_bytes": 312242176,
+              "periods": 120,
+              "result_bytes": 37795489,
+              "result_sha256": "aeffcf9034073a3909efc42dbdb3f18bc487bc6897c4a786ebf190b096374ee6",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 331,
+              "sample": 4,
+              "seconds": 7.053558603627607,
+              "stats": {
+                "baseline_cases": 400,
+                "evaluator_pid": 53972,
+                "fallback_reasons": {},
+                "worker_pids": [],
+                "workers_used": 0
+              },
+              "timer_scope": "serial_api_cumulative",
+              "workers": 0
+            },
+            {
+              "api_window": [
+                1240189.1735436,
+                1240196.2513713
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 53972,
+              "mode": "serial",
+              "peak_working_set_bytes": 312799232,
+              "periods": 120,
+              "result_bytes": 37795489,
+              "result_sha256": "aeffcf9034073a3909efc42dbdb3f18bc487bc6897c4a786ebf190b096374ee6",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 325,
+              "sample": 5,
+              "seconds": 7.0768571987282485,
+              "stats": {
+                "baseline_cases": 400,
+                "evaluator_pid": 53972,
+                "fallback_reasons": {},
+                "worker_pids": [],
+                "workers_used": 0
+              },
+              "timer_scope": "serial_api_cumulative",
+              "workers": 0
+            }
+          ]
+        },
+        "cold": {
+          "cold_timer_scope": "process_end_to_end",
+          "main_pid": 40096,
+          "max_rss_sample": {
+            "duration": 0.0199925999622792,
+            "time": 1240203.9062197,
+            "total_bytes": 312397824,
+            "working_sets": {
+              "40096": 312397824
+            }
+          },
+          "process_end_to_end_seconds": 7.6730023000855,
+          "rss_interval_seconds": {
+            "max": 0.03618414979428053,
+            "median": 0.020202099927701056,
+            "min": 0.011597550241276622
+          },
+          "rss_monitor_errors": [],
+          "rss_window": "process_end_to_end",
+          "samples": [
+            {
+              "api_window": [
+                1240197.0126035,
+                1240203.9031876
+              ],
+              "case_count": 400,
+              "detail": "full",
+              "main_pid": 40096,
+              "mode": "serial",
+              "peak_working_set_bytes": 312397824,
+              "periods": 120,
+              "result_bytes": 37795489,
+              "result_sha256": "aeffcf9034073a3909efc42dbdb3f18bc487bc6897c4a786ebf190b096374ee6",
+              "rss_complete_tree_observed": true,
+              "rss_missing_pids": [],
+              "rss_samples": 377,
+              "sample": 0,
+              "seconds": 6.889661999884993,
+              "stats": {
+                "baseline_cases": 400,
+                "evaluator_pid": 40096,
+                "fallback_reasons": {},
+                "worker_pids": [],
+                "workers_used": 0
+              },
+              "timer_scope": "serial_api_cumulative",
+              "workers": 0
+            }
+          ]
+        },
+        "cold_seconds": 7.6730023000855,
+        "first_seconds": 6.931857201969251,
+        "peak_bytes": 312799232,
+        "result_bytes": 37795489,
+        "warm_median_seconds": 7.0768571987282485,
+        "warm_range_seconds": [
+          7.018477701814845,
+          7.174423898104578
+        ]
+      }
+    },
+    "ratios": {
+      "cold": 0.7563186227452962,
+      "peak": 1.1596104763026662,
+      "warm": 0.6500495160601889
+    }
+  },
+  "small_api": {
+    "batch": {
+      "cold_timer_scope": null,
+      "main_pid": 67260,
+      "process_end_to_end_seconds": null,
+      "rss_interval_seconds": {
+        "max": 0.029687299858778715,
+        "median": 0.023666625027544796,
+        "min": 0.013825949979946017
+      },
+      "rss_monitor_errors": [],
+      "rss_window": "api_window",
+      "samples": [
+        {
+          "api_window": [
+            1240148.8311944,
+            1240149.0162267
+          ],
+          "case_count": 4,
+          "detail": "full",
+          "main_pid": 67260,
+          "mode": "batch",
+          "peak_working_set_bytes": 133570560,
+          "periods": 120,
+          "result_bytes": 320905,
+          "result_sha256": "1070161ad879f47bf850fd631f2189d68b5d38c71350ea4d7f06de52c27975ae",
+          "rss_complete_tree_observed": true,
+          "rss_missing_pids": [],
+          "rss_samples": 9,
+          "sample": 0,
+          "seconds": 0.18502130010165274,
+          "stats": {
+            "baseline_cases": 4,
+            "fallback_reasons": {},
+            "formula_reuses": 0,
+            "formula_reuses_by_axes": {},
+            "partitions": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "request_reuses": 0,
+            "worker_pids": [
+              4460,
+              22508,
+              35676,
+              70084
+            ],
+            "workers_used": 4
+          },
+          "timer_scope": "batch_api",
+          "workers": 4
+        }
+      ]
+    },
+    "period": {
+      "cold_timer_scope": null,
+      "main_pid": 7428,
+      "process_end_to_end_seconds": null,
+      "rss_interval_seconds": {
+        "max": 0.02373179979622364,
+        "median": 0.015897000092081726,
+        "min": 0.014042450115084648
+      },
+      "rss_monitor_errors": [],
+      "rss_window": "api_window",
+      "samples": [
+        {
+          "api_window": [
+            1240149.1461645,
+            1240149.3061183
+          ],
+          "case_count": 4,
+          "detail": "full",
+          "main_pid": 7428,
+          "mode": "period",
+          "peak_working_set_bytes": 133656576,
+          "periods": 120,
+          "result_bytes": 315129,
+          "result_sha256": "8f286b2c18935bb9866f48789b7c07676b3ece816295939d9cec7a062a21a99f",
+          "rss_complete_tree_observed": true,
+          "rss_missing_pids": [],
+          "rss_samples": 10,
+          "sample": 0,
+          "seconds": 0.1599506998900324,
+          "stats": {
+            "baseline_cases": 0,
+            "fallback_reasons": {},
+            "formula_reuses": 0,
+            "formula_reuses_by_axes": {},
+            "partitions": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "period_cases": 4,
+            "period_formula_cells": 6240,
+            "period_iterations": 480,
+            "worker_pids": [
+              1356,
+              16448,
+              19644,
+              56968
+            ],
+            "workers_used": 4
+          },
+          "timer_scope": "batch_api",
+          "workers": 4
+        }
+      ]
+    },
+    "serial": {
+      "cold_timer_scope": null,
+      "main_pid": 67648,
+      "process_end_to_end_seconds": null,
+      "rss_interval_seconds": {
+        "max": 0.023739449912682176,
+        "median": 0.02164920000359416,
+        "min": 0.01781899994239211
+      },
+      "rss_monitor_errors": [],
+      "rss_window": "api_window",
+      "samples": [
+        {
+          "api_window": [
+            1240148.6378406,
+            1240148.7055358
+          ],
+          "case_count": 4,
+          "detail": "full",
+          "main_pid": 67648,
+          "mode": "serial",
+          "peak_working_set_bytes": 26226688,
+          "periods": 120,
+          "result_bytes": 320905,
+          "result_sha256": "1070161ad879f47bf850fd631f2189d68b5d38c71350ea4d7f06de52c27975ae",
+          "rss_complete_tree_observed": true,
+          "rss_missing_pids": [],
+          "rss_samples": 4,
+          "sample": 0,
+          "seconds": 0.06765910005196929,
+          "stats": {
+            "baseline_cases": 4,
+            "evaluator_pid": 67648,
+            "fallback_reasons": {},
+            "worker_pids": [],
+            "workers_used": 0
+          },
+          "timer_scope": "serial_api_cumulative",
+          "workers": 0
+        }
+      ]
+    }
+  },
+  "small_native_comparisons": {
+    "batch": {
+      "cases": 4,
+      "first_difference": null,
+      "formula_values": 6264,
+      "max_abs_vs_serial": 0.0,
+      "native": {
+        "cases": [
+          {
+            "case_id": "p001-s1",
+            "exact": 1566,
+            "max_abs": 0.0,
+            "max_address": "Main!B100",
+            "mismatches": [],
+            "status": "pass",
+            "within_tolerance": 0
+          },
+          {
+            "case_id": "p001-s2",
+            "exact": 1566,
+            "max_abs": 0.0,
+            "max_address": "Main!B100",
+            "mismatches": [],
+            "status": "pass",
+            "within_tolerance": 0
+          },
+          {
+            "case_id": "p002-s1",
+            "exact": 1565,
+            "max_abs": 7.275957614183426e-12,
+            "max_address": "Main!L14",
+            "mismatches": [],
+            "status": "pass",
+            "within_tolerance": 1
+          },
+          {
+            "case_id": "p002-s2",
+            "exact": 1566,
+            "max_abs": 0.0,
+            "max_address": "Main!B100",
+            "mismatches": [],
+            "status": "pass",
+            "within_tolerance": 0
+          }
+        ],
+        "first_difference": null,
+        "max_abs": 7.275957614183426e-12
+      },
+      "worst_vs_serial": null
+    },
+    "period": {
+      "cases": 4,
+      "first_difference": null,
+      "formula_values": 6264,
+      "max_abs_vs_serial": 0.0,
+      "native": {
+        "cases": [
+          {
+            "case_id": "p001-s1",
+            "exact": 1566,
+            "max_abs": 0.0,
+            "max_address": "Main!B100",
+            "mismatches": [],
+            "status": "pass",
+            "within_tolerance": 0
+          },
+          {
+            "case_id": "p001-s2",
+            "exact": 1566,
+            "max_abs": 0.0,
+            "max_address": "Main!B100",
+            "mismatches": [],
+            "status": "pass",
+            "within_tolerance": 0
+          },
+          {
+            "case_id": "p002-s1",
+            "exact": 1565,
+            "max_abs": 7.275957614183426e-12,
+            "max_address": "Main!L14",
+            "mismatches": [],
+            "status": "pass",
+            "within_tolerance": 1
+          },
+          {
+            "case_id": "p002-s2",
+            "exact": 1566,
+            "max_abs": 0.0,
+            "max_address": "Main!B100",
+            "mismatches": [],
+            "status": "pass",
+            "within_tolerance": 0
+          }
+        ],
+        "first_difference": null,
+        "max_abs": 7.275957614183426e-12
+      },
+      "worst_vs_serial": null
+    },
+    "serial": {
+      "cases": 4,
+      "first_difference": null,
+      "formula_values": 6264,
+      "max_abs_vs_serial": 0.0,
+      "native": {
+        "cases": [
+          {
+            "case_id": "p001-s1",
+            "exact": 1566,
+            "max_abs": 0.0,
+            "max_address": "Main!B100",
+            "mismatches": [],
+            "status": "pass",
+            "within_tolerance": 0
+          },
+          {
+            "case_id": "p001-s2",
+            "exact": 1566,
+            "max_abs": 0.0,
+            "max_address": "Main!B100",
+            "mismatches": [],
+            "status": "pass",
+            "within_tolerance": 0
+          },
+          {
+            "case_id": "p002-s1",
+            "exact": 1565,
+            "max_abs": 7.275957614183426e-12,
+            "max_address": "Main!L14",
+            "mismatches": [],
+            "status": "pass",
+            "within_tolerance": 1
+          },
+          {
+            "case_id": "p002-s2",
+            "exact": 1566,
+            "max_abs": 0.0,
+            "max_address": "Main!B100",
+            "mismatches": [],
+            "status": "pass",
+            "within_tolerance": 0
+          }
+        ],
+        "first_difference": null,
+        "max_abs": 7.275957614183426e-12
+      },
+      "worst_vs_serial": null
+    }
+  },
+  "state_and_fallback_checks": {
+    "mixed": {
+      "baseline_cases": 3,
+      "fallback_reasons": {
+        "cross_case_dependency": 1,
+        "unconfirmed_axes": 1,
+        "unsupported_operations": 1
+      },
+      "formula_reuses": 121,
+      "formula_reuses_by_axes": {
+        "P": 1,
+        "T": 120
+      },
+      "partitions": [
+        2,
+        2
+      ],
+      "period_cases": 1,
+      "period_formula_cells": 1560,
+      "period_iterations": 120,
+      "worker_pids": [
+        4848,
+        30340
+      ],
+      "workers_used": 2
+    },
+    "numeric": {
+      "baseline_cases": 1,
+      "fallback_error_code": "#DIV/0!",
+      "fallback_reasons": {
+        "unsupported_numeric_domain:discount_rate": 1
+      },
+      "formula_reuses": 0,
+      "formula_reuses_by_axes": {},
+      "partitions": [
+        2
+      ],
+      "period_cases": 1,
+      "period_formula_cells": 1560,
+      "period_iterations": 120,
+      "worker_pids": [
+        61908
+      ],
+      "workers_used": 1
+    },
+    "rejected": [
+      "out of range",
+      "duplicate case",
+      "wrong replay version",
+      "altered replay requests",
+      "missing formula mapping in both generated and experimental routes"
+    ],
+    "state_sequences": [
+      "A-B-A",
+      "reverse",
+      "repeat"
+    ],
+    "workers": {
+      "1": {
+        "baseline_cases": 0,
+        "fallback_reasons": {},
+        "formula_reuses": 0,
+        "formula_reuses_by_axes": {},
+        "partitions": [
+          4
+        ],
+        "period_cases": 4,
+        "period_formula_cells": 6240,
+        "period_iterations": 480,
+        "worker_pids": [
+          61908
+        ],
+        "workers_used": 1
+      },
+      "2": {
+        "baseline_cases": 0,
+        "fallback_reasons": {},
+        "formula_reuses": 0,
+        "formula_reuses_by_axes": {},
+        "partitions": [
+          2,
+          2
+        ],
+        "period_cases": 4,
+        "period_formula_cells": 6240,
+        "period_iterations": 480,
+        "worker_pids": [
+          48156,
+          58304
+        ],
+        "workers_used": 2
+      },
+      "4": {
+        "baseline_cases": 0,
+        "fallback_reasons": {},
+        "formula_reuses": 0,
+        "formula_reuses_by_axes": {},
+        "partitions": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "period_cases": 4,
+        "period_formula_cells": 6240,
+        "period_iterations": 480,
+        "worker_pids": [
+          55220,
+          64844,
+          68344,
+          71452
+        ],
+        "workers_used": 4
+      }
+    }
+  }
+}
