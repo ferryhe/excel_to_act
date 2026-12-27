@@ -34,6 +34,7 @@ htmlcov/
 .studio.sqlite3-wal
 .*-studio-evidence/
 **/workflow/studio-work/
+**/workflow/rust/
 
 # Keep source workbooks out of version control; curated examples and test fixtures are explicit exceptions.
 *.xlsx

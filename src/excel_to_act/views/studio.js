@@ -2630,6 +2630,14 @@ function updateJob(state) {
     if (reviewBoundary)
         sessionStorage.removeItem(viewKey + ".reviewJob");
     jobId = undefined;
+    if (state.status === "done" && state.result?.rustStatus !== undefined) {
+        setJobBusy(false);
+        $("live-job").hidden = true;
+        const panel = document.querySelector('[data-pane="rust"]');
+        if (panel && !panel.hidden && !$("main").hidden)
+            void openRustTrial(panel);
+        return;
+    }
     if (discovery) {
         sessionStorage.removeItem(jobKey(live.project));
         page = "review";
@@ -3389,7 +3397,7 @@ function changeStudioLanguage() {
         drawActionPlan();
     }
 }
-const studioArtifactViews = new Set(["report", "json", "approvals", "evidence", "submitted", "matrix", "overview", "execution-plan"]);
+const studioArtifactViews = new Set(["report", "json", "approvals", "evidence", "submitted", "matrix", "overview", "execution-plan", "rust"]);
 function isStudioView(view) {
     return studioArtifactViews.has(view) || ["graph", "excel", "boundary"].includes(view);
 }
@@ -5888,6 +5896,8 @@ function artifactPanelChoices(index, r, boundary) {
         choices.matrix = t("输入、输出与情景", "Inputs, outputs and cases");
     if (design && canEditExecutionPlan())
         choices["execution-plan"] = t("执行计划", "Execution plan");
+    if (r.stage === 4 && data.origin === "native" && live.project && data.ontology)
+        choices.rust = t("Rust 实算与对账", "Rust execution and comparison");
     return { choices, graph, design, automatic };
 }
 function artifactPanels(index, r, boundary) {
@@ -5907,6 +5917,7 @@ function artifactPanels(index, r, boundary) {
     ${choices.replay ? '<section class="panel pad" data-pane="replay"></section>' : ""}
     ${design ? '<section class="panel pad" data-pane="matrix"></section>' : ""}
     ${choices["execution-plan"] ? '<section class="panel pad" data-pane="execution-plan"></section>' : ""}
+    ${choices.rust ? '<section class="panel pad" data-pane="rust"></section>' : ""}
     ${r.revision && !automatic ? `<section data-pane="json" class="panel pad json-tree"></section>
       <div data-pane="approvals">${approvals(r)}</div>` : ""}`;
 }
@@ -5940,10 +5951,12 @@ function displayPane(kind, focus) {
     const r = boundaryView ? data.inputBoundary : stageReport(Number(page));
     for (const el of document.querySelectorAll("#main [data-pane]")) {
         el.hidden = el.dataset.pane !== kind;
-        if (el.hidden)
+        if (el.hidden || $("main").hidden)
             continue;
-        if ($("main").hidden)
+        if (kind === "rust") {
+            void openRustTrial(el);
             continue;
+        }
         if (kind === "overview")
             paintDependencies(el, focus);
         if (el.dataset.ready)
@@ -5984,6 +5997,49 @@ function displayPane(kind, focus) {
             void openExecutionPlan(el);
     }
     return true;
+}
+async function openRustTrial(panel) {
+    const path = "/api/rust-trial";
+    const status = (value) => ({ missing: t("尚未运行", "Pending"), running: t("运行中", "Running"),
+        pass: t("通过", "Pass"), fail: t("失败", "Fail"), blocked: t("受阻", "Blocked"), stale: t("证据已失效", "Stale"),
+        interrupted: t("任务已中断", "Interrupted") }[value] || value);
+    const display = (value) => value === null ? "—" : esc(JSON.stringify(value) ?? "—");
+    const pending = document.createElement("p");
+    pending.setAttribute("role", "status");
+    pending.textContent = t("正在核验 Rust 证据…", "Checking Rust evidence…");
+    panel.replaceChildren(pending);
+    try {
+        const result = await api(path, { ...liveBinding(), action: "open" });
+        if (!pending.isConnected)
+            return;
+        const { build, run, reconciliation } = result;
+        const steps = [[t("构建", "Build"), build], [t("运行", "Run"), run], [t("对账", "Comparison"), reconciliation]];
+        panel.innerHTML = `<h2>${t("Rust 实算与对账", "Rust execution and comparison")}</h2>
+      <p role="status">${esc(status(result.status))}${result.message ? ` · ${esc(result.message)}` : ""}</p>
+      <button type="button" class="primary" data-rust-run ${jobBusy || result.status === "running" ? "disabled" : ""}>${t("构建、运行并对账", "Build, run and compare")}</button>
+      <ul>${steps.filter(([, record]) => record).map(([label, record]) => `<li>${esc(label)} · ${esc(status(record.status))}${record.message ? ` · ${esc(record.message)}` : ""}</li>`).join("")}</ul>
+      ${build?.toolchain ? `<p>${esc(build.toolchain.rustc.split("\n")[0])} · ${esc(build.toolchain.target)}</p>` : ""}
+      ${reconciliation?.cases.length ? reconciliation.cases.map(item => `<h3>${esc(item.case_id)}</h3>
+        <div class="matrix-table"><table><thead><tr><th scope="col">${t("输出", "Output")}</th><th scope="col">Rust</th>
+          <th scope="col">Excel</th><th scope="col">${t("Rust − Excel 差值", "Rust − Excel difference")}</th>
+          <th scope="col">Python</th><th scope="col">${t("Rust − Python 差值", "Rust − Python difference")}</th></tr></thead>
+          <tbody>${item.outputs.map(row => `<tr><th scope="row">${esc(row.selector)} · ${esc(row.output_id)}</th>
+          <td>${display(row.rust)}</td><td>${display(row.excel)}</td><td>${display(row.excel_difference)} · ${esc(status(row.excel_status))}</td>
+          <td>${display(row.python)}</td><td>${display(row.python_difference)} · ${esc(status(row.python_status))}</td></tr>`).join("")}</tbody></table></div>`).join("") :
+            (run?.cases || []).map(item => `<h3>${esc(item.case_id)} · ${esc(status(item.status))}</h3>
+          <ul>${Object.entries(item.targets || {}).map(([key, value]) => `<li>${esc(key)} · ${display(value)}</li>`).join("")}</ul>`).join("")}
+      ${result.trial ? `<p>${t("本地证据目录", "Local evidence folder")} · <code>${esc(result.trial)}</code></p>` : ""}`;
+        panel.querySelector("[data-rust-run]").onclick = () => {
+            if (jobBusy)
+                return;
+            panel.querySelector("[data-rust-run]").disabled = true;
+            void startJob({ route: path, label: t("Rust 实算与对账", "Rust execution and comparison"), body: { action: "run" } });
+        };
+    }
+    catch (error) {
+        if (pending.isConnected)
+            panel.innerHTML = `<p role="alert">${esc(error.message)}</p>`;
+    }
 }
 function canEditExecutionPlan() {
     const design = data.stages[2];
@@ -6041,7 +6097,7 @@ async function openExecutionPlan(panel) {
         panel.innerHTML = `<h2>${t("执行计划", "Execution plan")} · R${revision}</h2>
       <p>${opened.saved ? t("当前设计已保存执行计划。", "This design has a saved execution plan.") :
             t("可从本体依赖起草一份计划。", "Draft a plan from the ontology prerequisites.")}</p>
-      <p>${t("CPU 和 GPU 仅记录规划意图。执行与对账仍使用现有的 Python 流程。", "CPU and GPU record planning intent. Execution and reconciliation use the existing Python workflow.")}</p>
+      <p>${t("CPU 和 GPU 记录目标设备。可使用已复核的 CPU 计划试跑 Rust。", "CPU and GPU indicate the target device. A reviewed CPU plan can drive the Rust trial.")}</p>
       ${executionContextMarkup(opened.context)}
       ${opened.plan ? `<details><summary>${t("查看已保存的计划", "View saved plan")}</summary>${executionResultMarkup(opened.plan)}</details>` : ""}
       <fieldset data-plan-editor>

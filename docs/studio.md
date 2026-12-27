@@ -55,7 +55,7 @@ Open **Execution plan** from the ontology or the **Display** menu in Step 3 afte
 
 Choose **Preview execution plan** to check the layout and see which saved evidence the change affects. **Confirm and submit this preview** creates a new Step 3 design revision for independent review and human approval. Open **Execution plan** again to inspect the settings saved with that revision. The workflow keeps the older reports and decisions. Its calculation classification and any generation and reconciliation evidence tied to the earlier design become stale.
 
-CPU and GPU labels record the intended target. The current workflow continues to generate Python and verify results through its existing reconciliation steps. A new configuration is optional. If a later semantic revision changes the calculation IDs or dependencies, the Step 3 report revalidates the saved settings. Update the settings in the revised design input or remove its optional `execution_plan` entry before starting a new plan from the new ontology.
+CPU and GPU labels record the intended target. A reviewed CPU plan can drive the Rust trial. The regular workflow generates Python and verifies results through its existing reconciliation steps. If a later semantic revision changes the calculation IDs or dependencies, the Step 3 report revalidates the saved settings. Update the settings in the revised design input or remove its optional `execution_plan` entry before starting a new plan from the new ontology.
 
 ## Select inputs and outputs and design scenarios
 
@@ -97,7 +97,24 @@ Codex actions use the installed, signed-in Codex CLI. Only send content approved
 
 The language switch applies to the workspace, progress indicators and new Codex requests across tabs on the same local service. In live projects, visible Codex feedback in another language is translated on demand using the signed-in Codex CLI. The project caches translations locally. Use **Original** to check the source wording. Changing the display language preserves workbook names, formulas, user input, original reports and approval records. The editor retains the original draft wording until you change it. Offline snapshots and simulated projects do not make automatic translation requests.
 
-The TypeScript sources live in [web/studio](../web/studio). Run `npm ci` and `npm run build` after editing them, and include the emitted `studio.js` in the wheel. The service and conversion engines use Python. Future Rust and GPU compilation and scheduling belong in the reviewed execution design. The annotation editor preserves this structure without changing program logic.
+The TypeScript sources live in [web/studio](../web/studio). Run `npm ci` and `npm run build` after editing them, and include the emitted `studio.js` in the wheel.
+
+## Rust execution and comparison
+
+In the model generation step, choose **Rust execution and comparison**, then **Build, run and compare**. The trial uses a saved and approved Step 3 CPU execution plan, current calculation classification, and the matching approved Python model with a frozen exact-case matrix. Put `cargo` and `rustc` on the Studio server's PATH. The build uses Cargo's locked dependencies for the local `rustc` host target. The first build may need registry access for the pinned JSON parser and its dependencies. The compile section reports the toolchain version and target.
+
+The first subset covers scalar finite numbers, booleans, blanks and Excel errors, static cell references, scalar names, `+`, `-`, `*`, `/`, unary sign and percent, and numeric comparisons. `SUM` accepts one static row or column range. `IF`, `IFERROR` and `IFNA` evaluate only the selected arm. The project executes scalar and one-dimensional formula coordinates in the reviewed order, including ascending recurrence rows with their bound seeds. The trial supports both named and direct-address scalar outputs. Text operations, external producers, dynamic references, lookups, arrays, multi-dimensional calculations, broader request domains and GPU partitions are outside this subset.
+
+Each trial creates a standalone `project` under the displayed `workflow/rust/trial-*` directory. It includes the frozen public request JSON files and a revision record with the design, classification, generation, case evidence, toolchain target and project file hashes. Use the recorded toolchain to rebuild and run it on the stated host.
+
+```text
+cargo build --locked --target HOST_TARGET
+target/HOST_TARGET/debug/excel-to-act-model requests/0.json
+```
+
+On Windows the executable has an `.exe` suffix. Pass an approved request as JSON. Changes to whitespace, object key order or string escaping are accepted when the parsed request matches an approved case. The trial uses and verifies the original saved request files for formal evidence. Each successful invocation emits the case ID and typed results under the approved output selectors. An Excel error is returned as `{"excel_error":"#DIV/0!"}`.
+
+The comparison section uses the current full Python and native Microsoft Excel case receipts. Each row reports the case, output identifier and selector, Rust, Excel and Python values, and signed Rust-minus-reference differences where the values are numeric. Matching uses the approved absolute and relative tolerances and the existing shape and Excel error rules. Missing evidence blocks comparison. A changed bound file or workflow revision makes the displayed result stale. Rebuild after restoring or refreshing that evidence. The Rust trial records its build, run and comparison results in its own directory. Python approvals and delivery continue through the regular workflow.
 
 ## Native Excel evidence and tests
 

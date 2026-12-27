@@ -1211,7 +1211,7 @@ document.addEventListener("click", e=>{
     }
   }
 });
-interface JobResult { project?: string; ontologyReady?: boolean; markdown?: string; answer?: string; revision?:number; retryPrompt?:string; artifact?:{json_sha256:string; md_sha256:string} }
+interface JobResult { project?: string; ontologyReady?: boolean; markdown?: string; answer?: string; revision?:number; retryPrompt?:string; rustStatus?:string; artifact?:{json_sha256:string; md_sha256:string} }
 interface JobState {
   status: "running" | "pausing" | "done" | "error" | "paused"; logs: string[]; elapsed?: number;
   progress?: {phase:"boundary"|"analysis"|"excel"|"trace"|"mapping"|"design"|"discovery"; completed?:number; total?:number; caseId?:string;
@@ -1551,6 +1551,13 @@ function updateJob(state: JobState) {
   if (reconciliation) live.reconciliationJob=undefined;
   if (reviewBoundary) sessionStorage.removeItem(viewKey+".reviewJob");
   jobId = undefined;
+  if (state.status==="done" && state.result?.rustStatus!==undefined) {
+    setJobBusy(false);
+    $("live-job").hidden=true;
+    const panel=document.querySelector<HTMLElement>('[data-pane="rust"]');
+    if (panel && !panel.hidden && !$("main").hidden) void openRustTrial(panel);
+    return;
+  }
   if (discovery) {
     sessionStorage.removeItem(jobKey(live.project));
     page="review";
@@ -2236,7 +2243,7 @@ function changeStudioLanguage() {
   }
 }
 
-const studioArtifactViews = new Set(["report","json","approvals","evidence","submitted","matrix","overview","execution-plan"]);
+const studioArtifactViews = new Set(["report","json","approvals","evidence","submitted","matrix","overview","execution-plan","rust"]);
 function isStudioView(view:string) {
   return studioArtifactViews.has(view) || ["graph","excel","boundary"].includes(view);
 }
