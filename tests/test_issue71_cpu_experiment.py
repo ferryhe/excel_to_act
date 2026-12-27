@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import json
+from math import isclose
 from pathlib import Path
 import subprocess
 import sys
@@ -30,7 +31,7 @@ def test_period_batch_stays_within_the_synthetic_contract(tmp_path, monkeypatch)
 def _probe(root):
     sys.path[:0] = [str(HERE), str(root / "generated/bundle")]
     import model
-    from design import VERSION, canonical, digest
+    from design import TOLERANCE, VERSION, canonical, digest
     from period_batch import _mapping, run_experiment
     from replay import requests
 
@@ -42,6 +43,26 @@ def _probe(root):
         else:
             raise AssertionError(f"Expected rejection: {reason}")
 
+    def assert_evidence(actual, expected, path=()):
+        if isinstance(expected, dict):
+            assert isinstance(actual, dict) and list(actual) == list(expected), path
+            for key in expected:
+                assert_evidence(actual[key], expected[key], (*path, key))
+        elif isinstance(expected, list):
+            assert isinstance(actual, list) and len(actual) == len(expected), path
+            for index, (left, right) in enumerate(zip(actual, expected, strict=True)):
+                assert_evidence(left, right, (*path, index))
+        else:
+            # Python 3.12+ built-in sum can round differently from period-by-period addition.
+            output_value = (len(path) == 3 and path[1] in {"cells", "targets"}) or (
+                len(path) == 6 and path[1] == "calculated_variables" and path[3] == "demanded_values"
+                and path[5] == "value"
+            )
+            if output_value and type(actual) in (int, float) and type(expected) in (int, float):
+                assert isclose(actual, expected, abs_tol=TOLERANCE, rel_tol=TOLERANCE), (path, actual, expected)
+            else:
+                assert type(actual) is type(expected) and actual == expected, (path, actual, expected)
+
     path = root / "small.json"
     freeze = {"version": VERSION, "inputs": {"small.json": digest(path)}}
     inputs = requests(root, "small", freeze)
@@ -52,12 +73,12 @@ def _probe(root):
     alternate = [inputs[0], inputs[1], {**inputs[0], "case_id": "repeat-A"}]
     for workers in (1, 2, 4):
         stats = {}
-        assert run_experiment(inputs, workers=workers, stats=stats) == baseline
+        assert_evidence(run_experiment(inputs, workers=workers, stats=stats), baseline)
         assert stats["period_cases"] == len(inputs) and not stats["fallback_reasons"]
         evidence["workers"][workers] = stats
-        assert run_experiment(alternate, workers=workers, stats={}) == model.run_batch(alternate, workers=workers)
-        assert run_experiment(inputs[::-1], workers=workers, stats={}) == baseline[::-1]
-        assert run_experiment(inputs, workers=workers, stats={}) == baseline
+        assert_evidence(run_experiment(alternate, workers=workers, stats={}), model.run_batch(alternate, workers=workers))
+        assert_evidence(run_experiment(inputs[::-1], workers=workers, stats={}), baseline[::-1])
+        assert_evidence(run_experiment(inputs, workers=workers, stats={}), baseline)
 
     # The original path receives resolved requests when an injected schedule cannot be used.
     first, second, third, fourth = (row["case_id"] for row in inputs)
@@ -65,7 +86,7 @@ def _probe(root):
     requirements = {first: {**valid, "case_dependencies": [fourth]}, second: {**valid, "axes": None},
                     third: {**valid, "operations": "dynamic_reference"}}
     stats = {}
-    assert run_experiment(inputs, workers=2, stats=stats, requirements=requirements) == baseline
+    assert_evidence(run_experiment(inputs, workers=2, stats=stats, requirements=requirements), baseline)
     assert stats["fallback_reasons"] == {"cross_case_dependency": 1, "unconfirmed_axes": 1,
                                          "unsupported_operations": 1}
     evidence["mixed"] = stats
@@ -74,7 +95,7 @@ def _probe(root):
     errors[0]["inputs"]["discount_rate"]["values"][0] = -1
     stats = {}
     compared = run_experiment(errors, workers=1, stats=stats)
-    assert compared == model.run_batch(errors)
+    assert_evidence(compared, model.run_batch(errors))
     assert compared[0]["cells"]["main!L12"] == {"excel_error": "#DIV/0!"}
     assert stats["fallback_reasons"] == {"unsupported_numeric_domain:discount_rate": 1}
     evidence["numeric"] = {**stats, "fallback_error_code": compared[0]["cells"]["main!L12"]["excel_error"]}
