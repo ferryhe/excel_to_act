@@ -137,10 +137,17 @@ def _prompt(task, response_schema, *, excel_tools=False, project_tools=False, dy
                       "传入完整的服务标识/工具名和符合 inputSchema 的参数。说明所引用的来源。")
         else:
             intro += "只使用提供的项目数据，不调用工具。"
+        if project_tools:
+            intro += ("查询项目改动时用 .studio/read_project_changes。先列文件，再用 path 和 state 读取需要的片段。"
+                      "说明比较基准，用实际返回的文件和步骤位置。")
     elif excel_tools:
         intro += ("可按需使用 excel_to_act 的只读 MCP 工具查询当前项目。只读取问题所需的证据。"
                   "用带类型的对象键追踪依赖，区分草稿与已提交情景，不把缓存值当作 Excel 实算。"
                   "用户要查看已有产物时可通过 display_artifact 取得对应链接，原样单独一行放在 answer。")
+        intro += ("查询项目改动用 read_project_changes。source=git 可列文件，再按 path 和 state 读片段。"
+                  "查询第 3 步已保存情景的标量差异时，先调用 read_project_changes(source=scenarios)。"
+                  "结果已覆盖所问的情景、输入和版本时，直接用它回答，不再查询 workflow_status 或 read_scenarios。"
+                  "说明实际基准、版本和可读范围。")
     else:
         intro += "只用下面的 JSON 数据作证据。不要调用工具。"
     if response_schema is _OUTPUT:
@@ -158,7 +165,8 @@ def _prompt(task, response_schema, *, excel_tools=False, project_tools=False, dy
         )
         if excel_tools:
             intro += (
-                "情景比较分别读 draft 和 submitted，从 offset=0 开始，"
+                "只有询问情景覆盖、完整情景，或共享比较没有覆盖所问范围且还需要情景证据时，才调用 read_scenarios。"
+                "如需对照两侧覆盖，分别读 draft 和 submitted，从 offset=0 开始，"
                 "情景版本按 sourceRevision 表述。boundaryRevision 是输入边界的版本，与已提交情景来源版本分别标注。"
                 "只讨论已加载范围。查某输出依赖时，先 search_ontology 找准确键，再 trace_dependencies；"
                 "按同一来源的工作表和坐标读取目标公式和直接上游，用准确输出名称或地址调用 read_reconciliation。"
@@ -169,7 +177,7 @@ def _prompt(task, response_schema, *, excel_tools=False, project_tools=False, dy
         intro += (
             "新分析的工具返回 Studio evidence reference 时，"
             "可在 analysis 里按显示顺序列 {result, component, key}。result 必须是本轮收到的原始引用；"
-            "component 可用 table、json、text、scenarios、dependencies、cells、reconciliation、report、artifact，"
+            "component 可用 table、json、text、changes、scenarios、dependencies、cells、reconciliation、report、artifact，"
             "不确定可留空。key 仅用结果中已明确的对象键或输入地址，未选留空。"
             "只回答一个已知事实时 analysis 留空。只作分析时不要请求任何操作。"
             "工具结果由工作台展示，answer 给出解释与范围，不重复生成数据表。\n"

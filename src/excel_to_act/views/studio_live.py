@@ -18,6 +18,7 @@ from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.views import studio_drafts as drafts
 from excel_to_act.views.studio import _snapshot, _step3_snapshot
 from excel_to_act.views.studio_action_plans import ActionPlans, conversation_actions
+from excel_to_act.views.studio_changes import EXCEL_CHANGES, change_link_parameters, read_project_changes
 from excel_to_act.views.studio_conversation import Conversations
 from excel_to_act.views.studio_guidance import guide_workflow
 from excel_to_act.views.studio_project import MANIFEST, ProjectSessions
@@ -526,6 +527,15 @@ class Studio:
         with self.lock:
             self._check_excel_grant(grant, project, manifest)
 
+    def excel_project_changes(self, project, arguments, *, authorize=None):
+        root = self.root(project)
+        if authorize:
+            authorize(workflow.hash_file(root / workflow.MANIFEST_NAME))
+        result = read_project_changes(root.parent, project, arguments, excel_root=root)
+        if authorize:
+            authorize(workflow.hash_file(root / workflow.MANIFEST_NAME))
+        return result
+
     def _check_excel_grant(self, grant, project, manifest):
         if not isinstance(grant, str) or not self.chat_mcp_port or self._chat_grants.get(grant) != (project, manifest):
             raise PermissionError("项目查询未授权或已失效，请重新勾选。")
@@ -667,6 +677,13 @@ class Studio:
                          "label": label or view}]
 
             tool = ref.removeprefix("excel_to_act/")
+            if ref == EXCEL_CHANGES:
+                comparison = change_link_parameters(payload)
+                if not comparison:
+                    return []
+                file = payload.get("file")
+                return [{"url": "/?" + urlencode({**expected, **comparison}),
+                         "label": file["path"] if file else "Git" if payload["source"] == "git" else "Step 3"}]
             if tool == "read_scenarios":
                 if payload["source"] == "draft":
                     return link(3, "matrix", matrixRevision=payload["revision"])
@@ -739,6 +756,10 @@ class Studio:
             with self.lock:
                 return self.jobs[body["id"]].control(operation == "pause")
         project = body["project"]
+        if operation == "project-changes":
+            if "context" in body:
+                return self.project_sessions.post(operation, body)
+            return self.excel_project_changes(project, {k: v for k, v in body.items() if k != "project"})
         if operation == "action-plan":
             return self.action_plans.post(body)
         if operation == "conversation":

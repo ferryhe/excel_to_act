@@ -20,6 +20,10 @@ _STEP_CATEGORIES = {1: "workbook", 2: "sources", 3: "design", 0: "model", 4: "mo
                     5: "validation", 6: "delivery", 7: "delivery"}
 
 
+class NoSavedScenarios(ValueError):
+    """The verified report contains no submitted scenarios."""
+
+
 def _step_id(stage):
     return f"step-{stage}" if stage else "calculation"
 
@@ -142,7 +146,7 @@ def _saved_pair(root, record):
     return pair
 
 
-def saved_report(root, stage, kind, revision, expected_sha, *, view=None, authorize=None):
+def saved_report(root, stage, kind, revision, expected_sha, *, view=None, authorize=None, require_current=False):
     """Read an exact manifest record and verified pair without loading other reports."""
     boundary_view = stage == "boundary"
     if boundary_view:
@@ -169,6 +173,10 @@ def saved_report(root, stage, kind, revision, expected_sha, *, view=None, author
         raise ValueError("请求版本不是输入边界。")
     if not expected_sha or record["artifact"][f"{kind}_sha256"] != expected_sha:
         raise ValueError("请求的摘要与已保存版本记录不符。")
+    if require_current and (_current_number(records_manifest, stage, record, current) != revision
+                            or conversion.stage_status(evidence_root, records_manifest, stage,
+                                                       revision_override=record)["status"] == "stale"):
+        raise ValueError("当前提交版本或其上游证据已失效。")
     pair = _saved_pair(evidence_root, record)
     result = pair[kind]
     if view == "submitted":
@@ -180,6 +188,12 @@ def saved_report(root, stage, kind, revision, expected_sha, *, view=None, author
             boundary_record = next((row for row in records if row["revision"] == boundary.get("revision")), None)
             if not boundary_record or not _boundary(boundary_record) or boundary.get("artifact") != boundary_record["artifact"]:
                 raise ValueError("此设计版本没有可核验的已提交情景与输入边界。")
+            # The formal Step 3 status already verifies its bound input boundary when that policy is active.
+            if (require_current and not (records_manifest.get("input_boundary_required")
+                                        and design.get("schema_version") == "step3.analysis_design.v1")
+                    and conversion.stage_status(evidence_root, records_manifest, 3,
+                                                revision_override=boundary_record)["status"] == "stale"):
+                raise ValueError("设计绑定的已提交输入边界已失效。")
             checkpoint = _saved_pair(evidence_root, boundary_record)
             result = _scenario_cases(design.get("design") or {}, json.loads(checkpoint["json"]), expected_sha)
     if conversion.hash_file(root / conversion.MANIFEST_NAME) != stamp:
@@ -261,7 +275,7 @@ def _scenario_cases(design, boundary, digest, log=None):
         seed = groups.get("seed")
         targets = design.get("targets", [])
     if not rows or not sample:
-        raise ValueError("此版本没有可读取的已提交情景。")
+        raise NoSavedScenarios("此版本没有可读取的已提交情景。")
     names = {i["name"]: i["source_cells"][0] for i in sample["request_fields"] if len(i["source_cells"]) == 1}
     vectors = {i["name"]: i["source_extent"] for i in sample["external_vectors"]}
     inputs, cases = [], []

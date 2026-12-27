@@ -52,7 +52,8 @@ class StudioWorkspace {
               private renderStep:(id:string)=>string,
               private missingCategory:(id:string)=>string,
               private dirty?:(tab:WorkspaceTab)=>boolean,
-              private openLatest?:(artifact:WorkspaceArtifact)=>void) {
+              private openLatest?:(artifact:WorkspaceArtifact)=>void,
+              private changes?:{project:string;context?:string;stepLabel:(id:string)=>string}) {
     this.storageKey="studio.workspace."+identity;
     try {
       const saved=JSON.parse(sessionStorage.getItem(this.storageKey) || "null");
@@ -78,6 +79,10 @@ class StudioWorkspace {
       }
     };
     $("browse-directory").onclick=$("browse-step").onclick=event=>{
+      if ((event.target as Element).closest("[data-project-changes]")) {
+        this.showChanges("git");
+        return;
+      }
       const control=(event.target as Element).closest<HTMLButtonElement>("[data-open-artifact]");
       const artifact=control && this.artifacts[Number(control.dataset.openArtifact)];
       if (artifact) {
@@ -189,6 +194,23 @@ class StudioWorkspace {
     this.draw();
   }
 
+  openChangesLink(query:URLSearchParams) {
+    const expected=query.get("changesVersion"), source=query.get("changes");
+    if (!this.changes || query.get("project")!==this.changes.project || !/^[a-f0-9]{64}$/.test(expected) ||
+        !(source==="git" || source==="scenarios" && !this.changes.context)) return false;
+    this.showChanges(source,query.get("path"),query.get("state"),expected,Number(query.get("offset")) || 0);
+    return true;
+  }
+
+  showChanges(source:string,path?:string,state?:string,expected?:string,offset?:number) {
+    if (this.changes && (source==="git" || source==="scenarios" && !this.changes.context)) {
+      const {project,context}=this.changes;
+      projectChanges(this,{project,context},source,path,state,expected,offset);
+    }
+  }
+
+  stepLabel(id:string) { return this.changes?.stepLabel(id) ?? id; }
+
   get analysisRequest() { return this.analysis?.dataset.analysisTurn; }
 
   get showingArtifact() { return !this.analysis && !!this.active; }
@@ -284,7 +306,8 @@ class StudioWorkspace {
     $("steps").querySelectorAll<HTMLElement>("[data-browse-step]").forEach(button=>
       button.classList.toggle("browse-selected",button.dataset.browseStep===this.step));
     directory.setAttribute("aria-label",t("工作目录","Directory"));
-    directory.innerHTML=this.categories.map(category=>{
+    directory.innerHTML=(this.changes?`<button type="button" data-project-changes>${t("改动","Changes")}</button>`:"")+
+      this.categories.map(category=>{
       const artifacts=this.artifacts.filter(a=>a.category===category.id);
       return `<details data-directory-category="${esc(category.id)}"${category.id===this.category?" open":""}>
         <summary>${esc(t(category.title,category.english ?? category.title))}</summary>
@@ -296,6 +319,8 @@ class StudioWorkspace {
     step.innerHTML=content || "";
     const tabs=$("workspace-tabs");
     tabs.hidden=!this.tabs.length && !this.analysis;
+    if (this.analysis?.dataset.workspaceView==="changes" && this.analysis.dataset.changesLocale!==studioLocale)
+      this.analysis.dispatchEvent(new Event("studio-changes-language"));
     const second=!this.analysis && this.desktop.matches && this.split && this.tabs.find(tab=>tab.pinned && tab!==this.active);
     tabs.innerHTML=`<button data-workspace-action="home" aria-pressed="${!this.analysis && !this.active}">${t("工作流","Workflow")}</button>
       ${this.tabs.map((tab,index)=>{
@@ -532,6 +557,10 @@ function setupWorkflowWorkspace() {
         ${items.length?workspace.evidenceButtons(items):`<p>${t("此步骤尚未生成产物","This step has no artifact yet")}</p>`}`;
     },category=>catalog.steps.filter(row=>row.category===category || (category==="inputs" && row.stage===3))
       .map(row=>t(row.stage===0?"计算分类":stageNames[stagePage(row.stage)])).join(" · "),
-    tab=>(tab.artifact.view==="matrix" || tab.artifact.view==="graph") && !!(pendingDraft||saving));
+    tab=>(tab.artifact.view==="matrix" || tab.artifact.view==="graph") && !!(pendingDraft||saving),undefined,
+    live?.project?{project:live.project,stepLabel:id=>{
+      const stage=catalog.steps.find(row=>row.id===id)?.stage;
+      return stage===undefined?id:`${stageNumber(stagePage(stage))} · ${t(stage===0?"计算分类":stageNames[stagePage(stage)])}`;
+    }}:undefined);
   workspace.draw();
 }

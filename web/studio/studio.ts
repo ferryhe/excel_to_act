@@ -2285,6 +2285,10 @@ function openStudioLink(params:URLSearchParams, fallback:Section|number, fallbac
   let error="";
   $("studio-link-error")?.remove();
   const exact=params.has("recordRevision") || params.has("recordSha");
+  if (workspace && params.has("changesVersion") && workspace.openChangesLink(params)) {
+    if (!$("main").firstElementChild) show(fallback,fallbackTab);
+    return;
+  }
   if (workspace && exact) {
     const artifact=params.get("project")===live?.project &&
       ["report","json","boundary","submitted"].includes(view) &&

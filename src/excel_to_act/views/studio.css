@@ -523,6 +523,12 @@ aside #live-job .bar,aside #live-job details{padding:7px}
 .workspace-artifact header{height:auto}
 .workspace-artifact header small{overflow-wrap:anywhere}
 .workspace-content{overflow:auto}
+.studio-changes .row{flex-wrap:wrap}
+.studio-changes .workspace-content{overflow-wrap:anywhere}
+.studio-changes h1,.studio-changes h2{margin:0}
+.studio-changes pre{max-height:25rem;overflow:auto}
+.studio-changes li+li{margin-top:5px}
+.studio-changes [aria-pressed=true]{background:var(--mint);color:var(--green)}
 .workspace-content>[role=alert],.workspace-content>p,.workspace-content>label{padding:12px}
 .workspace-content:is([data-pane=json],[data-pane=graph],[data-pane=overview]){padding:12px}
 .workspace-case-list{overflow:auto;max-height:55vh}

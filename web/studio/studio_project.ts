@@ -147,7 +147,7 @@ function setupStudioProject(context: StudioProjectContext) {
         ${step.after.length?`<p>${t("前置步骤","Prerequisites")} · ${esc(step.after.map(titleOf).join(" · "))}</p>`:""}
         ${workspace.evidenceButtons(artifacts.filter(a=>a.step===id))}`:"";
     },category=>steps.filter(step=>step.category===category).map(step=>step.title).join(" · "),undefined,
-    artifact=>void openLatest(artifact));
+    artifact=>void openLatest(artifact),{...binding,stepLabel:titleOf});
 
   nav.onclick = event => {
     const button = (event.target as Element).closest<HTMLElement>("[data-project-step]");
@@ -174,8 +174,9 @@ function setupStudioProject(context: StudioProjectContext) {
     if (!link) return;
     const url=new URL(link.href), query=url.searchParams;
     if (url.origin!==location.origin || url.pathname!=="/" || query.get("project")!==context.project ||
-        !(query.has("artifactSha256") || query.has("category"))) return;
+        !(query.has("artifactSha256") || query.has("category") || query.has("changes"))) return;
     event.preventDefault();
+    if (workspace.openChangesLink(query)) return;
     if (query.get("projectRevision")!==context.revision)
       tell(t("产物链接已失效。","The artifact link is no longer current."));
     else if (query.has("artifactSha256")) openArtifact(query.get("step"),query.get("artifact"),query.get("artifactSha256"));
@@ -220,5 +221,6 @@ function setupStudioProject(context: StudioProjectContext) {
   if (linked) openArtifact(step.id,artifact,checksum);
   else if (artifact) tell(t("产物链接已失效。","The artifact link is no longer current."));
   else if (deepLink.has("category") && deepLink.get("projectRevision")===context.revision) locate(deepLink);
+  else workspace?.openChangesLink(deepLink);
   if (!context.error) toggleCodex(dockedCodex.matches, false);
 }

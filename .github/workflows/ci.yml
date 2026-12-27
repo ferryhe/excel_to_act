@@ -173,6 +173,11 @@ jobs:
             tests/test_studio_workspace.py::test_workspace_opens_changed_generic_file_without_losing_old_tab \
             tests/test_studio_workspace.py::test_workspace_exact_link_returns_to_workflow_and_baseline_has_no_scenarios \
             tests/test_studio_workspace.py::test_workspace_reopens_keyed_chat_links_and_shows_ontology_review \
+            tests/test_studio_changes.py::test_chromium_git_changes_are_lazy_and_locate_in_generic_project \
+            tests/test_studio_changes.py::test_chromium_labels_large_binary_and_text_diffs_without_excerpts \
+            tests/test_studio_changes.py::test_chromium_saved_scenario_changes_work_without_git \
+            tests/test_studio_changes.py::test_chromium_stale_upstream_evidence_invalidates_captured_scenarios \
+            tests/test_studio_changes.py::test_chromium_shows_captured_changes_and_detects_an_outdated_link \
             tests/test_studio_conversation.py::test_conversation_browser_navigation_disconnect_and_interrupt \
             tests/test_live_ui.py::test_live_browser_saves_previews_and_adopts_suggestions \
             tests/test_studio_approvals.py::test_approval_lifecycle_in_browser \

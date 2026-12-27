@@ -96,7 +96,9 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
             return None
 
     options = dict(name="excel-to-act", log_level="WARNING", instructions=(
-        "Start with workflow_status. Use steps for display order and approval_stage for report IDs. "
+        ("Use workflow_status for workflow state questions. Use read_project_changes directly for saved "
+         "scenario differences and Git changes. " if studio_grant is not None else "Start with workflow_status. ")
+        + "Use steps for display order and approval_stage for report IDs. "
         "Step 4 classifies calculations and identifies optimization candidates. Step 5 generates code. "
         "Use 'calculation' for the Step 4 report and search_ontology for individual classifications. "
         "Only the configured project is accessible. "
@@ -134,6 +136,15 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
     def link(binding, stage, view, **extra):
         query = urlencode({**binding, "stage": stage, "view": view, **extra})
         return f"http://127.0.0.1:{port}/?{query}"
+
+    if studio_grant is not None:
+        @server.tool(annotations=READ)
+        def read_project_changes(source: Literal["git", "scenarios"] = "git", path: str | None = None,
+                                 state: Literal["staged", "unstaged", "untracked", "conflicted"] | None = None,
+                                 offset: Offset = 0) -> dict[str, Any]:
+            """Compare project Git changes or saved Step 3 scenario scalar values. For a Git patch, pass path and state."""
+            return studio.excel_project_changes(project, {"source": source, "path": path, "state": state,
+                                                         "offset": offset}, authorize=check_manifest)
 
     @server.tool(annotations=READ)
     def workflow_status() -> dict[str, Any]:
