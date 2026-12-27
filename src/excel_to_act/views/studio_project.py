@@ -9,6 +9,8 @@ import secrets
 from threading import Lock
 from urllib.parse import urlencode, urlsplit
 
+from excel_to_act.views.studio_changes import CHANGE_TOOL, PROJECT_TOOL, change_link_parameters, read_project_changes
+
 
 MANIFEST = "studio.json"
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
@@ -246,6 +248,8 @@ class ProjectSessions:
             context["tools"][ref] = ({"available": True, **tool} if tool is not None else {
                 "available": False, "reason": ("notAvailable" if service is not None
                                                else context["services"][server]["reason"])})
+        if self.port:
+            context["tools"][PROJECT_TOOL] = {"available": True, **CHANGE_TOOL}
         for service in context["services"].values():
             if service["available"]:
                 del service["reason"]
@@ -325,6 +329,20 @@ class ProjectSessions:
             if result.get("isError"):
                 return []
             data = result.get("structuredContent")
+            if ref == PROJECT_TOOL and isinstance(data, dict):
+                comparison = change_link_parameters(data)
+                if not comparison:
+                    return []
+                binding = {"project": project, "projectRevision": session["revision"]}
+                file = data.get("file")
+                query = urlencode({**binding, **comparison})
+                links = [{"url": "/?" + query, "label": file["path"] if file else "Git"}]
+                locations = file["locations"] if file else []
+                for owner in locations:
+                    query = urlencode({**binding, **owner})
+                    name = next(row["title"] for row in context["steps"] if row["id"] == owner["step"])
+                    links.append({"url": "/?" + query, "label": name})
+                return links
             artifact = data.get("artifact") if isinstance(data, dict) else None
             declared = [row for row in context["steps"] if ref in row["tools"]]
             location = step if step in declared else next(iter(declared), None)
@@ -389,6 +407,10 @@ class ProjectSessions:
                 session["grantVersion"] += 1
                 return {"enabled": True, "grantVersion": session["grantVersion"]}
 
+        if operation == "project-changes":
+            result = self.changes(session, {k: v for k, v in body.items() if k not in ("project", "context")})
+            self._session(context_id, project)
+            return result
         step = next((row for row in context["steps"] if row["id"] == body.get("step")), None)
         if operation == "project-artifact":
             path = body.get("path")
@@ -427,11 +449,24 @@ class ProjectSessions:
                                    {"role": "assistant", "content": answer}]
         return {"answer": answer}
 
+    def changes(self, session, body):
+        context = session["context"]
+        locations = {}
+        for step in context["steps"]:
+            paths = {PurePosixPath(file["path"]).as_posix() for file in step["artifacts"]}
+            for path in paths:
+                locations.setdefault(path, []).append({"step": step["id"], "category": step["category"]})
+        return read_project_changes(session["root"], context["project"], body, locations=locations)
+
     def query(self, context_id, grant, ref, arguments):
         session = self._session(context_id, grant=grant)
         if not isinstance(ref, str) or not session["context"]["tools"].get(ref, {}).get("available"):
             raise PermissionError("当前项目未授权此只读工具。")
         _require(isinstance(arguments, dict), "arguments", "应为对象")
+        if ref == PROJECT_TOOL:
+            result = self.changes(session, arguments)
+            self._session(context_id, grant=grant)
+            return {"structuredContent": result, "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
         from excel_to_act.interfaces.studio_project_mcp import call
 
         service, name = ref.split("/")

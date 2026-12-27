@@ -3,6 +3,8 @@
 import json
 import re
 
+from excel_to_act.views.studio_changes import EXCEL_CHANGES, PROJECT_TOOL
+
 
 _ECONOMY = "excel_to_act/"
 _EXCEL_COMPONENTS = {
@@ -153,6 +155,8 @@ def result_view(ref, result, views, *, native=False):
     if not isinstance(data, dict):
         return {"component": "text", "text": _text(result),
                 **({} if _text(result) else {"reason": "missingPayload"})}
+    if ref in (EXCEL_CHANGES, PROJECT_TOOL):
+        return {"component": "changes", "data": data}
     fallback = {"component": "json", "data": data}
     if ref in views:
         rule = views[ref]
@@ -181,6 +185,8 @@ def evidence_view(turn, ref, result, views, links, *, native=False):
     digest = artifact.get("digest") if isinstance(artifact, dict) else None
     version = next((data[key] for key in ("sourceSha256", "workbookSha256", "sha256", "report_sha", "revision")
                     if _key(data.get(key))), digest if _key(digest) else None)
+    if view["component"] == "changes":
+        version = data.get("snapshot")
     return {**view, "version": version, "links": links}
 
 

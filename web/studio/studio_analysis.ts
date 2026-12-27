@@ -99,6 +99,13 @@ class StudioAnalysis {
     } catch { /* Components remain usable without storage. */ }
     this.content.onclick=event=>{
       const link=(event.target as Element).closest<HTMLAnchorElement>("a[data-analysis-link]");
+      if (link) {
+        const url=new URL(link.href);
+        if (url.origin===location.origin && url.pathname==="/" && workspace?.openChangesLink(url.searchParams)) {
+          event.preventDefault();
+          return;
+        }
+      }
       if (link && this.workbook) {
         event.preventDefault();
         openConversationSource(link);
@@ -292,6 +299,20 @@ class StudioAnalysis {
     const raw=()=>`<pre>${esc(JSON.stringify(a,null,2))}</pre>`;
     let body="";
     switch (first.component) {
+      case "changes": {
+        const comparison=a as unknown as ChangeReply;
+        const status=changeStatusMessages(comparison.source), labels=changeComparisonLabels();
+        const items=comparison.files ?? [];
+        body=`<p>${esc(comparison.project)} · ${comparison.source==="git"?t("Git 文件改动","Git file changes"):
+          t("已保存情景差异","Saved scenario differences")}</p>${changeBaseline(comparison)}
+          ${status[comparison.status]?`<p>${esc(status[comparison.status])}</p>`:""}`;
+        if (comparison.patch) body+=changePatch(comparison);
+        else if (items.length) body+=this.range(items.length,comparison.total)+analysisTable(
+          [t("文件","File"),t("比较范围","Comparison"),t("状态","Status")],
+          items.map(row=>[esc(row.path),esc(labels[row.state]),esc(status[row.reason] ?? row.code)]),identity);
+        else if (comparison.values?.length) body+=this.range(comparison.values.length,comparison.total)+changeValues(comparison);
+        break;
+      }
       case "table": {
         const pagesMade=pages.map(row=>({items:row.data[row.rows] as AnalysisRecord[],offset:row.data.offset ?? 0,
           total:row.data.total ?? (row.data[row.rows] as AnalysisRecord[]).length}));

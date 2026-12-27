@@ -350,11 +350,11 @@ def test_interleaved_project_tools_keep_typed_identity_and_recheck_grants(tmp_pa
     question = _start(studio, binding, "Read both sources", step="compare")
     thread, turn, _ = app.started.get(timeout=4)
     names = {row["description"].split(":", 1)[0]: row["name"] for row in app.threads[thread]["tools"]}
-    assert set(names) == {"notes/search", "library/search"}
+    assert set(names) == {"notes/search", "library/search", ".studio/read_project_changes"}
     for key, service in ((21, "notes"), (20, "library")):
         app.event(thread, turn, "item/tool/call", rpc_id=key, callId=str(key),
                   tool=names[service + "/search"], arguments={"query": service})
-    assert {app.tool_replies.get(timeout=8)["id"] for _ in names} == {20, 21}
+    assert {app.tool_replies.get(timeout=8)["id"] for _ in range(2)} == {20, 21}
     app.finish(thread, turn, "Current evidence")
     final = _wait(studio, question, lambda row: row["status"] == "completed")
     for item in final["tools"]:
@@ -391,7 +391,9 @@ def test_interleaved_project_tools_keep_typed_identity_and_recheck_grants(tmp_pa
     new = _start(studio, binding, "Try after service removal")
     current, current_turn, _ = app.started.get(timeout=4)
     assert current not in {thread, clear_thread}
-    assert [row["description"].split(":", 1)[0] for row in app.threads[current]["tools"]] == ["library/search"]
+    assert [row["description"].split(":", 1)[0] for row in app.threads[current]["tools"]] == [
+        "library/search", ".studio/read_project_changes",
+    ]
     app.event(current, current_turn, "item/tool/call", rpc_id=22, callId="22",
               tool=names["notes/search"], arguments={"query": "old"})
     assert app.tool_replies.get(timeout=3)["result"]["success"] is False

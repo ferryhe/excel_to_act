@@ -3446,6 +3446,11 @@ function openStudioLink(params, fallback, fallbackTab, asTab = false) {
     let error = "";
     $("studio-link-error")?.remove();
     const exact = params.has("recordRevision") || params.has("recordSha");
+    if (workspace && params.has("changesVersion") && workspace.openChangesLink(params)) {
+        if (!$("main").firstElementChild)
+            show(fallback, fallbackTab);
+        return;
+    }
     if (workspace && exact) {
         const artifact = params.get("project") === live?.project &&
             ["report", "json", "boundary", "submitted"].includes(view) &&
@@ -6872,7 +6877,7 @@ function setupStudioProject(context) {
         <p>${esc(context.categories.find(row => row.id === step.category)?.title)}</p>
         ${step.after.length ? `<p>${t("前置步骤", "Prerequisites")} · ${esc(step.after.map(titleOf).join(" · "))}</p>` : ""}
         ${workspace.evidenceButtons(artifacts.filter(a => a.step === id))}` : "";
-        }, category => steps.filter(step => step.category === category).map(step => step.title).join(" · "), undefined, artifact => void openLatest(artifact));
+        }, category => steps.filter(step => step.category === category).map(step => step.title).join(" · "), undefined, artifact => void openLatest(artifact), { ...binding, stepLabel: titleOf });
     nav.onclick = event => {
         const button = event.target.closest("[data-project-step]");
         if (!button)
@@ -6907,9 +6912,11 @@ function setupStudioProject(context) {
             return;
         const url = new URL(link.href), query = url.searchParams;
         if (url.origin !== location.origin || url.pathname !== "/" || query.get("project") !== context.project ||
-            !(query.has("artifactSha256") || query.has("category")))
+            !(query.has("artifactSha256") || query.has("category") || query.has("changes")))
             return;
         event.preventDefault();
+        if (workspace.openChangesLink(query))
+            return;
         if (query.get("projectRevision") !== context.revision)
             tell(t("产物链接已失效。", "The artifact link is no longer current."));
         else if (query.has("artifactSha256"))
@@ -6970,6 +6977,8 @@ function setupStudioProject(context) {
         tell(t("产物链接已失效。", "The artifact link is no longer current."));
     else if (deepLink.has("category") && deepLink.get("projectRevision") === context.revision)
         locate(deepLink);
+    else
+        workspace?.openChangesLink(deepLink);
     if (!context.error)
         toggleCodex(dockedCodex.matches, false);
 }
@@ -6992,6 +7001,7 @@ class StudioWorkspace {
     missingCategory;
     dirty;
     openLatest;
+    changes;
     tabs = [];
     active;
     analysis;
@@ -7001,7 +7011,7 @@ class StudioWorkspace {
     step = "";
     storageKey;
     desktop = matchMedia("(min-width: 1100px)");
-    constructor(identity, categories, artifacts, renderArtifact, renderStep, missingCategory, dirty, openLatest) {
+    constructor(identity, categories, artifacts, renderArtifact, renderStep, missingCategory, dirty, openLatest, changes) {
         this.categories = categories;
         this.artifacts = artifacts;
         this.renderArtifact = renderArtifact;
@@ -7009,6 +7019,7 @@ class StudioWorkspace {
         this.missingCategory = missingCategory;
         this.dirty = dirty;
         this.openLatest = openLatest;
+        this.changes = changes;
         this.storageKey = "studio.workspace." + identity;
         try {
             const saved = JSON.parse(sessionStorage.getItem(this.storageKey) || "null");
@@ -7035,6 +7046,10 @@ class StudioWorkspace {
             }
         };
         $("browse-directory").onclick = $("browse-step").onclick = event => {
+            if (event.target.closest("[data-project-changes]")) {
+                this.showChanges("git");
+                return;
+            }
             const control = event.target.closest("[data-open-artifact]");
             const artifact = control && this.artifacts[Number(control.dataset.openArtifact)];
             if (artifact) {
@@ -7147,6 +7162,21 @@ class StudioWorkspace {
         this.analysis = undefined;
         this.draw();
     }
+    openChangesLink(query) {
+        const expected = query.get("changesVersion"), source = query.get("changes");
+        if (!this.changes || query.get("project") !== this.changes.project || !/^[a-f0-9]{64}$/.test(expected) ||
+            !(source === "git" || source === "scenarios" && !this.changes.context))
+            return false;
+        this.showChanges(source, query.get("path"), query.get("state"), expected, Number(query.get("offset")) || 0);
+        return true;
+    }
+    showChanges(source, path, state, expected, offset) {
+        if (this.changes && (source === "git" || source === "scenarios" && !this.changes.context)) {
+            const { project, context } = this.changes;
+            projectChanges(this, { project, context }, source, path, state, expected, offset);
+        }
+    }
+    stepLabel(id) { return this.changes?.stepLabel(id) ?? id; }
     get analysisRequest() { return this.analysis?.dataset.analysisTurn; }
     get showingArtifact() { return !this.analysis && !!this.active; }
     get activeArtifact() { return !this.analysis ? this.active?.artifact : undefined; }
@@ -7237,18 +7267,21 @@ class StudioWorkspace {
         $("steps").hidden = !directory.hidden;
         $("steps").querySelectorAll("[data-browse-step]").forEach(button => button.classList.toggle("browse-selected", button.dataset.browseStep === this.step));
         directory.setAttribute("aria-label", t("工作目录", "Directory"));
-        directory.innerHTML = this.categories.map(category => {
-            const artifacts = this.artifacts.filter(a => a.category === category.id);
-            return `<details data-directory-category="${esc(category.id)}"${category.id === this.category ? " open" : ""}>
+        directory.innerHTML = (this.changes ? `<button type="button" data-project-changes>${t("改动", "Changes")}</button>` : "") +
+            this.categories.map(category => {
+                const artifacts = this.artifacts.filter(a => a.category === category.id);
+                return `<details data-directory-category="${esc(category.id)}"${category.id === this.category ? " open" : ""}>
         <summary>${esc(t(category.title, category.english ?? category.title))}</summary>
         ${artifacts.length ? this.evidenceButtons(artifacts) : `<p class="muted">${t("尚未生成产物", "No artifact yet")}
           ${esc(this.missingCategory(category.id))}</p>`}</details>`;
-        }).join("");
+            }).join("");
         const content = this.step && this.renderStep(this.step);
         step.hidden = this.mode !== "steps" || !content;
         step.innerHTML = content || "";
         const tabs = $("workspace-tabs");
         tabs.hidden = !this.tabs.length && !this.analysis;
+        if (this.analysis?.dataset.workspaceView === "changes" && this.analysis.dataset.changesLocale !== studioLocale)
+            this.analysis.dispatchEvent(new Event("studio-changes-language"));
         const second = !this.analysis && this.desktop.matches && this.split && this.tabs.find(tab => tab.pinned && tab !== this.active);
         tabs.innerHTML = `<button data-workspace-action="home" aria-pressed="${!this.analysis && !this.active}">${t("工作流", "Workflow")}</button>
       ${this.tabs.map((tab, index) => {
@@ -7497,7 +7530,10 @@ function setupWorkflowWorkspace() {
           ${report.reasons.map(reason => `<p>${esc(trStatus(reason))}</p>`).join("")}</details>` : ""}
         ${items.length ? workspace.evidenceButtons(items) : `<p>${t("此步骤尚未生成产物", "This step has no artifact yet")}</p>`}`;
     }, category => catalog.steps.filter(row => row.category === category || (category === "inputs" && row.stage === 3))
-        .map(row => t(row.stage === 0 ? "计算分类" : stageNames[stagePage(row.stage)])).join(" · "), tab => (tab.artifact.view === "matrix" || tab.artifact.view === "graph") && !!(pendingDraft || saving));
+        .map(row => t(row.stage === 0 ? "计算分类" : stageNames[stagePage(row.stage)])).join(" · "), tab => (tab.artifact.view === "matrix" || tab.artifact.view === "graph") && !!(pendingDraft || saving), undefined, live?.project ? { project: live.project, stepLabel: id => {
+            const stage = catalog.steps.find(row => row.id === id)?.stage;
+            return stage === undefined ? id : `${stageNumber(stagePage(stage))} · ${t(stage === 0 ? "计算分类" : stageNames[stagePage(stage)])}`;
+        } } : undefined);
     workspace.draw();
 }
 const analysisValue = (value) => value === undefined ? "—" : JSON.stringify(value);
@@ -7583,6 +7619,13 @@ class StudioAnalysis {
         catch { /* Components remain usable without storage. */ }
         this.content.onclick = event => {
             const link = event.target.closest("a[data-analysis-link]");
+            if (link) {
+                const url = new URL(link.href);
+                if (url.origin === location.origin && url.pathname === "/" && workspace?.openChangesLink(url.searchParams)) {
+                    event.preventDefault();
+                    return;
+                }
+            }
             if (link && this.workbook) {
                 event.preventDefault();
                 openConversationSource(link);
@@ -7788,6 +7831,21 @@ class StudioAnalysis {
         const raw = () => `<pre>${esc(JSON.stringify(a, null, 2))}</pre>`;
         let body = "";
         switch (first.component) {
+            case "changes": {
+                const comparison = a;
+                const status = changeStatusMessages(comparison.source), labels = changeComparisonLabels();
+                const items = comparison.files ?? [];
+                body = `<p>${esc(comparison.project)} · ${comparison.source === "git" ? t("Git 文件改动", "Git file changes") :
+                    t("已保存情景差异", "Saved scenario differences")}</p>${changeBaseline(comparison)}
+          ${status[comparison.status] ? `<p>${esc(status[comparison.status])}</p>` : ""}`;
+                if (comparison.patch)
+                    body += changePatch(comparison);
+                else if (items.length)
+                    body += this.range(items.length, comparison.total) + analysisTable([t("文件", "File"), t("比较范围", "Comparison"), t("状态", "Status")], items.map(row => [esc(row.path), esc(labels[row.state]), esc(status[row.reason] ?? row.code)]), identity);
+                else if (comparison.values?.length)
+                    body += this.range(comparison.values.length, comparison.total) + changeValues(comparison);
+                break;
+            }
             case "table": {
                 const pagesMade = pages.map(row => ({ items: row.data[row.rows], offset: row.data.offset ?? 0,
                     total: row.data.total ?? row.data[row.rows].length }));
@@ -7939,4 +7997,175 @@ class StudioAnalysis {
         if (this.content.scrollTop !== this.scroll)
             this.content.scrollTop = this.scroll;
     }
+}
+const changeComparisonLabels = () => ({
+    staged: t("已暂存 · HEAD → 暂存区", "Staged · HEAD → index"),
+    unstaged: t("未暂存 · 暂存区 → 工作区", "Unstaged · Index → working tree"),
+    untracked: t("未跟踪 · 仅工作区", "Untracked · Working tree only"),
+    conflicted: t("冲突 · 分段差异不可用", "Conflicted · hunks unavailable"),
+});
+const changeStatusMessages = (source) => ({
+    noGit: t("当前项目没有 Git 仓库。", "This project has no Git repository."),
+    ignored: t("整个项目被上层 Git 仓库忽略。", "The parent Git repository ignores this entire project."),
+    queryError: t("比较查询失败，请刷新重试。", "The comparison query failed. Refresh to retry."),
+    clean: source === "git" ? t("可比较范围内没有 Git 改动。", "No Git changes in the readable project files.") :
+        t("已保存情景的标量输入值相同。", "The saved scenarios have identical scalar input values."),
+    missingSubmitted: t("没有可比较的已提交情景。", "There are no comparable submitted scenarios."),
+    invalidSubmitted: t("已提交版本或情景证据缺失、已过期或不匹配。", "The submitted version or its scenario evidence is missing, stale, or mismatched."),
+    missingDraft: t("没有独立保存的情景草稿。", "There is no independently saved scenario draft."),
+    invalidDraft: t("保存的情景草稿无效，或与当前工作簿和输入来源不匹配。", "The saved scenario draft is invalid or does not match the current workbook and input source."),
+    binary: t("二进制文件仅显示状态和路径。", "Binary files show their path and status only."),
+    unavailable: t("此文件或状态没有可读取的分段差异。", "No readable hunks are available for this file and state."),
+    limited: t("差异超过预览大小，显示可读取的片段。", "The diff exceeds the preview limit. Available excerpts are shown."),
+    metadata: t("此改动只有文件状态或属性变化。", "Only the file status or metadata changed."),
+    indeterminate: t("无法确认有 Git 过滤器的工作区文件是否改动。", "Changes to worktree files with Git filters could not be confirmed."),
+    filterUnavailable: t("未运行 Git 过滤器，无法核验此工作区差异。", "Git filters were skipped. This worktree difference could not be verified."),
+});
+function changeBaseline(reply) {
+    const baseline = reply?.baseline;
+    if (!baseline)
+        return "";
+    if (reply.source === "git")
+        return `<p>HEAD · <code>${esc(baseline.head ?? t("空树（尚无提交）", "Empty tree (no commits)"))}</code></p>`;
+    return `<p>${t("已提交", "Submitted")} · ${baseline.submitted ?
+        `<code>R${baseline.submitted.revision} · ${esc(baseline.submitted.digest)}</code>` : "—"}<br>
+    ${t("草稿", "Draft")} · <code>${esc(baseline.draft?.revision ?? "—")}</code></p>`;
+}
+function changePatch(reply, path, state, locations = "") {
+    if (!reply?.patch)
+        return "";
+    const { file, patch } = reply;
+    const note = patch.status === "limited" && !patch.hunks.length ?
+        t("差异超过预览大小，无可显示的片段。", "The diff exceeds the preview limit. No excerpts are available.") :
+        changeStatusMessages(reply.source)[patch.status];
+    const heading = `<code>${esc(file?.path ?? path)}</code>`;
+    return `<p>${heading} · ${esc(changeComparisonLabels()[file?.state ?? state])} ${locations}</p>
+    ${note ? `<p role="status">${esc(note)}</p>` : ""}
+    ${patch.hunks.map(hunk => `<pre class="pad">${esc(hunk)}</pre>`).join("")}`;
+}
+function changeValues(reply) {
+    if (!reply?.values?.length)
+        return "";
+    const value = (item) => esc(item === null ? "—" : String(item));
+    return `<div class="analysis-table"><table><thead><tr>
+    <th scope="col">${t("情景", "Scenario")}</th><th scope="col">${t("输入", "Input")}</th>
+    <th scope="col">${t("已提交值", "Submitted value")}</th><th scope="col">${t("草稿值", "Draft value")}</th>
+    </tr></thead><tbody>${reply.values.map(row => `<tr><th scope="row">${esc(row.case)}</th>
+    <td>${esc(row.input)} <code>${esc(row.address)}</code></td><td>${value(row.submitted)}</td><td>${value(row.draft)}</td></tr>`).join("")}
+    </tbody></table></div>`;
+}
+function projectChanges(workspace, binding, source, path, state, expected, offset = 0) {
+    const pane = document.createElement("section");
+    pane.className = "panel workspace-artifact studio-changes";
+    pane.dataset.workspaceView = "changes";
+    pane.setAttribute("aria-labelledby", "project-changes-title");
+    let reply, reading = false, request = 0, error = "", changed = false;
+    let locations = [];
+    const locate = (location) => {
+        const index = locations.push(location) - 1;
+        return `<button type="button" class="link" data-changes-locate="${index}">${esc(workspace.stepLabel(location.step))}</button>`;
+    };
+    function draw() {
+        pane.dataset.changesLocale = studioLocale;
+        locations = [];
+        const labels = changeComparisonLabels(), status = changeStatusMessages(source);
+        const details = changePatch(reply, path, state, reply?.file?.locations.map(locate).join(" "));
+        const files = reply?.files?.length ? `<ul>${reply.files.map((file, index) => `<li>
+      ${["staged", "unstaged"].includes(file.state) ? `<button data-changes-file="${index}" type="button"><code>${esc(file.path)}</code></button>` :
+            `<code>${esc(file.path)}</code>`} <small>${esc(labels[file.state])} · ${esc(status[file.reason] ?? file.code)}</small>
+      ${file.locations.map(locate).join(" ")}</li>`).join("")}</ul>` : "";
+        const count = (reply?.files ?? reply?.values ?? []).length;
+        pane.innerHTML = `<header class="bar"><div><h1 id="project-changes-title" tabindex="-1">${t("改动", "Changes")}</h1>
+      <small>${esc(binding.project)}</small></div><div class="row">
+      <button type="button" data-changes-refresh>${t("刷新", "Refresh")}</button>
+      <button type="button" data-changes-close>${t("返回", "Back")}</button></div></header>
+      <div class="workspace-content pad">
+      <div class="row"><button type="button" data-changes-source="git" aria-pressed="${source === "git"}">${t("Git 文件改动", "Git file changes")}</button>
+      ${binding.context ? "" : `<button type="button" data-changes-source="scenarios" aria-pressed="${source === "scenarios"}">${t("已保存情景差异", "Saved scenario differences")}</button>`}
+      ${path ? `<button type="button" data-changes-list>${t("全部文件", "All files")}</button>` : ""}</div>
+      ${reading ? `<p role="status">${t("正在比较…", "Comparing…")}</p>` : changed ? `<p role="alert">${t("此比较的来源已发生变化。选择刷新以读取当前比较。", "The captured comparison changed. Refresh to read the current comparison.")}</p>` :
+            error ? `<p role="alert">${esc(error)}</p>` :
+                `${changeBaseline(reply)}${reply?.location ? `<p>${locate(reply.location)}</p>` : ""}
+        ${status[reply?.status] ? `<p role="status">${esc(status[reply.status])}</p>` : ""}
+        ${details}${files}${changeValues(reply)}
+        ${!path && reply?.total > count ? `<div class="row"><span>${offset + 1}–${offset + count} / ${reply.total}</span>
+          <button type="button" data-changes-page="previous"${offset === 0 ? " disabled" : ""}>${t("上一页", "Previous")}</button>
+          <button type="button" data-changes-page="next"${offset + count >= reply.total ? " disabled" : ""}>${t("下一页", "Next")}</button></div>` : ""}`}
+      </div>`;
+    }
+    async function load(focus) {
+        const id = ++request;
+        reading = true;
+        changed = false;
+        error = "";
+        draw();
+        pane.querySelector(focus)?.focus({ preventScroll: true });
+        try {
+            const result = await api("/api/project-changes", { ...binding, source, offset, ...(path ? { path, state } : {}) });
+            if (id === request) {
+                changed = !!expected && result.snapshot !== expected;
+                reply = changed ? undefined : result;
+            }
+        }
+        catch (err) {
+            if (id === request)
+                error = err.message;
+        }
+        if (id === request && pane.isConnected) {
+            const restoreFocus = pane.contains(document.activeElement);
+            reading = false;
+            draw();
+            if (restoreFocus)
+                (pane.querySelector(focus) ?? pane.querySelector("h1"))?.focus({ preventScroll: true });
+        }
+    }
+    pane.onclick = event => {
+        const control = event.target.closest("button");
+        if (!control)
+            return;
+        if (control.hasAttribute("data-changes-close")) {
+            workspace.closeAnalysis();
+            document.querySelector("[data-project-changes]")?.focus();
+        }
+        else if (control.dataset.changesLocate !== undefined) {
+            const location = locations[Number(control.dataset.changesLocate)];
+            if (location)
+                workspace.locate(location.step, location.category);
+        }
+        else if (control.dataset.changesSource) {
+            const next = control.dataset.changesSource;
+            if (source === next && !path)
+                return;
+            source = next;
+            path = state = undefined;
+            expected = undefined;
+            offset = 0;
+            void load(`[data-changes-source="${source}"]`);
+        }
+        else if (control.hasAttribute("data-changes-refresh")) {
+            expected = undefined;
+            offset = 0;
+            void load("[data-changes-refresh]");
+        }
+        else if (control.hasAttribute("data-changes-list")) {
+            path = state = undefined;
+            expected = undefined;
+            void load("h1");
+        }
+        else if (control.dataset.changesFile !== undefined) {
+            ({ path, state } = reply.files[Number(control.dataset.changesFile)]);
+            expected = undefined;
+            void load("h1");
+        }
+        else if (control.dataset.changesPage) {
+            offset = control.dataset.changesPage === "previous" ? Math.max(0, offset - 30) : offset + 30;
+            expected = undefined;
+            void load("h1");
+        }
+    };
+    pane.addEventListener("studio-changes-language", draw);
+    workspace.showAnalysis(pane);
+    if (!dockedCodex.matches && !$("codex").hidden)
+        toggleCodex(false, false);
+    void load("h1");
 }
