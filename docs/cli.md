@@ -117,6 +117,10 @@ excel-to-act step3 profile --analysis $continuation --source-trace "output/conve
 
 `step3 source-trace` requires a currently confirmed input catalog and exact target list. It reads canonical Step 1 formula text and structure only. It unions statically readable conditional arms, stops at formula-derived external input extents, and reports raw catalog coordinates as reached, not reached in the known graph, or unresolved/possibly reached. Lookups do not identify a selected row or return value. Dynamic, broken, unsupported, excluded, and capped references remain explicit unknowns. The report is a source-candidate trace, not a Step 4 active trace; its candidate closure and active coverage remain unknown. It never reads formula caches, evaluates formulas, or calls Excel.
 
+Catalog authors can add `"selector_values": [0, 1]` to a `source_raw` scalar bound to one source cell. Supply a nonempty list of distinct JSON integers. The Step 3 input-boundary report displays the list for review. Once confirmed, `OFFSET(C10,0,B10)` can trace `C10` and `D10` and their prerequisites when `B10` has that domain. The anchor and selector must be direct single-cell A1 references, exactly one offset axis must use the selector, and the other offset and supplied sizes must be integer literals. Sizes must be positive and default to one cell when omitted. Bounds, clipping and expansion limits can leave some candidate ranges unresolved.
+
+The trace records each candidate extent, its reviewed selector and its formula call position. Runtime selection and native Excel verification need per-request evidence. Changes to the enumeration require a new boundary review and trace. Design, generation and exploratory compilation check applicable allowed domains and selector values against the reviewed list. A candidate trace supplies no new approved requests or calculation reuse.
+
 An Agent-authored finite coordinate fence can be supplied with `--model-scope INPUT.json`:
 
 ```powershell

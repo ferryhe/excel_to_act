@@ -14,6 +14,7 @@ from openpyxl.formula.translate import Translator, TranslatorError
 from openpyxl.utils.cell import get_column_letter, range_boundaries
 
 from excel_to_act.steps.step3 import workflow
+from excel_to_act.steps.step3.offset_candidates import check_selector_evidence, offset_calls, verify_offset_geometry
 
 
 _CANDIDATE_TRACE_SCHEMA = "gp.source_candidate_trace.v1"
@@ -242,6 +243,7 @@ def _build_source_candidate_trace(
     try:
         from excel_to_act.steps.conversion_workflow import load_workflow, require_stage_approved
         from excel_to_act.steps.step3.input_boundary import (
+            _catalog_selector_domains,
             _require_bound_workflow,
             _validate_catalog_identity,
             _validate_targets,
@@ -306,6 +308,7 @@ def _build_source_candidate_trace(
                     formulas[key] = (name, address.replace("$", "").upper(), cell)
 
         raw_candidates = _catalog_raw_coordinates(boundary)
+        selector_domains = _catalog_selector_domains(boundary)
         raw_candidate_coordinates = set().union(*raw_candidates.values()) if raw_candidates else set()
         cut_coordinates, cut_extents = _catalog_formula_cuts(boundary, formulas, source_sha)
         exclusion_coordinates, exclusions = _catalog_upstream_exclusions(boundary)
@@ -359,7 +362,13 @@ def _build_source_candidate_trace(
         unknown_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
         expanded_coordinates = 0
         expanded_coordinate_keys: set[str] = set()
+        coordinate_issues: dict[str, str] = {}
         expanded_references: set[str] = set()
+        reference_issues: dict[str, set[str]] = {}
+        offset_candidates: list[dict[str, Any]] = []
+        used_selector_domains: dict[str, dict[str, Any]] = {}
+        offset_range_budget = _MAX_EXPANDED_COORDINATES
+        offset_visit_budget = _MAX_EXPANDED_COORDINATES
         scope_clipping_cache: dict[
             str, tuple[list[tuple[int, int, int, int]], list[tuple[int, int, int, int]], int]
         ] = {}
@@ -381,56 +390,62 @@ def _build_source_candidate_trace(
             key = (address, category, evidence)
             unknown_by_key.setdefault(key, {"address": address, "category": category, "evidence": evidence})
 
-        def visit_coordinate(address_key: str, *, from_formula: str, reference: str) -> None:
+        def unresolved_coordinate(address_key: str, from_formula: str, category: str, evidence: str) -> str:
+            unknown(from_formula, category, evidence)
+            if selector_domains:
+                coordinate_issues[address_key] = category
+            return category
+
+        def visit_coordinate(address_key: str, *, from_formula: str, reference: str) -> str | None:
             nonlocal expanded_coordinates, truncated
             if model_scope is not None and not _scope_contains_key(scope_regions, address_key):
                 _record_scope_frontier(scope_frontiers_by_key, unknown, formulas, from_formula,
                                        reference, address_key, "coordinate")
-                return
+                return "scope_frontier"
             if address_key in expanded_coordinate_keys:
-                return
+                return coordinate_issues.get(address_key)
             expanded_coordinate_keys.add(address_key)
             expanded_coordinates += 1
+
             if expanded_coordinates > _MAX_EXPANDED_COORDINATES:
                 truncated = True
-                unknown(from_formula, "trace_truncated", f"Expanded-coordinate cap reached while reading {reference}")
-                return
+                return unresolved_coordinate(address_key, from_formula, "trace_truncated",
+                                             f"Expanded-coordinate cap reached while reading {reference}")
             if address_key in cut_coordinates:
                 cut_hits.add(address_key)
-                return
+                return None
             if address_key in exclusion_coordinates:
-                unknown(from_formula, "unapproved_upstream_exclusion", reference)
-                return
+                return unresolved_coordinate(address_key, from_formula, "unapproved_upstream_exclusion", reference)
             sheet_key, local = address_key.rsplit("!", 1)
             if sheet_key in ignored:
-                unknown(from_formula, "ignored_sheet_boundary", f"{sheet_names[sheet_key]}!{local}")
-                return
+                return unresolved_coordinate(address_key, from_formula, "ignored_sheet_boundary",
+                                             f"{sheet_names[sheet_key]}!{local}")
             member = formulas.get(address_key)
             if member is not None:
                 pending.append(address_key)
-                return
+                return None
             if address_key in array_followers:
                 anchor = array_followers[address_key]
-                unknown(from_formula, "array_follower_reference", f"{address_key} maps to anchor {anchor}")
+                unresolved_coordinate(address_key, from_formula, "array_follower_reference",
+                                      f"{address_key} maps to anchor {anchor}")
                 if anchor in formulas:
                     if model_scope is not None and not _scope_contains_key(scope_regions, anchor):
                         _record_scope_frontier(scope_frontiers_by_key, unknown, formulas, from_formula,
                                                reference, anchor, "array_anchor")
                     else:
                         pending.append(anchor)
-                return
+                return "array_follower_reference"
             if address_key in raw_candidate_coordinates:
                 raw_reached.add(address_key)
             cell_entry = all_cells.get(address_key)
             if cell_entry is None:
-                unknown(from_formula, "unrepresented_source_coordinate", address_key)
-            elif cell_entry[1].get("kind") == "blank":
-                unknown(from_formula, "blank_source_read_semantics", address_key)
-            else:
-                other_sources.add(address_key)
+                return unresolved_coordinate(address_key, from_formula, "unrepresented_source_coordinate", address_key)
+            if cell_entry[1].get("kind") == "blank":
+                return unresolved_coordinate(address_key, from_formula, "blank_source_read_semantics", address_key)
+            other_sources.add(address_key)
+            return None
 
         def visit_reference(node: Any, formula_address: str) -> None:
-            nonlocal truncated
             kind = getattr(node.kind, "value", str(node.kind))
             reference_text = node.label
             if kind in {"cell", "range"}:
@@ -486,27 +501,32 @@ def _build_source_candidate_trace(
                           1 if min_row is None else min_row,
                           16_384 if max_col is None else max_col,
                           1_048_576 if max_row is None else max_row)
-            min_col, min_row, max_col, max_row = bounds
-            area = (max_col - min_col + 1) * (max_row - min_row + 1)
+            visit_extent(canonical_sheet, bounds, formula_address, reference, reference_text)
+
+        def visit_extent(canonical_sheet: str, bounds: tuple[int, int, int, int], formula_address: str,
+                         reference: str, reference_text: str, *, offset: bool = False) -> set[str]:
+            nonlocal truncated, offset_visit_budget
+            area = _rect_area(bounds)
             if model_scope is None and area > _MAX_RANGE_AREA:
                 truncated = True
                 unknown(formula_address, "range_expansion_truncated", f"{reference} has {area} cells")
-                return
-            reference_key = f"{canonical_sheet.casefold()}!{local.replace('$', '').upper()}"
+                return {"range_expansion_truncated"}
+            reference_key = f"{canonical_sheet.casefold()}!{reference.rsplit('!', 1)[-1].replace('$', '').upper()}"
+            reasons: set[str] = set()
             if model_scope is None:
-                if reference_key in expanded_references:
-                    return
-                expanded_references.add(reference_key)
-                regions_to_expand = [(min_col, min_row, max_col, max_row)]
+                regions_to_expand = [bounds]
+                included_area = area
             else:
                 clipped = scope_clipping_cache.get(reference_key)
                 if clipped is None:
                     regions_to_expand, excluded_regions = _clip_to_scope(
-                        (min_col, min_row, max_col, max_row), scope_regions.get(canonical_sheet.casefold(), []))
+                        bounds, scope_regions.get(canonical_sheet.casefold(), []))
                     included_area = sum(_rect_area(region) for region in regions_to_expand)
                     clipped = (regions_to_expand, excluded_regions, included_area)
                     scope_clipping_cache[reference_key] = clipped
                 regions_to_expand, excluded_regions, included_area = clipped
+                if excluded_regions:
+                    reasons.add("scope_frontier")
                 for excluded_region in excluded_regions:
                     _record_scope_frontier(scope_frontiers_by_key, unknown, formulas, formula_address,
                                            reference_text, f"{canonical_sheet}!{_rect_to_a1(excluded_region)}",
@@ -515,17 +535,35 @@ def _build_source_candidate_trace(
                     truncated = True
                     unknown(formula_address, "range_expansion_truncated",
                             f"{reference} has {included_area} in-scope cells")
-                    regions_to_expand = []
-                if reference_key in expanded_references:
-                    return
-                expanded_references.add(reference_key)
+                    return reasons | {"range_expansion_truncated"}
+            if reference_key in expanded_references:
+                return reasons.union(reference_issues.get(reference_key, ()))
+            if offset:
+                if included_area == 1:
+                    key = f"{canonical_sheet.casefold()}!{_rect_to_a1(regions_to_expand[0])}"
+                    if key in expanded_coordinate_keys:
+                        reason = coordinate_issues.get(key)
+                        return reasons | {reason} if reason is not None else reasons
+                shared_remaining = max(0, _MAX_EXPANDED_COORDINATES - expanded_coordinates)
+                # Admit the clipped extent before walking it so a rejected rectangle cannot spend shared slots.
+                if included_area > min(offset_visit_budget, shared_remaining):
+                    truncated = True
+                    return reasons | {"trace_truncated"}
+                offset_visit_budget -= included_area
+            coordinate_reasons = set()
             for region in regions_to_expand:
                 region_min_col, region_min_row, region_max_col, region_max_row = region
                 for row in range(region_min_row, region_max_row + 1):
                     for column in range(region_min_col, region_max_col + 1):
                         address = f"{canonical_sheet}!{get_column_letter(column)}{row}"
-                        visit_coordinate(_address_key(canonical_sheet, address),
-                                         from_formula=formula_address, reference=reference_text)
+                        reason = visit_coordinate(_address_key(canonical_sheet, address),
+                                                  from_formula=formula_address, reference=reference_text)
+                        if reason is not None and selector_domains:
+                            coordinate_reasons.add(reason)
+            expanded_references.add(reference_key)
+            if coordinate_reasons and selector_domains:
+                reference_issues[reference_key] = coordinate_reasons
+            return reasons | coordinate_reasons
 
         while pending:
             address_key = pending.popleft()
@@ -554,10 +592,16 @@ def _build_source_candidate_trace(
                 "sheet": sheet, "address": f"{sheet}!{local}", "formula": formula,
                 "formula_sha256": _formula_sha256(formula), "role": "calculated_formula",
             }
-            _record_formula_semantic_unknowns(formula, f"{sheet}!{local}", unknown)
+            address = f"{sheet}!{local}"
+            track_dynamic_sites = bool(selector_domains) and "offset(" in formula.casefold()
+            calls = offset_calls(formula, sheet, sheet_names, selector_domains) if track_dynamic_sites else {}
+            _record_formula_semantic_unknowns(formula, address, unknown, calls, track_dynamic_sites)
             scoped_unbounded_operands = _unbounded_a1_range_operands(formula) if model_scope is not None else []
             for diagnostic in unsupported_by_formula.get(address_key, []):
                 if model_scope is not None and any(operand in diagnostic for operand in scoped_unbounded_operands):
+                    continue
+                if track_dynamic_sites and diagnostic.startswith(("Dynamic reference from OFFSET ",
+                                                                  "Dynamic reference from INDIRECT ")):
                     continue
                 unknown(f"{sheet}!{local}", _unknown_category(diagnostic), diagnostic)
             if cell.get("raw_formula_attributes", {}).get("t") == "array":
@@ -570,6 +614,42 @@ def _build_source_candidate_trace(
                 visit_reference(node, f"{sheet}!{local}")
             for operand in scoped_unbounded_operands:
                 visit_reference(SimpleNamespace(kind="range", label=operand, metadata={}), f"{sheet}!{local}")
+            for call_index, call in calls.items():
+                site = f"OFFSET (token {call_index})"
+                ranges: list[dict[str, Any]] = []
+                reasons: set[str] = set()
+                values = call.selector["selector_values"]
+                selector_key = _address_key(*_split_address(call.selector["source_ref"]))
+                if (call.anchor.sheet.casefold() in ignored or selector_key.rsplit("!", 1)[0] in ignored):
+                    reasons.add("ignored_sheet_boundary")
+                elif model_scope is not None and not _scope_contains_key(scope_regions, selector_key):
+                    reasons.add("scope_frontier")
+                elif selector_key in exclusion_coordinates:
+                    reasons.add("unapproved_upstream_exclusion")
+                elif len(values) > offset_range_budget:
+                    truncated = True
+                    reasons.add("trace_truncated")
+                else:
+                    offset_range_budget -= len(values)
+                    for value in values:
+                        extent = call.selected_range(value)
+                        extent_ref = extent.address if extent is not None else None
+                        if extent is None:
+                            range_reasons = {"offset_out_of_bounds"}
+                        else:
+                            bounds = (extent.min_col, extent.min_row, extent.max_col, extent.max_row)
+                            range_reasons = visit_extent(extent.sheet, bounds, address, extent_ref, site, offset=True)
+                        reasons.update(range_reasons)
+                        ranges.append({"selector_value": value, "source_ref": extent_ref,
+                                       "unresolved_reasons": sorted(range_reasons)})
+                for reason in sorted(reasons):
+                    unknown(address, "dynamic_reference", f"{site} candidate expansion unresolved: {reason}")
+                used_selector_domains[call.selector["variable_id"]] = call.selector
+                offset_candidates.append({"address": address, "formula_sha256": _formula_sha256(formula),
+                                          **call.evidence(), "candidate_ranges": ranges,
+                                          "geometry_status": "unresolved" if reasons else "known",
+                                          "unresolved_reasons": sorted(reasons),
+                                          "actual_selected_ranges": None, "native_verified_coordinates": None})
 
         if truncated:
             unknown("", "trace_truncated", "At least one configured expansion cap was reached")
@@ -648,6 +728,11 @@ def _build_source_candidate_trace(
             payload["limitations"].append(
                 "The model-scope fence is an Agent-proposed source-coordinate slice; omitted references remain explicit frontiers, not evidence that they are unused."
             )
+        if offset_candidates:
+            payload["offset_selector_domains"] = list(used_selector_domains.values())
+            payload["offset_candidates"] = offset_candidates
+            if any(call["geometry_status"] == "unresolved" for call in offset_candidates):
+                payload["summary"]["candidate_formula_selection_complete_for_known_references"] = False
         markdown = _source_candidate_markdown(payload)
         json_bytes, md_bytes = workflow._json_bytes(payload), markdown.encode("utf-8")
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -700,6 +785,10 @@ def _read_confirmed_selection(
     catalog_value = conversion_workflow.read_json(paths["catalog_input"])
     target_selection = validate_targets(targets_value, binding, manifest["binding_sha256"])
     validate_catalog_identity(catalog_value, binding, target_selection)
+    from excel_to_act.steps.step3.input_boundary import _catalog_selector_domains
+
+    if _catalog_selector_domains(catalog_value) != _catalog_selector_domains(boundary):
+        raise ValueError("confirmed selector_values differ from the reviewed catalog input")
     if boundary.get("target_selection") != target_selection:
         raise ValueError("confirmed catalog target/scenario metadata differs from its reviewed target input")
     scenario = target_selection["scenario"]
@@ -951,13 +1040,48 @@ def _record_scope_frontier(
             f"{reference_text} leaves the scope at {canonical_extent}")
 
 
+def _offset_scope_frontiers(trace: dict[str, Any], scope_regions: dict, array_followers: dict[str, str]) -> tuple[set, set]:
+    array_contacts = defaultdict(list)
+    for item in trace.get("unknowns", []):
+        if item.get("category") != "array_follower_reference":
+            continue
+        follower, _, anchor = item["evidence"].partition(" maps to anchor ")
+        if array_followers.get(follower) == anchor and _scope_contains_key(scope_regions, follower):
+            sheet, local = _split_address(follower)
+            array_contacts[item["address"]].append((sheet.casefold(), range_boundaries(local), anchor))
+
+    clipped_by_ref = {}
+    regions, anchors = set(), set()
+    for call in trace.get("offset_candidates", []):
+        formula_key = _address_key(*_split_address(call["address"]))
+        reference = f"OFFSET (token {call['call_index']})"
+        for choice in call["candidate_ranges"]:
+            source_ref = choice["source_ref"]
+            if source_ref is None:
+                continue
+            sheet, local = _split_address(source_ref)
+            sheet_key = sheet.casefold()
+            if source_ref not in clipped_by_ref:
+                clipped_by_ref[source_ref] = _clip_to_scope(
+                    range_boundaries(local), scope_regions.get(sheet_key, []))
+            included, excluded = clipped_by_ref[source_ref]
+            if bool(excluded) != ("scope_frontier" in choice["unresolved_reasons"]):
+                raise ValueError("OFFSET scope frontier reasons differ from the clipped candidate geometry")
+            regions.update((formula_key, reference, f"{sheet}!{_rect_to_a1(piece)}") for piece in excluded)
+            if "array_follower_reference" in choice["unresolved_reasons"]:
+                for follower_sheet, follower, anchor in array_contacts[call["address"]]:
+                    if follower_sheet == sheet_key and any(_intersect_rect(follower, piece) for piece in included):
+                        anchors.add((formula_key, reference, anchor))
+    return regions, anchors
+
+
 def _validate_candidate_trace_binding(
     analysis_dir: Path, manifest: dict[str, Any], binding: dict[str, Any],
     trace: dict[str, Any], trace_path: Path, inventory: dict[str, Any],
 ) -> None:
     from excel_to_act.steps.conversion_workflow import load_workflow
     from excel_to_act.steps.step3.input_boundary import (
-        _require_bound_workflow, _validate_catalog_identity, _validate_targets,
+        _catalog_selector_domains, _require_bound_workflow, _validate_catalog_identity, _validate_targets,
         confirmed_boundary_reference,
     )
 
@@ -1027,7 +1151,13 @@ def _validate_candidate_trace_binding(
             raise ValueError(f"source-candidate trace repeats a formula address: {key}")
         trace_formula_keys.add(key)
 
-    expected_arrays, _followers = _inventory_arrays(inventory, source_cells)
+    selector_domains = _catalog_selector_domains(boundary)
+    if selector_domains or "offset_selector_domains" in trace or "offset_candidates" in trace:
+        check_selector_evidence(trace, current_ref, boundary)
+        verify_offset_geometry(trace, selector_domains,
+                               {sheet["name"].casefold(): sheet["name"] for sheet in inventory["sheets"]})
+
+    expected_arrays, followers = _inventory_arrays(inventory, source_cells)
     expected_candidate_arrays = [expected_arrays[key] for key in sorted(expected_arrays)
                                  if key in trace_formula_keys]
     if trace.get("arrays") != expected_candidate_arrays:
@@ -1078,6 +1208,8 @@ def _validate_candidate_trace_binding(
             raise ValueError("scope-bounded candidate trace target/proposed starts changed")
         if not isinstance(trace.get("scope_frontiers"), list):
             raise ValueError("scope-bounded candidate trace has no explicit scope-frontier list")
+        offset_regions, offset_anchors = (_offset_scope_frontiers(trace, scope_regions, followers)
+                                          if trace.get("offset_candidates") else (set(), set()))
         frontier_keys: set[tuple[str, str, str]] = set()
         for item in trace["scope_frontiers"]:
             if (not isinstance(item, dict)
@@ -1092,7 +1224,13 @@ def _validate_candidate_trace_binding(
             if (source_formula is None or source_formula[2].get("formula") is None
                     or item["referring_formula_sha256"] != _formula_sha256(source_formula[2]["formula"])):
                 raise ValueError("scope frontier does not cite a current source formula")
-            if item["reference"].strip("'").casefold() not in source_formula[2]["formula"].casefold():
+            key = (formula_key, item["reference"], item["excluded_source_ref"])
+            if re.fullmatch(r"OFFSET \(token [1-9][0-9]*\)", item["reference"]):
+                if item["extent_kind"] == "region" and key in offset_regions:
+                    offset_regions.remove(key)
+                elif item["extent_kind"] != "array_anchor" or key not in offset_anchors:
+                    raise ValueError("OFFSET scope frontier does not match a verified call and clipped source extent")
+            elif item["reference"].strip("'").casefold() not in source_formula[2]["formula"].casefold():
                 raise ValueError("scope frontier reference text is not present in its source formula")
             excluded_sheet, excluded_local = _split_address(item["excluded_source_ref"])
             excluded_bounds = range_boundaries(excluded_local.replace("$", ""))
@@ -1101,10 +1239,11 @@ def _validate_candidate_trace_binding(
             if (None in excluded_bounds or _rect_area(excluded_bounds) != item["coordinate_count"]
                     or excluded_intersections or item["extent_kind"] not in {"coordinate", "region", "array_anchor"}):
                 raise ValueError("scope frontier extent/count is inconsistent with the declared model scope")
-            key = (formula_key, item["reference"], item["excluded_source_ref"])
             if key in frontier_keys:
                 raise ValueError("source-candidate trace repeats a scope frontier")
             frontier_keys.add(key)
+        if offset_regions:
+            raise ValueError("OFFSET scope frontier records omit clipped candidate extents")
         summary = trace.get("summary", {})
         if (summary.get("scope_frontier_count") != len(frontier_keys)
                 or summary.get("scope_frontier_coordinate_count") != sum(
@@ -1296,8 +1435,11 @@ def _classify_raw_candidates(
             "not_reached_is_known_only": not unresolved_scope, "objects": objects}
 
 
-def _record_formula_semantic_unknowns(formula: str, address: str, record: Any) -> None:
+def _record_formula_semantic_unknowns(formula: str, address: str, record: Any,
+                                     offset_sites: dict, track_dynamic_sites: bool) -> None:
     branches = {"IF", "IFS", "CHOOSE", "SWITCH"}
+    if offset_sites:
+        branches.update({"IFERROR", "IFNA"})
     lookups = {"VLOOKUP", "HLOOKUP", "XLOOKUP", "LOOKUP", "INDEX", "MATCH"}
     dynamics = {"INDIRECT", "OFFSET"}
     try:
@@ -1305,16 +1447,20 @@ def _record_formula_semantic_unknowns(formula: str, address: str, record: Any) -
     except (TokenizerError, IndexError, ValueError) as exc:
         record(address, "formula_tokenization_unknown", type(exc).__name__)
         return
-    for token in tokens:
+    significant = ((token for token in tokens if token.type not in {"WSPACE", "WHITE-SPACE"})
+                   if track_dynamic_sites else tokens)
+    for index, token in enumerate(significant, 1):
         if token.type != "FUNC" or token.subtype != "OPEN":
             continue
         function = token.value[:-1].rsplit(".", 1)[-1].upper()
+        if track_dynamic_sites:
+            function = function.rsplit(":", 1)[-1]
         if function in branches:
             record(address, "conditional_branch_selection", function)
         if function in lookups:
             record(address, "lookup_selection_unknown", function)
-        if function in dynamics:
-            record(address, "dynamic_reference", function)
+        if function in dynamics and index not in offset_sites:
+            record(address, "dynamic_reference", f"{function} (token {index})" if track_dynamic_sites else function)
 
 
 def _unbounded_a1_range_operands(formula: str) -> list[str]:
@@ -1387,6 +1533,18 @@ def _source_candidate_markdown(payload: dict[str, Any]) -> str:
              f"Raw input objects: {raw['object_count']}; source coordinates: {raw['coordinate_count']}. A not-reached label applies only to the known reference graph.", "",
              "| Classification | Objects |", "| --- | ---: |"]
     lines.extend(f"| {label.replace('_', ' ')} | {count} |" for label, count in raw["status_counts"].items())
+    if payload.get("offset_candidates"):
+        lines.extend(["", "## OFFSET candidate geometry", "",
+                      "Actual selected ranges and native Excel coordinates are unknown in this static trace.", ""])
+        for domain in payload["offset_selector_domains"]:
+            lines.append(f"- `{domain['source_ref']}` (`{domain['variable_id']}`) reviewed integer domain: "
+                         f"`{domain['selector_values']}`.")
+        for call in payload["offset_candidates"][:40]:
+            choices = ", ".join(f"{item['selector_value']} → {item['source_ref'] or 'out of bounds'}"
+                                for item in call["candidate_ranges"][:12])
+            lines.append(f"- `{call['address']}` · OFFSET token {call['call_index']} · {call['geometry_status']} · "
+                         f"{choices or 'no candidate extent traversed'}.")
+        lines.append("The JSON records all derived extents, their selector values and unresolved reasons.")
     lines.extend(["", "## Unresolved or unapproved boundaries", ""])
     lines.extend(f"- `{item['address']}` · {item['category']} · {item['evidence']}"
                  for item in payload["unknowns"][:80])

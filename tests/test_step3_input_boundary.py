@@ -223,6 +223,25 @@ def test_synthetic_fixed_source_is_a_supported_catalog_role() -> None:
     input_boundary._validate_variable(fixed, {"policy"}, {"gp"})
 
 
+@pytest.mark.parametrize("values", [[], [True], [1.0], [0, 0], "0,1", None])
+def test_selector_values_require_distinct_json_integers(values) -> None:
+    _trace, _fields, _targets, _binding, catalog = _boundary_fixture()
+    variable = {**catalog["variables"][0], "selector_values": values}
+    with pytest.raises(ValueError, match="selector_values.*distinct.*integers"):
+        input_boundary._validate_variable(variable, {"policy"}, {"gp"})
+
+
+@pytest.mark.parametrize("changes", [
+    {"kind": "vector"}, {"role": "formula_derived_external"},
+    {"source_extents": [{"sheet": "Main", "range": "A1:A2", "source_role": "raw_source"}]},
+])
+def test_selector_values_require_one_raw_scalar_cell(changes) -> None:
+    _trace, _fields, _targets, _binding, catalog = _boundary_fixture()
+    variable = {**catalog["variables"][0], **changes, "selector_values": [0, 1]}
+    with pytest.raises(ValueError, match="selector_values.*single.*source_raw scalar"):
+        input_boundary._validate_variable(variable, {"policy"}, {"gp"})
+
+
 def _boundary_fixture() -> tuple[dict, dict, dict, dict, dict]:
     source = {"source_id": "source-1", "run_id": "run-1", "workbook_sha256": "a" * 64,
               "analysis_binding_sha256": "b" * 64}

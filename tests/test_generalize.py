@@ -87,6 +87,58 @@ def fixture_model(tmp_path, monkeypatch, request):
     return root, Path(domain["path"]), tmp_path / "standalone"
 
 
+@pytest.mark.parametrize("fixture_model", ["=SUM(OFFSET(B1,A1,0))*D1"], indirect=True)
+def test_generalize_checks_reviewed_offset_selector_domain_in_preparation(fixture_model, monkeypatch):
+    root, domain_path, out = fixture_model
+    ledger, revision, report, base = generalize._stage4(root)
+    source_sha = ledger["source"]["workbook_sha256"]
+    boundary_ref = {"revision": "1", "boundary_sha256": "boundary", "artifact": {}, "review_receipts": {}}
+    boundary = {"source": {"workbook_sha256": source_sha, "analysis_binding_sha256": "analysis"},
+                "input_artifacts": {"catalog_input_sha256": "catalog", "targets_sha256": "targets"},
+                "variables": [{"variable_id": "amount", "role": "source_raw", "kind": "scalar",
+                               "selector_values": [0, 1], "source_extents": [{"sheet": "S", "range": "A1"}]}]}
+
+    def write(name, data):
+        path = root / name
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return {"path": str(path), "sha256": hash_file(path)}
+
+    boundary_path = Path(write("boundary.json", boundary)["path"])
+    monkeypatch.setattr(generalize, "confirmed_boundary_reference", lambda *_: (boundary_ref, boundary_path, None))
+    trace = json.loads((root / "trace.json").read_bytes())
+    trace.update({"binding_sha256": "analysis", "input_boundary": {**boundary_ref,
+                   "catalog_input_sha256": "catalog", "targets_input_sha256": "targets"},
+                  "offset_selector_domains": [{"variable_id": "amount", "source_ref": "S!A1",
+                                               "selector_values": [0, 1]}]})
+    plan = json.loads((root / "plan.json").read_bytes())
+    plan["evidence"]["source_candidate_trace"] = write("trace.json", trace)
+    design = write("design.json", {"analysis": {"artifacts": {"semantic_plan": write("plan.json", plan)}}})
+    revision["input_stages"]["3"]["json_sha256"] = design["sha256"]
+    monkeypatch.setattr(generalize, "_stage4", lambda _: (ledger, revision, report, base))
+
+    def scenario(allowed):
+        write("domain.json", {"source_sha256": source_sha, "fields": {"Amount": allowed}})
+
+    scenario({"values": [0, 1]})
+    result = generalize.build_parametric_model(root, domain_path, out)
+    assert result["scope"] == "exploratory"
+    layout = json.loads((out / "input_layout.json").read_bytes())
+    assert "support_domain" not in layout["variable_contract"]
+    assert layout["variable_contract"]["mutable"]["Amount"]["allowed_range"]["values"] == [0, 1]
+
+    for label, allowed in (("expanded", {"values": [0, 1, 2]}), ("unproved", {"maximum": 1})):
+        scenario(allowed)
+        destination = out.with_name(label)
+        with pytest.raises(ValueError, match="Allowed domain for OFFSET selector.*incompatible or unproved"):
+            generalize.build_parametric_model(root, domain_path, destination)
+        assert not destination.exists()
+
+    scenario({"minimum": 0, "maximum": 1})
+    write("source_values.json", {"s!A1": 2})
+    with pytest.raises(ValueError, match="Exploratory source seed OFFSET selector.*outside"):
+        generalize.build_parametric_model(root, domain_path, out.with_name("invalid-value"))
+
+
 def test_standalone_selects_dependencies_and_validates_requests(fixture_model):
     root, domain, out = fixture_model
     report = generalize.build_parametric_model(root, domain, out)

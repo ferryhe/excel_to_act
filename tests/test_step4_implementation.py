@@ -68,6 +68,63 @@ def test_active_projection_recounts_exact_fresh_members(tmp_path: Path) -> None:
     assert projected_profile["families"][0]["member_count"] == 1
 
 
+@pytest.mark.parametrize("exact", [False, True])
+def test_offset_selector_checks_run_before_ordinary_and_exact_projection(tmp_path, monkeypatch, exact):
+    from excel_to_act.steps.step4 import implementation as module
+
+    domain = {"variable_id": "selector", "source_ref": "Main!B10", "selector_values": [0, 1]}
+    reference = {"revision": "1", "boundary_sha256": "boundary", "artifact": {}, "review_receipts": {}}
+    catalog = {"source": {"workbook_sha256": "source", "analysis_binding_sha256": "analysis"},
+               "input_artifacts": {"catalog_input_sha256": "catalog", "targets_sha256": "targets"},
+               "variables": [{"variable_id": "selector", "role": "source_raw", "kind": "scalar",
+                              "source_extents": [{"sheet": "Main", "range": "B10"}], "selector_values": [0, 1]}]}
+    candidate = {"source_sha256": "source", "binding_sha256": "analysis",
+                 "input_boundary": {**reference, "catalog_input_sha256": "catalog", "targets_input_sha256": "targets"},
+                 "offset_selector_domains": [domain], "offset_candidates": [{"candidate_ranges": ["Main!C10"]}]}
+    active_value = {"address": "MAIN!$B$10", "role": "source_value", "value": 0}
+    declaration = {"variable_id": "selector", "value_type": "integer", "mutability": "mutable",
+                   "allowed_range": {"status": "declared", "minimum": 0, "maximum": 1}}
+    interface = {"objects": [declaration]}
+    raw_request = tmp_path / "case.json"
+
+    def write_case(value):
+        raw_request.write_text(json.dumps({"input_overrides": [{"qualified_address": "Main!B10", "value": value}]}),
+                               encoding="utf-8")
+        interface["support_domain"] = {"status": "exact_cases", "cases": [
+            {"raw_request": {"path": str(raw_request), "sha256": module.hash_file(raw_request)}}]}
+
+    if exact:
+        write_case(1)
+    context = {"stage3": {"design": {"tool_interface": interface}}, "trace": {"cells": [active_value]},
+               "context": {"candidate_trace": candidate, "boundary_reference": reference, "catalog": catalog},
+               **dict.fromkeys(("semantic_plan", "source_profile", "implementation", "catalog", "model_scope",
+                               "source_path", "source_sha256"))}
+    monkeypatch.setattr(module, "_preflight_context", lambda *_: context)
+    baseline = {"trace": {}} if exact else None
+    monkeypatch.setattr(module, "_exact_matrix_baseline", lambda *_, **__: baseline)
+
+    def projection(*_, exact_baseline):
+        assert exact_baseline is baseline
+        raise RuntimeError("projection reached")
+
+    monkeypatch.setattr(module, "_active_projection", projection)
+    with pytest.raises(RuntimeError, match="projection reached"):
+        module.validate_implementation(tmp_path, tmp_path / "implementation.json")
+
+    active_value["value"] = 2
+    with pytest.raises(ValueError, match="Active discovery OFFSET selector.*outside"):
+        module.validate_implementation(tmp_path, tmp_path / "implementation.json")
+    active_value["value"] = 0
+    if exact:
+        write_case(2)
+        with pytest.raises(ValueError, match="Exact-case request OFFSET selector.*outside"):
+            module.validate_implementation(tmp_path, tmp_path / "implementation.json")
+        write_case(1)
+    declaration["allowed_range"]["maximum"] = 2
+    with pytest.raises(ValueError, match="Allowed domain for OFFSET selector.*incompatible"):
+        module.validate_implementation(tmp_path, tmp_path / "implementation.json")
+
+
 def test_saved_exact_case_projection_requires_matching_closure_and_stored_blank(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import sys
 
 import pytest
 from openpyxl import Workbook
@@ -844,7 +845,8 @@ def _candidate_source_inventory() -> dict:
     return inventory
 
 
-def _confirmed_candidate_fixture(tmp_path: Path, monkeypatch, inventory: dict) -> tuple[Path, Path, Path, Path, bytes]:
+def _confirmed_candidate_fixture(tmp_path: Path, monkeypatch, inventory: dict, *,
+                                 scope: dict | None = None) -> tuple[Path, Path, Path, Path, bytes]:
     workflow_root = tmp_path / "reviewed-workflow"
     conversion_workflow.create_workflow(
         workflow_root, {"source_id": "source-0", "run_id": "run-0", "workbook_sha256": "source-sha"})
@@ -858,7 +860,7 @@ def _confirmed_candidate_fixture(tmp_path: Path, monkeypatch, inventory: dict) -
         conversion_workflow.record_decision(workflow_root, 2, reviewer, "approve", "Synthetic test fixture.")
 
     original_analysis, step1_root, prepared = _prepared_fixture(
-        tmp_path / "prepared", monkeypatch, inventory=inventory, workflow_path=workflow_root)
+        tmp_path / "prepared", monkeypatch, inventory=inventory, workflow_path=workflow_root, scope=scope)
     assert prepared["status"] == "pass"
     for stage in (workflow.build_fields, workflow.build_dependencies, workflow.build_plan):
         assert stage(original_analysis)["status"] == "pass"
@@ -924,13 +926,278 @@ def _confirmed_candidate_fixture(tmp_path: Path, monkeypatch, inventory: dict) -
     # accepted boundary's original analysis.json input remains immutable during Step 3 work.
     continuation = tmp_path / "continuation-analysis"
     continuation_result = workflow.prepare_analysis(tmp_path / "prepared" / "index.json", step1_root,
-                                                    continuation, workflow_path=workflow_root)
+                                                    continuation, workflow_path=workflow_root,
+                                                    scope_path=tmp_path / "prepared" / "scope.json" if scope else None)
     assert continuation_result["status"] == "pass"
     continuation_manifest = json.loads((continuation / "analysis.json").read_text(encoding="utf-8"))
     assert continuation_manifest["binding_sha256"] == original_analysis_json["binding_sha256"]
     for stage in (workflow.build_fields, workflow.build_dependencies, workflow.build_plan):
         assert stage(continuation)["status"] == "pass"
     return workflow_root, original_analysis, continuation, step1_root, original_analysis_bytes
+
+
+def _review_candidate_domain(root, analysis, tmp_path, values, label):
+    from excel_to_act.steps.step3.input_boundary import create_input_boundary
+
+    catalog = json.loads((tmp_path / "catalog.json").read_bytes())
+    selector = next(v for v in catalog["variables"] if v["source_extents"] == [
+        {"sheet": "Main", "range": "C3", "source_role": "raw_source"}])
+    selector["selector_values"] = values
+    catalog_path = tmp_path / f"{label}.json"
+    _write_json(catalog_path, catalog)
+    result = create_input_boundary(analysis, root, tmp_path / "targets.json", catalog_path)
+    assert result["status"] == "pass", result
+    before_review = profiling.build_source_candidate_trace(
+        tmp_path / "continuation-analysis", root, tmp_path / f"{label}-unconfirmed")
+    assert before_review["status"] == "blocked"
+    for who in ("agent", "human"):
+        conversion_workflow.record_decision(root, 3, who, "approve", "Synthetic selector domain review.")
+    return result, selector["variable_id"], catalog_path
+
+
+def test_offset_trace_uses_current_reviewed_domain_per_call(tmp_path: Path, monkeypatch) -> None:
+    inventory = _candidate_source_inventory()
+    cells = inventory["sheets"][0]["cells"]
+    next(cell for cell in cells if cell["address"] == "G1")["formula"] = (
+        '=IF(1,OFFSET($C$10,0,$C$3),OFFSET(C10,GP,0))'
+        '+OFFSET(C10,C3,0)+SUM(OFFSET(H2,0,C3,2,1))+SUM(OFFSET(H2,0,C3,,2))+INDIRECT("C4")'
+    )
+    extra = [
+        _cell("Main", "C10", 10, 3, "value", 40),
+        _cell("Main", "D10", 10, 4, "formula", formula="=K10+1"),
+        _cell("Main", "C11", 11, 3, "formula", formula="=K10+2"),
+        _cell("Main", "K10", 10, 11, "formula", formula="=B1"),
+    ]
+    cells.extend(extra)
+    inventory["sheets"][0]["max_row"] = 11
+    for key in ("recognized_inventory_objects", "discovered_workbook_objects"):
+        inventory["coverage"][key] += len(extra)
+    root, analysis, continuation, _step1, _before = _confirmed_candidate_fixture(tmp_path, monkeypatch, inventory)
+
+    def trace(label):
+        result = profiling.build_source_candidate_trace(continuation, root, tmp_path / label)
+        assert result["status"] == "pass", result
+        return Path(result["trace"]), json.loads(Path(result["trace"]).read_bytes())
+
+    _legacy_path, legacy = trace("legacy")
+    assert "offset_candidates" not in legacy
+    review, selector_id, catalog_path = _review_candidate_domain(root, analysis, tmp_path, [0, 1], "domain-one")
+    assert review["boundary_sha256"] != legacy["input_boundary"]["boundary_sha256"]
+    assert "[0, 1]" in (root / review["artifact"]["md"]).read_text(encoding="utf-8")
+    trace_path, payload = trace("domain-trace")
+    assert {item["address"] for item in payload["cells"]} == {"Main!G1", "Main!D10", "Main!C11", "Main!K10", "Main!J2"}
+    assert payload["summary"]["reached_cut_formula_coordinate_count"] == 1
+    assert payload["offset_selector_domains"] == [{"variable_id": selector_id,
+                                                      "source_ref": "Main!C3", "selector_values": [0, 1]}]
+    assert [[extent["source_ref"] for extent in call["candidate_ranges"]]
+            for call in payload["offset_candidates"]] == [
+                ["Main!C10", "Main!D10"], ["Main!C10", "Main!C11"], ["Main!H2:H3", "Main!I2:I3"],
+                ["Main!H2:I2", "Main!I2:J2"],
+            ]
+    assert all(call["actual_selected_ranges"] is None and call["native_verified_coordinates"] is None
+               for call in payload["offset_candidates"])
+    unknown = [record for record in payload["unknowns"] if record["address"] == "Main!G1"]
+    assert any(record["category"] == "conditional_branch_selection" for record in unknown)
+    assert sum("OFFSET" in record["evidence"] for record in unknown if record["category"] == "dynamic_reference") == 1
+    assert any("INDIRECT" in record["evidence"] for record in unknown if record["category"] == "dynamic_reference")
+
+    profile = profiling.profile_source_candidates(continuation, trace_path, tmp_path / "profile-current")
+    assert profile["status"] == "pass", profile
+    draft = profiling._build_source_candidate_trace(
+        continuation, root, None, draft_targets=json.loads((tmp_path / "targets.json").read_bytes()))
+    assert draft["status"] == "pass" and "offset_candidates" not in draft
+    assert any(item["evidence"] == "OFFSET" for item in draft["unknowns"])
+
+    tampered = tmp_path / "tampered.json"
+    payload["offset_candidates"][0]["candidate_ranges"][1]["source_ref"] = "Main!E10"
+    _write_json(tampered, payload)
+    refused = profiling.profile_source_candidates(continuation, tampered, tmp_path / "profile-tampered")
+    assert "extent differs" in refused["diagnostics"][0]["message"]
+
+    original = catalog_path.read_bytes()
+    catalog_path.write_bytes(original + b" ")
+    refused = profiling.build_source_candidate_trace(continuation, root, tmp_path / "catalog-tampered")
+    assert refused["status"] == "blocked"
+    catalog_path.write_bytes(original)
+
+    _review_candidate_domain(root, analysis, tmp_path, [0], "domain-two")
+    blocked = profiling.profile_source_candidates(continuation, trace_path, tmp_path / "profile-stale")
+    assert blocked["status"] == "blocked"
+    assert "confirmed input-boundary reference is stale" in blocked["diagnostics"][0]["message"]
+
+
+def test_offset_candidates_preserve_coordinate_limits_clipping_and_cycles(tmp_path, monkeypatch):
+    inventory = _candidate_source_inventory()
+    cells = inventory["sheets"][0]["cells"]
+    next(cell for cell in cells if cell["address"] == "G1")["formula"] = (
+        '=OFFSET(C10,0,C3)+OFFSET(C10,0,C3)+SUM(OFFSET(C10,0,C3,2,2))'
+        '+SUM(OFFSET(C10,0,C3,100001,1))+OFFSET(Ignored!A1,0,C3)'
+        '+SUM(C10:OFFSET(C10,0,C3))+OFFSET(C10,C3,C4)+OFFSET(C10,0,C3+0)'
+    )
+    cells.extend([_cell("Main", "C10", 10, 3, "formula", formula="=G1+B1"),
+                  _cell("Main", "C11", 11, 3, "value", 20)])
+    inventory["sheets"][0]["max_row"] = 11
+    for key in ("recognized_inventory_objects", "discovered_workbook_objects"):
+        inventory["coverage"][key] += 2
+    scope = {"schema_version": "analysis.scope.v1", "workbook_sha256": "source-sha",
+             "source_run_id": "run-0", "ignored_sheets": ["Ignored"]}
+    root, analysis, continuation, _step1, _before = _confirmed_candidate_fixture(
+        tmp_path, monkeypatch, inventory, scope=scope)
+    _review_candidate_domain(root, analysis, tmp_path, [0, 1, -3], "domain")
+    full_result = profiling.build_source_candidate_trace(continuation, root, tmp_path / "full")
+    assert full_result["status"] == "pass", full_result
+    full = json.loads(Path(full_result["trace"]).read_bytes())
+    assert full["truncated"] is True
+    assert not full["summary"]["candidate_formula_selection_complete_for_known_references"]
+    assert {cell["address"] for cell in full["cells"]} == {"Main!G1", "Main!C10"}
+    assert full["summary"]["reached_cut_formula_coordinate_count"] == 1
+    first, repeated, rectangular, capped, ignored = full["offset_candidates"]
+    assert first["candidate_ranges"] == repeated["candidate_ranges"]
+    assert first["candidate_ranges"][0]["unresolved_reasons"] == []
+    assert first["candidate_ranges"][1]["unresolved_reasons"] == ["unrepresented_source_coordinate"]
+    assert first["candidate_ranges"][2] == {"selector_value": -3, "source_ref": None,
+                                           "unresolved_reasons": ["offset_out_of_bounds"]}
+    assert rectangular["candidate_ranges"][0]["source_ref"] == "Main!C10:D11"
+    assert capped["candidate_ranges"][0]["unresolved_reasons"] == ["range_expansion_truncated"]
+    assert ignored["candidate_ranges"] == []
+    assert ignored["unresolved_reasons"] == ["ignored_sheet_boundary"]
+    unsupported = [item for item in full["unknowns"] if item["category"] == "dynamic_reference"
+                   and "candidate expansion unresolved" not in item["evidence"]]
+    assert len(unsupported) == 3
+
+    scope_path = tmp_path / "model-scope.json"
+    _write_json(scope_path, {
+        "schema_version": "gp.source_model_scope.input.v1", "status": "agent_proposed",
+        **{key: full[key] for key in ("source", "scenario", "targets", "analysis", "input_boundary")},
+        "full_candidate_trace": {"path": full_result["trace"], "sha256": full_result["trace_sha256"]},
+        "allowed_regions": [{"source_ref": address, "rationale": "Synthetic bound scope."}
+                            for address in ("Main!G1", "Main!C3", "Main!C10:C11", "Main!B1")],
+        "proposed_formula_starts": [],
+    })
+    scoped_result = profiling.build_source_candidate_trace(continuation, root, tmp_path / "scoped", scope_path)
+    assert scoped_result["status"] == "pass", scoped_result
+    scoped = json.loads(Path(scoped_result["trace"]).read_bytes())
+    assert any(item["excluded_source_ref"] == "Main!D10:D11" and item["reference"].startswith("OFFSET (token")
+               for item in scoped["scope_frontiers"])
+    assert scoped["offset_candidates"][2]["candidate_ranges"][0]["unresolved_reasons"] == ["scope_frontier"]
+
+
+@pytest.mark.parametrize(("formula", "standalone", "endpoint"), [
+    ("=OFFSET(C10,0,C3)+SUM(OFFSET(C10,0,C3):G10)", 1, 10),
+    ("=SUM(OFFSET(C10,0,C3):G10)+OFFSET(C10,0,C3)", 12, 2),
+    ("=OFFSET(C10,0,C3)+SUM(C10:OFFSET(C10,0,C3))", 1, 10),
+])
+def test_standalone_offset_survives_unsupported_range_endpoint(tmp_path, monkeypatch, formula, standalone, endpoint):
+    inventory = _candidate_source_inventory()
+    main = inventory["sheets"][0]
+    next(cell for cell in main["cells"] if cell["address"] == "G1")["formula"] = formula
+    main["cells"].extend([_cell("Main", "C10", 10, 3, "value", 11),
+                          _cell("Main", "D10", 10, 4, "formula", formula="=M1*3"),
+                          _cell("Main", "G10", 10, 7, "value", 21),
+                          _cell("Main", "M1", 1, 13, "formula", formula="=C4+1")])
+    main["max_row"] = 10
+    for key in ("recognized_inventory_objects", "discovered_workbook_objects"):
+        inventory["coverage"][key] += 4
+    root, analysis, continuation, _step1, _before = _confirmed_candidate_fixture(tmp_path, monkeypatch, inventory)
+    _review_candidate_domain(root, analysis, tmp_path, [0, 1], "domain")
+    result = profiling.build_source_candidate_trace(continuation, root, tmp_path / "offset-trace")
+    assert result["status"] == "pass", result
+    trace = json.loads(Path(result["trace"]).read_bytes())
+    assert {cell["address"] for cell in trace["cells"]} == {"Main!G1", "Main!D10", "Main!M1"}
+    (call,) = trace["offset_candidates"]
+    assert call["call_index"] == standalone
+    assert [extent["source_ref"] for extent in call["candidate_ranges"]] == ["Main!C10", "Main!D10"]
+    assert [record["evidence"] for record in trace["unknowns"] if record["category"] == "dynamic_reference"] == [
+        f"OFFSET (token {endpoint})"]
+    if "):G10" in formula:
+        assert any(":G10" in record["evidence"] for record in trace["unknowns"])
+
+
+@pytest.mark.parametrize("capacity", [10, 11])
+def test_offset_checks_remaining_shared_cap_before_visiting_rectangles(tmp_path, monkeypatch, capacity):
+    inventory = _candidate_source_inventory()
+    main = inventory["sheets"][0]
+    next(cell for cell in main["cells"] if cell["address"] == "G1")["formula"] = (
+        "=SUM(Q1:Q8)+SUM(OFFSET(C10,0,C3,4,2))+OFFSET(C10,1,C3)+OFFSET(C10,0,C3)+OFFSET(C10,1,C3)"
+    )
+    extra = [_cell("Main", f"Q{row}", row, 17, "value", row) for row in range(1, 9)]
+    extra.extend([_cell("Main", "D10", 10, 4, "formula", formula="=4"),
+                  _cell("Main", "C11", 11, 3, "formula", formula="=6")])
+    extra.extend(_cell("Main", f"{col}{row}", row, i, "value", row) for row in range(10, 14)
+                 for i, col in enumerate("CDE", 3) if (col, row) not in {("D", 10), ("C", 11)})
+    main["cells"].extend(extra)
+    main["max_row"] = 13
+    main["max_column"] = 17
+    for key in ("recognized_inventory_objects", "discovered_workbook_objects"):
+        inventory["coverage"][key] += len(extra)
+    root, analysis, continuation, _step1, _before = _confirmed_candidate_fixture(tmp_path, monkeypatch, inventory)
+    _review_candidate_domain(root, analysis, tmp_path, [0, 1], "domain")
+    monkeypatch.setattr(profiling, "_MAX_EXPANDED_COORDINATES", capacity)
+    visited = []
+
+    def record_visits(frame, event, _arg):
+        if (event == "call" and frame.f_globals.get("__name__") == profiling.__name__
+                and frame.f_code.co_name == "visit_coordinate"):
+            visited.append((frame.f_locals["address_key"], frame.f_locals["reference"]))
+
+    previous_profile = sys.getprofile()
+    sys.setprofile(record_visits)
+    try:
+        result = profiling.build_source_candidate_trace(continuation, root, tmp_path / "offset-trace")
+    finally:
+        sys.setprofile(previous_profile)
+    assert result["status"] == "pass", result
+    assert [address for address, source in visited if not source.startswith("OFFSET")] == [
+        *(f"main!Q{row}" for row in range(1, 9)), "main!C10", "main!C3"]
+    offset_visits = [(address, source) for address, source in visited if source.startswith("OFFSET")]
+    assert offset_visits == ([] if capacity == 10 else [("main!C11", "OFFSET (token 19)")])
+    trace = json.loads(Path(result["trace"]).read_bytes())
+    assert trace["truncated"] is True
+    formulas = {item["address"] for item in trace["cells"]}
+    assert formulas == ({"Main!G1"} if capacity == 10 else {"Main!G1", "Main!C11"})
+    rectangle, affordable, cached_anchor, repeated = trace["offset_candidates"]
+    assert rectangle["candidate_ranges"] == [
+        {"selector_value": 0, "source_ref": "Main!C10:D13", "unresolved_reasons": ["trace_truncated"]},
+        {"selector_value": 1, "source_ref": "Main!D10:E13", "unresolved_reasons": ["trace_truncated"]},
+    ]
+    assert affordable["candidate_ranges"] == repeated["candidate_ranges"] == [
+        {"selector_value": 0, "source_ref": "Main!C11", "unresolved_reasons": ["trace_truncated"] if capacity == 10 else []},
+        {"selector_value": 1, "source_ref": "Main!D11", "unresolved_reasons": ["trace_truncated"]},
+    ]
+    assert cached_anchor["candidate_ranges"] == [
+        {"selector_value": 0, "source_ref": "Main!C10", "unresolved_reasons": []},
+        {"selector_value": 1, "source_ref": "Main!D10", "unresolved_reasons": ["trace_truncated"]},
+    ]
+
+
+@pytest.mark.parametrize(("function", "prefix"), [("IFERROR", ""), ("IFNA", ""), ("IF", "C4,")])
+def test_offset_geometry_keeps_unobserved_fallback_selection(tmp_path, monkeypatch, function, prefix):
+    inventory = _candidate_source_inventory()
+    main = inventory["sheets"][0]
+    next(cell for cell in main["cells"] if cell["address"] == "G1")["formula"] = (
+        f"={function}({prefix}OFFSET(C10,0,C3),C4)"
+    )
+    main["cells"].extend([_cell("Main", "C10", 10, 3, "value", 11), _cell("Main", "D10", 10, 4, "value", 21)])
+    main["max_row"] = 10
+    for key in ("recognized_inventory_objects", "discovered_workbook_objects"):
+        inventory["coverage"][key] += 2
+    root, analysis, continuation, _step1, _before = _confirmed_candidate_fixture(tmp_path, monkeypatch, inventory)
+
+    def trace(label):
+        result = profiling.build_source_candidate_trace(continuation, root, tmp_path / label)
+        assert result["status"] == "pass", result
+        return json.loads(Path(result["trace"]).read_bytes())
+
+    legacy = trace("legacy")
+    assert "offset_candidates" not in legacy
+    assert [item["evidence"] for item in legacy["unknowns"] if item["category"] == "conditional_branch_selection"] == (
+        ["IF"] if function == "IF" else [])
+    _review_candidate_domain(root, analysis, tmp_path, [0, 1], "domain")
+    confirmed = trace("confirmed")
+    assert confirmed["offset_candidates"][0]["geometry_status"] == "known"
+    assert [item for item in confirmed["unknowns"] if item["address"] == "Main!G1"] == [
+        {"address": "Main!G1", "category": "conditional_branch_selection", "evidence": function},
+    ]
 
 
 def test_source_candidate_trace_and_profile_need_no_step4_history(tmp_path: Path, monkeypatch) -> None:
@@ -999,9 +1266,18 @@ def test_source_candidate_trace_and_profile_need_no_step4_history(tmp_path: Path
     assert (original_analysis / "analysis.json").read_bytes() == original_analysis_bytes
 
 
-def test_source_candidate_model_scope_clips_ranges_and_binds_profile_evidence(tmp_path: Path, monkeypatch) -> None:
-    workflow_root, _original_analysis, continuation, _step1_root, _original_analysis_bytes = _confirmed_candidate_fixture(
-        tmp_path, monkeypatch, _candidate_source_inventory())
+@pytest.mark.parametrize("with_offset", [False, True])
+def test_source_candidate_model_scope_clips_ranges_and_binds_profile_evidence(
+    tmp_path: Path, monkeypatch, with_offset: bool,
+) -> None:
+    inventory = _candidate_source_inventory()
+    if with_offset:
+        target = next(cell for cell in inventory["sheets"][0]["cells"] if cell["address"] == "G1")
+        target["formula"] += "+OFFSET(F1,C3,0)+OFFSET(M1,C3,0)"
+    workflow_root, original_analysis, continuation, _step1_root, _original_analysis_bytes = _confirmed_candidate_fixture(
+        tmp_path, monkeypatch, inventory)
+    if with_offset:
+        _review_candidate_domain(workflow_root, original_analysis, tmp_path, [0, 1], "domain")
     runner = CliRunner()
     full_dir = tmp_path / "artifacts" / "full-candidate-trace"
     full_payload = profiling.build_source_candidate_trace(continuation, workflow_root, full_dir)
@@ -1030,6 +1306,8 @@ def test_source_candidate_model_scope_clips_ranges_and_binds_profile_evidence(tm
             {"source_ref": "Main!J1", "rationale": "Trace the saved lookup formula as a proposed candidate root."},
         ],
     }
+    if with_offset:
+        scope["allowed_regions"].append({"source_ref": "Main!M1:M2", "rationale": "In-scope array followers."})
     _write_json(scope_path, scope)
     scoped_dir = tmp_path / "artifacts" / "scoped-candidate-trace"
     scoped_payload = profiling.build_source_candidate_trace(
@@ -1052,6 +1330,11 @@ def test_source_candidate_model_scope_clips_ranges_and_binds_profile_evidence(tm
     assert all(item["address"] != "Main!J2" for item in trace["cells"])
     assert any(item["reference"] == "F1:F2" and item["excluded_source_ref"] == "Main!F2"
                for item in trace["scope_frontiers"])
+    if with_offset:
+        offset_frontiers = [item for item in trace["scope_frontiers"] if item["reference"].startswith("OFFSET (token")]
+        assert {(item["extent_kind"], item["excluded_source_ref"]) for item in offset_frontiers} == {
+            ("region", "Main!F2"), ("array_anchor", "main!L1"),
+        }
     assert trace["summary"]["scope_frontier_count"] == len(trace["scope_frontiers"])
     assert full_trace_path.read_bytes() == full_bytes
 
@@ -1065,6 +1348,21 @@ def test_source_candidate_model_scope_clips_ranges_and_binds_profile_evidence(tm
     assert profile["candidate_scope"] == trace["candidate_scope"]
     assert profile["model_scope"] == trace["model_scope"]
     assert "Candidate scope:" in (profile_dir / "source_candidate_family_profile.md").read_text(encoding="utf-8")
+
+    if with_offset:
+        for kind in ("region", "array_anchor"):
+            forged = json.loads(trace_path.read_bytes())
+            frontier = next(item for item in forged["scope_frontiers"] if item["extent_kind"] == kind
+                            and item["reference"].startswith("OFFSET (token"))
+            old_evidence = f"{frontier['reference']} leaves the scope at {frontier['excluded_source_ref']}"
+            frontier["excluded_source_ref"] = "Main!ZZ99"
+            entry = next(item for item in forged["unknowns"] if item["evidence"] == old_evidence)
+            entry["evidence"] = f"{frontier['reference']} leaves the scope at Main!ZZ99"
+            forged_path = tmp_path / f"forged-{kind}.json"
+            _write_json(forged_path, forged)
+            blocked = profiling.profile_source_candidates(continuation, forged_path, tmp_path / f"profile-{kind}")
+            assert blocked["status"] == "blocked"
+            assert "OFFSET scope frontier" in blocked["diagnostics"][0]["message"]
 
     analysis_json = json.loads((continuation / "analysis.json").read_text(encoding="utf-8"))
     _current_analysis, manifest, binding, _step1_root, _inventory_path = workflow._load_context(continuation)

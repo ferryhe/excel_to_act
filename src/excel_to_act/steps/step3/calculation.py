@@ -83,7 +83,8 @@ class _Parser:
     _PRECEDENCE = {"=": 10, "<>": 10, "<": 10, ">": 10, "<=": 10, ">=": 10,
                    "&": 20, "+": 30, "-": 30, "*": 40, "/": 40, "^": 50}
 
-    def __init__(self, formula: str, sheet: str, *, keep_anchors: bool = False, branch_sites=None):
+    def __init__(self, formula: str, sheet: str, *, keep_anchors: bool = False, branch_sites=None,
+                 offset_sites=None):
         try:
             self.tokens = [token for token in Tokenizer(formula).items if token.type not in {"WSPACE", "WHITE-SPACE"}]
         except (TokenizerError, IndexError) as exc:
@@ -92,6 +93,7 @@ class _Parser:
         self.sheet = sheet
         self.keep_anchors = keep_anchors
         self.branch_sites = branch_sites
+        self.offset_sites = offset_sites
 
     def _reference_node(self, reference: CellRange, token: str) -> tuple:
         if self.keep_anchors:
@@ -151,6 +153,8 @@ class _Parser:
             range_left, separator, function_name = raw_name.partition(":")
             name = (function_name if separator else raw_name).upper()
             args: list[Any] = []
+            site = self.position
+            spans = [] if self.offset_sites is not None and raw_name.upper() == "OFFSET" else None
             if self.branch_sites is not None:
                 operation = name.lower().removeprefix("_xlfn.")
                 if operation in {"if", "iferror", "ifna"}:
@@ -162,11 +166,16 @@ class _Parser:
                         raise CalculationBlocked(f"unclosed function {raw_name}")
                     if next_token.type == "SEP" and next_token.subtype == "ARG":
                         args.append(("literal", None))
+                        if spans is not None:
+                            spans.append([])
                         self._take()
                         continue
                     if next_token.type == "FUNC" and next_token.subtype == "CLOSE":
                         break
+                    start = self.position
                     args.append(self._expression(0))
+                    if spans is not None:
+                        spans.append(self.tokens[start:self.position])
                     next_token = self._peek()
                     if next_token and next_token.type == "SEP" and next_token.subtype == "ARG":
                         self._take()
@@ -177,6 +186,10 @@ class _Parser:
             close = self._take()
             if close.type != "FUNC" or close.subtype != "CLOSE":
                 raise CalculationBlocked(f"unclosed function {raw_name}")
+            if spans is not None:
+                if self.tokens[self.position - 2].type == "SEP":
+                    spans.append([])
+                self.offset_sites[site] = (args, spans)
             left_node = ("call", name, args)
             if separator:
                 reference = _parse_reference(range_left, self.sheet)

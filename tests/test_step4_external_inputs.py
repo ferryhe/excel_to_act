@@ -56,7 +56,8 @@ def _json(path: Path, value: dict) -> str:
 def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
                        age_axis: str = "Qtable!C5:C110", *,
                        generation_ready: bool = False, with_scope: bool = True,
-                       invalid_candidate: str | None = None, use_rates: bool = False) -> tuple[Path, Path]:
+                       invalid_candidate: str | None = None, use_rates: bool = False,
+                       offset_selector: int | None = None) -> tuple[Path, Path]:
     extents = _EXTENTS if extents is None else extents
     saved_only = generation_ready and not extents
     input_sheet = "Inputs" if saved_only else "Main"
@@ -64,6 +65,9 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
     target_formula = ("=Inputs!A1+Rates!B1" if saved_only else "=Main!A1*2") if generation_ready else "=1"
     if use_rates:
         target_formula = "=Main!A1+Rates!B2"
+    if offset_selector is not None:
+        target_formula = "=Inputs!A1+SUM(OFFSET(Rates!B1,0,Inputs!A1))"
+    saved_value = 3 if offset_selector is None else offset_selector
     source_dir = tmp_path / "source"
     source_dir.mkdir()
     source_path = source_dir / "model.xlsx"
@@ -71,7 +75,7 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
     main = workbook.active
     main.title = input_sheet
     if generation_ready:
-        main["A1"] = 3
+        main["A1"] = saved_value
     sheets = {main.title: main}
     for address in [age_axis, *extents.values()]:
         sheet_name = address.split("!", 1)[0]
@@ -94,6 +98,8 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
         if "Rates" not in sheets:
             sheets["Rates"] = workbook.create_sheet("Rates")
         sheets["Rates"]["B1"] = 3
+        if offset_selector is not None:
+            sheets["Rates"]["C1"], sheets["Rates"]["D1"] = 4, 5
     premium = workbook.create_sheet("Premium")
     premium["J1"] = target_formula
     workbook.defined_names.add(__import__("openpyxl").workbook.defined_name.DefinedName(
@@ -115,7 +121,7 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
                 "input_overrides": []}
     if generation_ready:
         scenario["primary_inputs"] = {
-            "input.main": {"source_cell": f"{input_sheet}!A1", "source_literal": 3}}
+            "input.main": {"source_cell": f"{input_sheet}!A1", "source_literal": saved_value}}
     catalog_variables = ([{"variable_id": "input.main", "role": "raw_business_input",
                            "logical_name": "input.main", "shape": [], "axes": [],
                            "source_extents": [{"sheet": input_sheet, "range": "A1",
@@ -191,6 +197,13 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
         "axis_metadata": [{"axis_id": axis_id, "shape": [axis_max_row - axis_min_row + 1],
                             "source_extents": [{"sheet": axis_sheet, "range": axis_local}]}],
     }
+    if offset_selector is not None:
+        catalog_variables[0].update(role="source_raw", kind="scalar", selector_values=[0, 1])
+        catalog_variables[0]["source_extents"][0]["source_role"] = "raw_source"
+        boundary_payload["source"]["analysis_binding_sha256"] = "fixture-analysis"
+        boundary_payload["input_artifacts"] = {"catalog_input_sha256": "catalog", "targets_sha256": "targets"}
+        boundary_payload["source_records"] = [{"classification": "source_constant", "record_id": "rates",
+                                               "source_extents": [{"sheet": "Rates", "range": "C1:D1"}]}]
     boundary_revision = append_stage_artifact(workflow, 3, "input_boundary.json", boundary_payload,
                                               "Synthetic boundary.")
     boundary_reference = {
@@ -223,6 +236,12 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
                        "external_formula_cuts": [] if invalid_candidate == "external_cut" else cuts,
                        "cells": [{"address": "Premium!J1", "role": "calculated_formula",
                                   "formula": "=2" if invalid_candidate == "formula" else target_formula}]}
+    if offset_selector is not None:
+        candidate_trace.update({"binding_sha256": "fixture-analysis",
+                                "input_boundary": {**boundary_reference, "catalog_input_sha256": "catalog",
+                                                   "targets_input_sha256": "targets"},
+                                "offset_selector_domains": [{"variable_id": "input.main", "source_ref": "Inputs!A1",
+                                                             "selector_values": [0, 1]}]})
     _json(candidate_trace_path, candidate_trace)
     plan_path = evidence_dir / "semantic_plan.json"
     semantic_map_path = evidence_dir / "semantic_map.json"
@@ -358,18 +377,18 @@ def test_external_capture_uses_catalog_ids_and_declared_vector_length(tmp_path: 
     assert artifact["age_axis"]["values"] == [0, 1, 2]
 
 
-@pytest.mark.parametrize(("external", "with_scope", "rate_file_mode"), [
-    (True, True, False), (True, False, False), (False, True, False), (False, False, False),
-    (True, True, True),
+@pytest.mark.parametrize(("external", "with_scope", "rate_file_mode", "offset_selector"), [
+    (True, True, False, None), (True, False, False, None), (False, True, False, None), (False, False, False, None),
+    (True, True, True, None), (False, True, False, 0), (False, True, False, 2),
 ])
 def test_step4_generation_runs_only_through_current_modular_preflight(
-    tmp_path: Path, monkeypatch, external: bool, with_scope: bool, rate_file_mode: bool,
+    tmp_path: Path, monkeypatch, external: bool, with_scope: bool, rate_file_mode: bool, offset_selector,
 ) -> None:
     from excel_to_act.steps.conversion_workflow import load_workflow
 
     workflow, source = _external_workflow(
         tmp_path, {"external.rate": "Rates!B2:B3"} if external else {}, "Rates!A2:A3",
-        generation_ready=True, with_scope=with_scope, use_rates=rate_file_mode)
+        generation_ready=True, with_scope=with_scope, use_rates=rate_file_mode, offset_selector=offset_selector)
     capture_artifact_hash = None
     target_name = "GP" if external else "Answer"
     if external:
@@ -452,6 +471,11 @@ def test_step4_generation_runs_only_through_current_modular_preflight(
     }
     input_path.write_text(json.dumps(implementation, indent=2), encoding="utf-8")
     preflight = create_implementation_plan(workflow, input_path)
+    if offset_selector == 2:
+        assert preflight["status"] == "blocked" and "OFFSET selector Inputs!A1 is outside" in preflight["reason"]
+        assert generate_model(workflow)["status"] == "blocked"
+        assert not (workflow / "stage4" / "revision-0001" / "generation_report.json").exists()
+        return
     assert preflight["status"] == "pass", preflight
     plan_record = json.loads(Path(preflight["artifact"]).read_text(encoding="utf-8"))
     assert (plan_record["external_capture"] is not None) is external
@@ -474,13 +498,14 @@ def test_step4_generation_runs_only_through_current_modular_preflight(
     bundle_manifest = json.loads((bundle / "model_manifest.json").read_text(encoding="utf-8"))
     raw_values = json.loads((bundle / "source_values.json").read_text(encoding="utf-8"))
     assert bundle_manifest["execution_kind"] == "modular"
-    assert raw_values == ({"main!A1": 3} if external else {"inputs!A1": 3, "rates!B1": 3})
+    assert raw_values == ({"main!A1": 3} if external else
+                          {"inputs!A1": 3 if offset_selector is None else offset_selector, "rates!B1": 3})
     assert (bundle_manifest["external_capture_sha256"] is not None) is external
     assert bundle_manifest["formula_cache_inputs"] is False
     assert _sha(source) == bundle_manifest["source_sha256"]
     report = json.loads((workflow / generated["artifact"]["json"]).read_text(encoding="utf-8"))
     assert report["smoke_execution"] == "pass"
-    assert report["smoke"]["targets"][target_name] == 6
+    assert report["smoke"]["targets"][target_name] == (6 if offset_selector is None else 3)
     assert report["formula_cache_inputs"] is False
 
     for reviewer in ("agent", "human"):
@@ -488,7 +513,7 @@ def test_step4_generation_runs_only_through_current_modular_preflight(
         record_decision(workflow, 4, reviewer, "approve", "Synthetic modular generation fixture.")
     validation = validate_generated(workflow)
     assert validation["status"] == "pass", validation
-    assert validation["result_summary"]["targets"][target_name] == 6
+    assert validation["result_summary"]["targets"][target_name] == (6 if offset_selector is None else 3)
     if rate_file_mode:
         assert bundle_manifest["external_source_mode"] == "rate_file"
         assert report["external_capture"]["source_mode"] == "rate_file"
