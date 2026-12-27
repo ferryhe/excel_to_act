@@ -187,6 +187,8 @@ def create_design_report(analysis_dir: Path, design_path: Path, workflow_dir: Pa
             raise ValueError("the confirmed matrix needs native capture and checked plans for every case")
         if "object_model" in design and not declared_semantic:
             raise ValueError("object_model requires a checked semantic plan")
+        if "execution_plan" in design and not declared_semantic:
+            raise ValueError("execution_plan requires a checked semantic plan")
         objects = ObjectAnalysis(semantic_values["semantic_plan"], design) if declared_semantic else None
         if exact_cases:
             _validate_exact_cases_for_design(exact_cases, boundary_reference, boundary_json,
@@ -216,6 +218,10 @@ def create_design_report(analysis_dir: Path, design_path: Path, workflow_dir: Pa
             payload["branch_catalog"] = branch_catalog(
                 ModelOntology.model_validate(payload["ontology"]), policy.get("branch_exclusions"),
                 policy.get("exception_tests"))
+            if "execution_plan" in design:
+                from .execution_design import execution_context, validate_execution_plan
+
+                payload["execution_plan"] = validate_execution_plan(execution_context(payload), design["execution_plan"])
         if boundary_reference is not None:
             payload["input_boundary_reference"] = boundary_reference
         if preview_out is not None:
@@ -995,6 +1001,10 @@ def _design_markdown(
         re.sub(r"(?m)^## ", "#### ", _design_evidence_markdown(value).replace(
             "# Step 3 Analysis and Design", "### Original design details", 1)), "",
     ])
+    if "execution_plan" in value:
+        from .execution_design import execution_markdown
+
+        lines.extend(execution_markdown(value["execution_plan"]))
     return "\n".join(lines)
 
 

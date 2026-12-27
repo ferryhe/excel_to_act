@@ -81,6 +81,11 @@ def guide_workflow(root: Path, manifest: dict, data: dict):
     for state in stages:
         if state["revision"]:
             _annotate(root, state, manifest, workflow.current_revision(manifest, state["stage"]))
+    validation = stages[4]
+    if (data.get("design") or {}).get("execution_plan") and stages[3]["status"] == "stale" and validation["revision"]:
+        if validation["status"] != "stale":
+            validation.update(status="stale", reasons=["Model generation evidence is stale."])
+        validation.pop("reconciliation", None)
 
     actions = data["live"]["actions"]
     matrix = bool(stages[3].get("caseCount"))

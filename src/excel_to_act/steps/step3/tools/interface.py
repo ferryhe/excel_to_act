@@ -109,14 +109,15 @@ def export_tool_interface(workflow_dir: Path) -> dict[str, Any]:
                     or conversion.hash_file(md_path) != entry["artifact"]["md_sha256"]):
                 raise ValueError("registered tool interface artifact is missing or changed")
             return _export_result(root, entry, definition)
-        for path, content in ((json_path, json_content), (md_path, md_content)):
-            if path.exists():
-                if path.read_bytes() != content:
-                    raise ValueError("unregistered tool interface output has different contents")
-            else:
-                conversion._atomic_write(path, content)
-        manifest.setdefault("tool_interfaces", []).append(entry)
-        conversion._write_manifest(root, manifest)
+        with conversion._manifest_commit_lock(root, manifest):
+            for path, content in ((json_path, json_content), (md_path, md_content)):
+                if path.exists():
+                    if path.read_bytes() != content:
+                        raise ValueError("unregistered tool interface output has different contents")
+                else:
+                    conversion._atomic_write(path, content)
+            manifest.setdefault("tool_interfaces", []).append(entry)
+            conversion._write_manifest(root, manifest)
         return _export_result(root, entry, definition)
     except Exception as exc:
         return {"schema_version": _SCHEMA_ID, "tool": "step3.interface", "status": "blocked",

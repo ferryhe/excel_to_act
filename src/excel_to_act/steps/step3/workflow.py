@@ -231,10 +231,9 @@ def prepare_analysis(
             # Studio drafts defer policy registration to input boundary submission.
             if initialize_policy and any(workflow_manifest.get(key) != value
                                          for key, value in conversion_workflow._INPUT_BOUNDARY_POLICY.items()):
-                if conversion_workflow.load_workflow(workflow_root)[1] != workflow_manifest:
-                    raise ValueError("工作流已发生变化，请刷新")
-                workflow_manifest.update(conversion_workflow._INPUT_BOUNDARY_POLICY)
-                conversion_workflow._write_manifest(workflow_root, workflow_manifest)
+                with conversion_workflow._manifest_commit_lock(workflow_root, workflow_manifest):
+                    workflow_manifest.update(conversion_workflow._INPUT_BOUNDARY_POLICY)
+                    conversion_workflow._write_manifest(workflow_root, workflow_manifest)
         manifest_value = {
             "schema_version": "step3.analysis.v1",
             "binding": binding,

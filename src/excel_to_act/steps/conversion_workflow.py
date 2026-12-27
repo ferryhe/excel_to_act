@@ -11,6 +11,7 @@ import json
 import math
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import urllib.error
 import urllib.request
 import uuid
@@ -268,6 +269,24 @@ def _write_manifest(root: Path, manifest: dict[str, Any]) -> None:
     _atomic_write(root / MANIFEST_NAME, json_bytes(manifest))
 
 
+@contextmanager
+def _manifest_commit_lock(root: Path, expected: dict[str, Any] | None = None):
+    """Serialize workflow publication across Studio and CLI processes."""
+    with (root / ".workflow.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        if expected is not None and load_workflow(root)[1] != expected:
+            raise ValueError("Workflow changed before publication. Reload the current workflow and try again.")
+        yield
+
+
 def load_workflow(root: Path) -> tuple[Path, dict[str, Any]]:
     root = root.expanduser().resolve()
     manifest = read_json(root / MANIFEST_NAME)
@@ -345,8 +364,10 @@ def bind_source_id(root: Path, source_id: str) -> None:
     existing = manifest["source"].get("source_id")
     if existing not in (None, source_id):
         raise ValueError("workflow is already bound to a different Step 2 source ID")
-    manifest["source"]["source_id"] = source_id
-    _write_manifest(root, manifest)
+    if existing != source_id:
+        with _manifest_commit_lock(root, manifest):
+            manifest["source"]["source_id"] = source_id
+            _write_manifest(root, manifest)
 
 
 def _source_sha256(manifest: dict[str, Any]) -> str | None:
@@ -548,9 +569,16 @@ def append_stage_artifact(
     input_files: dict[str, Path] | None = None,
     input_stages: dict[int, str | dict[str, Any]] | None = None,
     initialize_input_boundary_policy: bool = False,
+    revises: dict[str, Any] | None = None,
+    expected_manifest: str | None = None,
 ) -> dict[str, Any]:
     root, manifest = load_workflow(root)
     _require_writable(manifest)
+    loaded_manifest = hash_bytes(json_bytes(manifest))
+    if expected_manifest is not None and (
+        hash_file(root / MANIFEST_NAME) != expected_manifest or read_json(root / MANIFEST_NAME) != manifest
+    ):
+        raise ValueError("The workflow changed. Reload and preview the current design.")
     allowed = (V2_STAGES if workflow_origin(manifest) == "native" else
                (6, 7) if workflow_origin(manifest) == "attached" else STAGES)
     if stage not in allowed:
@@ -582,9 +610,14 @@ def append_stage_artifact(
         stage_hashes[str(key)] = {"revision": prior["revision"],
                                   "json_sha256": artifact["json_sha256"],
                                   "md_sha256": artifact["md_sha256"]}
+    if revises is not None:
+        if input_files is not None or input_stages is not None or revises != current_revision(manifest, stage):
+            raise ValueError("A revision must carry the current artifact's input bindings.")
+        stale = _revision_staleness(root, manifest, stage, revises)
+        if stale:
+            raise ValueError("Cannot revise stale evidence: " + "; ".join(stale))
+        files, stage_hashes = revises.get("input_files", {}), revises.get("input_stages", {})
     resolves_rejections = _pending_rejection_tokens(manifest, stage)
-    _atomic_write(json_path, json_content)
-    _atomic_write(md_path, md_content)
     revision = {"revision": revision_number,
                 "artifact": {"json": str(json_path.relative_to(root)), "md": str(md_path.relative_to(root)),
                              "json_sha256": hash_bytes(json_content), "md_sha256": hash_bytes(md_content)},
@@ -614,7 +647,32 @@ def append_stage_artifact(
             "target_selection_sha256": hash_bytes(json_bytes(payload.get("target_selection"))),
             "submitted_at": _now(),
         }
-    _write_manifest(root, manifest)
+    if expected_manifest is not None:
+        revision_dir.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".pending-", dir=revision_dir.parent) as pending:
+            staged = Path(pending) / revision_dir.name
+            _atomic_write(staged / json_path.name, json_content)
+            _atomic_write(staged / md_path.name, md_content)
+            with _manifest_commit_lock(root):
+                if hash_file(root / MANIFEST_NAME) != expected_manifest:
+                    raise ValueError("The workflow changed. Reload and preview the current design.")
+                if revision_dir.exists():
+                    raise ValueError("stage revision output already exists; use a new workflow root")
+                staged.rename(revision_dir)
+                try:
+                    _write_manifest(root, manifest)
+                except OSError:
+                    revision_dir.rename(staged)
+                    raise
+    else:
+        with _manifest_commit_lock(root):
+            if hash_bytes(json_bytes(read_json(root / MANIFEST_NAME))) != loaded_manifest:
+                raise ValueError("The workflow changed during stage publication. Try again.")
+            if json_path.exists() or md_path.exists():
+                raise ValueError("stage revision output already exists; use a new workflow root")
+            _atomic_write(json_path, json_content)
+            _atomic_write(md_path, md_content)
+            _write_manifest(root, manifest)
     return revision
 
 
@@ -1330,8 +1388,10 @@ def record_decision(
     evidence_path: Path | None = None,
     expected_manifest: str | None = None,
 ) -> dict[str, Any]:
+    manifest_path = root.expanduser().resolve() / MANIFEST_NAME
+    starting_manifest = hash_file(manifest_path)
     root, manifest = load_workflow(root)
-    if expected_manifest is not None and hash_file(root / MANIFEST_NAME) != expected_manifest:
+    if expected_manifest is not None and starting_manifest != expected_manifest:
         raise ValueError("the workflow changed after the report was reviewed")
     _require_writable(manifest)
     v2 = manifest["schema_version"] == "conversion.workflow.v2"
@@ -1441,9 +1501,10 @@ def record_decision(
             "reason": f"Stage {stage} rejection: {message.strip()}",
         })
         manifest["delivery"] = None
-    if expected_manifest is not None and hash_file(root / MANIFEST_NAME) != expected_manifest:
-        raise ValueError("the workflow changed after the report was reviewed")
-    _write_manifest(root, manifest)
+    with _manifest_commit_lock(root):
+        if hash_file(manifest_path) != starting_manifest:
+            raise ValueError("the workflow changed after the report was reviewed")
+        _write_manifest(root, manifest)
     return _receipt_summary(receipt)
 
 

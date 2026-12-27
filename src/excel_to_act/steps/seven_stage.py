@@ -16,7 +16,7 @@ import uuid
 from typing import Any
 
 from excel_to_act.steps.conversion_workflow import (
-    MANIFEST_NAME, V2_STAGES, _now, _write_manifest, append_stage_artifact,
+    MANIFEST_NAME, V2_STAGES, _manifest_commit_lock, _now, _write_manifest, append_stage_artifact,
     current_revision, hash_bytes, hash_file, input_boundary_status, json_bytes,
     load_workflow, read_json, require_stage_approved, stage_status,
     workflow_origin,
@@ -132,8 +132,9 @@ def bind_native_comparison(root: Path, comparison: Path, comparison_sha256: str)
     if manifest.get("comparison") not in (None, record):
         raise ValueError("native comparison is already bound to another identity")
     if manifest.get("comparison") is None:
-        manifest["comparison"] = record
-        _write_manifest(root, manifest)
+        with _manifest_commit_lock(root, manifest):
+            manifest["comparison"] = record
+            _write_manifest(root, manifest)
     return {"status": "pass", "workflow": str(root), "comparison": record}
 
 
@@ -986,9 +987,10 @@ def deliver(root: Path) -> dict[str, Any]:
               "receipt_id": accepted["receipt_id"], "candidate_artifact": revision["artifact"],
               "package_sha256": candidate["package_sha256"], "version": candidate["version"],
               "permission": candidate["permission"], "path": str(final), "readback": readback}
-    manifest["delivery"] = record
-    manifest.setdefault("delivery_history", []).append(record)
-    _write_manifest(root, manifest)
+    with _manifest_commit_lock(root, manifest):
+        manifest["delivery"] = record
+        manifest.setdefault("delivery_history", []).append(record)
+        _write_manifest(root, manifest)
     return {"status": "pass", "idempotent": False, "delivery": record}
 
 
@@ -998,10 +1000,11 @@ def revoke_delivery(root: Path, reason: str) -> dict[str, Any]:
         raise ValueError("a seven-stage delivery and a reason are required")
     if manifest.get("delivery") is None:
         raise ValueError("there is no effective delivery to revoke")
-    manifest.setdefault("delivery_history", []).append(
-        {"schema_version": "step6.delivery_revocation.v1", "recorded_at": _now(),
-         "version": manifest["delivery"]["version"],
-         "receipt_id": manifest["delivery"]["receipt_id"], "reason": reason.strip()})
-    manifest["delivery"] = None
-    _write_manifest(root, manifest)
+    with _manifest_commit_lock(root, manifest):
+        manifest.setdefault("delivery_history", []).append(
+            {"schema_version": "step6.delivery_revocation.v1", "recorded_at": _now(),
+             "version": manifest["delivery"]["version"],
+             "receipt_id": manifest["delivery"]["receipt_id"], "reason": reason.strip()})
+        manifest["delivery"] = None
+        _write_manifest(root, manifest)
     return {"status": "pass", "active_delivery": None}

@@ -79,6 +79,7 @@ function artifactPanelChoices(index:number,r:StudioReport,boundary:boolean) {
   if (index===4 && live.replay) choices.replay=t("独立实算对账","Independent recalculation")+" · "+live.replay.rows.length;
   if (progress) choices.progress=progressLabel;
   if (design && !choices.matrix) choices.matrix=t("输入、输出与情景","Inputs, outputs and cases");
+  if (design && canEditExecutionPlan()) choices["execution-plan"]=t("执行计划","Execution plan");
   return {choices,graph,design,automatic};
 }
 function artifactPanels(index:number,r:StudioReport,boundary:boolean) {
@@ -96,6 +97,7 @@ function artifactPanels(index:number,r:StudioReport,boundary:boolean) {
     ${choices.gaps?'<section class="panel pad" data-pane="gaps"></section>':""}
     ${choices.replay?'<section class="panel pad" data-pane="replay"></section>':""}
     ${design?'<section class="panel pad" data-pane="matrix"></section>':""}
+    ${choices["execution-plan"]?'<section class="panel pad" data-pane="execution-plan"></section>':""}
     ${r.revision && !automatic?`<section data-pane="json" class="panel pad json-tree"></section>
       <div data-pane="approvals">${approvals(r)}</div>`:""}`;
 }
@@ -152,8 +154,180 @@ function displayPane(kind:string, focus?:GraphNode) {
     }
     else if (kind==="replay") renderReplay(el);
     else if (kind==="submitted") void submittedCases(el);
+    else if (kind==="execution-plan") void openExecutionPlan(el);
   }
   return true;
+}
+interface ExecutionPartition {
+  id: string; device: "cpu" | "gpu"; objects: string[];
+  wave?: number; prerequisite_partitions?: string[];
+}
+interface ExecutionSettings { order: string[]; partitions: ExecutionPartition[] }
+interface ExecutionContext {
+  dependency_basis: string; review: string[]; inputs: string[]; outputs: Record<string,string[]>;
+  objects: Record<string,{name:string;method:string;
+    prerequisites:{ref:string;offsets:number[];offsets_complete?:boolean}[];review:string[]}>;
+  declared_recurrences: {group:string;axis:string;start:number;stop_exclusive:number;
+    snapshot_before_update:boolean;objects:string[]}[];
+}
+interface ExecutionPlan extends ExecutionSettings {
+  recurrences: {objects:string[];partition:string;row_order:string}[];
+  cross_partition_dependencies: {prerequisite:string;consumer:string;offsets:number[];from_partition:string;to_partition:string}[];
+}
+interface ExecutionPreview {
+  preview: string; plan: ExecutionPlan;
+  impact: {old_decisions:boolean;classification?:number;generation?:number;reconciliation?:number;delivery:boolean};
+}
+function canEditExecutionPlan() {
+  const design=data.stages[2];
+  return canBrowseExcel() && !design?.boundaryOnly && design?.status!=="stale" && !!design?.revision &&
+    data.ontologyProvenance?.kind==="embedded" && !!Object.keys(model?.calculations || {}).length;
+}
+function executionPartitionFields(part:ExecutionPartition) {
+  return `<fieldset data-plan-partition><legend>${t("分区","Partition")}</legend>
+    <label>${t("分区 ID","Partition ID")} <input name="partition" value="${esc(part.id)}"></label>
+    <label>${t("目标设备意图","Target device intent")}
+      <select name="device"><option value="cpu">CPU</option><option value="gpu" ${part.device==="gpu"?"selected":""}>GPU</option></select></label>
+    <label>${t("成员对象 ID（每行一个）","Member object IDs (one per line)")}
+      <textarea name="members" rows="4">${esc(part.objects.join("\n"))}</textarea></label>
+    <button type="button" data-plan-remove>${t("移除此分区","Remove this partition")}</button>
+  </fieldset>`;
+}
+function executionContextMarkup(context:ExecutionContext) {
+  const prerequisites=(items:ExecutionContext["objects"][string]["prerequisites"])=>items.map(dep=>{
+    const offsets=dep.offsets.map(String);
+    if (!offsets.length || dep.offsets_complete===false) offsets.push(t("行偏移未确定","Unknown row offset"));
+    return `<li><code>${esc(dep.ref)}</code> · ${esc(offsets.join(", "))}</li>`;
+  }).join("");
+  return `<details><summary>${t("本体对象、依赖和递推约束","Ontology objects, prerequisites and recurrence constraints")}</summary>
+    <p>${context.dependency_basis==="observed_union"?t("依赖来自已观测情景","Dependencies come from observed cases"):
+      t("依赖来自静态分析","Dependencies come from static analysis")}</p>
+    <p>${t("输入对象","Input objects")} · ${esc(context.inputs.join(", ") || "—")}</p>
+    <ul>${Object.entries(context.outputs).map(([id, refs])=>
+      `<li>${t("输出","Output")} <code>${esc(id)}</code> ← ${esc(refs.join(", ") || "—")}</li>`).join("")}</ul>
+    <ul>${Object.entries(context.objects).map(([id, row])=>
+      `<li><code>${esc(id)}</code> · ${esc(row.name)} · ${esc(ontologyTerm(row.method))}
+        ${row.review.length?`<p class="warning">${esc(row.review.join(" · "))}</p>`:""}
+        ${row.prerequisites.length?`<ul>${prerequisites(row.prerequisites)}</ul>`:""}</li>`).join("")}</ul>
+    ${context.declared_recurrences.map(group=>
+      `<p>${esc(group.group)} · ${esc(group.axis)} [${group.start}, ${group.stop_exclusive}) ·
+        ${esc(group.objects.join(" → "))}${group.snapshot_before_update?` · ${t("更新前取快照","Snapshot before update")}`:""}</p>`).join("")}
+    ${context.review.length?`<p class="warning">${esc(context.review.join(" · "))}</p>`:""}
+  </details>`;
+}
+function executionResultMarkup(plan:ExecutionPlan) {
+  return `<p>${t("执行顺序","Execution order")} · ${esc(plan.order.join(" → "))}</p>
+    <ul>${plan.partitions.map(part=>
+      `<li><strong>${esc(part.id)}</strong> · ${part.device.toUpperCase()} · ${t("批次","Wave")} ${part.wave} ·
+        ${esc(part.objects.join(" → "))}${part.prerequisite_partitions?.length
+          ?` · ${t("依赖分区","Prerequisite partitions")} ${esc(part.prerequisite_partitions.join(", "))}`:""}</li>`).join("")}</ul>
+    ${plan.recurrences.map(group=>
+      `<p>${t("按行递增执行","Ascending row recurrence")} · ${esc(group.partition)} · ${esc(group.objects.join(" → "))}</p>`).join("")}
+    ${plan.cross_partition_dependencies.map(edge=>
+      `<p>${t("跨分区依赖","Cross-partition prerequisite")} ·
+        ${esc(`${edge.prerequisite} (${edge.from_partition}) → ${edge.consumer} (${edge.to_partition})`)} ·
+        ${t("行偏移","Row offsets")} ${esc(edge.offsets.join(", ") || "—")}</p>`).join("")}`;
+}
+async function openExecutionPlan(panel:HTMLElement) {
+  const binding=liveBinding(), path="/api/execution-plan";
+  panel.innerHTML=`<p role="status">${t("正在加载执行计划…","Loading execution plan…")}</p>`;
+  try {
+    const opened=await api<{revision:number;context:ExecutionContext;settings:ExecutionSettings;error?:string;
+      saved:boolean;plan?:ExecutionPlan}>(path,{...binding,action:"open"});
+    if (!panel.isConnected) return;
+    const revision=opened.revision;
+    panel.innerHTML=`<h2>${t("执行计划","Execution plan")} · R${revision}</h2>
+      <p>${opened.saved?t("当前设计已保存执行计划。","This design has a saved execution plan."):
+        t("可从本体依赖起草一份计划。","Draft a plan from the ontology prerequisites.")}</p>
+      <p>${t("CPU 和 GPU 仅记录规划意图。执行与对账仍使用现有的 Python 流程。",
+        "CPU and GPU record planning intent. Execution and reconciliation use the existing Python workflow.")}</p>
+      ${executionContextMarkup(opened.context)}
+      ${opened.plan?`<details><summary>${t("查看已保存的计划","View saved plan")}</summary>${executionResultMarkup(opened.plan)}</details>`:""}
+      <fieldset data-plan-editor>
+        <label>${t("执行顺序（按顺序每行一个对象 ID）","Execution order (one object ID per line)")}
+          <textarea name="order" rows="6">${esc(opened.settings.order.join("\n"))}</textarea></label>
+        <div data-plan-partitions>${opened.settings.partitions.map(executionPartitionFields).join("")}</div>
+        <div class="row"><button type="button" data-plan-add>${t("添加分区","Add partition")}</button>
+          <button type="button" data-plan-preview>${t("预览执行计划","Preview execution plan")}</button>
+          <button type="button" class="primary" data-plan-confirm disabled>${t("确认并提交此预览","Confirm and submit this preview")}</button></div>
+      </fieldset><p role="status" data-plan-status>${esc(opened.error || "")}</p><div data-plan-result></div>`;
+    const editor=panel.querySelector<HTMLFieldSetElement>("[data-plan-editor]");
+    const partitions=editor.querySelector("[data-plan-partitions]");
+    const confirm=editor.querySelector<HTMLButtonElement>("[data-plan-confirm]");
+    const status=panel.querySelector<HTMLElement>("[data-plan-status]");
+    const result=panel.querySelector<HTMLElement>("[data-plan-result]");
+    let preview="";
+    const invalidate=()=>{
+      preview="";
+      confirm.disabled=true;
+      status.textContent="";
+      result.replaceChildren();
+    };
+    const ids=(value:string)=>value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+    const settings=()=>({
+      order:ids(editor.querySelector<HTMLTextAreaElement>('[name="order"]').value),
+      partitions:[...partitions.querySelectorAll("[data-plan-partition]")].map(part=>({
+        id:part.querySelector<HTMLInputElement>('[name="partition"]').value,
+        device:part.querySelector<HTMLSelectElement>('[name="device"]').value,
+        objects:ids(part.querySelector<HTMLTextAreaElement>('[name="members"]').value)
+      }))
+    });
+    editor.oninput=invalidate;
+    editor.onclick=async event=>{
+      const control=(event.target as HTMLElement).closest("button");
+      if (!control) return;
+      if (control.hasAttribute("data-plan-add")) {
+        partitions.insertAdjacentHTML("beforeend",executionPartitionFields({id:"",device:"cpu",objects:[]}));
+        partitions.lastElementChild.querySelector("input").focus();
+        invalidate();
+      }
+      if (control.hasAttribute("data-plan-remove")) {
+        control.closest("[data-plan-partition]").remove();
+        editor.querySelector<HTMLButtonElement>("[data-plan-add]").focus();
+        invalidate();
+      }
+      const submit=control===confirm;
+      if (!submit && !control.hasAttribute("data-plan-preview")) return;
+      if (!submit) invalidate();
+      editor.disabled=true;
+      status.textContent=t("正在核对执行计划…","Checking execution plan…");
+      try {
+        const request={...binding,settings:settings()};
+        if (submit) {
+          await api(path,{...request,action:"confirm",preview});
+          rememberView();
+          location.assign("/?" + new URLSearchParams({project:binding.project,stage:"3",view:"execution-plan"}));
+          return;
+        }
+        const checked=await api<ExecutionPreview>(path,{...request,action:"preview"});
+        const impact=checked.impact;
+        const affected=[
+          impact.old_decisions?t(`设计审批 R${revision}`,`Design decisions R${revision}`):"",
+          impact.classification?t(`计算分类 R${impact.classification}`,`Calculation classification R${impact.classification}`):"",
+          impact.generation?t(`模型生成 R${impact.generation}`,`Model generation R${impact.generation}`):"",
+          impact.reconciliation?t(`对账 R${impact.reconciliation}`,`Reconciliation R${impact.reconciliation}`):"",
+          impact.delivery?t("当前交付","Current delivery"):""
+        ].filter(Boolean);
+        result.innerHTML=`<h3>${t("预览","Preview")}</h3>
+          <p>${t("确认会创建待复核的设计版本。","Confirmation creates a design revision for review.")}</p>
+          ${affected.length?`<p class="warning">${t("将失效","Will become stale")} · ${esc(affected.join(" · "))}</p>`:""}
+          ${live.draft?.log.length || live.draft?.suggestions.length
+            ?`<p class="warning">${t("未提交的本体注释仍对应原设计。","Pending ontology annotations belong to the earlier design.")}</p>`:""}
+          ${executionResultMarkup(checked.plan)}`;
+        preview=checked.preview;
+        confirm.disabled=false;
+        status.textContent=t("计划校验通过","Plan validation passed");
+      } catch(error) {
+        invalidate();
+        status.textContent=trStatus(error.message);
+      } finally {
+        editor.disabled=false;
+      }
+    };
+  } catch(error) {
+    panel.textContent=trStatus(error.message);
+    delete panel.dataset.ready;
+  }
 }
 function classificationMethod(method:string) {
   const methods:Metadata={row_map:t("逐行计算","Row mapping"),row_recurrence:t("逐行递推","Row recurrence"),

@@ -835,6 +835,7 @@ function graphPage() {
   $("main").innerHTML = heading("本体图谱",t(`${sources} · ${totals[1]} 个计算 · ${totals[2]} 个输出　|　${basis}`,
     `${sources} · ${totals[1]} calculations · ${totals[2]} outputs  |  ${basis}`),
     tag(stale?"第 3 步已失效":sourceTitle,stale||data.ontologyProvenance.kind!=="embedded"?"warn":"good")+
+    (canEditExecutionPlan()?button(t("执行计划","Execution plan"),"execution-plan"):"")+
     (live?"":button("本体设定","settings")+button(t("本体完善（可选）")+(suggestions.length?" · "+suggestions.length:""),"codex-review")))+
     ui`<div class="workspace">
     <div class="panel">
@@ -1075,6 +1076,10 @@ document.addEventListener("click", e=>{
       b.setAttribute("aria-pressed",String(expanded));
       break;
     }
+    case "execution-plan":
+      show(2);
+      displayPane("execution-plan");
+      break;
     case "stage": {
       const target=data.workspace?.steps.find(step=>step.stage===stageReport(Number(value)).stage);
       if (target) workspace?.selectStep(target.id);
@@ -2231,7 +2236,7 @@ function changeStudioLanguage() {
   }
 }
 
-const studioArtifactViews = new Set(["report","json","approvals","evidence","submitted","matrix","overview"]);
+const studioArtifactViews = new Set(["report","json","approvals","evidence","submitted","matrix","overview","execution-plan"]);
 function isStudioView(view:string) {
   return studioArtifactViews.has(view) || ["graph","excel","boundary"].includes(view);
 }

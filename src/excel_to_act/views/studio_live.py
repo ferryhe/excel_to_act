@@ -223,6 +223,7 @@ class Studio:
         self._reconciliation_cache = {}
         self.verified = {}
         self._validated_preview = set()
+        self._execution_plan_key = secrets.token_bytes(32)
         self._cell_names = {}
         self.project_sessions = ProjectSessions(mcp_registry)
         self.conversations = Conversations(self.projects)
@@ -833,6 +834,10 @@ class Studio:
                 if not isinstance(body["packet"], dict):
                     raise ValueError("缺少草稿")
                 return {"version": drafts.persist(root, data, live["version"], body["packet"])}
+            if operation == "execution-plan":
+                from excel_to_act.views.studio_design import execution_plan
+
+                return execution_plan(root, body, live["manifest"], self._execution_plan_key)
             return self._start_operation(root, data, operation, body)
 
     def _start_operation(self, root, data, operation, body, *, execute=None):
