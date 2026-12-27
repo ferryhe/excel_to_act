@@ -1,0 +1,356 @@
+"""Exercise the Rust trial using isolated workbook and generated-project evidence."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from threading import Event
+
+from openpyxl import Workbook
+from openpyxl.workbook.defined_name import DefinedName
+import pytest
+
+from excel_to_act.schemas.step3_ontology import Symbol
+from excel_to_act.steps import conversion_workflow as workflow
+from excel_to_act.steps.step3.calculation import CellRange
+from excel_to_act.steps.step3.operators import lower_program
+from excel_to_act.steps.step4 import rust_project
+from excel_to_act.steps.step5 import rust_trial
+from excel_to_act.views import studio_actions, studio_design
+from studio_reconciliation_fixture import create_fixture
+from test_studio_live import reconciliation_client, reconciliation_server, request_body
+from test_studio_matrix_native import _approve, _assert_pass, _matrix, _submit
+
+
+def test_rust_lowering_rejects_unsupported_work_and_forward_reads():
+    literal = ('literal', 1)
+    ref = ('reference', CellRange('Sheet', 1, 1, 2, 2))
+    with pytest.raises(ValueError, match=r'one-dimensional SUM range.*Sheet!A1:B2'):
+        rust_project._expression(('call', 'SUM', [ref]), str, str)
+    with pytest.raises(ValueError, match='unsupported Rust operation ABS'):
+        rust_project._expression(('call', 'ABS', [literal]), str, str)
+    cells = [{'address': f'sheet!A{i+1}', 'variable_id': 'state', 'indices': [i], 'role': 'ordinary_formula'}
+             for i in (1, 0)]
+    plan = {'order': ['state'], 'recurrences': [{'objects': ['state']}]}
+    assert rust_project._scheduled_cells(plan, cells, [])[0] == cells[::-1]
+    with pytest.raises(ValueError, match=r'state at sheet!A1.*sheet!A2 before'):
+        rust_project._scheduled_cells(plan, cells, [{'consumer': 'Sheet!A1', 'prerequisite': 'Sheet!A2'}])
+
+
+def test_rust_lowering_preserves_step3_excel_error_literals():
+    program = lower_program(Symbol(op='error', value='#N/A'), 1)
+    assert rust_project._expression(program, str, str) == 'Error("#N/A")'
+
+
+@pytest.mark.parametrize('mutable', [True, False])
+def test_rust_identifies_unsupported_values_at_the_qualified_source(mutable):
+    plan = {'order': ['result'], 'recurrences': []}
+    layout = {'raw_bindings': [{'address': 'model!A1', 'variable_id': 'amount', 'indices': []}],
+              'target_bindings': {'Result': 'result'}}
+    case = {'id': 'saved', 'trace': {'cells': [{'address': 'Model!A1', 'role': 'source_value',
+                                               'value': 'Standard'}], 'edges': []},
+            'raw_request': {'input_overrides': [{'qualified_address': 'Model!A1', 'value': 'Standard'}]
+                            if mutable else []},
+            'metadata': {'formula_cells': [{'address': 'model!B1', 'role': 'ordinary_formula',
+                                            'indices': [], 'variable_id': 'result'}],
+                         'fixed_raw_bindings': [], 'named_bindings': {}}}
+    programs = {'model!B1': ('reference', CellRange('Model', 1, 1, 1, 1))}
+    with pytest.raises(ValueError, match=r'Case saved, source Model!A1.*CPU subset'):
+        rust_project._case_source(plan, layout, case, programs, 0)
+
+
+def test_studio_rust_status_distinguishes_active_and_interrupted_trials(tmp_path, monkeypatch):
+    root, *_ = create_fixture(tmp_path / 'project', with_ontology=True)
+    latest = root / 'rust' / 'latest.json'
+    latest.parent.mkdir()
+    latest.write_bytes(workflow.json_bytes({'status': 'running'}))
+    started, release = Event(), Event()
+
+    def trial(*args, **kwargs):
+        started.set()
+        assert release.wait(10)
+        latest.unlink()
+        return {'status': 'missing'}
+
+    monkeypatch.setattr(rust_trial, 'run', trial)
+    with reconciliation_server(tmp_path) as server:
+        fetch, data = reconciliation_client(server)
+
+        def request(action):
+            code, _, body = fetch('/api/rust-trial', request_body(data, action=action))
+            assert code == 200, body
+            return json.loads(body)
+
+        interrupted = request('open')
+        assert interrupted['status'] == 'interrupted'
+        assert 'Retry' in interrupted['message']
+        job_id = request('run')['id']
+        try:
+            assert started.wait(5)
+            assert request('open')['status'] == 'running'
+            code, _, body = fetch(f'/api/job?id={job_id}')
+            assert code == 200 and json.loads(body)['status'] == 'running'
+        finally:
+            release.set()
+
+
+@pytest.mark.skipif(os.environ.get('EXCEL_TO_ACT_TEST_NATIVE') != '1',
+                    reason='Set EXCEL_TO_ACT_TEST_NATIVE=1 on Windows with Microsoft Excel')
+def test_rust_trial_with_real_excel_rust_and_chromium(tmp_path, monkeypatch):
+    if not shutil.which('cargo') or not shutil.which('rustc'):
+        pytest.skip('Cargo and rustc are required for the real Rust trial')
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = 'Model'
+    for address, value in {'A1': 10, 'A2': 2, 'B2': '=IFERROR(IF(A1>10,A1*A2,#N/A),A1+2)',
+                           'B3': '=B2+$A$1', 'B4': '=B3+$A$1', 'C1': '=SUM(B2:B4)'}.items():
+        sheet[address] = value
+    workbook.defined_names.add(DefinedName('Result', attr_text="'Model'!$C$1"))
+    source = tmp_path / 'matrix.xlsx'
+    workbook.save(source)
+    workbook.close()
+    root = Path(studio_actions.create_project(source, tmp_path / 'project', print)['workflow'])
+    _, manifest = workflow.load_workflow(root)
+    manifest['mode'] = 'synthetic_fixture'
+    workflow._write_manifest(root, manifest)
+    _approve(root, 1)
+    data = {'origin': 'native'}
+
+    def action(key, draft=None):
+        return _assert_pass(studio_actions.run_action(root, data, key, {}, draft, print))
+
+    action('step2-index')
+    _approve(root, 2)
+    _assert_pass(_submit(root, _matrix(), 'Result\nModel!B4'))
+    _approve(root, 3)
+    prepared = action('step3-semantics')
+    data['analysisPath'] = prepared['analysis']
+    design = workflow.read_json(Path(prepared['design']))
+    semantic = workflow.read_json(Path(design['analysis']['artifacts']['semantic_plan']['path']))
+    recurrence, = {row['variable_id'] for row in semantic['source_mappings'] if 'Model!B4' in row['source_members']}
+    design['object_model'] = {'objects': {recurrence: {'time_origin': 3}}}
+    action('step3-submit', design)
+    manifest_sha = workflow.hash_file(root / 'workflow.json')
+    key = b'isolated Rust trial'
+    opened = studio_design.execution_plan(root, {'action': 'open'}, manifest_sha, key)
+    draft = {'fingerprint': 'isolated-fixture', 'version': 0, 'settings': opened['settings']}
+    preview = studio_design.execution_plan(root, {**draft, 'action': 'preview'}, manifest_sha, key)
+    assert preview['plan']['recurrences']
+    studio_design.execution_plan(root, {**draft, 'action': 'confirm', 'preview': preview['preview']}, manifest_sha, key)
+    _approve(root, 3)
+    action('calculation-plan')
+
+    # The existing generation CLI requires human acceptance; test only in an isolated synthetic fixture.
+    boundary_status = workflow.input_boundary_status
+
+    def fixture_boundary(path, manifest):
+        status = boundary_status(path, manifest)
+        if status['status'] == 'simulated_input_boundary_confirmed':
+            status['status'] = 'input_boundary_confirmed'
+        return status
+
+    monkeypatch.setattr(workflow, 'input_boundary_status', fixture_boundary)
+    action('step4-generate')
+    _approve(root, 4)
+    formal = action('step5-variations')
+    formal_sha = workflow.hash_file(root / formal['artifact']['json'])
+    before = (root / 'workflow.json').read_bytes()
+    assert rust_trial.status(root)['status'] == 'missing'
+    result = rust_trial.run(root, print)
+    assert result['status'] == 'pass', result
+    assert result['reconciliation']['mismatch_count'] == 0
+    assert {row['case_id']: {out['selector']: out['rust'] for out in row['outputs']}
+            for row in result['reconciliation']['cases']} == {
+                'saved': {'Result': 66, 'Model!B4': 32}, 'increased': {'Result': 135, 'Model!B4': 60}}
+    assert all(out['excel_difference'] == out['python_difference'] == 0
+               for row in result['reconciliation']['cases'] for out in row['outputs'])
+    project = Path(result['trial']) / 'project'
+    assert (project / 'Cargo.lock').is_file()
+    revision = workflow.read_json(project / 'revision.json')
+    assert {row['target_id'] for row in revision['outputs'].values()} == {
+        out['output_id'] for out in result['reconciliation']['cases'][0]['outputs']}
+    assert (root / 'workflow.json').read_bytes() == before
+    assert workflow.hash_file(root / formal['artifact']['json']) == formal_sha
+
+    standalone = project / 'requests' / '0.json'
+    frozen = standalone.read_bytes()
+    request = json.loads(frozen)
+    equivalent = json.dumps(dict(reversed(request.items())), indent=4).replace('"inputs"', r'"\u0069nputs"') + '\n '
+    assert json.loads(equivalent) == request
+    reformatted = tmp_path / 'equivalent-request.json'
+    reformatted.write_text(equivalent, encoding='utf-8')
+    executable = next((Path(result['trial']) / 'build').glob('*/debug/excel-to-act-model' +
+                                                            ('.exe' if os.name == 'nt' else '')))
+    rust = subprocess.run([str(executable), str(reformatted)], capture_output=True, text=True, timeout=10, check=True)
+    generation = workflow.current_revision(workflow.load_workflow(root)[1], 4)
+    bundle = Path(workflow.read_json(root / generation['artifact']['json'])['bundle']['path'])
+    python_output = tmp_path / 'python-equivalent-result.json'
+    python = subprocess.run([sys.executable, '-E', '-B', str(bundle / 'model.py'), '--inputs', str(reformatted),
+                             '--out', str(python_output)], capture_output=True, text=True, timeout=10)
+    assert python.returncode == 0, python.stderr
+    assert json.loads(rust.stdout)['case_id'] == 'saved'
+    assert json.loads(rust.stdout)['targets'] == workflow.read_json(python_output)['targets'] == {
+        'Result': 66, 'Model!B4': 32}
+    assert result['run']['cases'][0]['request_sha256'] == workflow.hash_bytes(frozen)
+    changed = tmp_path / 'changed-request.json'
+    next(iter(request['inputs'].values()))['values'] += 3
+    changed.write_bytes(workflow.json_bytes(request))
+    rejected = subprocess.run([str(executable), str(changed)], capture_output=True, text=True, timeout=10)
+    assert rejected.returncode and 'an approved frozen case' in rejected.stderr
+    standalone.write_bytes(reformatted.read_bytes())
+    assert rust_trial.status(root)['status'] == 'stale'
+    standalone.write_bytes(frozen)
+    assert rust_trial.status(root)['status'] == 'pass'
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rust_trial.shutil, 'which', lambda _: None)
+        blocked = rust_trial.run(root, print)
+        assert blocked['status'] == 'blocked' and 'cargo and rustc' in blocked['build']['message']
+        assert blocked['reconciliation']['status'] == 'blocked'
+
+    bind = rust_trial.bind_ontology
+    with monkeypatch.context() as patch:
+        def unsupported(*args, **kwargs):
+            return {**bind(*args, **kwargs), 'model!B2': ('binary', '^', ('literal', 2), ('literal', 3))}
+
+        patch.setattr(rust_trial, 'bind_ontology', unsupported)
+        blocked = rust_trial.run(root, print)
+        assert blocked['status'] == 'blocked' and 'model!B2: unsupported Rust operation ^' in blocked['build']['message']
+
+    with monkeypatch.context() as patch:
+        patch.setenv('RUSTFLAGS', '--excel-to-act-test-compile-failure')
+        failed = rust_trial.run(root, print)
+        assert failed['build']['status'] == 'fail' and 'exited with code' in failed['build']['message']
+        assert failed['status'] == 'fail' and failed['reconciliation']['status'] == 'blocked'
+
+    process = rust_trial._process
+    with monkeypatch.context() as patch:
+        def broken_request(command, *args, **kwargs):
+            if Path(command[0]).stem == 'excel-to-act-model':
+                command = [*command, 'unexpected second argument']
+            return process(command, *args, **kwargs)
+
+        patch.setattr(rust_trial, '_process', broken_request)
+        failed = rust_trial.run(root, print)
+        assert failed['build']['status'] == 'pass' and failed['run']['status'] == 'fail'
+        assert failed['status'] == 'fail' and failed['reconciliation']['status'] == 'blocked'
+        assert failed['run']['cases'][0]['case_id'] == 'saved'
+        assert 'Usage: excel-to-act-model' in failed['run']['message']
+
+    with monkeypatch.context() as patch:
+        def mismatch(command, *args, **kwargs):
+            result = process(command, *args, **kwargs)
+            if Path(command[0]).stem == 'excel-to-act-model':
+                result = json.loads(result)
+                result['targets']['Result'] += 1
+                return json.dumps(result)
+            return result
+
+        patch.setattr(rust_trial, '_process', mismatch)
+        failed = rust_trial.run(root, print)
+        assert failed['status'] == 'fail' and failed['reconciliation']['mismatch_count'] == 2
+        repeat = workflow.read_json(Path(failed['trial']) / 'project' / 'revision.json')
+        assert repeat['project_files'] == revision['project_files']
+        assert repeat['artifact_sha256'] == revision['artifact_sha256']
+        for case in failed['reconciliation']['cases']:
+            row = next(out for out in case['outputs'] if out['selector'] == 'Result')
+            assert row['excel_difference'] == row['python_difference'] == 1
+            assert row['excel_status'] == row['python_status'] == 'fail'
+
+    playwright = pytest.importorskip('playwright.sync_api')
+    with reconciliation_server(tmp_path) as server, playwright.sync_playwright() as pw:
+        chrome = Path('C:/Program Files/Google/Chrome/Application/chrome.exe')
+        executable = chrome if sys.platform == 'win32' and chrome.exists() else Path(pw.chromium.executable_path)
+        if not executable.is_file():
+            pytest.skip('Chrome or Chromium required')
+        browser = pw.chromium.launch(executable_path=executable)
+        context = browser.new_context(viewport={'width': 1920, 'height': 1080},
+                                      http_credentials={'username': 'studio', 'password': server.password})
+        context.add_init_script("localStorage.setItem('excel-to-act.studio.preferences', JSON.stringify({locale: 'en'}));")
+        page = context.new_page()
+        url = f'http://127.0.0.1:{server.server_port}/?project=project&stage=4&view=rust'
+        page.goto(url)
+        panel = page.locator('[data-pane="rust"]')
+        playwright.expect(panel.get_by_role('status')).to_have_text('Fail')
+        playwright.expect(panel.get_by_text('1 · Fail', exact=True)).to_have_count(4)
+        panel.get_by_role('button', name='Build, run and compare').click()
+        playwright.expect(panel.get_by_role('status')).to_have_text('Pass', timeout=60_000)
+        playwright.expect(panel.get_by_text('0 · Pass', exact=True)).to_have_count(8)
+        latest = root / 'rust' / 'latest.json'
+        previous = workflow.read_json(latest)['trial']
+        started, release = Event(), Event()
+
+        def hold_cargo(command, *args, **kwargs):
+            if Path(command[0]).stem == 'cargo' and command[1] == 'build':
+                started.set()
+                assert release.wait(15)
+            return process(command, *args, **kwargs)
+
+        options = page.locator('#chat-options > summary')
+        display = page.locator('#artifact-select')
+        live_job = page.locator('#live-job')
+        run_button = panel.get_by_role('button', name='Build, run and compare')
+        with monkeypatch.context() as patch:
+            patch.setattr(rust_trial, '_process', hold_cargo)
+            patch.setenv('RUSTFLAGS', '--excel-to-act-test-compile-failure')
+            run_button.click()
+            try:
+                playwright.expect(live_job).to_be_visible()
+                assert started.wait(10)
+                options.click()
+                display.select_option('report', timeout=5000)
+                playwright.expect(panel).to_be_hidden()
+            finally:
+                release.set()
+            playwright.expect(live_job).to_be_hidden(timeout=60_000)
+        current = workflow.read_json(latest)['trial']
+        assert current != previous
+        options.click()
+        display.select_option('rust')
+        playwright.expect(panel.get_by_role('status')).to_have_text('Fail')
+        playwright.expect(panel.locator('code')).to_contain_text(current)
+        playwright.expect(run_button).to_be_enabled()
+        started.clear()
+        release.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(rust_trial, '_process', hold_cargo)
+            run_button.click()
+            try:
+                assert started.wait(10)
+                page.reload()
+                playwright.expect(panel.get_by_role('status')).to_have_text('Running')
+            finally:
+                release.set()
+            playwright.expect(panel.get_by_role('status')).to_have_text('Pass', timeout=60_000)
+        playwright.expect(page).to_have_url(url)
+        refreshed = workflow.read_json(latest)['trial']
+        assert refreshed != current
+        playwright.expect(panel.locator('code')).to_contain_text(refreshed)
+        playwright.expect(run_button).to_be_enabled()
+        playwright.expect(panel.get_by_text('0 · Pass', exact=True)).to_have_count(8)
+        examined = workflow.read_json(root / formal['artifact']['json'])['cases'][0]['native_oracle']
+        native = Path(examined['path'])
+        original_native = native.read_bytes()
+        options.click()
+        display.select_option('report')
+        playwright.expect(panel).to_be_hidden()
+        try:
+            native.write_bytes(original_native + b' ')
+            options.click()
+            with page.expect_request(lambda request: request.url.endswith('/api/rust-trial'), timeout=5000):
+                display.select_option('rust')
+            playwright.expect(panel.get_by_role('status')).to_contain_text('Stale')
+            playwright.expect(panel.get_by_text('0 · Pass', exact=True)).to_have_count(0)
+        finally:
+            native.write_bytes(original_native)
+        completed = latest.read_bytes()
+        latest.write_bytes(workflow.json_bytes({'status': 'running'}))
+        page.reload()
+        playwright.expect(panel.get_by_role('status')).to_contain_text('Interrupted')
+        playwright.expect(panel.get_by_role('button', name='Build, run and compare')).to_be_enabled()
+        latest.write_bytes(completed)
+        browser.close()
+    assert rust_trial.status(root)['status'] == 'pass'
+    assert (root / 'workflow.json').read_bytes() == before

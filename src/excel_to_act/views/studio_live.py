@@ -177,9 +177,10 @@ def _review(root, data, stage, reviewer, decision, reason):
 
 
 class Job:
-    def __init__(self, project=""):
+    def __init__(self, project="", *, operation=None):
         self.id = secrets.token_hex(12)
         self.project = project
+        self.operation = operation
         self.started = monotonic()
         self.resume = Event()
         self.resume.set()
@@ -397,8 +398,8 @@ class Studio:
         data["live"].update(projects=choices, chatMcp=self.chat_mcp_port is not None)
         return data
 
-    def _start(self, root, execute, *, manifest=None, reconciliation_model=None):
-        job = Job(root.parent.name)
+    def _start(self, root, execute, *, manifest=None, reconciliation_model=None, operation=None):
+        job = Job(root.parent.name, operation=operation)
         self.jobs[job.id] = job
         self.active[root] = job.id
         if reconciliation_model is not None:
@@ -822,6 +823,15 @@ class Studio:
             if not matrix or matrix["revision"] != body["revision"]:
                 raise ValueError("情景矩阵已更新，请刷新。")
             return matrix["inputs"]
+        if operation == "rust-trial" and body.get("action") == "open":
+            from excel_to_act.steps.step5.rust_trial import status
+
+            if workflow.hash_file(root / workflow.MANIFEST_NAME) != body.get("manifest"):
+                raise ValueError("工作流已发生变化，请刷新")
+            with self.lock:
+                job = self.jobs.get(self.active.get(root))
+                running = job is not None and job.operation == "rust-trial"
+            return status(root, running=running)
         with self.lock:
             if root in self.active:
                 raise ValueError("当前项目有任务正在执行")
@@ -838,6 +848,13 @@ class Studio:
                 from excel_to_act.views.studio_design import execution_plan
 
                 return execution_plan(root, body, live["manifest"], self._execution_plan_key)
+            if operation == "rust-trial" and body.get("action") == "run" and data["origin"] == "native":
+                from excel_to_act.steps.step5.rust_trial import run
+
+                def trial(log):
+                    return {"rustStatus": run(root, log, expected_manifest=live["manifest"])["status"]}
+
+                return self._start_operation(root, data, operation, body, execute=trial)
             return self._start_operation(root, data, operation, body)
 
     def _start_operation(self, root, data, operation, body, *, execute=None):
@@ -851,7 +868,7 @@ class Studio:
             generation = workflow.current_revision(json.loads(manifest_bytes), 4)
             model = generation["artifact"]["json_sha256"] if generation else ""
         return self._start(root, execute or (lambda log: self._execute(root, data, operation, body, log)),
-                           manifest=manifest, reconciliation_model=model)
+                           manifest=manifest, reconciliation_model=model, operation=operation)
 
     def _execute(self, root, data, operation, body, log):
         from excel_to_act.views.studio_actions import action_fields, run_action
