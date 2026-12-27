@@ -14,6 +14,10 @@ from openpyxl import load_workbook
 from excel_to_act.schemas.step3_ontology import ModelOntology
 from excel_to_act.steps.conversion_workflow import hash_file, read_json
 from excel_to_act.steps.step3.calculation import CalculationBlocked
+from excel_to_act.steps.step3.input_boundary import _address_key, confirmed_boundary_reference
+from excel_to_act.steps.step3.offset_candidates import (
+    check_saved_selector_values, check_selector_contract, check_selector_evidence, check_selector_values,
+)
 from excel_to_act.steps.step3.operators import branch_catalog
 from excel_to_act.steps.step4 import modular_bundle as bundle
 from excel_to_act.steps.step4.execution_plan import execution_plan, optimize_families
@@ -88,7 +92,7 @@ def _extra_literals(source, ranges, names):
     return result
 
 
-def _prepare(plan, layout, source_values, source, domain):
+def _prepare(plan, layout, source_values, source, domain, selector_domains):
     contract = layout["variable_contract"]
     cases = contract["support_domain"]["cases"]
     if (not cases or contract["support_domain"]["status"] != "exact_cases"
@@ -99,6 +103,17 @@ def _prepare(plan, layout, source_values, source, domain):
             or any(len(s["shape"]) != 1 for s in contract["external_specs"].values())):
         raise ValueError("Requires scalar requests, direct vectors and ordinary mapped formulas")
     _validate_domain(domain, contract["mutable"], layout["source_sha256"])
+    if selector_domains:
+        declarations = {}
+        for spec in contract["mutable"].values():
+            address = _address_key(spec["bindings"][0]["address"])
+            bound = selector_domains.get(address)
+            same_id = any(item["variable_id"] == spec["variable_id"] for item in selector_domains.values())
+            if (same_id or bound is not None) and (bound is None or bound["variable_id"] != spec["variable_id"]):
+                raise ValueError("Exploratory input differs from the reviewed OFFSET selector source binding")
+            declarations[spec["variable_id"]] = {**spec, "mutability": "mutable"}
+        check_selector_contract(selector_domains, declarations)
+        check_selector_values(selector_domains, source_values.items(), "Exploratory source seed")
     plan["adapter_metadata_cells"] = [
         {"group_id": group, "address": address, "indices": [i], "axes": [None]}
         for group, meta in layout["adapter_metadata_groups"].items()
@@ -195,6 +210,10 @@ def prepare_model(workflow: Path, domain_path: Path, out: Path, ontology: Path |
         raise ValueError("Source or static plan is stale")
     source_values = read_json(base / "source_values.json")
     domain = read_json(domain_path)
+    selector_domains = {}
+    if "offset_selector_domains" in trace or "offset_candidates" in trace:
+        reference, boundary_path, _ = confirmed_boundary_reference(root, ledger)
+        selector_domains = check_selector_evidence(trace, reference, read_json(boundary_path))
     definition = read_json(ontology) if ontology else design.get("ontology")
     if definition is not None and not isinstance(definition, dict):
         raise ValueError("Expected a Step 3 report or definition")
@@ -221,7 +240,8 @@ def prepare_model(workflow: Path, domain_path: Path, out: Path, ontology: Path |
         provenance = {"formula_language": model.formula_language,
                       "ontology_sha256": bundle._canonical_hash(definition),
                       "calculation_count": len(model.calculations)}
-    extra = _prepare(plan, layout, source_values, source, domain)
+    extra = _prepare(plan, layout, source_values, source, domain, selector_domains)
+    check_saved_selector_values(selector_domains, source, source_sha)
     if hash_file(source) != source_sha:
         raise ValueError("Workbook changed during compilation")
     metadata = {"scope": "exploratory", "source_sha256": source_sha,

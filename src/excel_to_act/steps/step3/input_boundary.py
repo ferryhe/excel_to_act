@@ -837,6 +837,10 @@ def _validate_catalog(catalog: dict[str, Any], targets: dict[str, Any], fields: 
     for variable in variables:
         _validate_variable(variable, group_ids, target_ids)
         variable_id = variable["variable_id"]
+        if ("selector_values" in variable
+                and variable["provenance"].get("source_workbook_sha256", targets["source"]["workbook_sha256"])
+                != targets["source"]["workbook_sha256"]):
+            raise ValueError(f"variable {variable_id} selector_values provenance belongs to another workbook")
         if variable_id in variable_ids:
             raise ValueError(f"duplicate variable_id {variable_id}")
         variable_ids.add(variable_id)
@@ -1049,7 +1053,7 @@ def _validate_variable(variable: Any, group_ids: set[str], target_ids: set[str])
     _reject_unlisted_fields(variable, {
         "variable_id", "group_id", "logical_name", "role", "kind", "logical_role", "shape", "axes",
         "source_extents", "consumer_targets", "provenance", "value_source_policy", "coordinate_map",
-        "curve_axis", "curve_count", "source_column_labels",
+        "curve_axis", "curve_count", "source_column_labels", "selector_values",
     }, "each variable")
     variable_id = variable.get("variable_id")
     if not isinstance(variable_id, str) or not variable_id:
@@ -1063,6 +1067,8 @@ def _validate_variable(variable: Any, group_ids: set[str], target_ids: set[str])
         raise ValueError(f"variable {variable_id} role must be source_raw or formula_derived_external")
     if kind not in {"scalar", "vector", "table"}:
         raise ValueError(f"variable {variable_id} kind must be scalar, vector, or table")
+    if "selector_values" in variable:
+        _selector_domain(variable)
     if variable.get("logical_role") not in {"business_input", "series", "configuration_table", "fixed_source", "other"}:
         raise ValueError(f"variable {variable_id} needs an explicit logical_role")
     shape, axes = variable.get("shape"), variable.get("axes")
@@ -1155,6 +1161,43 @@ def _validate_variable(variable: Any, group_ids: set[str], target_ids: set[str])
         raise ValueError(f"variable {variable_id} source_column_labels must be a list")
     for label in labels:
         _reject_unlisted_fields(label, {"source_cell", "label"}, f"variable {variable_id} source column label")
+
+
+def _selector_domain(variable: dict[str, Any]) -> dict[str, Any]:
+    variable_id = variable["variable_id"]
+    label = f"variable {variable_id} selector_values"
+    values = variable["selector_values"]
+    if (not isinstance(values, list) or not values or any(type(value) is not int for value in values)
+            or len(set(values)) != len(values)):
+        raise ValueError(f"{label} must be a nonempty list of distinct JSON integers")
+    extents = variable.get("source_extents")
+    if (variable.get("role") != "source_raw" or variable.get("kind") != "scalar"
+            or not isinstance(extents, list) or len(extents) != 1):
+        raise ValueError(f"{label} needs a single source cell on a source_raw scalar")
+    extent = extents[0]
+    bounds = (_reference_bounds(f"{extent.get('sheet', '')}!{extent.get('range', '')}")
+              if isinstance(extent, dict) and isinstance(extent.get("sheet"), str)
+              and isinstance(extent.get("range"), str) else None)
+    if (bounds is None or not bounds[4] or not 1 <= bounds[0] == bounds[2] <= 16_384
+            or not 1 <= bounds[1] == bounds[3] <= 1_048_576):
+        raise ValueError(f"{label} needs a single source cell on a source_raw scalar")
+    return {"variable_id": variable_id, "source_ref": f"{bounds[4]}!{get_column_letter(bounds[0])}{bounds[1]}",
+            "selector_values": values}
+
+
+def _catalog_selector_domains(catalog: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    domains = {}
+    ids = set()
+    for variable in catalog.get("variables", []):
+        if "selector_values" not in variable:
+            continue
+        domain = _selector_domain(variable)
+        key = _address_key(domain["source_ref"])
+        if key in domains or domain["variable_id"] in ids:
+            raise ValueError("confirmed selector_values must bind unique source cells and variable IDs")
+        domains[key] = domain
+        ids.add(domain["variable_id"])
+    return domains
 
 
 def _source_candidate_report(targets: dict[str, Any], catalog: dict[str, Any],
@@ -1771,6 +1814,8 @@ def _boundary_markdown(
                 f"{shape_text}, role `{conversion.display_report_value(variable.get('role'))}`; "
                 f"input axes {conversion.display_report_axes(variable)}; {extent_text}."
             )
+            if "selector_values" in variable:
+                lines.append(f"  - Integer selector domain for static OFFSET candidates: `{variable['selector_values']}`.")
         for record in records:
             record_extents = [f"{conversion.display_report_value(item.get('sheet'))}!{conversion.display_report_value(item.get('range'))}"
                               for item in record.get("source_extents", []) if isinstance(item, dict)]

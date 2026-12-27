@@ -11,6 +11,9 @@ from excel_to_act.schemas.step3_ontology import ModelOntology
 from excel_to_act.steps import conversion_workflow as conversion
 from excel_to_act.steps.conversion_workflow import hash_file, load_workflow, read_json, require_stage_approved
 from excel_to_act.steps.step3.calculation import CalculationBlocked, _parse_reference
+from excel_to_act.steps.step3.offset_candidates import (
+    check_design_selector_inputs, check_selector_evidence, check_selector_values,
+)
 from excel_to_act.steps.step3.operators import branch_catalog
 from excel_to_act.steps.step4.discovery import _exact_matrix_baseline
 from excel_to_act.steps.step4.external_inputs import _evidence_binding, load_current_external_bundle
@@ -484,6 +487,13 @@ def _preflight_context(workflow_dir: Path, implementation_path: Path) -> dict[st
 def validate_implementation(workflow_dir: Path, implementation_path: Path) -> dict[str, Any]:
     """Run the full source-bound compiler/scheduler preflight in memory."""
     context = _preflight_context(workflow_dir, implementation_path)
+    inputs = context["context"]
+    candidate_trace = inputs.get("candidate_trace", {})
+    if "offset_selector_domains" in candidate_trace or "offset_candidates" in candidate_trace:
+        domains = check_selector_evidence(candidate_trace, inputs["boundary_reference"], inputs["catalog"])
+        check_design_selector_inputs(domains, context["stage3"]["design"])
+        check_selector_values(domains, ((cell["address"], cell["value"]) for cell in context["trace"]["cells"]
+                                        if cell.get("role") == "source_value"), "Active discovery")
     exact_baseline = _exact_matrix_baseline(context["context"], context["trace"], include_ontology=True)
     plan, profile, counts = _active_projection(
         context["semantic_plan"], context["source_profile"], context["trace"],

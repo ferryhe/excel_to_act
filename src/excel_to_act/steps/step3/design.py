@@ -21,12 +21,18 @@ from excel_to_act.steps.conversion_workflow import (
     read_json,
     require_stage_approved,
 )
-from excel_to_act.steps.step3.workflow import _load_context, _read_stage
-from excel_to_act.steps.step3.input_boundary import confirmed_boundary_reference, _require_bound_workflow
+from excel_to_act.steps.step3.workflow import _load_context, _load_inventory, _read_stage
+from excel_to_act.steps.step3.input_boundary import (
+    _catalog_selector_domains, _require_bound_workflow, confirmed_boundary_reference,
+)
 from excel_to_act.steps.step3.calculation import _parse_reference
 from excel_to_act.steps.step3.objects import ObjectAnalysis, object_markdown
 from excel_to_act.steps.step3.naming import apply_workbook_names
+from excel_to_act.steps.step3.offset_candidates import (
+    check_design_selector_inputs, check_saved_selector_values, check_selector_evidence,
+)
 from excel_to_act.steps.step3.ontology import build_ontology, ontology_markdown
+from excel_to_act.steps.step3.profiling import _validate_candidate_trace_binding
 from excel_to_act.schemas.step3_ontology import ModelOntology
 from excel_to_act.steps.step3.operators import branch_catalog
 from excel_to_act.steps.step3.exact_cases import (
@@ -57,7 +63,7 @@ def create_design_report(analysis_dir: Path, design_path: Path, workflow_dir: Pa
         design = read_json(design_path)
         if not isinstance(design, dict) or design.get("schema_version") != "step3.analysis_design.input.v1":
             raise ValueError("design input must use schema_version step3.analysis_design.input.v1")
-        context_dir, analysis, binding, step1_root, _inventory_path = _load_context(analysis_dir)
+        context_dir, analysis, binding, step1_root, inventory_path = _load_context(analysis_dir)
         _require_bound_workflow(analysis, binding, workflow_root, workflow)
         boundary_reference, boundary_json, boundary_md = confirmed_boundary_reference(workflow_root, workflow)
         source = workflow["source"]
@@ -101,6 +107,7 @@ def create_design_report(analysis_dir: Path, design_path: Path, workflow_dir: Pa
         semantic_values: dict[str, dict[str, Any]] = {}
         semantic_inputs: dict[str, Path] = {}
         static_semantic: dict[str, Any] | None = None
+        trace: dict[str, Any] | None = None
         for name in declared_semantic:
             value, digest = _read_stage(context_dir, analysis, name)
             json_path = context_dir / f"{name}.json"
@@ -137,6 +144,17 @@ def create_design_report(analysis_dir: Path, design_path: Path, workflow_dir: Pa
                 raise ValueError("static candidate semantics cannot establish closure or release generation")
             static_semantic = _static_semantic_summary(semantic_plan, semantic_check)
             semantic_inputs.update(_semantic_evidence_inputs(context_dir, semantic_plan, semantic_check))
+            trace_path = semantic_inputs.get("step3_active_trace") or semantic_inputs["step3_source_candidate_trace"]
+            trace = read_json(trace_path)
+            if candidate:
+                boundary = read_json(boundary_json)
+                if (_catalog_selector_domains(boundary) or "offset_selector_domains" in trace
+                        or "offset_candidates" in trace):
+                    _validate_candidate_trace_binding(context_dir, analysis, binding, trace, trace_path,
+                                                      _load_inventory(inventory_path))
+                    domains = check_selector_evidence(trace, boundary_reference, boundary)
+                    check_design_selector_inputs(domains, design)
+                    check_saved_selector_values(domains, source_copy, source["workbook_sha256"])
         validation = read_json(context_dir / "validation.json")
         if validation.get("status") != "pass" or validation.get("binding_sha256") != analysis["binding_sha256"]:
             raise ValueError("current Step 3 static validation is not a source-bound pass")
@@ -187,8 +205,6 @@ def create_design_report(analysis_dir: Path, design_path: Path, workflow_dir: Pa
                 if not set(domain.get("variation_groups", {}).get(name, [])) <= variation_ids:
                     raise ValueError(f"{name} cases must identify approved non-baseline variations")
         if objects is not None:
-            trace_path = semantic_inputs.get("step3_active_trace") or semantic_inputs["step3_source_candidate_trace"]
-            trace = read_json(trace_path)
             payload["object_analysis"] = objects.finish(trace if not exact_cases else {})
             apply_workbook_names(source_copy, payload["object_analysis"]["objects"])
             plan = {**semantic_values["semantic_plan"], "variables": objects.variables,
