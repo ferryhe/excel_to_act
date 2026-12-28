@@ -1,4 +1,5 @@
 # Research-only optional engines, installed into their own Python 3.11 environment.
+--only-binary formualizer
 formualizer==0.18.0
 formulas[excel]==1.3.4
 pycel==1.0b30
