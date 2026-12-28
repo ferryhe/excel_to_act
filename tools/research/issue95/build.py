@@ -6,10 +6,13 @@ import json
 import math
 import sys
 from pathlib import Path
+from statistics import median
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[3]
 RELEASE = "2026-12-28.1"
+SYNTHETIC_RELEASE = "2026-12-28.2"
+SOURCE_24 = "tools/research/samples24"
 SOURCE_93 = "tools/research/issue95/approved"
 SOURCE_94 = "tools/research/issue94"
 PIN = "7d6bedb9303d727bc4deb33d6c131ed768a46474"
@@ -19,6 +22,9 @@ DOC_94 = REPO + "/blob/417dba616b8360ff8e1856a449542cd9755fe26a/tools/research/i
 
 # Hashes of reviewed UTF-8 with LF, independent of Git's checkout newline setting.
 APPROVED = {
+    f"{SOURCE_24}/report.md": "5ddde9c0de466414a87ebab6cb33a7b7b46a2ca051ff61b88f55e270f31d06c7",
+    f"{SOURCE_24}/catalog-export.json": "16874c3b35aa926b3e5bbbb6a997371e326c5232a82a2e0e78f0308e4da4ca89",
+    f"{SOURCE_24}/measurements.json": "5abba956e7d46e0a005cd7a472af5900f3934e66d53f550692e767d2570fea10",
     f"{SOURCE_93}/catalog-export.json": "070fdb9f06b3de5426735b82a3fa059ea575d721d08ff61857dc39a8d232fb9e",
     f"{SOURCE_93}/public-comparison.json": "1bef0f68926d57eb0e1c926787658506e1f453b4750ec996afe5219fbafed158",
     f"{SOURCE_93}/public-comparison.md": "fa8cc97de3728dd80e6cdb0fd254aec082bedc38fc2985346de6524833c1868b",
@@ -241,8 +247,96 @@ def initial_dataset(root):
     }
 
 
-DATASETS = {RELEASE: initial_dataset}
-DEFAULT_RELEASE = RELEASE
+def synthetic_group(measurements, catalog):
+    samples = measurements["samples"]
+    versions = measurements["versions"]
+    require(len(samples) == len(catalog["sources"]) == 24 and len(versions) == 4,
+            "invalid synthetic workload")
+    for sample, source in zip(samples, catalog["sources"], strict=True):
+        require(source["permissions"] == ["aggregates", "redistribution"]
+                and source["sample_id"] == sample["sample_id"]
+                and source["publication"]["title"] == sample["name"]
+                and sample["engines"].keys() == versions.keys(), "invalid synthetic provenance")
+    books = [s for s in samples if s["targets"]]
+    invalid, = [s for s in samples if not s["targets"]]
+    common = [s for s in books if all(v.get("correct") == s["targets"] for v in s["engines"].values())]
+    require(len(books) == 23 and common, "missing synthetic comparison")
+    total = sum(s["checked"] for s in books)
+    rows = []
+
+    def observed(values):
+        return metric({"min": min(values), "median": median(values), "max": max(values)},
+                      samples=len(values), status="comparable")
+
+    for engine, version in versions.items():
+        runs = [s["engines"][engine] for s in common]
+        cases = [s["engines"][engine] for s in books]
+        correct = sum(v.get("correct", 0) for v in cases)
+        returned = sum(v.get("returned", 0) for v in cases)
+        validate_counts((correct, returned - correct, total - returned), total)
+        times = [sum(v["ms"][i] for v in runs) for i in range(6)]
+        rows.append({
+            "name": engine, "version": version, "device": "CPU · 单子进程",
+            "metrics": {"reload": observed(times[1:]), "first_load": observed(times[:1]),
+                        "file_peak": observed([v["mib"] for v in runs])},
+            "accuracy": {"pass": sum(s["targets"] == s["engines"][engine].get("correct") for s in books),
+                         "total": len(books), "formula_pass": correct, "formula_total": total,
+                         "wrong": returned - correct, "missing": total - returned,
+                         "rejected": bool(invalid["engines"][engine].get("rejection"))},
+            "code": {"edit": sum(v.get("edit", False) for v in cases),
+                     "standalone": sum(s["standalone"] for s in books) if engine == "project" else None},
+        })
+    baseline = next(r for r in rows if r["name"] == "project")
+    for row in rows:
+        for key in ("reload", "first_load"):
+            row["metrics"][key]["speedup"] = baseline["metrics"][key]["median"] / row["metrics"][key]["median"]
+    details = []
+    for s in samples:
+        detail = {"name": s["name"], "checked": s["checked"], "targets": s["targets"],
+                  "common": s in common, "engines": {}}
+        for engine, v in s["engines"].items():
+            detail["engines"][engine] = (
+                {"correct": v["correct"], "ms": median(v["ms"][1:]), "mib": v["mib"]}
+                if "ms" in v else {"status": v.get("failure") or v.get("rejection") or "未拒绝"})
+        details.append(detail)
+    return {
+        "id": "synthetic24", "title": "24 份合成样本", "primary": "reload",
+        "sample_class": "开源合成工作簿", "rows": rows, "details": details,
+        "workload": f"4 个工具 · {len(common)} 份共同全对 · {sum(s['targets'] for s in common)} 格",
+        "host": "Windows x64 · Intel Core Ultra 7 265KF · Python 3.11.9",
+        "date": "2026-12-28", "version": "合成样本 · v1", "baseline": "project（excel_to_act 0.1.0）",
+        "origin": "SheetGraph、Formualizer 和 Excel-twin 的 MIT 样本。参考为 Excel 16.0 或生成器独立结果。",
+        "tolerance": "相对和绝对各 1e-9，文本、布尔和错误类型单独核对。",
+        "method": REPO + "/tree/main/tools/research/samples24",
+        "report": "samples24-report.md",
+        "notes": "每个工具与文件使用独立进程。首次和随后 5 次均重新打开、计算并读回，排除进程启动与导入。"
+                 "各轮耗时按共同全对文件求和。内存为各文件的进程树采样峰值分布。"
+                 "共同集含同一模型的多种封装，不能据此推断大型模型性能。",
+        "code_method": "10 份有改值案例的文件均核对原值、改值和恢复结果。本项目使用生成的 Python 函数，"
+                       "其他工具调用模型接口。独立包另测移除原表后能否运行且全对，未测的路径不评分。",
+    }
+
+
+def synthetic_dataset(root):
+    files = initial_dataset(root)
+    approved = read_approved(root)
+    catalog = json.loads(files["catalog-export.json"])
+    extra = json.loads(approved[f"{SOURCE_24}/catalog-export.json"])
+    raw = approved[f"{SOURCE_24}/measurements.json"]
+    group = synthetic_group(json.loads(raw), extra)
+    catalog["sources"].extend(extra["sources"])
+    data = json.loads(files["benchmarks.json"])
+    data["release"] = SYNTHETIC_RELEASE
+    data["groups"].insert(0, group)
+    for name, obj in (("benchmarks.json", data), ("catalog-export.json", catalog)):
+        files[name] = (json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n").encode()
+    files["samples24-report.md"] = approved[f"{SOURCE_24}/report.md"]
+    files["samples24-measurements.json"] = raw
+    return files
+
+
+DATASETS = {RELEASE: initial_dataset, SYNTHETIC_RELEASE: synthetic_dataset}
+DEFAULT_RELEASE = SYNTHETIC_RELEASE
 
 
 def site_files(root):

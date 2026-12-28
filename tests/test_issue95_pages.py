@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import math
@@ -57,6 +58,35 @@ class PagesBuildTests(unittest.TestCase):
         self.assertEqual(lifelib["rows"][0]["metrics"]["vram_warm"], {"status": "na"})
         self.assertEqual(build.site_files(build.ROOT), files)
 
+    def test_public_fixtures_and_shared_denominator(self):
+        files = build.site_files(build.ROOT)
+        prefix = f"datasets/{build.SYNTHETIC_RELEASE}/"
+        group, *others = json.loads(files[prefix + "benchmarks.json"])["groups"]
+        old = json.loads(files[f"datasets/{build.RELEASE}/benchmarks.json"])
+        self.assertEqual(old["groups"], others)
+        raw = json.loads(files[prefix + "samples24-measurements.json"])
+        sources = json.loads(files[prefix + "catalog-export.json"])["sources"][17:]
+        self.assertEqual(len(sources), 24)
+        self.assertEqual(len({s["sample_id"] for s in sources}), 24)
+        for row in sources:
+            meta = row["publication"]
+            repo = meta["source_url"].split("/")[4]
+            folder = build.ROOT / build.SOURCE_24 / "fixtures" / repo
+            payload = (folder / (meta["title"] + ".fixture")).read_bytes()
+            self.assertEqual("workbook:" + hashlib.sha256(payload).hexdigest(), row["sample_id"])
+            notice = (folder / meta["notice"].split("/")[-1]).read_text(encoding="utf8")
+            self.assertIn(meta["attribution"], notice)
+            self.assertEqual(meta["license"], "MIT")
+        self.assertFalse(any(name.endswith(".fixture") for name in files))
+        cases = [s for s in raw["samples"] if s["targets"]
+                 and all(v.get("correct") == s["targets"] for v in s["engines"].values())]
+        self.assertEqual([s["name"] for s in cases], [s["name"] for s in group["details"] if s["common"]])
+        for row in group["rows"]:
+            times = [sum(s["engines"][row["name"]]["ms"][i] for s in cases) for i in range(1, 6)]
+            self.assertEqual(row["metrics"]["reload"]["median"], sorted(times)[2])
+            self.assertEqual(row["accuracy"]["total"], 23)
+            self.assertEqual(row["accuracy"]["formula_total"], sum(s["checked"] for s in raw["samples"]))
+
     def test_rollback_default_preserves_all_archived_bytes(self):
         files = build.site_files(build.ROOT)
         newest = "2027-01-01.1"
@@ -70,7 +100,7 @@ class PagesBuildTests(unittest.TestCase):
             if name.startswith("datasets/"):
                 self.assertEqual(updated[name], body)
                 self.assertEqual(rolled_back[name], body)
-        self.assertIn(b"2027-01-01.1,2026-12-28.1", rolled_back["index.html"])
+        self.assertIn(b"2027-01-01.1,2026-12-28.2,2026-12-28.1", rolled_back["index.html"])
         self.assertIn(b'<noscript><p>', rolled_back["index.html"])
         self.assertIn(b'href="datasets/2027-01-01.1/benchmarks.json"', updated["index.html"])
         self.assertIn(b'href="datasets/2026-12-28.1/benchmarks.json"', rolled_back["index.html"])

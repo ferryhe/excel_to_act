@@ -48,15 +48,26 @@ def check_page(context, origin, layout, temp, screenshots):
             if urlsplit(request.url).netloc != urlsplit(origin).netloc else None)
     page.goto(origin + "excel_to_act/", wait_until="networkidle")
     expect(page.get_by_role("heading", name="Excel 转换与性能实测")).to_be_visible()
-    expect(page.get_by_label("数据版本")).to_have_value(build.RELEASE)
+    expect(page.get_by_label("数据版本")).to_have_value(build.DEFAULT_RELEASE)
     rank = page.locator(".rank-item")
+    expect(rank).to_have_count(4)
+    expect(page.locator("#accuracy")).to_contain_text("整份通过")
+    page.locator("#file-results summary").click()
+    expect(page.locator("#files tbody tr")).to_have_count(24)
+    expect(page.locator("#files")).to_contain_text("shared_formula_loading.xlsx")
+    expect(page.locator("#code")).to_contain_text("改值与恢复")
+    page.get_by_label("计时范围 / 指标").select_option("file_peak")
+    expect(rank.first).to_contain_text("MiB")
+    page.get_by_label("计时范围 / 指标").select_option("reload")
+    assert page.locator("body").evaluate("(body) => body.scrollWidth === innerWidth")
+    if screenshots:
+        page.screenshot(path=screenshots / f"{layout}-synthetic.png", full_page=True)
+    initial = transfer(page)
+    page.goto(origin + "excel_to_act/?group=claims", wait_until="networkidle")
     expect(rank).to_have_count(2)
     expect(rank.first).to_contain_text("formulas")
     expect(rank.first).to_contain_text("7.085 ms")
     expect(rank.first).to_contain_text("1.414×")
-    initial = transfer(page)
-    page.goto(origin + "excel_to_act/?group=claims", wait_until="networkidle")
-    expect(rank).to_have_count(2)
     repeat = transfer(page)
     assert initial["network"] >= 4 and repeat["network"] < initial["network"]
     assert 0 < initial["bytes"] < 80_000 and repeat["bytes"] < initial["bytes"]
@@ -114,11 +125,11 @@ def check_page(context, origin, layout, temp, screenshots):
         page.get_by_role("link", name="下载此版汇总数据（JSON）").click()
     saved = temp / "downloaded.json"
     download.value.save_as(saved)
-    assert json.loads(saved.read_bytes())["release"] == build.RELEASE
+    assert json.loads(saved.read_bytes())["release"] == build.DEFAULT_RELEASE
     with page.expect_download() as download:
         page.get_by_role("link", name="下载 #92 公开来源清单（JSON）").click()
     download.value.save_as(saved)
-    assert len(json.loads(saved.read_bytes())["sources"]) == 17
+    assert len(json.loads(saved.read_bytes())["sources"]) == 41
     if screenshots:
         page.get_by_role("button", name="清空筛选").click()
         page.screenshot(path=screenshots / f"worker-{layout}-lifelib.png", full_page=True)
@@ -165,7 +176,7 @@ def main():
                     page = context.new_page()
                     page.goto(origin + "excel_to_act/")
                     expect(page.get_by_role("link", name="下载汇总数据")).to_have_attribute(
-                        "href", f"datasets/{build.RELEASE}/benchmarks.json"
+                        "href", f"datasets/{build.DEFAULT_RELEASE}/benchmarks.json"
                     )
                     context.close()
                     browser.close()

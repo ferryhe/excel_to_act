@@ -1,6 +1,6 @@
 # Excel 实测档案
 
-[公开站点](https://ferryhe.github.io/excel_to_act/)展示 #93 公式求值与代码生成对照，以及 #94 寿险投影。原有的[工具目录](https://ferryhe.github.io/AI-Actuarial-CaseStudy/excel/)仍从独立站点提供，并有明确导航入口。
+[公开站点](https://ferryhe.github.io/excel_to_act/)展示 [24 份合成样本的四工具比较](../samples24/README.md)、#93 公式求值与代码生成对照，以及 #94 寿险投影。原有的[工具目录](https://ferryhe.github.io/AI-Actuarial-CaseStudy/excel/)仍从独立站点提供，并有明确导航入口。
 
 ## 离线预览
 
@@ -23,7 +23,7 @@ python -m tools.research.issue95.browser_check
 - `approved/catalog-export.json` 采用 #92 的公开导出格式，合并 #93 发布投影的一个合成样本和 #94 的 16 个逐项批准来源。构建将合成样本与 #93 发布投影匹配，将寿险来源与上游的完整提交标识匹配。全部许可为 `aggregates`。
 - #93 采用 2026-12-28 UTC 的原生 Excel 捕获公开汇总。原始批准 JSON 的 SHA-256 为 `8a22f72647fa11298e755358ea2392e62dcd3fb2750664581dd51f9d98cd97bb`，批准范围为 `issue93.synthetic_comparison.v1`。代码生成维护评价步骤来自已发布的基准文档。
 - #94 采用同日的锁定运行，来源为仓库内经批准的 [公开测量](../issue94/measurements.json)、[报告](../issue94/report.md)和[署名通知](../issue94/NOTICE)，上游源版本为 `7d6bedb9303d727bc4deb33d6c131ed768a46474`。
-- 构建按 LF 规范化核验六个文件的散列。导出工件只含明确列出的静态站点文件和批准的汇总、目录、报告与许可证。未批准的新字段或不同内容会在写输出前被拒绝。查看站点不需要私有目录、外部服务或 Python 包。
+- 新版追加 24 条已批准汇总和再分发的来源，合计 41 条。旧版仍为 17 条。构建按 LF 规范化核验九个文件的散列。导出工件只含明确列出的静态站点文件和批准的汇总、目录、报告与许可证。未批准的新字段或不同内容会在写输出前被拒绝。查看站点不需要私有目录、外部服务或 Python 包。
 - 保留 `DATASETS` 中已有版本、产出逻辑和批准数据，新增获批版本时追加新的键和构建函数。需要首页显示新版时，将 `DEFAULT_RELEASE` 设为新版本。历史文件的地址为 `datasets/<版本>/benchmarks.json`，站点也可通过 `?release=<版本>` 打开历史数据。保留原有文件字节并重复运行历史版本测试。
 
 ## 发布与回滚
@@ -32,7 +32,7 @@ python -m tools.research.issue95.browser_check
 
 [独立发布工作流](../../../.github/workflows/pages.yml)验证影响站点的 PR。仅 `main` 上的通过构建才会上传并部署 Pages 工件。需要手动重新发布当前 `main` 时，从 Actions 运行 **Benchmark Pages**。部署前校验失败时，现有线上版本继续服务。
 
-发布后在 Pages 环境确认部署记录指向预期提交。访问 [站点](https://ferryhe.github.io/excel_to_act/)，核对两组结果、版本、同源下载和原工具目录。
+发布后在 Pages 环境确认部署记录指向预期提交。访问 [站点](https://ferryhe.github.io/excel_to_act/)，核对三组结果、版本、同源下载和原工具目录。
 
 数据版本需要回滚时，通过常规 PR 将 `DEFAULT_RELEASE` 改回上次成功的版本。保留 `DATASETS` 中所有已经发布的版本、对应构建函数和批准数据。若同时回滚站点代码，保留对这些版本的读取支持。部署后验证首页与无脚本下载使用旧默认版本，并分别打开新旧版本的 JSON 地址和 `?release=<版本>` 页面。
 
