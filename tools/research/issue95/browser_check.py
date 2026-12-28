@@ -1,0 +1,178 @@
+"""Check an offline-built Pages site in desktop and mobile Chromium."""
+
+import json
+import os
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+from tools.research.issue95 import build
+
+NEW_ARCHIVE = "2027-01-01.1"
+
+
+class StaticHandler(SimpleHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header("Cache-Control", "public, max-age=300")
+        super().end_headers()
+
+    def log_message(self, *_args):
+        pass
+
+
+def transfer(page):
+    return page.evaluate("""() => {
+        const records = [...performance.getEntriesByType('navigation'),
+                         ...performance.getEntriesByType('resource')];
+        return {
+            total: records.length,
+            network: records.filter(entry => entry.transferSize > 0).length,
+            bytes: records.reduce((size, entry) => size + entry.transferSize, 0),
+            milliseconds: Math.round(records[0].duration)
+        };
+    }""")
+
+
+def check_page(context, origin, layout, temp, screenshots):
+    from playwright.sync_api import expect
+
+    page = context.new_page()
+    exceptions = []
+    page.on("pageerror", lambda error: exceptions.append(str(error)))
+    foreign = []
+    page.on("request", lambda request: foreign.append(request.url)
+            if urlsplit(request.url).netloc != urlsplit(origin).netloc else None)
+    page.goto(origin + "excel_to_act/", wait_until="networkidle")
+    expect(page.get_by_role("heading", name="Excel 转换与性能实测")).to_be_visible()
+    expect(page.get_by_label("数据版本")).to_have_value(build.RELEASE)
+    rank = page.locator(".rank-item")
+    expect(rank).to_have_count(2)
+    expect(rank.first).to_contain_text("formulas")
+    expect(rank.first).to_contain_text("7.085 ms")
+    expect(rank.first).to_contain_text("1.414×")
+    initial = transfer(page)
+    page.goto(origin + "excel_to_act/?group=claims", wait_until="networkidle")
+    expect(rank).to_have_count(2)
+    repeat = transfer(page)
+    assert initial["network"] >= 4 and repeat["network"] < initial["network"]
+    assert 0 < initial["bytes"] < 80_000 and repeat["bytes"] < initial["bytes"]
+    print(json.dumps({"layout": layout, "initial": initial, "repeat": repeat}, ensure_ascii=False))
+    assert page.locator("body").evaluate("(body) => body.scrollWidth === innerWidth")
+    if screenshots:
+        page.screenshot(path=screenshots / f"worker-{layout}.png", full_page=True)
+    page.get_by_label("排序").select_option("reverse")
+    expect(rank.first).to_contain_text("project")
+    page.get_by_label("查看观察与缺失项").check()
+    expect(page.locator("#observations")).to_contain_text("formualizer")
+    expect(page.locator("#observations")).to_contain_text("有测量 · 不可比")
+    page.get_by_label("排序").select_option("best")
+    page.get_by_label("计时范围 / 指标").select_option("case_rate")
+    expect(rank).to_have_count(2)
+    expect(rank.nth(0)).to_contain_text("formulas")
+    expect(rank.nth(0)).to_contain_text("706.277 案例/秒")
+    expect(rank.nth(1)).to_contain_text("project")
+    expect(rank.nth(1)).to_contain_text("499.242 案例/秒")
+    observation_rows = page.locator("#observations tbody tr")
+    expect(observation_rows).to_have_count(2)
+    expect(page.locator("#observations")).to_contain_text("formualizer")
+    expect(page.locator("#observations")).to_contain_text("pycel")
+    page.get_by_label("计时范围 / 指标").select_option("cold")
+    expect(rank).to_have_count(0)
+    expect(page.locator("#observations")).to_contain_text("未测")
+    page.get_by_label("工具版本").select_option("Python 单核 · python 3.11.9")
+    expect(page.locator("#summary")).to_have_text("没有符合筛选条件的记录。可清空筛选或切换工作量。")
+    page.get_by_role("button", name="清空筛选").click()
+    expect(rank).to_have_count(2)
+    page.get_by_role("button", name="lifelib 定期寿险投影", exact=False).click()
+    expect(rank).to_have_count(6)
+    expect(rank.first).to_contain_text("CUDA + CPU")
+    expect(rank.first).to_contain_text("5.883 ms")
+    expect(rank.first).to_contain_text("334.248×")
+    expect(page.locator("#accuracy")).to_contain_text("7,500,000")
+    expect(page.locator("#accuracy")).to_contain_text("8,250,000")
+    page.get_by_label("样本类别").select_option("lifelib 合成在保保单")
+    page.get_by_label("执行环境").select_option("Windows · 20 逻辑核 · NVIDIA GeForce RTX 5080")
+    page.get_by_label("执行设备").select_option("CPU · 双核")
+    expect(rank).to_have_count(2)
+    page.get_by_label("计时范围 / 指标").select_option("vram_warm")
+    page.get_by_label("查看观察与缺失项").check()
+    expect(page.locator("#observations")).to_contain_text("不适用")
+    expect(rank).to_have_count(0)
+    expect(page.get_by_role("link", name="原工具目录", exact=False)).to_have_attribute(
+        "href", "https://ferryhe.github.io/AI-Actuarial-CaseStudy/excel/"
+    )
+    expect(page.get_by_role("link", name="复跑步骤与方法")).to_have_attribute("href", build.DOC_94)
+    report = page.get_by_role("link", name="实测汇总报告").get_attribute("href")
+    assert context.request.get(origin + "excel_to_act/" + report).ok
+    notice = page.get_by_role("link", name="lifelib 署名与许可证").get_attribute("href")
+    assert context.request.get(origin + "excel_to_act/" + notice).ok
+    with page.expect_download() as download:
+        page.get_by_role("link", name="下载此版汇总数据（JSON）").click()
+    saved = temp / "downloaded.json"
+    download.value.save_as(saved)
+    assert json.loads(saved.read_bytes())["release"] == build.RELEASE
+    with page.expect_download() as download:
+        page.get_by_role("link", name="下载 #92 公开来源清单（JSON）").click()
+    download.value.save_as(saved)
+    assert len(json.loads(saved.read_bytes())["sources"]) == 17
+    if screenshots:
+        page.get_by_role("button", name="清空筛选").click()
+        page.screenshot(path=screenshots / f"worker-{layout}-lifelib.png", full_page=True)
+    page.goto(origin + f"excel_to_act/?release={NEW_ARCHIVE}", wait_until="networkidle")
+    expect(page.get_by_label("数据版本")).to_have_value(NEW_ARCHIVE)
+    expect(page.get_by_role("link", name="下载此版汇总数据（JSON）")).to_have_attribute(
+        "href", f"datasets/{NEW_ARCHIVE}/benchmarks.json"
+    )
+    page.get_by_label("数据版本").select_option(build.RELEASE)
+    expect(page.get_by_role("link", name="下载此版汇总数据（JSON）")).to_have_attribute(
+        "href", f"datasets/{build.RELEASE}/benchmarks.json"
+    )
+    assert not exceptions and not foreign
+
+
+def main():
+    from playwright.sync_api import expect, sync_playwright
+
+    screenshot_path = os.environ.get("BENCHMARK_SCREENSHOTS")
+    screenshots = Path(screenshot_path) if screenshot_path else None
+    if screenshots:
+        screenshots.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        # Keep a newer synthetic archive registered while the homepage defaults to the earlier one.
+        archive = build.initial_dataset(build.ROOT)
+        data = json.loads(archive["benchmarks.json"])
+        archive["benchmarks.json"] = json.dumps({**data, "release": NEW_ARCHIVE}).encode()
+        with patch.dict(build.DATASETS, {NEW_ARCHIVE: lambda _root: archive}):
+            build.publish(build.ROOT, root / "excel_to_act")
+        with ThreadingHTTPServer(("127.0.0.1", 0), partial(StaticHandler, directory=root)) as server:
+            thread = Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                origin = f"http://127.0.0.1:{server.server_port}/"
+                with sync_playwright() as pw:
+                    browser = pw.chromium.launch(channel=os.environ.get("BENCHMARK_BROWSER_CHANNEL"))
+                    for layout, size in (("desktop", (1440, 1000)), ("mobile", (390, 844))):
+                        context = browser.new_context(viewport={"width": size[0], "height": size[1]},
+                                                      is_mobile=layout == "mobile", has_touch=layout == "mobile")
+                        check_page(context, origin, layout, root, screenshots)
+                        context.close()
+                    context = browser.new_context(java_script_enabled=False)
+                    page = context.new_page()
+                    page.goto(origin + "excel_to_act/")
+                    expect(page.get_by_role("link", name="下载汇总数据")).to_have_attribute(
+                        "href", f"datasets/{build.RELEASE}/benchmarks.json"
+                    )
+                    context.close()
+                    browser.close()
+            finally:
+                server.shutdown()
+                thread.join()
+
+
+if __name__ == "__main__":
+    main()

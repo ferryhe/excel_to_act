@@ -1,0 +1,66 @@
+name: Benchmark Pages
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/pages.yml'
+      - 'web/benchmarks/**'
+      - 'tools/research/issue95/**'
+      - 'tools/research/issue94/measurements.json'
+      - 'tools/research/issue94/report.md'
+      - 'tools/research/issue94/NOTICE'
+      - 'tests/test_issue95_pages.py'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/pages.yml'
+      - 'web/benchmarks/**'
+      - 'tools/research/issue95/**'
+      - 'tools/research/issue94/measurements.json'
+      - 'tools/research/issue94/report.md'
+      - 'tools/research/issue94/NOTICE'
+      - 'tests/test_issue95_pages.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Validate public inputs and output
+        run: python -m unittest discover -s tests -p test_issue95_pages.py
+      - name: Build offline
+        run: python -m tools.research.issue95.build "$RUNNER_TEMP/benchmark-pages"
+      - name: Upload Pages artifact
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/benchmark-pages
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy approved artifact
+        id: deployment
+        uses: actions/deploy-pages@v4

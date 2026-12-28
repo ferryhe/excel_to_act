@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="application-name" content="Excel benchmark archive">
+  <meta name="dataset-archives" content="@ARCHIVES@" data-default="@DEFAULT_RELEASE@">
+  <meta name="description" content="查看 Excel 转换工具与寿险投影的基准实测、对账、计时范围与复跑证据。">
+  <title>Excel 转换与性能实测</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">跳到实测</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./"><img src="favicon.svg" alt="" width="32" height="32"> Excel 实测档案</a>
+      <nav aria-label="相关链接">
+        <a href="https://ferryhe.github.io/AI-Actuarial-CaseStudy/excel/">原工具目录 ↗</a>
+        <a href="https://github.com/ferryhe/excel_to_act">GitHub ↗</a>
+      </nav>
+    </div>
+  </header>
+  <main id="main" class="wrap">
+    <header class="intro">
+      <h1>Excel 转换与性能实测</h1>
+      <p>从公式求值到万份保单投影，查看对账、耗时、内存与复跑证据。</p>
+    </header>
+    <noscript><p>交互筛选需要 JavaScript。也可直接<a href="datasets/@DEFAULT_RELEASE@/benchmarks.json" download>下载汇总数据</a>。</p></noscript>
+    <p id="load-status" role="status">正在加载已公开的汇总数据…</p>
+    <div id="dashboard" hidden>
+      <section aria-label="实测筛选">
+        <div id="groups" class="group-buttons" aria-label="工作量"></div>
+        <form id="filters" class="filters">
+          <label>数据版本<select id="release" name="release"></select></label>
+          <label>工具版本<select id="tool" name="tool"></select></label>
+          <label>样本类别<select id="sample" name="sample"></select></label>
+          <label>执行环境<select id="environment" name="environment"></select></label>
+          <label>执行设备<select id="device" name="device"></select></label>
+          <label>计时范围 / 指标<select id="metric" name="metric"></select></label>
+          <label>排序<select id="order" name="order">
+            <option value="best">指标表现优先</option>
+            <option value="reverse">反向指标排序</option>
+            <option value="name">工具名称</option>
+          </select></label>
+          <button type="reset" class="reset">清空筛选</button>
+        </form>
+      </section>
+
+      <section class="panel" aria-labelledby="ranking-title">
+        <div class="panel-heading">
+          <div><h2 id="ranking-title">同口径排行榜</h2><p id="ranking-context"></p></div>
+          <label class="checkbox"><input id="show-observations" type="checkbox"> 查看观察与缺失项</label>
+        </div>
+        <p id="summary" class="summary" role="status"></p>
+        <p id="chart-key" class="chart-key"></p>
+        <div id="rankings"></div>
+        <div id="observations" hidden></div>
+      </section>
+
+      <section class="panel" aria-labelledby="accuracy-title">
+        <h2 id="accuracy-title">求值与对账</h2>
+        <p id="accuracy-context"></p>
+        <div id="accuracy"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="code-title">
+        <h2 id="code-title">代码生成与维护</h2>
+        <p id="code-method"></p>
+        <div id="code"></div>
+      </section>
+
+      <section class="panel evidence" aria-labelledby="evidence-title">
+        <div><h2 id="evidence-title">数据来源与复跑</h2><dl id="metadata"></dl></div>
+        <div id="evidence-links" class="evidence-links"></div>
+      </section>
+    </div>
+  </main>
+  <footer class="wrap">按工作量、主机和计时范围分组。下载数据保留原始精度。</footer>
+</body>
+</html>
