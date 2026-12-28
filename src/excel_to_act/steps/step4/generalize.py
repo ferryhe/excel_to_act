@@ -137,10 +137,17 @@ def _prepare(plan, layout, source_values, source, domain, selector_domains):
             if references.setdefault(ref["name"].casefold(), ref) != ref:
                 raise ValueError(f"Conflicting name across plans: {ref['name']}")
     plan["reference_resolution"] = {"named_references": list(references.values())}
-    names = bundle._named_bindings(plan, index, set(source_values))
+    approved_names = {key: value for key, value in layout.get("named_bindings", {}).items()
+                      if value.get("criteria_verified")}
+    approved_blanks = {cell["missing_address"] for item in approved_names.values()
+                       for cells in (*item.get("columns", {}).values(), item.get("items", ()))
+                       for cell in cells if cell.get("criteria_blank")}
+    names = bundle._named_bindings(plan, index, set(source_values), criteria_names=approved_names,
+                                   criteria_blanks=approved_blanks)
     extra = _extra_literals(source, domain.get("lookup_literals", []), names)
     source_values.update(extra)
-    layout["named_bindings"] = bundle._named_bindings(plan, index, set(source_values))
+    layout["named_bindings"] = bundle._named_bindings(plan, index, set(source_values), criteria_names=approved_names,
+                                                      criteria_blanks=approved_blanks)
     layout["variable_contract"] = {k: contract[k] for k in ("mutable", "external_specs")}
     layout["domain"] = domain
     layout["external_policy"] = contract["support_domain"]["external_policy"]
@@ -158,7 +165,9 @@ def _compile(plan, trace, layout, programs):
             raise CalculationBlocked(f"Unmapped name at {owner}: {name}")
         return f"runtime.lookup_name(values, {name.casefold()!r})"
 
-    compiled = compile_mapped_families(plan, trace, resolve, programs)
+    presence = {sheet: binding["criteria_columns"]
+                for sheet, binding in layout.get("worksheet_bindings", {}).items() if binding.get("criteria_complete")}
+    compiled = compile_mapped_families(plan, trace, resolve, programs, criteria_presence=presence, named_bindings=names)
     if compiled["worksheet_bindings"]:
         layout["worksheet_bindings"] = compiled["worksheet_bindings"]
     else:

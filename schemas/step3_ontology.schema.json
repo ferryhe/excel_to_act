@@ -32,6 +32,10 @@
             "max",
             "sum",
             "sumproduct",
+            "countif",
+            "countifs",
+            "sumifs",
+            "averageifs",
             "match",
             "lookup",
             "transpose",
@@ -49,8 +53,12 @@
                 "add": "#/$defs/Apply",
                 "and": "#/$defs/Apply",
                 "area": "#/$defs/Apply",
+                "averageifs": "#/$defs/Apply",
                 "cell": "#/$defs/Cell",
+                "columns": "#/$defs/Columns",
                 "concat": "#/$defs/Apply",
+                "countif": "#/$defs/Apply",
+                "countifs": "#/$defs/Apply",
                 "discount": "#/$defs/Apply",
                 "divide": "#/$defs/Apply",
                 "eq": "#/$defs/Apply",
@@ -82,6 +90,7 @@
                 "range": "#/$defs/Apply",
                 "subtract": "#/$defs/Apply",
                 "sum": "#/$defs/Apply",
+                "sumifs": "#/$defs/Apply",
                 "sumproduct": "#/$defs/Apply",
                 "transpose": "#/$defs/Apply",
                 "unsupported": "#/$defs/Symbol"
@@ -100,6 +109,9 @@
               },
               {
                 "$ref": "#/$defs/Previous"
+              },
+              {
+                "$ref": "#/$defs/Columns"
               },
               {
                 "$ref": "#/$defs/Apply"
@@ -288,6 +300,39 @@
       "title": "Cell",
       "type": "object"
     },
+    "Columns": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "const": "columns",
+          "title": "Op",
+          "type": "string"
+        },
+        "sheet": {
+          "minLength": 1,
+          "title": "Sheet",
+          "type": "string"
+        },
+        "first": {
+          "pattern": "^[A-Z]{1,3}$",
+          "title": "First",
+          "type": "string"
+        },
+        "last": {
+          "pattern": "^[A-Z]{1,3}$",
+          "title": "Last",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "sheet",
+        "first",
+        "last"
+      ],
+      "title": "Columns",
+      "type": "object"
+    },
     "Constant": {
       "additionalProperties": false,
       "properties": {
@@ -348,8 +393,12 @@
               "add": "#/$defs/Apply",
               "and": "#/$defs/Apply",
               "area": "#/$defs/Apply",
+              "averageifs": "#/$defs/Apply",
               "cell": "#/$defs/Cell",
+              "columns": "#/$defs/Columns",
               "concat": "#/$defs/Apply",
+              "countif": "#/$defs/Apply",
+              "countifs": "#/$defs/Apply",
               "discount": "#/$defs/Apply",
               "divide": "#/$defs/Apply",
               "eq": "#/$defs/Apply",
@@ -381,6 +430,7 @@
               "range": "#/$defs/Apply",
               "subtract": "#/$defs/Apply",
               "sum": "#/$defs/Apply",
+              "sumifs": "#/$defs/Apply",
               "sumproduct": "#/$defs/Apply",
               "transpose": "#/$defs/Apply",
               "unsupported": "#/$defs/Symbol"
@@ -399,6 +449,9 @@
             },
             {
               "$ref": "#/$defs/Previous"
+            },
+            {
+              "$ref": "#/$defs/Columns"
             },
             {
               "$ref": "#/$defs/Apply"

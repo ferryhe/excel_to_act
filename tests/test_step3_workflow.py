@@ -1026,6 +1026,40 @@ def test_offset_trace_uses_current_reviewed_domain_per_call(tmp_path: Path, monk
     assert "confirmed input-boundary reference is stale" in blocked["diagnostics"][0]["message"]
 
 
+def test_conditional_column_scope_records_every_consumer_without_blank_rows(tmp_path, monkeypatch):
+    inventory = _candidate_source_inventory()
+    main = inventory["sheets"][0]
+    cells = {cell["address"]: cell for cell in main["cells"]}
+    cells["G1"]["formula"] = '=COUNTIF($P:$P,2)+J1'
+    cells["J1"]["formula"] = '=COUNTIF($P$1:$P$1048576,"")'
+    main["cells"].append(_cell("Main", "P42", 42, 16, "value", 2))
+    main["max_row"] = 42
+    for key in ("recognized_inventory_objects", "discovered_workbook_objects"):
+        inventory["coverage"][key] += 1
+    root, _, continuation, _, _ = _confirmed_candidate_fixture(tmp_path, monkeypatch, inventory)
+    full_result = profiling.build_source_candidate_trace(continuation, root, tmp_path / "full")
+    assert full_result["status"] == "pass", full_result
+    full = json.loads(Path(full_result["trace"]).read_bytes())
+    assert not full["truncated"]
+    assert full["unknowns"] == []
+
+    scope_path = tmp_path / "model-scope.json"
+    _write_json(scope_path, {
+        "schema_version": "gp.source_model_scope.input.v1", "status": "agent_proposed",
+        **{key: full[key] for key in ("source", "scenario", "targets", "analysis", "input_boundary")},
+        "full_candidate_trace": {"path": full_result["trace"], "sha256": full_result["trace_sha256"]},
+        "allowed_regions": [{"source_ref": address, "rationale": "Synthetic bound scope."}
+                            for address in ("Main!G1", "Main!J1", "Main!P1:P2", "Main!B1")],
+        "proposed_formula_starts": [],
+    })
+    scoped = profiling.build_source_candidate_trace(continuation, root, tmp_path / "scoped", scope_path)
+    assert scoped["status"] == "pass", scoped
+    frontiers = json.loads(Path(scoped["trace"]).read_bytes())["scope_frontiers"]
+    assert {(entry["referring_formula"], entry["excluded_source_ref"].casefold()) for entry in frontiers} == {
+        ("Main!G1", "main!p42"), ("Main!J1", "main!p42"),
+    }
+
+
 def test_offset_candidates_preserve_coordinate_limits_clipping_and_cycles(tmp_path, monkeypatch):
     inventory = _candidate_source_inventory()
     cells = inventory["sheets"][0]["cells"]

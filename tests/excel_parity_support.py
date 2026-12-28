@@ -30,7 +30,8 @@ def read_source(path, formula_addresses):
             sheet, coordinate = address.split("!")
             results[address] = evaluator.evaluate_cell(sheet, *coordinate_to_tuple(coordinate))
         trace = {"source_sha256": hash_file(path), "cells": list(evaluator.cells.values()),
-                 "edges": list(evaluator.edges.values()), "lookups": evaluator.lookups}
+                 "edges": list(evaluator.edges.values()), "lookups": evaluator.lookups,
+                 "dynamic_ranges": evaluator.dynamic_ranges}
     return results, trace
 
 

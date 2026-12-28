@@ -14,6 +14,9 @@ from typing import Any, Callable, Iterable
 from openpyxl.utils.cell import get_column_letter, range_boundaries
 
 from excel_to_act.ingest.shared_formulas import load_formula_workbook
+from excel_to_act.references import (
+    conditional_operands, has_conditional_aggregate, populated_columns, static_name_definition, static_range,
+)
 from excel_to_act.steps.conversion_workflow import hash_bytes, hash_file, json_bytes
 from excel_to_act.steps.step3.calculation import (
     CalculationBlocked, FormulaEvaluator, _excel_compare, _parse_reference,
@@ -573,8 +576,10 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                     or extra_variables[item["variable_id"]].get("role") != "raw"
                     for item in extra_raw):
                 raise CalculationBlocked("exact-case raw or fixed source bindings differ from bundle")
+            case_criteria_presence, case_criteria = {}, {}
             case_values = _augment_literal_sources(source_path, source_hash, case_plan, trace,
-                                                   source_values.copy())
+                                                   source_values.copy(), criteria_presence=case_criteria_presence,
+                                                   criteria_metadata=case_criteria)
             traced_literals = _unmapped_case_source_literals(
                 trace, case_index, case_values, set(raw))
             case_plan["adapter_source_literals"] = sorted({
@@ -606,7 +611,9 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
             case_literals.update({address: value for address, value in traced_literals.items()
                                   if address not in source_values})
             case_names = _named_bindings(case_plan, case_index,
-                                         set(source_values) | set(case_literals))
+                                         set(source_values) | set(case_literals),
+                                         criteria_presence=case_criteria_presence,
+                                         criteria_names=case_criteria.get("names", set()))
             if (_target_bindings(target_names, case_index, case_variables, case_names)
                     != _target_bindings(target_names, base_index, base_variables, names)):
                 raise CalculationBlocked("exact-case target coordinates differ from bundle")
@@ -625,7 +632,9 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                 case_plan, implementation,
                 {**trace, "active_trace_sha256": case["trace"]["sha256"]},
             )
-        compiled = compile_mapped_families(case_plan, trace, case_resolve_name, programs)
+        compiled = compile_mapped_families(case_plan, trace, case_resolve_name, programs,
+                                           criteria_presence=case_criteria_presence if "plan" in artifacts else None,
+                                           named_bindings=case_names)
         driver = render_trace_driver(case_plan, compiled, trace)
         driver_sha = hashlib.sha256(driver.encode("utf-8")).hexdigest()
         proof = {"input_sha256": input_digest,
@@ -641,6 +650,7 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                         "profile_sha256": case["profile"]["sha256"],
                         "execution_refinements": case_refinements,
                         "named_bindings": case_names,
+                        **({"criteria_epoch": case_criteria["epoch"]} if "epoch" in case_criteria else {}),
                         **({"worksheet_bindings": compiled["worksheet_bindings"]}
                            if compiled.get("worksheet_bindings") else {}),
                         "extra_variable_shapes": {key: value["shape"] for key, value in extra_variables.items()},
@@ -1071,13 +1081,16 @@ def _external_bindings(plan: dict[str, Any], capture: dict[str, Any] | None,
 
 def _augment_literal_sources(source_path: Path, source_hash: str, plan: dict[str, Any],
                              trace: dict[str, Any], values: dict[str, Any],
-                             scenario_guard: dict[str, Any] | None = None) -> dict[str, Any]:
+                             scenario_guard: dict[str, Any] | None = None, *,
+                             criteria_presence: dict | None = None,
+                             criteria_metadata: dict | None = None) -> dict[str, Any]:
     """Reread declared raw inputs and table boundaries in formula mode."""
     if not source_path.is_file() or hash_file(source_path) != source_hash:
         raise CalculationBlocked("bound workbook is missing or changed before modular input capture")
     requested: set[str] = set()
     required_literals: set[str] = set()
     required_blanks: set[str] = set()
+    header_vectors = []
     source_index, variables = _source_index(plan)
     for record in variables.values():
         initial = record.get("initial_condition")
@@ -1099,12 +1112,9 @@ def _augment_literal_sources(source_path: Path, source_hash: str, plan: dict[str
     for record in plan.get("reference_resolution", {}).get("named_references", []):
         binding = record.get("table_binding", {})
         if binding.get("kind") == "header_vector":
-            for field in ("source_ref",):
-                reference = _parse_reference(binding.get(field, record.get("source_ref", "")), "Main")
-                if reference is not None:
-                    requested.update(_address(reference.sheet, row, column)
-                                     for row in range(reference.min_row, reference.max_row + 1)
-                                     for column in range(reference.min_col, reference.max_col + 1))
+            reference = _parse_reference(binding.get("source_ref", record.get("source_ref", "")), "Main")
+            if reference is not None:
+                header_vectors.append((record.get("name", "").casefold(), reference))
         for field in ("headers_ref", "row_key_ref", "key_ref"):
             reference = _parse_reference(binding.get(field, ""), "Main")
             if reference is not None:
@@ -1157,6 +1167,62 @@ def _augment_literal_sources(source_path: Path, source_hash: str, plan: dict[str
     workbook = load_formula_workbook(source_path, keep_vba=True)
     try:
         sheet_lookup = {sheet.title.casefold(): sheet.title for sheet in workbook.worksheets}
+        verified_names = set()
+        if criteria_presence is not None:
+            columns = {}
+            owners = set()
+            approved_names = {(item.get("scope", "workbook").casefold(), item["name"].casefold()): item["source_ref"]
+                              for item in plan.get("reference_resolution", {}).get("named_references", [])
+                              if item.get("kind", "range") == "range"}
+            for record in trace.get("cells", []):
+                formula = record.get("formula")
+                if not formula or not record.get("sheet") or not has_conditional_aggregate(formula):
+                    continue
+                sheet = record["sheet"]
+                owners.add(record["address"].casefold())
+                for operand in conditional_operands(formula):
+                    if area := static_range(operand, sheet):
+                        columns.setdefault(area.sheet.casefold(), set()).update(range(area.min_col, area.max_col + 1))
+                        continue
+                    if not approved_names:
+                        continue
+                    key = operand.casefold()
+                    definition, scope = static_name_definition(workbook, sheet_lookup[sheet.casefold()], operand)
+                    approved = approved_names.get((scope.casefold(), key))
+                    if approved is None or key in verified_names:
+                        continue
+                    destination = (definition.attr_text or "").removeprefix("=") if definition else ""
+                    area = static_range(approved, "")
+                    actual = static_range(destination, "")
+                    if (not area or not actual or not area.sheet
+                            or area.address.casefold() != actual.address.casefold()):
+                        raise CalculationBlocked(f"conditional name destination differs from current source: {operand}")
+                    verified_names.add(key)
+                    columns.setdefault(area.sheet.casefold(), set()).update(range(area.min_col, area.max_col + 1))
+            offset_sheets = set()
+            for record in trace.get("dynamic_ranges", []):
+                if (record["formula_cell"].casefold() in owners and record.get("selected_range")
+                        and (area := _parse_reference(record["selected_range"], ""))):
+                    sheet = area.sheet.casefold()
+                    columns.setdefault(sheet, set()).update(range(area.min_col, area.max_col + 1))
+                    if record.get("function") == "OFFSET":
+                        offset_sheets.add(sheet)
+            if offset_sheets:
+                # An edited OFFSET may select another approved source column in this worksheet.
+                for sheet, _row, col in source_index:
+                    if sheet in offset_sheets:
+                        columns[sheet].add(col)
+            for key, selected in columns.items():
+                if key in sheet_lookup:
+                    populated = populated_columns(workbook[sheet_lookup[key]])
+                    criteria_presence[key] = {str(col): populated.get(col, ()) for col in selected}
+            if owners and criteria_metadata is not None:
+                criteria_metadata.update(epoch=workbook.epoch.isoformat(), names=verified_names)
+        for name, area in header_vectors:
+            if name not in verified_names:
+                requested.update(_address(area.sheet, row, col)
+                                 for row in range(area.min_row, area.max_row + 1)
+                                 for col in range(area.min_col, area.max_col + 1))
         for address in requested:
             key = _address_key(address)
             sheet_name, local = address.rsplit("!", 1)
@@ -1174,7 +1240,9 @@ def _augment_literal_sources(source_path: Path, source_hash: str, plan: dict[str
                 raise CalculationBlocked(f"declared source blank is not blank: {address}")
             if key in metadata_addresses and key not in required_blanks and literal is None:
                 raise CalculationBlocked(f"catalog metadata source coordinate is unexpectedly blank: {address}")
-            if key in values and values[key] != literal:
+            if (key in values and values[key] != literal
+                    and not (criteria_metadata and isinstance(literal, dict)
+                             and "excel_datetime" in literal and literal["excel_datetime"] == values[key])):
                 raise CalculationBlocked(f"trace source value differs from current workbook: {address}")
             values[key] = literal
     finally:
@@ -1254,7 +1322,7 @@ def _raw_bindings(plan: dict[str, Any], index: dict[tuple[str, int, int], list[S
 
 def _coordinate_item(index: dict[tuple[str, int, int], list[SourceCell]],
                      raw_addresses: set[str], address: str,
-                     expected_variable: str | None = None) -> dict[str, Any]:
+                     expected_variable: str | None = None, *, criteria_blank: bool = False) -> dict[str, Any]:
     key = _address_key(address)
     sheet, local = key.split("!", 1)
     col, row, _max_col, _max_row = range_boundaries(local)
@@ -1272,11 +1340,12 @@ def _coordinate_item(index: dict[tuple[str, int, int], list[SourceCell]],
         return {"variable_id": item.variable_id, "indices": list(item.indices)}
     if key in raw_addresses:
         return {"address": key}
-    return {"missing_address": key}
+    return {"missing_address": key, **({"criteria_blank": True} if criteria_blank and not candidates else {})}
 
 
 def _named_bindings(plan: dict[str, Any], index: dict[tuple[str, int, int], list[SourceCell]],
-                    raw_addresses: set[str]) -> dict[str, dict[str, Any]]:
+                    raw_addresses: set[str], *, criteria_presence=None,
+                    criteria_names=None, criteria_blanks=()) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {}
     references = plan.get("reference_resolution", {}).get("named_references", [])
     variables = plan.get("variables", {})
@@ -1350,21 +1419,38 @@ def _named_bindings(plan: dict[str, Any], index: dict[tuple[str, int, int], list
                 raise CalculationBlocked(f"named scalar {name} has unsupported binding kind: {binding_kind!r}")
             continue
         reference = item.get("source_ref")
-        cell_range = _parse_reference(reference or "", "Main")
+        cell_range = static_range(reference or "", "Main")
         if cell_range is None:
             result[key] = {"kind": "missing", "name": name}
             continue
         table_binding = item.get("table_binding", {})
         table_kind = table_binding.get("kind")
-        if table_kind == "header_vector":
-            addresses = [_address(cell_range.sheet, row, column)
-                         for row in range(cell_range.min_row, cell_range.max_row + 1)
-                         for column in range(cell_range.min_col, cell_range.max_col + 1)]
-            result[key] = {"kind": "vector", "items": [
-                _coordinate_item(index, raw_addresses, address) for address in addresses]}
-            continue
         row_count = cell_range.max_row - cell_range.min_row + 1
         column_count = cell_range.max_col - cell_range.min_col + 1
+        if row_count == 1_048_576:
+            if criteria_names is None or key in criteria_names:
+                result[key] = {"kind": "criteria_columns", "sheet": cell_range.sheet, "start": cell_range.min_col,
+                               "stop": cell_range.max_col, "criteria_verified": True}
+            else:
+                result[key] = {"kind": "missing", "name": name}
+            continue
+        verified = criteria_names is not None and key in criteria_names
+        sheet = cell_range.sheet.casefold()
+        populated = ((criteria_presence or {}).get(sheet, {}) if verified else {})
+
+        def range_item(row, col, occupied, expected_variable=None):
+            address = _address(sheet, row, col)
+            blank = verified and (occupied is not None and row not in occupied or address in criteria_blanks)
+            return _coordinate_item(index, raw_addresses, address, expected_variable, criteria_blank=blank)
+
+        if table_kind == "header_vector":
+            items = [range_item(row, col, populated.get(str(col)))
+                     for row in range(cell_range.min_row, cell_range.max_row + 1)
+                     for col in range(cell_range.min_col, cell_range.max_col + 1)]
+            result[key] = {"kind": "vector", "items": items}
+            if verified:
+                result[key].update(criteria_verified=True, criteria_shape=[row_count, column_count])
+            continue
         columns: dict[str, list[dict[str, Any]]] = {}
         formula_columns = table_binding.get("formula_columns", {})
         column_variables = table_binding.get("column_variables", {})
@@ -1384,13 +1470,16 @@ def _named_bindings(plan: dict[str, Any], index: dict[tuple[str, int, int], list
                 expected_variable = key_variable_id
             if expected_variable is None and isinstance(raw_variable_id, str):
                 expected_variable = raw_variable_id
-            cells = [_address(cell_range.sheet, row, absolute_column)
-                     for row in range(cell_range.min_row, cell_range.max_row + 1)]
-            columns[str(relative_index)] = [
-                _coordinate_item(index, raw_addresses, address, expected_variable) for address in cells]
+            occupied = populated.get(str(absolute_column))
+            if occupied is not None and not isinstance(occupied, set):
+                occupied = set(occupied)
+            columns[str(relative_index)] = [range_item(row, absolute_column, occupied, expected_variable)
+                                            for row in range(cell_range.min_row, cell_range.max_row + 1)]
         result[key] = {"kind": "table", "row_count": row_count,
                        "column_count": column_count, "columns": columns,
                        "table_kind": table_kind}
+        if verified:
+            result[key]["criteria_verified"] = True
     return result
 
 
@@ -1476,6 +1565,8 @@ def build_values(source_values=None, scenario_guard_sha256=None, scenario_ids=No
     values = {"__source_values__": source_values}
     if "worksheet_bindings" in layout:
         values["__worksheet_bindings__"] = layout["worksheet_bindings"]
+    if "criteria_epoch" in layout:
+        values["__criteria_epoch__"] = layout["criteria_epoch"]
     metadata_groups = layout.get("adapter_metadata_groups", {})
     metadata_values = {}
     if metadata_groups:
@@ -1926,6 +2017,8 @@ def _run_model(base, layout, layout_bytes, inputs, external_data, rates=None,
             _assign(values, binding["variable_id"], binding["indices"], binding["value"])
         values["__names__"] = metadata["named_bindings"]
         values["__worksheet_bindings__"] = metadata.get("worksheet_bindings", {})
+        if "criteria_epoch" in metadata:
+            values["__criteria_epoch__"] = metadata["criteria_epoch"]
         if OPTIMIZATION["index_stable_lookups"]:
             runtime.prepare_lookup_cache(values, metadata["formula_cells"])
         if modules is None:
@@ -2253,8 +2346,10 @@ def build_modular_bundle_files(
         raise CalculationBlocked("adapter metadata groups are malformed")
     metadata_addresses = {_address_key(address) for group in adapter_groups.values()
                           for address in group.get("addresses", [])}
+    criteria_presence, criteria_metadata = {}, {}
     all_source_values = _augment_literal_sources(source_path, source_sha256, semantic_plan, trace,
-                                                 source_values, scenario_guard)
+                                                 source_values, scenario_guard, criteria_presence=criteria_presence,
+                                                 criteria_metadata=criteria_metadata)
     changed_scenario = [address for address, expected in scenario_guard.items()
                         if all_source_values.get(address) != expected]
     if changed_scenario:
@@ -2298,7 +2393,8 @@ def build_modular_bundle_files(
         metadata_payload_groups[group_id] = {"addresses": addresses, "values": values,
                                              "sha256": _canonical_hash(values)}
     formula_cells = _formula_cell_bindings(semantic_plan, trace, index)
-    names = _named_bindings(semantic_plan, index, raw_addresses)
+    names = _named_bindings(semantic_plan, index, raw_addresses, criteria_presence=criteria_presence,
+                            criteria_names=criteria_metadata.get("names", set()))
     external_bindings = _external_bindings(semantic_plan, external_capture,
                                            external_capture_artifact_sha256, index)
     private_fixed_literals: list[dict[str, Any]] = []
@@ -2365,7 +2461,8 @@ def build_modular_bundle_files(
             raise CalculationBlocked(f"named reference is not mapped: {name}")
         return f"runtime.lookup_name(values, {name.casefold()!r})"
 
-    compiled = compile_mapped_families(semantic_plan, trace, resolve_name, programs)
+    compiled = compile_mapped_families(semantic_plan, trace, resolve_name, programs,
+                                       criteria_presence=criteria_presence, named_bindings=names)
     driver = render_trace_driver(semantic_plan, compiled, trace)
     if programs and branch_catalog and {item["address"] for item in formula_cells} == programs.keys():
         calls = [(item["address"], item["variable_id"]) for item in formula_cells]
@@ -2380,6 +2477,7 @@ def build_modular_bundle_files(
     }
     layout = {
         "source_sha256": source_sha256,
+        **({"criteria_epoch": criteria_metadata["epoch"]} if "epoch" in criteria_metadata else {}),
         **({"worksheet_bindings": compiled["worksheet_bindings"]} if compiled.get("worksheet_bindings") else {}),
         **({"branch_catalog": branch_catalog} if branch_catalog is not None else {}),
         "variable_shapes": {key: value.get("shape", []) for key, value in sorted(variables.items())},

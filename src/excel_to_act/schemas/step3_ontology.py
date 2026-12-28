@@ -56,12 +56,20 @@ class Cell(Record):
     relative: bool
 
 
+class Columns(Record):
+    op: Literal["columns"]
+    sheet: str = Field(min_length=1)
+    first: str = Field(pattern="^[A-Z]{1,3}$")
+    last: str = Field(pattern="^[A-Z]{1,3}$")
+
+
 UNARY = {"positive": "+", "negative": "-", "percent": "%"}
 BINARY = {"add": "+", "subtract": "-", "multiply": "*", "divide": "/", "power": "^",
           "concat": "&", "eq": "=", "ne": "<>", "lt": "<", "le": "<=", "gt": ">", "ge": ">="}
 ARITY = {
     "if": (2, 3), "iferror": (2, 2), "ifna": (2, 2), "and": (1, 255), "or": (1, 255),
     "min": (1, 255), "max": (1, 255), "sum": (1, 255), "sumproduct": (1, 255),
+    "countif": (2, 2), "countifs": (2, 254), "sumifs": (3, 255), "averageifs": (3, 255),
     "match": (2, 3), "lookup": (3, 4), "transpose": (1, 1), "offset": (3, 5),
     "indirect": (1, 1), "discount": (3, 3), "range": (2, 2), "area": (2, 2), "pv": (3, 3),
 }
@@ -72,6 +80,7 @@ class Apply(Record):
         "positive", "negative", "percent", "add", "subtract", "multiply", "divide", "power",
         "concat", "eq", "ne", "lt", "le", "gt", "ge", "area", "range", "discount",
         "if", "iferror", "ifna", "and", "or", "min", "max", "sum", "sumproduct",
+        "countif", "countifs", "sumifs", "averageifs",
         "match", "lookup", "transpose", "offset", "indirect", "pv",
     ]
     args: list["Operation"]
@@ -82,12 +91,15 @@ class Apply(Record):
         low, high = ARITY.get(self.op, (width, width))
         if not low <= len(self.args) <= high:
             raise ValueError(f"invalid {self.op} argument count")
+        if (self.op == "countifs" and len(self.args) % 2
+                or self.op in {"sumifs", "averageifs"} and not len(self.args) % 2):
+            raise ValueError(f"invalid {self.op} criterion pairs")
         if self.op == "area" and not all(isinstance(x, Cell) for x in self.args):
             raise ValueError("area requires two cell endpoints")
         return self
 
 
-Operation = Annotated[Constant | Symbol | Cell | Previous | Apply, Field(discriminator="op")]
+Operation = Annotated[Constant | Symbol | Cell | Previous | Columns | Apply, Field(discriminator="op")]
 
 
 class Formula(Record):

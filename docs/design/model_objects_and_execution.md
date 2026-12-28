@@ -86,6 +86,7 @@ program:
 | --- | --- |
 | `literal`, `error`, `name` | Typed value, Excel error code or name resolved by the bound interface. Preserve boolean, number, blank and text distinctions. |
 | `cell`, `area` | Sheet and column are fixed within a vertical fill. A relative row is an offset from the current row. An absolute row is one-based. Two cell endpoints describe an inclusive rectangle. |
+| `columns` | Two column endpoints on one worksheet describe a whole-column range for a conditional aggregate. Only stored or mapped positions need individual reads. |
 | `previous` | Read a specified column in the preceding projection row. Resolve the initial row from the source seed or guarded branch. Never assume zero. The dependency graph distinguishes shifts and coupled recurrences. |
 | `lookup`, `match` | Vertical lookup takes a key, table, one-based result column and optional approximate flag. Match takes a key, vector and optional mode. Preserve Excel defaults when the mode is omitted. |
 | `indirect`, `offset`, `range`, `transpose` | Resolve a bound name, shift a reference, construct a range with a computed endpoint or transpose values. Restrict dynamic references to the reviewed bindings. |
@@ -93,6 +94,7 @@ program:
 | `discount` | Compute `amount / (1 + rate) ^ periods` with that grouping. Only this exact pattern is specialized. Preserve fractional periods and separate discount operations. |
 | `pv` | Three arguments give the per-period rate, number of periods and level payment. This version handles end-of-period payments and a zero final balance. At zero rate the result is the negative sum of the payments. |
 | `sum`, `sumproduct`, `min`, `max` | Reduce arguments with the existing Excel-compatible helpers. Maintain range boundaries and element order. |
+| `countif`, `countifs`, `sumifs`, `averageifs` | Compare equally shaped worksheet ranges against criteria. Read the sum or average range only at matching positions. |
 | `positive`, `negative`, `percent`, `add`, `subtract`, `multiply`, `divide`, `power`, `concat`, `eq`, `ne`, `lt`, `le`, `gt`, `ge` | Ordered unary or binary operators. Retain repeated factors and the original order of arithmetic. |
 | `unsupported` | Preserve a diagnostic for review. Generation stops at the affected coordinate. |
 

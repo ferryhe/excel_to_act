@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+from bisect import bisect_left
 from dataclasses import dataclass, replace
+from datetime import date, datetime, time
 from functools import cached_property, lru_cache, partial
 import math
 import operator as op
@@ -165,6 +167,7 @@ class LogicalReference:
     read_cell: Callable[[int, int], Any] | None = None
     logical_rank: int | Callable[[], int] | None = None
     read_column: Callable[[int, int, int], list[Any] | None] | None = None
+    criteria_range: Callable[[tuple[int, int], tuple[int, int]], CriteriaRange | ExcelError] | None = None
 
 
 def force(value: Any) -> Any:
@@ -251,11 +254,12 @@ def _worksheet_values(start, shape, read_cell, read_column):
 
 
 def _worksheet_reference(sheet, start, shape, read_cell, *, scalar=False, logical_rank=None,
-                         read_column=None, materialize=False):
+                         read_column=None, materialize=False, criteria_range=None):
     if not _valid_worksheet_range(*start, *shape):
         return ExcelError("#REF!")
     data = _worksheet_values(start, shape, read_cell, read_column) if materialize else None
-    return LogicalReference(data, start, () if scalar else shape, shape, sheet, read_cell, logical_rank, read_column)
+    return LogicalReference(data, start, () if scalar else shape, shape, sheet, read_cell, logical_rank,
+                            read_column, criteria_range)
 
 
 def _literal_slice(data, start, length):
@@ -267,7 +271,8 @@ def _literal_slice(data, start, length):
 def _resize_worksheet_reference(base, start, shape, *, materialize=False):
     return _worksheet_reference(base.sheet, start, shape, base.read_cell,
                                 logical_rank=base.logical_rank if 1 in shape else 2,
-                                read_column=base.read_column, materialize=materialize)
+                                read_column=base.read_column, materialize=materialize,
+                                criteria_range=base.criteria_range)
 
 
 def worksheet_reference(resolve, sheet, start, shape):
@@ -301,7 +306,8 @@ def worksheet_reference(resolve, sheet, start, shape):
                                 logical_rank=lambda: len(binding()[0].start), read_column=read_column)
 
 
-def mapped_worksheet_reference(values, anchor, shape, owner, logical_rank=None, *, materialize=False, scalar=True):
+def mapped_worksheet_reference(values, anchor, shape, owner, logical_rank=None, *, materialize=False, scalar=True,
+                               criteria=False):
     """Read through the exact source-to-logical bindings for this plan."""
     if isinstance(anchor, str):
         sheet, _, position = anchor.rpartition("!")
@@ -312,6 +318,8 @@ def mapped_worksheet_reference(values, anchor, shape, owner, logical_rank=None, 
     cells = sheet_bindings.get("cells", {})
     columns = sheet_bindings.get("columns", {})
     rows = sheet_bindings.get("rows", {})
+    populated = sheet_bindings.get("criteria_columns", {})
+    complete = sheet_bindings.get("criteria_complete")
 
     def run_at(lines, coordinate, fixed):
         runs = lines.get(str(fixed), ())
@@ -346,9 +354,13 @@ def mapped_worksheet_reference(values, anchor, shape, owner, logical_rank=None, 
             if len(indices) == 1 and coordinate + height - 1 <= last:
                 return _literal_slice(values.get(variable), indices[0] + coordinate - first, height)
 
-    def read_cell(row, col):
+    def read_cell(row, col, *, allow_blank=False):
         binding = binding_at(row, col)
         if binding is None:
+            if allow_blank and complete and (column := populated.get(str(col))) is not None:
+                offset = bisect_left(column, row)
+                if offset == len(column) or column[offset] != row:
+                    return None
             raise CalculationBlocked(f"worksheet coordinate is missing or ambiguous: {sheet}, row {row}, column {col}")
         kind, key, indices = binding
         if kind == "literal":
@@ -357,9 +369,33 @@ def mapped_worksheet_reference(values, anchor, shape, owner, logical_rank=None, 
             return adapter_metadata(values, key, indices)
         return at(values, key, indices)
 
+    def criteria_range(start, shape):
+        row, col = start
+        height, width = shape
+        if not _valid_worksheet_range(row, col, height, width):
+            return ExcelError("#REF!")
+        positions = None
+        if height == 1_048_576:
+            if not criteria and (not complete or any(str(column) not in populated
+                                                      for column in range(col, col + width))):
+                raise CalculationBlocked(f"whole-column criteria occupancy is unavailable: {sheet}")
+            positions = {(member - 1) * width + column - col
+                         for column in range(col, col + width)
+                         for member in populated.get(str(column), ())}
+
+        def read(position):
+            if positions is not None and position not in positions:
+                return None
+            index, offset = divmod(position, width)
+            return read_cell(row + index, col + offset, allow_blank=True)
+
+        return CriteriaRange(shape, read, positions)
+    if criteria:
+        return criteria_range((row, col), shape)
     return _worksheet_reference(sheet, (row, col), shape, read_cell,
                                 scalar=scalar and shape == (1, 1) and not materialize,
-                                logical_rank=logical_rank, read_column=read_column, materialize=materialize)
+                                logical_rank=logical_rank, read_column=read_column, materialize=materialize,
+                                criteria_range=criteria_range)
 
 
 def range_between(start: Callable[[], Any], end: Callable[[], Any]) -> Any:
@@ -439,7 +475,7 @@ def _offset_value(data, indices):
 
 def offset(reference: Callable[[], Any], rows: Callable[[], Any], columns: Callable[[], Any],
            height: Callable[[], Any] | None = None, width: Callable[[], Any] | None = None,
-           *, materialize: bool = True) -> Any:
+           *, materialize: bool = True, criteria: bool = False) -> Any:
     base = force(reference)
     if isinstance(base, ExcelError):
         return base
@@ -468,6 +504,8 @@ def offset(reference: Callable[[], Any], rows: Callable[[], Any], columns: Calla
     if base.sheet is not None:
         start = (base.start[0] + row_delta, base.start[1] + col_delta)
         try:
+            if criteria and base.criteria_range is not None:
+                return base.criteria_range(start, (height, width))
             return _resize_worksheet_reference(base, start, (height, width), materialize=materialize)
         except (IndexError, KeyError, TypeError) as exc:
             raise CalculationBlocked("OFFSET has no source binding for the selected coordinate") from exc
@@ -494,12 +532,12 @@ def offset(reference: Callable[[], Any], rows: Callable[[], Any], columns: Calla
     return result
 
 
-def lookup_name(values: dict[str, Any], name: str) -> Any:
+def lookup_name(values: dict[str, Any], name: str, *, criteria: bool = False) -> Any:
     names = values.get("__names__", {})
     if not isinstance(name, str) or not isinstance(names, dict):
         raise CalculationBlocked(f"dynamic source name is not mapped: {name!r}")
     key = name.casefold()
-    cache = values.get("__lookup_cache__")
+    cache = None if criteria else values.get("__lookup_cache__")
     if cache is not None and key in cache:
         return cache[key]
     binding = names.get(key)
@@ -525,7 +563,11 @@ def lookup_name(values: dict[str, Any], name: str) -> Any:
     index_names = values.get("__lookup_index_names__")
     index_keys = cache is not None and (index_names is None or key in index_names)
     if kind == "vector":
-        result = [_binding_item(values, item) for item in binding.get("items", [])]
+        items = binding.get("items", [])
+        if criteria and binding.get("criteria_verified"):
+            return CriteriaRange(tuple(binding["criteria_shape"]),
+                                 lambda position: _binding_item(values, items[position], criteria=True))
+        result = [_binding_item(values, item) for item in items]
         if not index_keys:
             return result
         result = _IndexedKeys.prepare(result)
@@ -537,7 +579,7 @@ def lookup_name(values: dict[str, Any], name: str) -> Any:
             row_count=binding.get("row_count", 0),
             column_count=binding.get("column_count", 0),
             columns={int(column): items for column, items in columns.items()},
-            resolve_item=lambda item: _binding_item(values, item),
+            resolve_item=lambda item: _binding_item(values, item, criteria=criteria),
             index_keys=index_keys,
         )
     else:
@@ -598,7 +640,9 @@ def adapter_metadata_reference(values: dict[str, Any], group_id: str, start: tup
     return logical_reference(groups[group_id], start, shape, source_shape)
 
 
-def _binding_item(values: dict[str, Any], item: dict[str, Any]) -> Any:
+def _binding_item(values: dict[str, Any], item: dict[str, Any], *, criteria: bool = False) -> Any:
+    if criteria and item.get("criteria_blank"):
+        return None
     metadata_group = item.get("adapter_metadata_group")
     if isinstance(metadata_group, str):
         indices = item.get("indices", [])
@@ -680,7 +724,8 @@ def _flatten(value: Any) -> list[Any]:
     return [literal(value)]
 
 
-_AGGREGATE_NUMBER_TEXT = re.compile(r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]*)(?:\.[0-9]*)?(?:[Ee][+-]?[0-9]+)?%?")
+_NUMBER_BODY = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]*)(?:\.[0-9]*)?(?:[Ee][+-]?[0-9]+)?"
+_AGGREGATE_NUMBER_TEXT = re.compile(rf"[+-]?{_NUMBER_BODY}%?")
 
 
 def _aggregate_text_number(value: str) -> float:
@@ -693,12 +738,233 @@ def _aggregate_text_number(value: str) -> float:
     return number / 100 if text.endswith("%") else number
 
 
+CONDITIONAL_AGGREGATES = frozenset({"COUNTIF", "COUNTIFS", "SUMIFS", "AVERAGEIFS"})
+_CRITERION_OPERATORS = {"=": op.eq, "<>": op.ne, "<": op.lt, ">": op.gt, "<=": op.le, ">=": op.ge}
+_CRITERION_ERRORS = ("#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#GETTING_DATA")
+_CRITERION_FORMATTED_NUMBER = re.compile(
+    rf"(?P<prefix>[+-](?: *\$)?|\$ *(?:[+-])?)? *(?P<number>{_NUMBER_BODY}) *(?P<percent>%?)")
+_CRITERION_TEXT_RANK = {ch: index for index, ch in enumerate(
+    " !\"#$%&()*,./:;?@[\\]^_`{|}~+<=>0123456789abcdefghijklmnopqrstuvwxyz")}
+
+
+@dataclass(frozen=True)
+class CriteriaRange:
+    shape: tuple[int, int]
+    read: Callable[[int], Any]
+    positions: Iterable[int] | None = None
+
+
+def criteria_range_operand(name, index):
+    return index % 2 == (1 if name in {"SUMIFS", "AVERAGEIFS"} else 0) or (
+        index == 0 and name in {"SUMIFS", "AVERAGEIFS"})
+
+
+@lru_cache(maxsize=2048)
+def _criterion_number(text):
+    try:
+        return _aggregate_text_number(text)
+    except ValueError:
+        pass
+    value = text.strip(" ")
+    outer_currency = value.startswith("$") and value[1:].lstrip(" ").startswith("(")
+    if outer_currency:
+        value = value[1:].lstrip(" ")
+    accounting = value.startswith("(") and value.endswith(")")
+    if accounting:
+        value = value[1:-1].strip(" ")
+    match = _CRITERION_FORMATTED_NUMBER.fullmatch(value)
+    if not match:
+        return None
+    prefix, digits, percent = match.groups()
+    prefix = prefix or ""
+    currency = "$" in prefix
+    if (accounting and ("+" in prefix or "-" in prefix) or outer_currency and currency
+            or percent and (currency or outer_currency)):
+        return None
+    try:
+        number = _aggregate_text_number(digits + percent)
+    except ValueError:
+        return None
+    return -number if accounting or "-" in prefix else number
+
+
+@lru_cache(maxsize=512)
+def _criterion_pattern(text):
+    pieces = []
+    for token in re.findall(r"~(?:.|$)|.", text, re.DOTALL):
+        if token == "*":
+            if not pieces or pieces[-1] != ".*":
+                pieces.append(".*")
+        elif token == "?":
+            pieces.append(".")
+        elif token != "~":
+            pieces.append(re.escape(token[-1]))
+    return re.compile("".join(pieces), re.DOTALL)
+
+
+def criterion_matcher(criterion, error_type=ExcelError):
+    """Compile a worksheet criterion once before scanning its range."""
+    operator = "="
+    if isinstance(criterion, str):
+        prefix = next((token for token in ("<=", ">=", "<>", "<", ">", "=")
+                       if criterion.startswith(token)), "")
+        if prefix:
+            operator, criterion = prefix, criterion[len(prefix):]
+        if criterion == "":
+            if not prefix:
+                return lambda value: value is None or value == ""
+            if operator in ("=", "<>"):
+                return lambda value: (value is None) == (operator == "=")
+            return lambda value: False
+        if (numeric := _criterion_number(criterion)) is not None:
+            criterion = numeric
+        elif criterion.upper() in ("TRUE", "FALSE"):
+            criterion = criterion.upper() == "TRUE"
+        elif criterion.upper() in _CRITERION_ERRORS:
+            criterion = error_type(criterion.upper())
+    elif criterion is None:
+        criterion = 0
+
+    compare = _CRITERION_OPERATORS[operator]
+    other_type = operator == "<>"
+    if type(criterion) in (int, float):
+        def match_number(value):
+            if type(value) in (int, float):
+                return compare(value, criterion)
+            if operator == "=" and isinstance(value, str):
+                return _criterion_number(value) == criterion
+            return other_type
+        return match_number
+    if isinstance(criterion, bool):
+        return lambda value: compare(value, criterion) if isinstance(value, bool) else other_type
+    if isinstance(criterion, error_type):
+        if operator in ("=", "<>") or criterion.code not in _CRITERION_ERRORS:
+            return lambda value: (isinstance(value, error_type) and value.code == criterion.code) != other_type
+        rank = _CRITERION_ERRORS.index(criterion.code)
+        return lambda value: (isinstance(value, error_type) and value.code in _CRITERION_ERRORS
+                              and compare(_CRITERION_ERRORS.index(value.code), rank))
+    if not isinstance(criterion, str):
+        return lambda value: compare(value, criterion) if type(value) is type(criterion) else other_type
+    needle = criterion.casefold()
+    if operator in ("=", "<>"):
+        if "*" in needle or "?" in needle:
+            pattern = _criterion_pattern(needle)
+            return lambda value: (isinstance(value, str) and pattern.fullmatch(value.casefold()) is not None) != other_type
+        return lambda value: (isinstance(value, str) and value.casefold() == needle) != other_type
+    ordering = _criterion_text_order(needle)
+    return lambda value: isinstance(value, str) and compare(_criterion_text_order(value), ordering)
+
+
+def _criterion_text_order(text):
+    # shortcut: native English ASCII ordering, extend with locale evidence for other alphabets.
+    folded = text.casefold()
+    return (tuple(_CRITERION_TEXT_RANK.get(ch, ord(ch) - 32 if ch < " " else 100 + ord(ch))
+                  for ch in folded if ch not in "'-"),
+            tuple((index, ch) for index, ch in enumerate(folded) if ch in "'-"))
+
+
+def _criteria_serial(value, epoch):
+    if epoch is None or value is None or type(value) in (int, float, bool, str):
+        return value
+    if isinstance(value, dict) and "excel_datetime" in value:
+        text = value["excel_datetime"]
+        value = time.fromisoformat(text) if ":" in text and "-" not in text else datetime.fromisoformat(text)
+    if isinstance(value, datetime):
+        instant = value
+    elif isinstance(value, date):
+        instant = datetime.combine(value, time())
+    elif isinstance(value, time):
+        return (3600 * value.hour + 60 * value.minute + value.second + value.microsecond / 1_000_000) / 86400
+    else:
+        return value
+    delta = instant - epoch
+    # The Windows date system reserves a serial for Excel's fictitious 1900 leap day.
+    days = delta.days - (epoch.year == 1899 and 0 < delta.days <= 60)
+    return days + (delta.seconds + delta.microseconds / 1_000_000) / 86400
+
+
+def reduce_criteria(name, ranges, criteria, error_type=ExcelError, *, epoch=None):
+    """Reduce equal worksheet shapes, visiting sparse column positions plus implicit blanks."""
+    if error := next((value for value in ranges if isinstance(value, error_type)), None):
+        return error
+    if not ranges or not all(isinstance(value, CriteriaRange) for value in ranges):
+        return error_type("#VALUE!")
+    shape = ranges[0].shape
+    if any(value.shape != shape for value in ranges):
+        return error_type("#VALUE!")
+    height, width = shape
+    size = height * width
+    counting = name in {"COUNTIF", "COUNTIFS"}
+    tests = ranges if counting else ranges[1:]
+    matches = [criterion_matcher(_criteria_serial(criterion, epoch), error_type) for criterion in criteria]
+    if all(value.positions is not None for value in ranges):
+        positions = sorted({position for value in ranges for position in value.positions})
+        count = size - len(positions) if counting and all(match(None) for match in matches) else 0
+    else:
+        positions = range(size)
+        count = 0
+    total = 0.0
+    result_error = None
+    for position in positions:
+        # Every criterion range is an input even when another criterion rejects this position.
+        matched = all([match(_criteria_serial(value.read(position), epoch))
+                       for value, match in zip(tests, matches, strict=True)])
+        if matched:
+            if counting:
+                count += 1
+            else:
+                value = _criteria_serial(ranges[0].read(position), epoch)
+                if isinstance(value, error_type):
+                    result_error = result_error or value
+                elif type(value) in (int, float):
+                    total += value
+                    count += 1
+    if result_error is not None:
+        return result_error
+    if name == "AVERAGEIFS":
+        return total / count if count else error_type("#DIV/0!")
+    return count if counting else total
+
+
+def conditional_aggregate(name, *operands, epoch=None):
+    ranges, criteria = [], []
+    for index, operand in enumerate(operands):
+        value = force(operand)
+        if criteria_range_operand(name, index):
+            if isinstance(value, ColumnOverlayTable):
+                height, width = value.row_count, value.column_count
+                def read(position, table=value, width=width):
+                    row, col = divmod(position, width)
+                    return table.cell(col + 1, row)
+                value = CriteriaRange((height, width), read)
+            elif isinstance(value, TableView):
+                height, width = len(value.rows), len(value.rows[0]) if value.rows else 0
+                def read(position, rows=value.rows, width=width):
+                    row, col = divmod(position, width)
+                    return literal(rows[row][col])
+                value = CriteriaRange((height, width), read)
+            elif isinstance(value, LogicalReference):
+                height, width = value.source_shape or (1, 1)
+                if value.read_cell is not None:
+                    row, col = value.start
+                    def read(position, ref=value, row=row, col=col, width=width):
+                        return literal(ref.read_cell(row + position // width, col + position % width))
+                else:
+                    items = _reference_values(value)
+                    read = items.__getitem__
+                value = CriteriaRange((height, width), read)
+            ranges.append(value)
+        else:
+            criteria.append(reference_value(value))
+    return reduce_criteria(name, ranges, criteria, epoch=datetime.fromisoformat(epoch) if epoch else None)
+
+
 def reference_argument(value: Any, source_shape: tuple[int, int] | None = None) -> Any:
     if isinstance(value, LogicalReference):
         if value.source_shape is None and source_shape is not None:
             return replace(value, source_shape=source_shape)
         return value
-    if isinstance(value, (TableView, ColumnOverlayTable)):
+    if isinstance(value, (TableView, ColumnOverlayTable, CriteriaRange)):
         return value
     if isinstance(value, (tuple, list)):
         # Bare named vectors are header rows in the approved binding format.

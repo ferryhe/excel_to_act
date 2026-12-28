@@ -8,7 +8,7 @@ from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.utils.cell import column_index_from_string, range_boundaries
 
-from excel_to_act.references import a1_reference
+from excel_to_act.references import a1_columns, a1_reference, conditional_range_operands
 from excel_to_act.schemas import (
     FormulaGraph,
     GraphEdge,
@@ -203,7 +203,8 @@ class RegexFormulaGraphBuilder:
                 },
             )
 
-        def reference_node(operand: str, current_sheet: str, workbook_path: str | None) -> GraphNode | None:
+        def reference_node(operand: str, current_sheet: str, workbook_path: str | None, *,
+                           conditional: bool = False) -> GraphNode | None:
             sheet_name, reference = _formula_parts(operand)
             if sheet_name is not None:
                 external_match = re.search(r"\[(?P<workbook>[^\]]+)\](?P<sheet>.*)$", sheet_name)
@@ -227,6 +228,8 @@ class RegexFormulaGraphBuilder:
                         },
                     )
             parsed = a1_reference(operand, current_sheet)
+            if parsed is None and conditional:
+                parsed = a1_columns(operand, current_sheet)
             if parsed is None:
                 if _CELL_REF_RE.fullmatch(reference) or sheet_name is not None and sheet_name.casefold() not in sheets:
                     return None
@@ -301,7 +304,8 @@ class RegexFormulaGraphBuilder:
                     continue
 
                 unresolved = False
-                for token in tokens:
+                conditional = conditional_range_operands(cell.formula, tokens)
+                for index, token in enumerate(tokens):
                     if token.type == "OPERAND" and token.subtype == "ERROR" and token.value.upper() == "#REF!":
                         unresolved = True
                         diagnostic(cell, f"Unresolved #REF! reference in formula {cell.formula!r}")
@@ -317,7 +321,8 @@ class RegexFormulaGraphBuilder:
                     if token.type != "OPERAND" or token.subtype != "RANGE":
                         continue
                     target = table_reference(token.value) or reference_node(
-                        token.value, sheet.name, cell.source_location.workbook_path
+                        token.value, sheet.name, cell.source_location.workbook_path,
+                        conditional=index in conditional,
                     )
                     if target is None:
                         unresolved = True

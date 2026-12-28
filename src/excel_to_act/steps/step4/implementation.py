@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from excel_to_act.references import static_range
 from excel_to_act.schemas.step3_ontology import ModelOntology
 from excel_to_act.steps import conversion_workflow as conversion
 from excel_to_act.steps.conversion_workflow import hash_file, load_workflow, read_json, require_stage_approved
@@ -401,7 +402,10 @@ def _validate_reference_resolution(
             raise CalculationBlocked(f"implementation contains a duplicate named reference: {name}")
         names_by_id.add(key)
         trace_name = trace_names[key]
-        if _canonical_reference(item.get("source_ref", "")) != _canonical_reference(
+        source_ref = item.get("source_ref", "")
+        if kind == "range" and (area := static_range(source_ref, "")) and area.sheet:
+            source_ref = area.address
+        if _canonical_reference(source_ref) != _canonical_reference(
                 trace_name.get("destination", trace_name.get("definition", ""))):
             raise CalculationBlocked(f"implementation name destination differs from current source: {name}")
         if kind in {"scalar", "variable_coordinate"}:
@@ -520,7 +524,7 @@ def validate_implementation(workflow_dir: Path, implementation_path: Path) -> di
             observed_formulas=exact_baseline["observed_formulas"] if exact_baseline else None)
         policy = context["stage3"]["design"].get("object_model", {})
         catalog = branch_catalog(model, policy.get("branch_exclusions"), policy.get("exception_tests"))
-    compiled = compile_mapped_families(plan, context["trace"], resolve_name, programs)
+    compiled = compile_mapped_families(plan, context["trace"], resolve_name, programs, named_bindings=names)
     generated_source = render_trace_driver(plan, compiled, context["trace"])
     compile(generated_source, "pricing.py", "exec")
     if compiled["compiled_member_count"] != counts["ordinary_formula_count"]:
