@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from io import BytesIO
 import re
+from xml.etree import ElementTree as ET
 from xml.parsers.expat import ExpatError, ParserCreate
 from xml.sax.saxutils import escape
 
@@ -16,6 +17,8 @@ from excel_to_act.references import A1Translator
 
 
 _SHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+_TEXT_VERSION_NS = "http://schemas.microsoft.com/office/spreadsheetml/2024/workbookCompatibilityVersion"
+_TEXT_VERSION_EXTENSION = "{D14903EA-33C4-47F7-8F05-3474C54BE107}"
 _ESCAPED_TYPE = re.compile(rb"""\bt\s*=\s*(?:"[^"]*&#|'[^']*&#)""")
 
 
@@ -257,6 +260,18 @@ class _FormulaArchive:
 
 
 class _FormulaReader(ExcelReader):
+    def read_workbook(self):
+        super().read_workbook()
+        source = ET.fromstring(self.archive.read(self.parser.workbook_part_name))
+        version = source.find(
+            f"m:extLst/m:ext[@uri='{_TEXT_VERSION_EXTENSION}']/v:version",
+            {"m": _SHEET_NS, "v": _TEXT_VERSION_NS},
+        )
+        try:
+            self.wb.text_compatibility_version = 1 if version is None else int(version.get("setVersion"))
+        except (TypeError, ValueError):
+            self.wb.text_compatibility_version = None
+
     def read_worksheets(self):
         if self.date_serials:
             # openpyxl folds serials 59 and 60 into the same date and rounds fractional days.

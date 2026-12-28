@@ -159,6 +159,10 @@ def _match_saved_closure(fresh: dict[str, Any], sealed: dict[str, Any],
                       (item["scope"].casefold(), item["name"].casefold()) in known
                       or (item["scope"].casefold(), item["name"].casefold(),
                           _cell_key(item.get("destination") or item["definition"])) not in target_names]
+        elif field == "lookups" and not any("matched_index" in item for item in expected):
+            # Older MATCH traces recorded the range and result cell without the selected index.
+            actual = [{k: v for k, v in item.items() if k not in {"matched_index", "matched_row"}}
+                      if item.get("function") == "MATCH" else item for item in actual]
         if Counter(map(canonical, actual)) != Counter(map(canonical, expected)):
             raise ValueError(f"fresh discovery differs from the saved exact-case {field} closure")
 

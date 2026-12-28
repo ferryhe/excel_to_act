@@ -81,12 +81,17 @@ class Columns(Record):
 UNARY = {"positive": "+", "negative": "-", "percent": "%"}
 BINARY = {"add": "+", "subtract": "-", "multiply": "*", "divide": "/", "power": "^",
           "concat": "&", "eq": "=", "ne": "<>", "lt": "<", "le": "<=", "gt": ">", "ge": ">="}
+TEXT_ARITY = {
+    "exact": (2, 2), "len": (1, 1), "lenb": (1, 1), "search": (2, 3), "searchb": (2, 3),
+    "find": (2, 3), "findb": (2, 3), "upper": (1, 1), "lower": (1, 1),
+}
 ARITY = {
     "if": (2, 3), "iferror": (2, 2), "ifna": (2, 2), "and": (1, 255), "or": (1, 255),
     "min": (1, 255), "max": (1, 255), "sum": (1, 255), "sumproduct": (1, 255),
     "rows": (1, 1), "count": (1, 255), "countif": (2, 2), "countifs": (2, 254), "sumifs": (3, 255), "averageifs": (3, 255),
     "isnumber": (1, 1), "index": (2, 3), "mod": (2, 2),
     "year": (1, 1), "day": (1, 1), "date": (3, 3),
+    **TEXT_ARITY,
     "match": (2, 3), "lookup": (3, 4), "transpose": (1, 1), "offset": (3, 5),
     "indirect": (1, 1), "discount": (3, 3), "range": (2, 2), "area": (2, 2), "pv": (3, 3),
 }
@@ -99,7 +104,8 @@ class Apply(Record):
         "if", "iferror", "ifna", "and", "or", "min", "max", "sum", "sumproduct",
         "rows", "count", "countif", "countifs", "sumifs", "averageifs",
         "isnumber", "index", "mod", "match", "lookup", "transpose", "offset", "indirect", "pv",
-        "year", "day", "date",
+        "year", "day", "date", "exact", "len", "lenb", "search", "searchb", "find", "findb",
+        "upper", "lower",
     ]
     args: list["Operation"]
 

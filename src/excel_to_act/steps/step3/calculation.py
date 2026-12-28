@@ -30,6 +30,7 @@ from excel_to_act.references import (
     static_name_definition,
     table_column_parts, workbook_table_column, workbook_tables,
 )
+from excel_to_act.schemas.step3_ontology import TEXT_ARITY
 from excel_to_act.steps.native_policy import has_native_macro_policy, require_xlm_free_workbook
 
 _FORMULA_CACHE_POLICY = "Formula cells are evaluated from formula text; data_only formula caches are never loaded."
@@ -190,6 +191,9 @@ class _Parser:
                         self._take()
                         continue
                     if next_token.type == "FUNC" and next_token.subtype == "CLOSE":
+                        function = name.lower().removeprefix("_xlfn.")
+                        if self.tokens[self.position - 1].type == "SEP" and (function in TEXT_ARITY or function == "vlookup"):
+                            args.append(("literal", None))
                         break
                     start = self.position
                     args.append(self._expression(0))
@@ -801,6 +805,18 @@ class FormulaEvaluator:
 
             values = [self._scalar(self._evaluate(arg, sheet, owner)) for arg in args]
             return date_function_values(name, values, self.workbook.epoch, ExcelError)
+        if (text_arity := TEXT_ARITY.get(name.lower())) is not None:
+            from excel_to_act.steps.step4 import modular_runtime
+
+            minimum, maximum = text_arity
+            if not minimum <= len(args) <= maximum:
+                raise CalculationBlocked(f"invalid active {name} argument count at {owner}")
+            values = [self._scalar(self._evaluate(arg, sheet, owner)) for arg in args]
+            try:
+                return modular_runtime.text_function_values(
+                    name, values, self.workbook.text_compatibility_version, ExcelError)
+            except modular_runtime.CalculationBlocked as exc:
+                raise CalculationBlocked(f"{exc} at {owner}") from exc
         if name == "MOD" and len(args) == 2:
             from excel_to_act.steps.step4.modular_runtime import mod_values
 
@@ -886,14 +902,18 @@ class FormulaEvaluator:
         values = [item for row in matrix for item in row]
         if array_needle and mode != 0:
             raise CalculationBlocked(f"array MATCH requires exact mode at {owner}")
+        lookup = {"formula_cell": owner, "function": "MATCH",
+                  "lookup_value": _json_value(needle if keys is None else keys), "match_type": mode}
         if isinstance(lookup_range, CellRange):
-            self.lookups.append({"formula_cell": owner, "function": "MATCH",
-                                 "lookup_value": _json_value(needle if keys is None else keys),
-                                 "lookup_range": lookup_range.address, "match_type": mode})
+            lookup["lookup_range"] = lookup_range.address
+            self.lookups.append(lookup)
         if mode == 0:
-            if keys is not None:
-                return exact_match(keys, values, ExcelError, epoch=self.workbook.epoch)
-            return exact_match(needle, values, ExcelError)
+            result = exact_match(needle if keys is None else keys, values, ExcelError, epoch=self.workbook.epoch)
+            if isinstance(lookup_range, CellRange):
+                lookup["matched_index"] = _json_value(result)
+                if isinstance(result, int):
+                    lookup["matched_row"] = lookup_range.min_row + (result - 1 if len(matrix) > 1 else 0)
+            return result
         label = lookup_range.address if isinstance(lookup_range, CellRange) else "array constant"
         if mode == 1:
             index = next((i for i in range(len(values) - 1, -1, -1)
@@ -907,22 +927,36 @@ class FormulaEvaluator:
         return index + 1 if index is not None else ExcelError("#N/A")
 
     def _vlookup(self, args: list[Any], sheet: str, owner: str) -> Any:
+        from excel_to_act.steps.step4.modular_runtime import exact_match, exact_vlookup_column, vlookup_mode
+
         if len(args) not in {3, 4}:
             raise CalculationBlocked(f"VLOOKUP requires three or four arguments at {owner}")
         needle = self._scalar(self._evaluate(args[0], sheet, owner))
         table = self._evaluate(args[1], sheet, owner)
         column_value = self._scalar(self._evaluate(args[2], sheet, owner))
-        exact = False
-        if len(args) == 4:
-            mode_value = self._scalar(self._evaluate(args[3], sheet, owner))
-            if isinstance(mode_value, ExcelError):
-                return mode_value
-            exact = not _truthy(mode_value)
-        if isinstance(needle, ExcelError):
-            return needle
-        if not isinstance(table, CellRange) or not isinstance(column_value, (int, float)):
+        mode_value = self._scalar(self._evaluate(args[3], sheet, owner)) if len(args) == 4 else True
+        approximate = vlookup_mode(needle, table, column_value, mode_value, ExcelError)
+        if isinstance(approximate, ExcelError):
+            return approximate
+        exact = not approximate
+        if exact:
+            column = exact_vlookup_column(column_value, ExcelError)
+            if isinstance(column, ExcelError):
+                return column
+            if isinstance(table, list) and table and table[0]:
+                if column > len(table[0]):
+                    return ExcelError("#REF!")
+                selected = exact_match(needle, [row[0] for row in table], ExcelError)
+                if isinstance(selected, ExcelError):
+                    return selected
+                result = table[selected - 1][column - 1]
+                return 0 if result is None else result
+        else:
+            if not isinstance(column_value, (int, float)):
+                return ExcelError("#VALUE!")
+            column = int(column_value)
+        if not isinstance(table, CellRange):
             return ExcelError("#VALUE!")
-        column = int(column_value)
         width = table.max_col - table.min_col + 1
         if column < 1:
             return ExcelError("#VALUE!")
@@ -932,7 +966,9 @@ class FormulaEvaluator:
                 for row in range(table.min_row, table.max_row + 1)]
         match_index: int | None = None
         if exact:
-            match_index = next((i for i, key in enumerate(keys) if _excel_compare(key, needle) == 0), None)
+            selected = exact_match(needle, keys, ExcelError)
+            if isinstance(selected, int):
+                match_index = selected - 1
         else:
             candidate_start = 0
             if (isinstance(needle, (int, float)) and keys and isinstance(keys[0], str)
@@ -1105,9 +1141,9 @@ def _binary(operator: str, left: Any, right: Any, *, aggregate_operand: bool = F
     if operator == "&":
         return ("" if left is None else str(left)) + ("" if right is None else str(right))
     if operator in {"=", "<>", "<", ">", "<=", ">="}:
-        comparison = _excel_compare(left, right)
-        return {"=": comparison == 0, "<>": comparison != 0, "<": comparison < 0,
-                ">": comparison > 0, "<=": comparison <= 0, ">=": comparison >= 0}[operator]
+        from excel_to_act.steps.step4.modular_runtime import array_compare
+
+        return array_compare(operator, left, right, ExcelError)
     try:
         first, second = _number(left), _number(right)
     except CalculationBlocked:

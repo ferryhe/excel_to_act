@@ -19,9 +19,7 @@ from excel_to_act.references import (
     static_name_definition, static_range,
 )
 from excel_to_act.steps.conversion_workflow import hash_bytes, hash_file, json_bytes
-from excel_to_act.steps.step3.calculation import (
-    CalculationBlocked, FormulaEvaluator, _excel_compare, _parse_reference,
-)
+from excel_to_act.steps.step3.calculation import CalculationBlocked, FormulaEvaluator, _parse_reference
 from excel_to_act.steps.step3.exact_cases import verify_case_semantic_pair, verify_native_case_producer
 from excel_to_act.steps.step4 import modular_runtime
 from excel_to_act.steps.step4.execution_plan import execution_plan
@@ -654,6 +652,8 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                         "execution_refinements": case_refinements,
                         "named_bindings": case_names,
                         **({"criteria_epoch": case_criteria["epoch"]} if "epoch" in case_criteria else {}),
+                        **({"text_compatibility_version": case_criteria["text_compatibility_version"]}
+                           if "text_compatibility_version" in case_criteria else {}),
                         **({"worksheet_bindings": compiled["worksheet_bindings"]}
                            if compiled.get("worksheet_bindings") else {}),
                         "extra_variable_shapes": {key: value["shape"] for key, value in extra_variables.items()},
@@ -1001,12 +1001,14 @@ def _variable_contract_layout(definition: dict[str, Any], raw_bindings: list[dic
                            or type(trace_cells[key].get("value")) not in (str, int, float, bool, type(None))
                            for key in keys):
                         raise CalculationBlocked(f"variable-input MATCH keys are not source-bound: {address}")
-                    matches = [index for index, key in enumerate(keys, 1)
-                               if _excel_compare(trace_cells[key]["value"], lookup.get("lookup_value")) == 0]
+                    needle = lookup.get("lookup_value")
+                    if type(needle) not in (str, int, float, bool, type(None)):
+                        raise CalculationBlocked(f"variable-input MATCH selection is unverified: {address}")
+                    match = modular_runtime.exact_match(needle, [trace_cells[key]["value"] for key in keys])
                     vlookups = [item for item in lookups_by_owner[address]
                                 if item.get("function") == "VLOOKUP"]
-                    if (not matches or len(vlookups) != 1
-                            or vlookups[0].get("return_column") != matches[0]):
+                    if (not isinstance(match, int) or lookup.get("matched_index", match) != match
+                            or len(vlookups) != 1 or vlookups[0].get("return_column") != match):
                         raise CalculationBlocked(f"variable-input MATCH selection is unverified: {address}")
                     verified_match_ranges.setdefault(address, set()).add(reference.address.casefold())
                     pending.extend((key, owner) for key in keys)
@@ -1212,6 +1214,8 @@ def _augment_literal_sources(source_path: Path, source_hash: str, plan: dict[str
     try:
         if criteria_metadata is not None:
             criteria_metadata["epoch"] = workbook.epoch.isoformat()
+            if workbook.text_compatibility_version != 1:
+                criteria_metadata["text_compatibility_version"] = workbook.text_compatibility_version
         sheet_lookup = {sheet.title.casefold(): sheet.title for sheet in workbook.worksheets}
         verified_names = set()
         if criteria_presence is not None:
@@ -1631,6 +1635,8 @@ def build_values(source_values=None, scenario_guard_sha256=None, scenario_ids=No
         values["__worksheet_bindings__"] = layout["worksheet_bindings"]
     if "criteria_epoch" in layout:
         values["__criteria_epoch__"] = layout["criteria_epoch"]
+    if "text_compatibility_version" in layout:
+        values["__text_compatibility_version__"] = layout["text_compatibility_version"]
     metadata_groups = layout.get("adapter_metadata_groups", {})
     metadata_values = {}
     if metadata_groups:
@@ -2083,6 +2089,8 @@ def _run_model(base, layout, layout_bytes, inputs, external_data, rates=None,
         values["__worksheet_bindings__"] = metadata.get("worksheet_bindings", {})
         if "criteria_epoch" in metadata:
             values["__criteria_epoch__"] = metadata["criteria_epoch"]
+        if "text_compatibility_version" in metadata:
+            values["__text_compatibility_version__"] = metadata["text_compatibility_version"]
         if OPTIMIZATION["index_stable_lookups"]:
             runtime.prepare_lookup_cache(values, metadata["formula_cells"])
         if modules is None:
@@ -2542,6 +2550,8 @@ def build_modular_bundle_files(
     layout = {
         "source_sha256": source_sha256,
         **({"criteria_epoch": criteria_metadata["epoch"]} if "epoch" in criteria_metadata else {}),
+        **({"text_compatibility_version": criteria_metadata["text_compatibility_version"]}
+           if "text_compatibility_version" in criteria_metadata else {}),
         **({"worksheet_bindings": compiled["worksheet_bindings"]} if compiled.get("worksheet_bindings") else {}),
         **({"branch_catalog": branch_catalog} if branch_catalog is not None else {}),
         "variable_shapes": {key: value.get("shape", []) for key, value in sorted(variables.items())},

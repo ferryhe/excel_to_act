@@ -19,7 +19,7 @@ from openpyxl.utils.cell import (
 )
 
 from excel_to_act.references import approved_reference_geometry, traced_table_column
-from excel_to_act.schemas.step3_ontology import ARITY, ModelOntology
+from excel_to_act.schemas.step3_ontology import ARITY, TEXT_ARITY, ModelOntology
 from excel_to_act.steps.step3.calculation import CalculationBlocked, CellRange, ExcelError, _Parser, _parse_reference
 from excel_to_act.steps.step3.operators import CALLS, decision_sites, lower_program
 from excel_to_act.steps.step4.modular_runtime import CONDITIONAL_AGGREGATES, criteria_range_operand
@@ -258,6 +258,17 @@ def _index_expression(cell: SourceCell, owner_axes: tuple[str | None, ...],
 
 def _shifted_index(dimension: int, delta: int) -> str:
     return f"i{dimension}" if delta == 0 else f"(i{dimension} {'+' if delta > 0 else '-'} {abs(delta)})"
+
+
+def _mapped_text_owner(reference, output, mapping):
+    coordinates = {"row": str(reference.min_row), "column": str(reference.min_col)}
+    for axis in mapping.get("index_mapping", {}).get("axes", []):
+        coordinate = axis.get("source_coordinate")
+        dimension = axis.get("dimension")
+        if coordinate in coordinates and type(dimension) is int and 0 <= dimension < len(output.indices):
+            position = reference.min_row if coordinate == "row" else reference.min_col
+            coordinates[coordinate] = _shifted_index(dimension, position - output.indices[dimension])
+    return f"({reference.sheet!r}, {coordinates['row']}, {coordinates['column']})"
 
 
 def _resolved_source_cells(
@@ -865,6 +876,21 @@ def compile_mapped_families(
         key = name.casefold()
         return geometry_names.get((sheet.casefold(), key)) or geometry_names.get(("workbook", key))
 
+    def singleton_lookup_name(name, sheet):
+        reference = geometry_name_resolver(name, sheet)
+        if reference is None or not reference.single:
+            return False
+        binding = (named_bindings or {}).get(name.casefold(), {})
+        kind = binding.get("kind")
+        if kind == "source_literal":
+            return binding.get("address") == _address_key(reference.address)
+        if kind not in {"variable", "coordinate"}:
+            return False
+        indices = tuple(binding.get("indices", ()))
+        key = (reference.sheet.casefold(), reference.min_row, reference.min_col)
+        return any(cell.variable_id == binding.get("variable_id") and cell.indices == indices
+                   for cell in source_index.get(key, ()))
+
     for mapping in semantic_plan.get("source_mappings", []):
         family_id = mapping.get("source_family_id")
         equation_id = mapping.get("equation_family_id")
@@ -992,7 +1018,10 @@ def compile_mapped_families(
                 resolve_aggregate_reference=partial(reference_resolver, aggregate_operand=True),
                 resolve_criteria_name=criteria_name_resolver,
                 resolve_geometry_name=geometry_name_resolver,
+                singleton_lookup_name=singleton_lookup_name,
                 array_formula=key in array_anchors,
+                text_owner=(partial(_mapped_text_owner, parsed, output, mapping)
+                            if index_parameters and key not in array_anchors else None),
             )
             header, original_body = source.split("\n", 1)
             original_parameters = header[len("def compiled_formula("):-2].split(", ")[1:]
@@ -1183,7 +1212,7 @@ def _build_execution_schedule(
     def lookup_formula_members(consumer_address: str, reference_text: Any) -> list[str]:
         """Expand a VLOOKUP table edge to its searched key and selected return columns."""
         table = _parse_reference(reference_text, "Main")
-        if (table is None or table.single or any(value is None for value in (
+        if (table is None or any(value is None for value in (
                 table.min_row, table.max_row, table.min_col, table.max_col))):
             raise CalculationBlocked(
                 f"active lookup-table edge has no finite table bounds: {consumer_address} -> {reference_text}"
@@ -2366,11 +2395,14 @@ def _emit_node(
     geometry_operand: bool = False,
     index_operand: bool = False,
     match_vector: bool = False,
+    text_owner: Callable[[], str] | None = None,
+    singleton_lookup_name: Callable[[str, str], bool] | None = None,
 ) -> str:
     emit = partial(_emit_node, sheet=sheet, owner=owner, resolve_reference=resolve_reference,
                    resolve_name=resolve_name, resolve_worksheet_reference=resolve_worksheet_reference,
                    resolve_aggregate_reference=resolve_aggregate_reference, resolve_metadata_column=resolve_metadata_column,
-                   resolve_criteria_name=resolve_criteria_name, resolve_geometry_name=resolve_geometry_name)
+                   resolve_criteria_name=resolve_criteria_name, resolve_geometry_name=resolve_geometry_name,
+                   text_owner=text_owner, singleton_lookup_name=singleton_lookup_name)
     kind = node[0]
     if logical_operand and (kind in {"name", "reference"} or node[:2] == ("call", "INDIRECT")):
         expression = emit(node, worksheet_operand=worksheet_operand)
@@ -2503,6 +2535,11 @@ def _emit_node(
         ]
         if name == "IF" and len(emitted) == 2:
             emitted.append("runtime.literal(False)")
+        if name == "VLOOKUP":
+            kind, table = args[1][:2]
+            if (kind == "reference" and table.single
+                    or kind == "name" and singleton_lookup_name is not None and singleton_lookup_name(table, sheet)):
+                emitted[1] = f"runtime.table_view([[{emitted[1]}]])"
         if name == "INDIRECT":
             lookup = "runtime.lookup_name(values, target)"
             if match_vector:
@@ -2524,6 +2561,10 @@ def _emit_node(
             call_args += ", keep_vector=True"
         if name in {"YEAR", "DAY", "DATE"}:
             return f"runtime.date_function({name!r}, {call_args}, epoch=values.get('__criteria_epoch__'))"
+        if name.lower() in TEXT_ARITY:
+            location = text_owner() if text_owner is not None else repr(owner)
+            return (f"runtime.text_function({name!r}, {call_args}, "
+                    f"version=values.get('__text_compatibility_version__', 1), owner={location})")
         if name == "MATCH":
             call_args += ", epoch=values.get('__criteria_epoch__')"
         if (error_handler and criteria_operand == "COUNT" and args[0][0] == "reference"
@@ -2564,6 +2605,8 @@ def compile_formula_function(
     resolve_criteria_name: Callable[[str, str, str], str] | None = None,
     resolve_geometry_name: Callable[[str, str], CellRange | None] | None = None,
     array_formula: bool = False,
+    text_owner: Callable[[], str] | None = None,
+    singleton_lookup_name: Callable[[str, str], bool] | None = None,
 ) -> str:
     """Return Python source for a direct formula expression over named variables.
 
@@ -2600,7 +2643,8 @@ def compile_formula_function(
                             resolve_aggregate_reference=resolve_aggregate_reference or direct_aggregate_reference,
                             resolve_metadata_column=resolve_metadata_column, resolve_criteria_name=resolve_criteria_name,
                             resolve_geometry_name=resolve_geometry_name,
-                            aggregate_operand="array_formula" if array_formula else None)
+                            singleton_lookup_name=singleton_lookup_name,
+                            aggregate_operand="array_formula" if array_formula else None, text_owner=text_owner)
     parameters = ", ".join(("values", *index_parameters))
     # A worksheet formula returns values, even when its selected branch is a
     # single-cell reference. Keep range references intact as lists for the
