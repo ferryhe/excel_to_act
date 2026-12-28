@@ -65,6 +65,7 @@ def action_catalog(root: Path, data: dict) -> list[dict]:
         ("step3-submit", 3, "提交设计报告", "用当前设计草稿生成待审核的第 3 步报告。", [], "提交新设计会使下游审批及已生效的交付失效。"),
         ("calculation-plan", 0, "运行计算分类", "按已批准的设计对本体中的计算对象分类，列出优化建议和未解风险。", [], None),
         ("step4-generate", 4, "生成 Python 模型", "按已确认的设计检查接口、执行计划和独立模型。", [], "新模型需要重新审核和验证。"),
+        ("step4-numeric-preview", 4, "Formualizer 数值试算", "对比已批准目标的数值，仅供预览。审批和生成继续使用 Python 追踪。", [], None),
         ("step5-baseline", 5, "用 Excel 对比保存情景", "仅核对工作簿保存情景。正式审核和交付还需要经确认的完整变化场景矩阵。", [], "将打开本机 Microsoft Excel 重新计算私有副本。"),
         ("step5-variations", 5, "用 Excel 验证场景矩阵", "逐一运行已确认的完整场景矩阵，对比 Python 和原生 Excel 的结果。", [], "需要本机 Microsoft Excel。场景较多时可能耗时较长。"),
         ("step6-candidate", 6, "准备交付候选包", "使用已确认的场景对比报告运行独立包，并送交审核。", [
@@ -602,6 +603,8 @@ def run_action(root: Path, data: dict, action: str, fields: dict, design: dict |
         return run_batch_trial(root, int(values["workers"]), log)
     if action == "step4-generate":
         return _generate(root, log)
+    if action == "step4-numeric-preview":
+        return discover_active_trace(root, formualizer_preview=True)
     if action == "step5-baseline":
         return _baseline(root, log)
     if action == "step5-variations":

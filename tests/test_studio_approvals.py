@@ -374,6 +374,24 @@ def test_approval_lifecycle_in_browser(tmp_path, monkeypatch):
             page.click('.guide-next [data-action="stage"]')
             assert page.inner_text("#main h1") == "5 · 生成模型"
             assert "审批编号" not in page.inner_text("#main .heading")
+            from excel_to_act import formualizer_engine as native
+
+            with monkeypatch.context() as patch:
+                def absent():
+                    raise native.PinUnavailable("Formualizer test wheel is absent")
+
+                patch.setattr(native, "probe", absent)
+                before_preview = (root / workflow.MANIFEST_NAME).read_bytes()
+                page.click(".stage-extras > summary")
+                page.get_by_role("button", name="Formualizer 数值试算").click()
+                page.click("#action-form .primary")
+                pw.expect(page.locator("#dialog")).to_contain_text("已回退到 Python")
+                pw.expect(page.locator("#dialog")).to_contain_text("Formualizer test wheel is absent")
+                page.get_by_text("查看目标值", exact=True).click()
+                pw.expect(page.locator("#dialog pre")).to_contain_text('"python": 20')
+                page.locator('#dialog [data-action="close"]').click()
+                assert (root / workflow.MANIFEST_NAME).read_bytes() == before_preview
+                assert not (root / "stage4" / "discovery").exists()
             run("step4-generate")
             assert "报告沿用审批编号 4，对应工作台第 5 步。" in page.inner_text("#main .heading")
             assert "个生成的公式实现" in page.inner_text("#code-statistics")

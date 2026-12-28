@@ -468,6 +468,8 @@ const studioStrings: Record<string, string> = {
   "用当前设计草稿生成待审核的第 3 步报告。": "Generate the Stage 3 report from the current draft for review.",
   "提交新设计会使下游审批及已生效的交付失效。": "Submitting a new design invalidates later approvals and active delivery.",
   "生成 Python 模型": "Generate Python model",
+  "Formualizer 数值试算": "Formualizer numerical preview",
+  "对比已批准目标的数值，仅供预览。审批和生成继续使用 Python 追踪。": "Compare approved target values. Approvals and generation still use Python tracing.",
   "按已确认的设计检查接口、执行计划和独立模型。": "Check the interface, execution plan, and standalone model against the confirmed design.",
   "新模型需要重新审核和验证。": "The new model requires review and validation.",
   "用 Excel 对比保存情景": "Reconcile saved scenario in Excel",

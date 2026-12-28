@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 from openpyxl import Workbook
 import pytest
+from excel_to_act import formualizer_engine as adapter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 try:
-    from tools.research.issue93 import formualizer_engine as adapter
     from tools.research.issue93.engines import child
     from tools.research.issue93.fixture import WORKBOOK, create_workbook, make_workload, write_json
     from tools.research.issue93.reconcile import compare, expected_rows

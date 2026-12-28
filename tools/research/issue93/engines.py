@@ -7,9 +7,9 @@ import platform
 import sys
 from time import perf_counter
 
-from tools.research.issue92.catalog import read_json, sha256
+from excel_to_act import formualizer_engine
 
-from . import formualizer_engine
+from tools.research.issue92.catalog import read_json, sha256
 from .fixture import INPUTS, TARGETS, WORKBOOK, digest, target_addresses, write_json
 from .reconcile import EXCEL_ERRORS, result_row
 
@@ -22,11 +22,6 @@ BOUNDARY = "set_ordered_editable_inputs_and_return_all_formula_targets.v1"
 THREAD_LIMITS = dict.fromkeys(
     ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "RAYON_NUM_THREADS"), "1"
 )
-ERROR_KINDS = {"Null": "#NULL!", "Div": "#DIV/0!", "Value": "#VALUE!", "Ref": "#REF!",
-               "Name": "#NAME?", "Num": "#NUM!", "Na": "#N/A", "Spill": "#SPILL!", "Calc": "#CALC!",
-               "Circ": "#CIRC!", "Error": "#ERROR!", "NImpl": "#N/IMPL!", "Cancelled": "#CANCELLED!"}
-
-
 def version_for(engine):
     try:
         return version(engine)
@@ -38,7 +33,7 @@ def normalize(value, engine):
     if hasattr(value, "item") and getattr(value, "size", 1) == 1:
         value = value.item()
     if engine == "formualizer" and isinstance(value, dict) and value.get("type") == "Error":
-        return {"excel_error": ERROR_KINDS[value["kind"]]}
+        return {"excel_error": formualizer_engine.ERROR_KINDS[value["kind"]]}
     if engine == "pycel" and isinstance(value, str) and value in EXCEL_ERRORS:
         # shortcut: Pycel exposes bare error strings; this frozen workbook never returns error-like text.
         return {"excel_error": value}

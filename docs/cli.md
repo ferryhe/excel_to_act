@@ -271,6 +271,15 @@ Prepare `IMPLEMENTATION_INPUT.json` after discovery. Use `schema_version` `step4
 
 Step 4 generates modular bundles only. Discovery uses the source formulas and raw literals without calling Excel or reading formula caches. Unsupported active formulas, cycles, unresolved references and unbound inputs block generation. Return to Step 3 for scope or mapping changes. After a new discovery, refresh the implementation binding and repeat preflight. Normally omit `--trace` so generation uses the latest passing discovery bound by that preflight.
 
+For a numerical comparison of the approved saved scenario, optionally install the pinned binary wheel and run the read-only preview.
+
+```powershell
+python -m pip install --only-binary=:all: formualizer==0.18.0
+excel-to-act step4 discover --workflow WORKFLOW_DIR --formualizer-preview
+```
+
+The preview checks Python's active path first and compares both engines on the same workbook, resolved target cells and captured external values. It reports the source and approved design hashes, the capture hash if applicable, the engine and version, and any fallback to Python. An exit code of 0 means the target values agree. Differences, fallback, and Python discovery blockers return 1. Use regular discovery to save Python trace evidence for generation.
+
 Review `generation_report.json/.md`, the manifest-listed bundle files and the isolated smoke result. The generated entry point runs with the Python standard library and bundled files, without the workbook or project package. Step 5 starts after the two Stage 4 decisions and independently checks numerical agreement.
 
 ### Exploring new input combinations

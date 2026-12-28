@@ -415,6 +415,25 @@ def test_step4_generation_runs_only_through_current_modular_preflight(
             capture = external_inputs.capture_external_inputs(workflow)
         assert capture["status"] == "pass", capture
         capture_artifact_hash = _sha(Path(capture["artifact"]))
+        if rate_file_mode:
+            # The capture replaces source formulas. Reuse this approved workflow
+            # to verify the optional engine receives the same typed formula cuts.
+            from types import SimpleNamespace
+
+            from excel_to_act import formualizer_engine as native
+
+            cuts = {}
+            with monkeypatch.context() as patch:
+                patch.setattr(native, "probe", object)
+                patch.setattr(native, "load", lambda _kind, path: SimpleNamespace(
+                    set_value=lambda sheet, row, col, value: cuts.update({(sheet, row, col): value}),
+                    evaluate_cells=lambda targets: [3 + cuts["Rates", 2, 2] for _ in targets],
+                ))
+                preview = discover_active_trace(workflow, formualizer_preview=True)
+            assert preview["status"] == "match", preview
+            assert preview["external_capture_sha256"] == capture_artifact_hash
+            assert cuts == {("Rates", 2, 2): 3, ("Rates", 3, 2): 4}
+            assert not (workflow / "stage4" / "discovery").exists()
     else:
         def unexpected_capture(*args, **kwargs):
             pytest.fail("saved-only discovery must never call Excel")

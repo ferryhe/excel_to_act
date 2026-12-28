@@ -882,12 +882,16 @@ def step4_plan(
 
 
 @step4_app.command("discover")
-def step4_discover(workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False)) -> None:
+def step4_discover(
+    workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+    formualizer_preview: bool = typer.Option(False, "--formualizer-preview",
+                                           help="Compare numbers with Formualizer without saving discovery evidence."),
+) -> None:
     """Discover the approved target closure from formula text and raw source values; do not call Excel."""
     _reject_upstream_write(workflow)
-    result = discover_active_trace(workflow)
+    result = discover_active_trace(workflow, formualizer_preview=formualizer_preview)
     _emit_json(result)
-    if result.get("status") != "pass":
+    if result.get("status") != ("match" if formualizer_preview else "pass"):
         raise typer.Exit(code=1)
 
 

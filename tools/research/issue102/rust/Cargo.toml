@@ -1,0 +1,17 @@
+[package]
+name = "excel-issue102-read-probe"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+formualizer-common = { path = "../upstream/crates/formualizer-common", features = ["serde"] }
+formualizer-parse = { path = "../upstream/crates/formualizer-parse" }
+formualizer-eval = { path = "../upstream/crates/formualizer-eval", default-features = false, features = ["system-clock"] }
+formualizer-workbook = { path = "../upstream/crates/formualizer-workbook", default-features = false, features = ["xlsx-recalc", "system-clock"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+
+[profile.release]
+opt-level = 2
+lto = false
+codegen-units = 16
