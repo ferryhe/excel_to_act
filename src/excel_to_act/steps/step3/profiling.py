@@ -13,7 +13,7 @@ from openpyxl.formula.tokenizer import Tokenizer, TokenizerError
 from openpyxl.formula.translate import TranslatorError
 from openpyxl.utils.cell import get_column_letter, range_boundaries
 
-from excel_to_act.references import A1Translator
+from excel_to_act.references import A1Translator, conditional_operands, static_range
 from excel_to_act.steps.step3 import workflow
 from excel_to_act.steps.step3.offset_candidates import check_selector_evidence, offset_calls, verify_offset_geometry
 
@@ -363,6 +363,8 @@ def _build_source_candidate_trace(
                 unsupported_by_formula[_address_key(location.sheet_name, location.address)].append(item.description)
 
         array_anchors, array_followers = _inventory_arrays(inventory, all_cells)
+        conditional_columns: dict[str, dict[int, list[tuple[int, str]]]] = {}
+        conditional_frontiers = {}
         formula_records: dict[str, dict[str, Any]] = {}
         raw_reached: set[str] = set()
         other_sources: set[str] = set()
@@ -510,6 +512,36 @@ def _build_source_candidate_trace(
                           1_048_576 if max_row is None else max_row)
             visit_extent(canonical_sheet, bounds, formula_address, reference, reference_text)
 
+        def visit_conditional_extent(area, formula_address, reference_text):
+            sheet = area.sheet.casefold()
+            if sheet not in sheet_names or sheet in ignored:
+                category = "ignored_sheet_boundary" if sheet in ignored else "unresolved_reference_sheet"
+                unknown(formula_address, category, reference_text)
+                return
+            if sheet not in conditional_columns:
+                columns = defaultdict(list)
+                for key in sorted(all_cells.keys() | array_followers.keys()):
+                    candidate_sheet, local = key.rsplit("!", 1)
+                    if candidate_sheet != sheet or (
+                            key not in array_followers and key not in raw_candidate_coordinates
+                            and all_cells[key][1].get("kind") == "blank"):
+                        continue
+                    col, row, _end_col, _end_row = range_boundaries(local)
+                    columns[col].append((row, key))
+                conditional_columns[sheet] = columns
+            extent_key = (sheet, area.min_row, area.min_col, area.max_row, area.max_col)
+            if extent_key in conditional_frontiers:
+                for key in conditional_frontiers[extent_key]:
+                    visit_coordinate(key, from_formula=formula_address, reference=reference_text)
+                return
+            frontier = conditional_frontiers[extent_key] = []
+            for col in range(area.min_col, area.max_col + 1):
+                for row, key in conditional_columns[sheet].get(col, ()):
+                    if area.min_row <= row <= area.max_row:
+                        reason = visit_coordinate(key, from_formula=formula_address, reference=reference_text)
+                        if reason == "scope_frontier":
+                            frontier.append(key)
+
         def visit_extent(canonical_sheet: str, bounds: tuple[int, int, int, int], formula_address: str,
                          reference: str, reference_text: str, *, offset: bool = False) -> set[str]:
             nonlocal truncated, offset_visit_budget
@@ -603,6 +635,12 @@ def _build_source_candidate_trace(
             track_dynamic_sites = bool(selector_domains) and "offset(" in formula.casefold()
             calls = offset_calls(formula, sheet, sheet_names, selector_domains) if track_dynamic_sites else {}
             _record_formula_semantic_unknowns(formula, address, unknown, calls, track_dynamic_sites)
+            conditional, conditional_names = {}, set()
+            for operand in conditional_operands(formula):
+                if area := static_range(operand, sheet):
+                    conditional[area.address.casefold()] = (area, operand)
+                else:
+                    conditional_names.add(operand.casefold())
             scoped_unbounded_operands = _unbounded_a1_range_operands(formula) if model_scope is not None else []
             for diagnostic in unsupported_by_formula.get(address_key, []):
                 if model_scope is not None and any(operand in diagnostic for operand in scoped_unbounded_operands):
@@ -618,9 +656,21 @@ def _build_source_candidate_trace(
                 elif array["missing_extent_coordinates"]:
                     unknown(f"{sheet}!{local}", "array_geometry_incomplete", array["array_ref"])
             for node in edges_by_formula.get(address_key, []):
-                visit_reference(node, f"{sheet}!{local}")
+                if node.kind == "name" and node.metadata.get("name", "").casefold() in conditional_names:
+                    location = node.source_location
+                    local = node.metadata.get("address")
+                    if location and isinstance(local, str) and location.sheet_name:
+                        if area := static_range(local, location.sheet_name):
+                            visit_conditional_extent(area, address, node.label)
+                            continue
+                if node.label.casefold() not in conditional:
+                    visit_reference(node, address)
+            for area, operand in conditional.values():
+                visit_conditional_extent(area, address, operand)
+            conditional_addresses = {text for _area, text in conditional.values()}
             for operand in scoped_unbounded_operands:
-                visit_reference(SimpleNamespace(kind="range", label=operand, metadata={}), f"{sheet}!{local}")
+                if operand not in conditional_addresses:
+                    visit_reference(SimpleNamespace(kind="range", label=operand, metadata={}), address)
             for call_index, call in calls.items():
                 site = f"OFFSET (token {call_index})"
                 ranges: list[dict[str, Any]] = []

@@ -508,7 +508,7 @@ def test_exact_case_rechecks_execution_refinement_against_its_own_trace(
         def close(self):
             self.workbook.close()
 
-    def compile_checked(plan, *_args):
+    def compile_checked(plan, *_args, **_kwargs):
         if plan["variables"]["projection"]["equation_segments"][0]["execution"] != "vectorized":
             raise CalculationBlocked("same-year dependency inside an atomic recurrence group")
         return {}
@@ -518,8 +518,9 @@ def test_exact_case_rechecks_execution_refinement_against_its_own_trace(
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.verify_native_case_producer",
                         lambda *_: None)
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.validate_family_coverage", lambda *_: None)
-    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle._augment_literal_sources", lambda *args: args[4])
-    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle._named_bindings", lambda *_: {})
+    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle._augment_literal_sources",
+                        lambda *args, **_kwargs: args[4])
+    monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle._named_bindings", lambda *_args, **_kwargs: {})
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle._formula_cell_bindings", lambda *_: {})
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.compile_mapped_families", compile_checked)
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.render_trace_driver", lambda *_: "driver")

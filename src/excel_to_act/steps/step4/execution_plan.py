@@ -5,6 +5,8 @@ from collections import defaultdict
 
 from openpyxl.utils.cell import get_column_letter
 
+from excel_to_act.steps.step4.modular_runtime import CONDITIONAL_AGGREGATES, criteria_range_operand
+
 
 def _predicate(node):
     # Limit proofs to deterministic, case-insensitive named text comparisons.
@@ -45,16 +47,20 @@ def execution_plan(programs, calls, names, targets):
 
     def visit(node, guards=(), eager=True, flatten=False):
         kind = node[0]
-        if kind == "reference":
+        if kind in {"reference", "columns"}:
             ref = node[1]
             for col in range(ref.min_col, ref.max_col + 1):
                 prefix = f"{ref.sheet.casefold()}!{get_column_letter(col)}"
-                for row in range(ref.min_row, ref.max_row + 1):
-                    dep = slots.get(f"{prefix}{row}")
-                    if dep is not None:
-                        read(calls[dep][1], guards)
-                        if eager and (flatten or (ref.min_col == ref.max_col and ref.min_row == ref.max_row)):
-                            required[slot].append(dep)
+                if ref.max_row - ref.min_row + 1 == 1_048_576:
+                    for owner in columns[prefix]:
+                        read(owner, guards)
+                else:
+                    for row in range(ref.min_row, ref.max_row + 1):
+                        dep = slots.get(f"{prefix}{row}")
+                        if dep is not None:
+                            read(calls[dep][1], guards)
+                            if eager and (flatten or ref.single):
+                                required[slot].append(dep)
         elif kind == "name":
             for owner in named.get(node[1].casefold(), ()):
                 read(owner, guards)
@@ -97,6 +103,9 @@ def execution_plan(programs, calls, names, targets):
                     for owner in candidates:
                         read(owner, ())
             for i, arg in enumerate(args):
+                if op in CONDITIONAL_AGGREGATES and criteria_range_operand(op, i):
+                    visit(arg, guards, False)
+                    continue
                 aggregate = op in ("SUM", "SUMPRODUCT", "MIN", "MAX")
                 always = aggregate or (
                     i == 0 and op in ("IFERROR", "IFNA", "AND", "OR", "VLOOKUP", "MATCH"))

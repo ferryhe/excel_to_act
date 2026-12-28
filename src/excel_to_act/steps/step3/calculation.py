@@ -23,7 +23,7 @@ from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.utils.cell import column_index_from_string, get_column_letter, range_boundaries
 
 from excel_to_act.ingest.shared_formulas import SharedFormulaError, load_formula_workbook
-from excel_to_act.references import CellRange, a1_reference
+from excel_to_act.references import CellRange, a1_columns, a1_reference, populated_columns, static_name_definition
 from excel_to_act.steps.native_policy import has_native_macro_policy, require_xlm_free_workbook
 
 _FORMULA_CACHE_POLICY = "Formula cells are evaluated from formula text; data_only formula caches are never loaded."
@@ -98,6 +98,8 @@ class _Parser:
                 reference = a1_reference(left, self.sheet)
                 if reference:
                     left_node = self._reference_node(*reference)
+                elif columns := a1_columns(left, self.sheet):
+                    left_node = ("columns", *columns) if self.keep_anchors else ("columns", columns[0])
                 elif any(character in left for character in "[]!:"):
                     left_node = ("unsupported_reference", left)
                 else:
@@ -209,6 +211,7 @@ class FormulaEvaluator:
         self.name_stack: list[str] = []
         self.array_cells: dict[tuple[str, int, int], dict[str, Any]] = {}
         self.array_results: dict[tuple[str, int, int], list[list[Any]]] = {}
+        self._conditional_columns: dict[str, dict[int, set[int]]] = {}
         self.external_overrides: dict[tuple[str, int, int], dict[str, Any]] = {}
         for address, record in (external_overrides or {}).items():
             reference = _parse_reference(address, "")
@@ -390,12 +393,16 @@ class FormulaEvaluator:
             return [item for row in value for item in (row if isinstance(row, list) else [row])]
         return [value]
 
-    def _name(self, name: str, current_sheet: str) -> Any:
-        qualified_local = None
-        if current_sheet in self.workbook.sheetnames:
-            qualified_local = self.workbook[current_sheet].defined_names.get(name)
-        definition = qualified_local or self.workbook.defined_names.get(name)
-        scope = current_sheet if qualified_local else "workbook"
+    def _name(self, name: str, current_sheet: str, *, criteria_operand: bool = False) -> Any:
+        if criteria_operand:
+            sheet = self.sheet_names.get(current_sheet.casefold(), current_sheet)
+            definition, scope = static_name_definition(self.workbook, sheet, name)
+        else:
+            qualified_local = None
+            if current_sheet in self.workbook.sheetnames:
+                qualified_local = self.workbook[current_sheet].defined_names.get(name)
+            definition = qualified_local or self.workbook.defined_names.get(name)
+            scope = current_sheet if qualified_local else "workbook"
         if definition is None:
             return ExcelError("#NAME?")
         marker = f"{scope}!{name}" if scope != "workbook" else name
@@ -408,6 +415,8 @@ class FormulaEvaluator:
             raise CalculationBlocked(f"defined name {marker} refers to an external workbook")
         definition_text = text[1:] if text.startswith("=") else text
         reference = _parse_reference(definition_text, current_sheet)
+        if reference is None and criteria_operand and (columns := a1_columns(definition_text, current_sheet)):
+            reference = columns[0]
         self.names.setdefault(marker, {"name": name, "scope": scope, "definition": text,
                                        "destination": reference.address if reference else None})
         if reference is not None:
@@ -418,15 +427,16 @@ class FormulaEvaluator:
         finally:
             self.name_stack.pop()
 
-    def _evaluate(self, node: Any, sheet: str, owner: str, *, aggregate_operand: bool = False) -> Any:
+    def _evaluate(self, node: Any, sheet: str, owner: str, *, aggregate_operand: bool = False,
+                  criteria_operand: bool = False) -> Any:
         kind = node[0]
         if kind == "literal":
             return node[1]
-        if kind == "reference":
+        if kind == "reference" or kind == "columns" and criteria_operand:
             return node[1]
         if kind == "name":
-            return self._name(node[1], sheet)
-        if kind == "unsupported_reference":
+            return self._name(node[1], sheet, criteria_operand=criteria_operand)
+        if kind in {"unsupported_reference", "columns"}:
             raise CalculationBlocked(f"{owner}: unsupported or external reference syntax {node[1]!r}")
         if kind == "range":
             left = self._evaluate(node[1], sheet, owner)
@@ -445,7 +455,8 @@ class FormulaEvaluator:
                                         "selected_range": result.address})
             return result
         if kind == "call":
-            return self._call(node[1], node[2], sheet, owner, aggregate_operand=aggregate_operand)
+            return self._call(node[1], node[2], sheet, owner, aggregate_operand=aggregate_operand,
+                              criteria_operand=criteria_operand)
         if kind == "unary":
             value = self._scalar(self._evaluate(node[2], sheet, owner, aggregate_operand=aggregate_operand))
             if isinstance(value, ExcelError):
@@ -486,7 +497,60 @@ class FormulaEvaluator:
             record["site"] = self._branch_sites[id(args)]
         self.branches.append(record)
 
-    def _call(self, name: str, args: list[Any], sheet: str, owner: str, *, aggregate_operand: bool) -> Any:
+    def _criteria_range(self, reference: CellRange):
+        from excel_to_act.steps.step4.modular_runtime import CriteriaRange
+
+        sheet = self.sheet_names.get(reference.sheet.casefold())
+        if sheet is None:
+            raise CalculationBlocked(f"worksheet not found in source workbook: {reference.sheet}")
+        worksheet = self.workbook[sheet]
+        height = reference.max_row - reference.min_row + 1
+        width = reference.max_col - reference.min_col + 1
+        positions = None
+        if height == 1_048_576:
+            if sheet not in self._conditional_columns:
+                self._conditional_columns[sheet] = populated_columns(worksheet)
+            columns = self._conditional_columns[sheet]
+            positions = {(row - 1) * width + col - reference.min_col
+                         for col in range(reference.min_col, reference.max_col + 1)
+                         for row in columns.get(col, ())}
+
+        def read(position):
+            if positions is not None and position not in positions:
+                return None
+            row_offset, col_offset = divmod(position, width)
+            row, col = reference.min_row + row_offset, reference.min_col + col_offset
+            key = self._key(sheet, row, col)
+            cell = worksheet._cells.get((row, col))
+            if (positions is None and (cell is None or cell.value is None) and key not in self.array_cells
+                    and key not in self.external_overrides):
+                # Keep the dependency without inventing a raw source input for an unstored blank.
+                address = self._address(sheet, row, col)
+                self._record_edge(address)
+                self.cells.setdefault(address, {"sheet": sheet, "address": address, "role": "structural_blank",
+                                                "formula": None, "value": None})
+                return None
+            return self.evaluate_cell(sheet, row, col)
+
+        return CriteriaRange((height, width), read, positions)
+
+    def _call(self, name: str, args: list[Any], sheet: str, owner: str, *, aggregate_operand: bool,
+              criteria_operand: bool = False) -> Any:
+        if name in {"COUNTIF", "COUNTIFS", "SUMIFS", "AVERAGEIFS"}:
+            from excel_to_act.steps.step4.modular_runtime import criteria_range_operand, reduce_criteria
+
+            first = 1 if name in {"SUMIFS", "AVERAGEIFS"} else 0
+            if ((name == "COUNTIF" and len(args) != 2)
+                    or len(args) < first + 2 or len(args) > first + 254 or (len(args) - first) % 2):
+                return ExcelError("#VALUE!")
+            ranges, criteria = [], []
+            for index, arg in enumerate(args):
+                if criteria_range_operand(name, index):
+                    value = self._evaluate(arg, sheet, owner, criteria_operand=True)
+                    ranges.append(self._criteria_range(value) if isinstance(value, CellRange) else value)
+                else:
+                    criteria.append(self._scalar(self._evaluate(arg, sheet, owner)))
+            return reduce_criteria(name, ranges, criteria, ExcelError, epoch=self.workbook.epoch)
         if name == "PV" and len(args) == 3:
             values = [self._scalar(self._evaluate(a, sheet, owner)) for a in args]
             numbers = []
@@ -514,7 +578,8 @@ class FormulaEvaluator:
             selected = 1 if _truthy(condition) else (2 if len(args) == 3 else None)
             self._record_branch(owner, "IF", args, selected, condition=_json_value(condition))
             return False if selected is None else self._evaluate(args[selected], sheet, owner,
-                                                                 aggregate_operand=aggregate_operand)
+                                                                 aggregate_operand=aggregate_operand,
+                                                                 criteria_operand=criteria_operand)
         if name in {"IFERROR", "IFNA", "_XLFN.IFNA"}:
             name = name.removeprefix("_XLFN.")
             if len(args) != 2:
@@ -1183,7 +1248,8 @@ def calculate_gp(workbook_path: Path, baseline_path: Path, out_dir: Path, *, tar
             if match is None:
                 continue
             column, row = column_index_from_string(match.group(1)), int(match.group(2))
-            if not (9 <= row <= 115 and 2 <= column <= 82) or record.get("role") == "source_value":
+            if (not (9 <= row <= 115 and 2 <= column <= 82)
+                    or record.get("role") in {"source_value", "structural_blank"}):
                 continue
             expected_formula = expected_formulas[row - 9][column - 2]
             expected_value = expected_values[row - 9][column - 2]
@@ -1213,7 +1279,8 @@ def calculate_gp(workbook_path: Path, baseline_path: Path, out_dir: Path, *, tar
                              "lookups": len(evaluator.lookups), "branches": len(evaluator.branches),
                              "dynamic_ranges": len(evaluator.dynamic_ranges),
                              "source_value_cells": sum(item["role"] == "source_value" for item in evaluator.cells.values()),
-                             "calculated_formula_cells": sum(item["role"] != "source_value" for item in evaluator.cells.values())}}
+                             "calculated_formula_cells": sum(item["role"] not in {"source_value", "structural_blank"}
+                                                             for item in evaluator.cells.values())}}
         trace = {"schema_version": "gp.active_trace.v1", "source_path": str(source), "source_sha256": source_hash,
                  "cells": sorted(evaluator.cells.values(), key=lambda item: item["address"]),
                  "discovery_order": list(evaluator.cells),

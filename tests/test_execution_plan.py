@@ -52,6 +52,32 @@ def test_postorder_keeps_fallback_and_dynamic_table_columns_lazy():
     assert execution_plan(programs, calls, {}, {"Out": "result"})[0] == [0, 1, 2]
     programs["s!B1"] = ("call", "VLOOKUP", [("literal", 0), area, ("literal", 1)])
     assert execution_plan(programs, calls, {}, {"Out": "result"})[0] == [2]
+    programs["s!B1"] = ("call", "OFFSET", [area, ("literal", 1), ("literal", 0)])
+    assert execution_plan(programs, calls, {}, {"Out": "result"})[0] == [2]
+
+
+def test_conditional_sum_demands_only_matching_result_slots():
+    selector = "active"
+    keys = ["active", "other"]
+    values = [10, runtime.PendingFormula(3)]
+
+    def result(position):
+        return runtime.literal(values[position])
+
+    arguments = [
+        lambda: runtime.CriteriaRange((2, 1), result),
+        lambda: runtime.CriteriaRange((2, 1), keys.__getitem__),
+        lambda: selector,
+    ]
+    assert runtime.conditional_aggregate("SUMIFS", *arguments) == 10
+    selector = "other"
+    with pytest.raises(runtime.FormulaRequired) as pending:
+        runtime.conditional_aggregate("SUMIFS", *arguments)
+    assert pending.value.args == (3,)
+    values[1] = runtime.ExcelError("#N/A")
+    assert runtime.conditional_aggregate("SUMIFS", *arguments) == runtime.ExcelError("#N/A")
+    selector = "active"
+    assert runtime.conditional_aggregate("SUMIFS", *arguments) == 10
 
 
 def test_invariants_do_not_cross_requests_or_skip_pending_values():

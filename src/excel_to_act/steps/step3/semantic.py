@@ -9,6 +9,7 @@ from typing import Any
 from openpyxl.utils.cell import column_index_from_string, get_column_letter, range_boundaries
 
 from excel_to_act.ingest.shared_formulas import load_formula_workbook
+from excel_to_act.references import a1_columns
 from excel_to_act.steps.step3 import workflow
 
 
@@ -864,7 +865,10 @@ def _validate_reference_resolution(value: Any, variables: dict[str, dict[str, An
         if key in seen_names:
             raise ValueError(f"duplicate named reference: {scope}!{item['name']}")
         seen_names.add(key)
-        sheet, local, dimensions = _validate_source_ref(item["source_ref"], f"named reference {item['name']}")
+        source_ref = item["source_ref"]
+        if item["kind"] == "range" and (columns := a1_columns(source_ref, "")) and columns[0].sheet:
+            source_ref = columns[0].address
+        sheet, local, dimensions = _validate_source_ref(source_ref, f"named reference {item['name']}")
         if item["kind"] == "scalar":
             if item.get("variable_id") not in variables:
                 raise ValueError(f"named scalar {item['name']} needs a known variable_id")
@@ -897,7 +901,7 @@ def _validate_reference_resolution(value: Any, variables: dict[str, dict[str, An
                 blank_inputs = table_binding["source_blank_inputs"]
                 if not isinstance(blank_inputs, list) or not blank_inputs:
                     raise ValueError(f"named range {item['name']} source_blank_inputs must be a non-empty list")
-                table_sheet, table_local, _ = _validate_source_ref(item["source_ref"],
+                table_sheet, table_local, _ = _validate_source_ref(source_ref,
                                                                    f"named range {item['name']}")
                 table_bounds = range_boundaries(table_local.replace("$", ""))
                 seen_blanks: set[tuple[str, str]] = set()
@@ -929,7 +933,7 @@ def _validate_reference_resolution(value: Any, variables: dict[str, dict[str, An
                 raise ValueError(f"dynamic name {item['name']} needs explicit source bindings")
         else:
             raise ValueError(f"named reference {item['name']} has unsupported kind {item['kind']!r}")
-        normalized_names.append(dict(item))
+        normalized_names.append({**item, "source_ref": source_ref})
 
     normalized_ranges: list[dict[str, Any]] = []
     seen_ranges: set[tuple[str, str, str, str]] = set()

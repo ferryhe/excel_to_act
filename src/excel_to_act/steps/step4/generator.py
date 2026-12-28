@@ -423,6 +423,11 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
                 continue
             if role == "external_boundary_input":
                 continue
+            if role == "structural_blank":
+                cell = workbook[sheet][address.rsplit("!", 1)[1]]
+                if cell.value is not None or record.get("value") is not None or record.get("formula") is not None:
+                    raise ValueError(f"structural blank differs from source workbook: {address}")
+                continue
             if role not in {"calculated_formula", "calculated_array_formula"}:
                 raise ValueError(f"unrecognized trace cell role at {address}: {role}")
             source_cell = workbook[sheet][address.rsplit("!", 1)[1]]

@@ -364,7 +364,7 @@ def _verify_python(bundle: Path, manifest: dict[str, Any],
         if modular_bundle and name == "model.py":
             allowed = allowed | {"concurrent", "multiprocessing", "os"}
         if modular_bundle and name == "modular_runtime.py":
-            allowed = allowed | {"ast"}
+            allowed = allowed | {"ast", "bisect"}
         nodes = list(ast.walk(tree))
         variant_loaders = {node.func.value for node in nodes
                            if variant_loader and isinstance(node, ast.Call)

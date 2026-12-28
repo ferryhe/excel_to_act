@@ -5,6 +5,7 @@ import re
 
 from openpyxl.utils.cell import column_index_from_string, coordinate_from_string
 
+from excel_to_act.references import a1_columns
 from excel_to_act.schemas.step3_ontology import ARITY, BINARY, UNARY, Operation
 from excel_to_act.steps.step3.calculation import CalculationBlocked, CellRange, ExcelError, _parse_reference, _Parser
 
@@ -35,6 +36,9 @@ def formula_program(expression: str, origin: str, *, projection: bool) -> dict:
             return dict(op="literal", value=value)
         if kind == "name":
             return dict(op="name", value=value)
+        if kind == "columns":
+            first, last = rest[0].replace("$", "").upper().split(":")
+            return dict(op="columns", sheet=value.sheet, first=first, last=last)
         if kind == "reference":
             parts = rest[0].split(":")
             cells = [cell(value.sheet, text, len(parts) == 1) for text in parts]
@@ -130,6 +134,11 @@ def lower_program(program: Operation, row: int, sites=None) -> tuple:
         return (op, program.value)
     if op == "error":
         return ("literal", ExcelError(program.value))
+    if op == "columns":
+        columns = a1_columns(f"{program.first}:{program.last}", program.sheet)
+        if columns is None:
+            raise CalculationBlocked(f"invalid whole column at {program.sheet}!{program.first}:{program.last}")
+        return ("columns", columns[0])
     if op in ("cell", "previous"):
         col = column_index_from_string(program.column)
         target = row - 1 if op == "previous" else program.row + (row if program.relative else 0)
