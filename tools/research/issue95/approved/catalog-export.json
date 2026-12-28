@@ -1,0 +1,260 @@
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "sample_id": "workbook:bf2e3a7975d9438440535d9d9063308d29d583a14143628bc3fa0eeff21986a3",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Synthetic two-period claims benchmark",
+        "source_url": "https://github.com/ferryhe/excel_to_act/issues/93",
+        "license": "Apache-2.0",
+        "attribution": "ferryhe/excel_to_act Issue 93",
+        "notice": "Author-created synthetic fixture",
+        "modifications": "Generated in the benchmark; workbook redistribution not requested"
+      }
+    },
+    {
+      "sample_id": "external_data:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "kind": "external_data",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Original modelx dynamic projection inputs",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/BasicTerm_ME_for_Cluster/Projection/_data/_dynamic_inputs",
+        "license": "Published lifelib sample asset; local analysis and aggregate benchmarking only",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    },
+    {
+      "sample_id": "external_data:6c1c24b79c6c5348d9df1ae31f5c05bad726a430b806b064e3105d4c47924a08",
+      "kind": "external_data",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Original modelx serialized objects",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/BasicTerm_ME_for_Cluster/_data/data.pickle",
+        "license": "Published lifelib sample asset; local analysis and aggregate benchmarking only",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    },
+    {
+      "sample_id": "external_data:ef95f7d3f983f592dc928000f7ab1cab498f35ff6fcf53c8b8254fe54a6f675d",
+      "kind": "external_data",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Original modelx workbook input declarations",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/BasicTerm_ME_for_Cluster/_data/iospecs.pickle",
+        "license": "Published lifelib sample asset; local analysis and aggregate benchmarking only",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    },
+    {
+      "sample_id": "reference_code:3de6117490580f162de69ee2887254bb40341b3a5433070e97c8dbf13d3f9575",
+      "kind": "reference_code",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Original projection logic",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/BasicTerm_ME_for_Cluster/Projection/__init__.py",
+        "license": "MIT, original lifelib code",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    },
+    {
+      "sample_id": "reference_code:ea94c6ce0a8f75120fbf5551c708664bce9709f4bf890eed3420788df503e414",
+      "kind": "reference_code",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Original model descriptor",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/BasicTerm_ME_for_Cluster/__init__.py",
+        "license": "MIT, original lifelib code",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    },
+    {
+      "sample_id": "reference_code:77f1a1af5a4480e243fcaab354363c29b9807fe4921024a6defe6e2a8f5b52f4",
+      "kind": "reference_code",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Original modelx serialization version metadata",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/BasicTerm_ME_for_Cluster/_system.json",
+        "license": "MIT, original lifelib code",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    },
+    {
+      "sample_id": "reference_code:41ce9d29d681dd60b0894a5f8248b8028875f23ec1e871854885884c4e9046de",
+      "kind": "reference_code",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Seeded synthetic policy generator",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/generate_model_points_for_cluster.ipynb",
+        "license": "MIT, original lifelib code",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    },
+    {
+      "sample_id": "workbook:a182efd6774c4b429d919bdf95fd90b27865eeae4aab1c8cdd6ddf4f8f0ff6d2",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "10,000 synthetic in-force policy points generated upstream",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/BasicTerm_ME_for_Cluster/model_point_table.xlsx",
+        "license": "Published lifelib sample asset; local analysis and aggregate benchmarking only",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    },
+    {
+      "sample_id": "workbook:1fff7399f7afcb845f59dc3c96243f895e3f05187c88b464e178c51da46dd7b2",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Pinned sample mortality lookup, rate values remain private",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/BasicTerm_ME_for_Cluster/mort_table.xlsx",
+        "license": "Published lifelib sample asset; local analysis and aggregate benchmarking only",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    },
+    {
+      "sample_id": "workbook:b64f5ebdd7ba5696b515ebf035d0cca65b66850aa23278eff1eb275608cb5158",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Pinned external premium lookup, rate values remain private",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/BasicTerm_ME_for_Cluster/premium_table.xlsx",
+        "license": "Published lifelib sample asset; local analysis and aggregate benchmarking only",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    },
+    {
+      "sample_id": "workbook:18deb6c2f07077c2623907cc14bb64d1b52e3fd1e57fff6a99ab85f88021a86b",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Upstream base annual net cashflow snapshot",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/cashflows_seriatim_10K.xlsx",
+        "license": "Published lifelib sample asset; local analysis and aggregate benchmarking only",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    },
+    {
+      "sample_id": "workbook:c14cfbda652107262bd52d8a350012de4c415a24c047f21338538524dbc61ef9",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Upstream lapse stress annual net cashflow snapshot",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/cashflows_seriatim_10K_lapse50.xlsx",
+        "license": "Published lifelib sample asset; local analysis and aggregate benchmarking only",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    },
+    {
+      "sample_id": "workbook:1e0a80ecf07ba764a9aa66ad524ce9673e3ce343cbd693b230053524bb341600",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Upstream mortality stress annual net cashflow snapshot",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/cashflows_seriatim_10K_mort15.xlsx",
+        "license": "Published lifelib sample asset; local analysis and aggregate benchmarking only",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    },
+    {
+      "sample_id": "workbook:b9ee26f561965405ca1e76f1a70b8c2cc22bbbd4bc54ba3ed82a182942d69b00",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Upstream base present value snapshot",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/pv_seriatim_10K.xlsx",
+        "license": "Published lifelib sample asset; local analysis and aggregate benchmarking only",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    },
+    {
+      "sample_id": "workbook:223d1a9c0312f9c5bdba04ee3f70972bd30c67802c3ee3638490fe406fcedcfb",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Upstream lapse stress present value snapshot",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/pv_seriatim_10K_lapse50.xlsx",
+        "license": "Published lifelib sample asset; local analysis and aggregate benchmarking only",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    },
+    {
+      "sample_id": "workbook:148ffc76fd853667c95118d74ea228f034afd9981351a4880dff64e379b0a14d",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates"
+      ],
+      "publication": {
+        "title": "Upstream mortality stress present value snapshot",
+        "source_url": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/lifelib/libraries/cluster/pv_seriatim_10K_mort15.xlsx",
+        "license": "Published lifelib sample asset; local analysis and aggregate benchmarking only",
+        "attribution": "lifelib Developers",
+        "notice": "https://github.com/lifelib-dev/lifelib/blob/7d6bedb9303d727bc4deb33d6c131ed768a46474/LICENSE.txt",
+        "modifications": "Benchmark computes performance and numerical reconciliation aggregates."
+      }
+    }
+  ]
+}

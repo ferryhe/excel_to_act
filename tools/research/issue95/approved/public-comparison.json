@@ -1,0 +1,175 @@
+{
+  "schema": "issue93.synthetic_comparison.v1",
+  "sample": {
+    "sample_id": "workbook:bf2e3a7975d9438440535d9d9063308d29d583a14143628bc3fa0eeff21986a3",
+    "kind": "workbook",
+    "permissions": [
+      "aggregates"
+    ],
+    "publication": {
+      "title": "Synthetic two-period claims benchmark",
+      "source_url": "https://github.com/ferryhe/excel_to_act/issues/93",
+      "license": "Apache-2.0",
+      "attribution": "ferryhe/excel_to_act Issue 93",
+      "notice": "Author-created synthetic fixture",
+      "modifications": "Generated in the benchmark; workbook redistribution not requested"
+    }
+  },
+  "engines": [
+    {
+      "engine": "project",
+      "version": "0.1.0",
+      "total": 5,
+      "pass": 5,
+      "fail": 0,
+      "timeout": 0,
+      "unsupported": 0,
+      "skipped": 0,
+      "reasons": [],
+      "verified_formula_targets": 6,
+      "formula_targets_tested": 6,
+      "code_generation": "project_bundle",
+      "caller_seconds": {
+        "min": 0.00677489978261292,
+        "median": 0.010016749729402363,
+        "max": 0.011333500035107136
+      },
+      "end_to_end_seconds": {
+        "min": 0.9112705998122692,
+        "median": 0.9381790498737246,
+        "max": 0.9617206000257283
+      },
+      "cases_per_second": {
+        "min": 441.1699814277836,
+        "median": 499.24159770171485,
+        "max": 738.0182970133349
+      },
+      "peak_process_tree_bytes": {
+        "min": 65208320,
+        "median": 65515520.0,
+        "max": 69435392
+      },
+      "conversion": {
+        "sample_workbooks": 1,
+        "converted_workbooks": 1
+      }
+    },
+    {
+      "engine": "formualizer",
+      "version": "0.18.0",
+      "total": 5,
+      "pass": 5,
+      "fail": 0,
+      "timeout": 0,
+      "unsupported": 0,
+      "skipped": 0,
+      "reasons": [],
+      "verified_formula_targets": 6,
+      "formula_targets_tested": 6,
+      "code_generation": "not_applicable",
+      "caller_seconds": {
+        "min": 0.0010637997183948755,
+        "median": 0.0011699502356350422,
+        "max": 0.0018239999189972878
+      },
+      "end_to_end_seconds": {
+        "min": 0.4988020998425782,
+        "median": 0.5179265500046313,
+        "max": 0.5545979999005795
+      },
+      "cases_per_second": {
+        "min": 2741.2281919116876,
+        "median": 4281.427769325498,
+        "max": 4700.132847886347
+      },
+      "peak_process_tree_bytes": {
+        "min": 54341632,
+        "median": 54861824.0,
+        "max": 55128064
+      },
+      "conversion": {
+        "sample_workbooks": 1,
+        "converted_workbooks": 1
+      }
+    },
+    {
+      "engine": "formulas",
+      "version": "1.3.4",
+      "total": 5,
+      "pass": 5,
+      "fail": 0,
+      "timeout": 0,
+      "unsupported": 0,
+      "skipped": 0,
+      "reasons": [],
+      "verified_formula_targets": 6,
+      "formula_targets_tested": 6,
+      "code_generation": "not_applicable",
+      "caller_seconds": {
+        "min": 0.005754899932071567,
+        "median": 0.0070852997014299035,
+        "max": 0.007736900355666876
+      },
+      "end_to_end_seconds": {
+        "min": 1.3911719999741763,
+        "median": 1.472253149957396,
+        "max": 4.014530399814248
+      },
+      "cases_per_second": {
+        "min": 646.253637781151,
+        "median": 706.2765398154554,
+        "max": 868.8248377935168
+      },
+      "peak_process_tree_bytes": {
+        "min": 111345664,
+        "median": 111558656.0,
+        "max": 111689728
+      },
+      "conversion": {
+        "sample_workbooks": 1,
+        "converted_workbooks": 1
+      }
+    },
+    {
+      "engine": "pycel",
+      "version": "1.0b30",
+      "total": 5,
+      "pass": 5,
+      "fail": 0,
+      "timeout": 0,
+      "unsupported": 0,
+      "skipped": 0,
+      "reasons": [],
+      "verified_formula_targets": 6,
+      "formula_targets_tested": 6,
+      "code_generation": "not_applicable",
+      "caller_seconds": {
+        "min": 0.027528000064194202,
+        "median": 0.03280759998597205,
+        "max": 0.03902099980041385
+      },
+      "end_to_end_seconds": {
+        "min": 0.8017404000274837,
+        "median": 0.862499549984932,
+        "max": 0.9110871001612395
+      },
+      "cases_per_second": {
+        "min": 128.13613248184816,
+        "median": 152.45523091992897,
+        "max": 181.63324572581368
+      },
+      "peak_process_tree_bytes": {
+        "min": 64675840,
+        "median": 64765952.0,
+        "max": 64970752
+      },
+      "conversion": {
+        "sample_workbooks": 1,
+        "converted_workbooks": 1
+      }
+    }
+  ],
+  "caller_speedups": {
+    "formulas": 0.7073451860968717
+  }
+}
