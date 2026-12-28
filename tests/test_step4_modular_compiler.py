@@ -462,6 +462,22 @@ def _offset_input(variable_id, ref, dimensions):
             }]}
 
 
+def test_exact_vlookup_maps_and_schedules_a_single_cell_table():
+    formula = '=VLOOKUP("s",E3:E3,1,FALSE)'
+    plan, trace = _unsupported_preflight_plan(formula)
+    plan["execution_plan"] = {"passes": [{"pass_id": "answer", "source_family_ids": ["preflight"]}]}
+    plan["variables"][0]["equation_segments"] = [{"segment_id": "answer", "source_family_ids": ["preflight"],
+                                                  "execution": "scalar"}]
+    plan["variables"].append(_offset_input("raw.key", "Main!E3", ()))
+    trace["edges"] = [{"consumer": "Main!B1", "prerequisite": "Main!E3", "relationship": "lookup_table"}]
+    trace["lookups"] = [{"formula_cell": "Main!B1", "function": "VLOOKUP", "table_range": "Main!E3",
+                         "lookup_column": 1, "return_column": 1, "matched_row": 3}]
+
+    compiled = compile_mapped_families(plan, trace, lambda *_: pytest.fail("unexpected named reference"))
+    assert _run_offset_family(compiled, {"raw.key": "S"}) == "S"
+    assert _run_offset_family(compiled, {"raw.key": "ſ"}).code == "#N/A"
+
+
 def _run_mapped_offset(formula, values, variables, literals=(), *, compact=False):
     plan, trace = _unsupported_preflight_plan(formula)
     plan["variables"].extend(variables)

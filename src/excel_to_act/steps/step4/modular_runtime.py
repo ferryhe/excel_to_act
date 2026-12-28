@@ -6,12 +6,15 @@ import ast
 from bisect import bisect_left
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from functools import cached_property, lru_cache, partial
+from itertools import groupby
 import math
 import operator as op
 import re
 import sys
 from typing import Any, Callable, Iterable
+from unicodedata import combining, decomposition, normalize
 
 
 class CalculationBlocked(RuntimeError):
@@ -78,8 +81,8 @@ class _IndexedKeys(list):
     @staticmethod
     def normalize(key):
         if isinstance(key, str):
-            return key.casefold()
-        return float(key) if type(key) is int else key
+            return _narrow_text(key)
+        return key
 
     @classmethod
     def prepare(cls, keys):
@@ -835,9 +838,18 @@ def _criterion_number(text):
     return -number if accounting or "-" in prefix else number
 
 
+def _argument_number(value):
+    if isinstance(value, str):
+        if value.isascii() and value.strip(" ") == value.strip():
+            return _criterion_number(value)
+        return None
+    return value if type(value) in (int, float, bool) and math.isfinite(value) else None
+
+
 @lru_cache(maxsize=512)
-def _criterion_pattern(text):
-    pieces = []
+def _wildcard_pattern(text, *, character_starts=False):
+    # CV2 SEARCH skips positions inside surrogate pairs but still matches UTF-16 units.
+    pieces = [r"(?!(?<=[\ud800-\udbff])[\udc00-\udfff])"] if character_starts else []
     for token in re.findall(r"~(?:.|$)|.", text, re.DOTALL):
         if token == "*":
             if not pieces or pieces[-1] != ".*":
@@ -892,22 +904,91 @@ def criterion_matcher(criterion, error_type=ExcelError):
                               and compare(_CRITERION_ERRORS.index(value.code), rank))
     if not isinstance(criterion, str):
         return lambda value: compare(value, criterion) if type(value) is type(criterion) else other_type
-    needle = criterion.casefold()
     if operator in ("=", "<>"):
-        if "*" in needle or "?" in needle:
-            pattern = _criterion_pattern(needle)
-            return lambda value: (isinstance(value, str) and pattern.fullmatch(value.casefold()) is not None) != other_type
-        return lambda value: (isinstance(value, str) and value.casefold() == needle) != other_type
-    ordering = _criterion_text_order(needle)
-    return lambda value: isinstance(value, str) and compare(_criterion_text_order(value), ordering)
+        if "*" in criterion or "?" in criterion:
+            pattern = _wildcard_pattern(_lookup_units(criterion))
+            return lambda value: (isinstance(value, str) and bool(pattern.fullmatch(_lookup_units(value)))) != other_type
+        needle = _wide_text(criterion)
+        return lambda value: (isinstance(value, str) and _wide_text(value) == needle) != other_type
+    ordering = _text_order(criterion)
+    return lambda value: isinstance(value, str) and compare(_text_order(value), ordering)
 
 
-def _criterion_text_order(text):
-    # shortcut: native English ASCII ordering, extend with locale evidence for other alphabets.
-    folded = text.casefold()
-    return (tuple(_CRITERION_TEXT_RANK.get(ch, ord(ch) - 32 if ch < " " else 100 + ord(ch))
-                  for ch in folded if ch not in "'-"),
-            tuple((index, ch) for index, ch in enumerate(folded) if ch in "'-"))
+@lru_cache(maxsize=1024)
+def _narrow_character(char):
+    if ord(char) > 0xFFFF:
+        return char
+    mapping = decomposition(char).split()
+    if len(mapping) == 1 and int(mapping[0], 16) <= 0xFFFF:
+        char = chr(int(mapping[0], 16))
+    folded = char.casefold()
+    if len(folded) == 1 and not (mapping and mapping[0] == "<compat>"):
+        return folded
+    lower = char.lower()
+    return lower if len(lower) == 1 else char
+
+
+def _narrow_text(text):
+    return text.lower() if text.isascii() else _narrow_unicode_text(text)
+
+
+def _ordered_marks(text):
+    if not any(map(combining, text)):
+        return text
+    return "".join("".join(sorted(run, key=combining) if marks else run)
+                   for marks, run in groupby(text, lambda char: bool(combining(char))))
+
+
+@lru_cache(maxsize=2048)
+def _narrow_unicode_text(text):
+    # Reorder existing combining marks while preserving the number of matching units.
+    return _ordered_marks("".join(char.lower() if char.isascii() else _narrow_character(char) for char in text))
+
+
+_TEXT_EXPANSIONS = {
+    "ß": "ss", "æ": "ae", "œ": "oe", "þ": "th", "ĳ": "ij",
+    **{chr(code): normalize("NFKC", chr(code)) for code in range(0xFB00, 0xFB07)},
+    **{char: normalize("NFKC", char).lower() for char in "㎏㎚㎞㎸㎹㎐㎝㎜㎩㎊㎃㎄㏑"},
+    "㎡": "m²",
+}
+_TEXT_IGNORABLE = frozenset("\u00ad\u200c\u200d\ufeff" + "".join(map(chr, range(0xFE00, 0xFE10))))
+
+
+@lru_cache(maxsize=2048)
+def _wide_unicode_text(text):
+    # shortcut: measured English collation mappings, extend when native evidence covers more scripts.
+    result = []
+    for char in text:
+        if char in _TEXT_IGNORABLE:
+            continue
+        # Excel leaves Hangul syllables distinct from their Jamo spelling.
+        if "\uac00" <= char <= "\ud7a3":
+            result.append(char)
+            continue
+        lower = char.lower() if char == "İ" else _narrow_character(char)
+        result.append(normalize("NFD", _TEXT_EXPANSIONS.get(lower, lower)))
+    return _ordered_marks("".join(result))
+
+
+def _wide_text(text):
+    return text.lower() if text.isascii() else _wide_unicode_text(text)
+
+
+@lru_cache(maxsize=2048)
+def _text_order(text):
+    primary, accents, punctuation = [], [], []
+    for index, char in enumerate(_wide_text(text)):
+        if char in "'-":
+            punctuation.append((index, char))
+        elif combining(char) and accents:
+            accents[-1].append({"\u0301": 1, "\u0300": 2, "\u0302": 3}.get(char, ord(char)))
+        else:
+            rank = _CRITERION_TEXT_RANK.get(char, ord(char) - 32 if char < " " else 100 + ord(char))
+            if char in "¹²³":
+                rank = _CRITERION_TEXT_RANK[str("¹²³".index(char) + 1)]
+            primary.append(rank)
+            accents.append([ord(char)] if char in "¹²³" else [])
+    return primary, accents, punctuation
 
 
 def excel_serial(value, epoch):
@@ -1109,7 +1190,7 @@ def array_compare(operator, a, b, error_type=ExcelError, *, epoch=None):
         if isinstance(value, bool):
             return 2, value
         if isinstance(value, str):
-            return 1, value.casefold()
+            return 1, value
         if isinstance(value, (int, float)):
             return 0, value
         if isinstance(value, date):
@@ -1118,6 +1199,9 @@ def array_compare(operator, a, b, error_type=ExcelError, *, epoch=None):
             return 3, value["excel_datetime"]
         return 4, str(value)
 
+    if isinstance(a, str) and isinstance(b, str):
+        transform = _wide_text if operator in {"=", "<>"} else _text_order
+        return _COMPARISONS[operator](transform(a), transform(b))
     return _COMPARISONS[operator](key(a), key(b))
 
 
@@ -1175,18 +1259,7 @@ def binary_values(operator: str, a: Any, b: Any, *, epoch=None) -> Any:
         return ("" if a is None else str(a)) + ("" if b is None else str(b))
     try:
         if operator in _COMPARISONS:
-            # A referenced blank cell compares as zero in numeric formulas.
-            if a is None and b is None:
-                a, b = 0, 0
-            elif a is None and isinstance(b, (int, float, bool)):
-                a = 0
-            elif b is None and isinstance(a, (int, float, bool)):
-                b = 0
-            if isinstance(a, (int, float, bool)) and isinstance(b, (int, float, bool)):
-                a, b = float(a), float(b)
-            elif isinstance(a, str) and isinstance(b, str):
-                a, b = a.casefold(), b.casefold()
-            return _COMPARISONS[operator](a, b)
+            return array_compare(operator, a, b)
         if epoch is not None and operator in {"+", "-"}:
             a = iso_date_serial(a, epoch) if isinstance(a, str) else a
             b = iso_date_serial(b, epoch) if isinstance(b, str) else b
@@ -1689,18 +1762,113 @@ def excel_or(*values: Callable[[], Any]) -> Any:
     return _logical(any, values)
 
 
-def _equal(left: Any, right: Any) -> bool:
-    left, right = reference_value(left), reference_value(right)
-    if isinstance(left, str) and isinstance(right, str):
-        return left.casefold() == right.casefold()
-    if isinstance(left, (int, float)) and not isinstance(left, bool) and isinstance(right, (int, float)) and not isinstance(right, bool):
-        return float(left) == float(right)
-    return left == right
-
-
 def _utf16_units(text):
+    if text.isascii():
+        return text
     code = text.encode("utf-16-le", "surrogatepass")
+    if len(code) == 2 * len(text):
+        return text
     return "".join(chr(a | b << 8) for a, b in zip(code[::2], code[1::2]))
+
+
+def _lookup_units(text):
+    return _utf16_units(_narrow_text(text))
+
+
+def _excel_text(value):
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if type(value) in (int, float):
+        text = format(value, ".15g").upper()
+        if "E" in text:
+            fixed = format(Decimal(text), "f")
+            return fixed if len(fixed.removeprefix("-")) <= 20 else text
+        return "0" if text == "-0" else text
+    return str(value)
+
+
+def _excel_case(name, text):
+    upper = name == "UPPER"
+    convert, reverse = (str.upper, str.lower) if upper else (str.lower, str.upper)
+    if text.isascii():
+        return convert(text)
+    output = []
+    for char in text:
+        code = ord(char)
+        mapped = convert(char)
+        if code > 0xFFFF or 0x2160 <= code <= 0x217F or char in "ẞΩKÅ":
+            output.append(char)
+        elif (char == "İ" and not upper) or (char == "ı" and upper):
+            output.append("I" if upper else "i")
+        elif code <= 0x017F or 0xFF21 <= code <= 0xFF5A:
+            # Excel's measured Latin pairs preserve width and do not expand ligatures.
+            output.append(mapped if len(mapped) == 1 and reverse(mapped) == char else char)
+        elif mapped != char:
+            raise CalculationBlocked(f"{name} has no verified portable casing for U+{code:04X}")
+        else:
+            output.append(char)
+    return "".join(output)
+
+
+def text_function_values(name, values, version, error_type=ExcelError):
+    if error := next((value for value in values if isinstance(value, error_type)), None):
+        return error
+    if any(isinstance(value, (list, tuple)) for value in values):
+        raise CalculationBlocked(f"{name} requires scalar operands")
+    first = _excel_text(values[0])
+    if name == "EXACT":
+        return first == _excel_text(values[1])
+    if name in {"UPPER", "LOWER"}:
+        return _excel_case(name, first)
+    if not name.endswith("B") and version not in (1, 2):
+        raise CalculationBlocked(f"{name} does not support workbook compatibility version {version!r}")
+    units = _utf16_units if version == 1 or name.endswith("B") else str
+    if name in {"LEN", "LENB"}:
+        return len(units(first))
+    text = _excel_text(values[1])
+    start_number = _argument_number(values[2]) if len(values) == 3 else 1
+    if start_number is None or start_number < 1:
+        return error_type("#VALUE!")
+    start = int(start_number) - 1
+    if name in {"FIND", "FINDB"}:
+        text = units(text)
+        position = text.find(units(first), start) if 0 <= start <= len(text) else -1
+    else:
+        folded = _narrow_text(text)
+        text = _utf16_units(folded)
+        code_points = name == "SEARCH" and version == 2 and len(text) != len(folded)
+        if not 0 <= start < (len(folded) if code_points else len(text)):
+            return error_type("#VALUE!")
+        if code_points and start:
+            start = len(folded[:start].encode("utf-16-le", "surrogatepass")) // 2
+        query = _lookup_units(first)
+        if any(mark in query for mark in "*?~"):
+            found = _wildcard_pattern(query, character_starts=code_points).search(text, start)
+            position = found.start() if found else -1
+        else:
+            position = text.find(query, start)
+        if code_points and position > 0:
+            position -= sum("\udc00" <= char <= "\udfff" for char in text[:position])
+    return position + 1 if position >= 0 else error_type("#VALUE!")
+
+
+def text_function(name, *operands, version=1, owner=None):
+    values = [reference_value(force(operand)) for operand in operands]
+    try:
+        return text_function_values(name, values, version)
+    except CalculationBlocked as exc:
+        if owner is None:
+            raise
+        if isinstance(owner, tuple):
+            sheet, row, column = owner
+            letters = ""
+            while column > 0:
+                column, digit = divmod(column - 1, 26)
+                letters = chr(65 + digit) + letters
+            owner = f"{sheet}!{letters}{row}"
+        raise CalculationBlocked(f"{exc} at {owner}") from exc
 
 
 def exact_match(key, source, error_type=ExcelError, *, epoch=None):
@@ -1719,12 +1887,12 @@ def exact_match(key, source, error_type=ExcelError, *, epoch=None):
         index = source.first.get(source.normalize(key))
         return index + 1 if index is not None else error_type("#N/A")
     if isinstance(key, str):
-        folded = key.casefold()
-        pattern = _criterion_pattern(_utf16_units(folded)) if wildcard else None
+        folded = _narrow_text(key)
+        pattern = _wildcard_pattern(_utf16_units(folded)) if wildcard else None
 
         def matches(value):
-            return isinstance(value, str) and (bool(pattern.fullmatch(_utf16_units(value.casefold()))) if pattern
-                                               else value.casefold() == folded)
+            return isinstance(value, str) and (pattern.fullmatch(_lookup_units(value)) is not None if pattern
+                                               else _narrow_text(value) == folded)
     elif type(key) in (int, float):
         def matches(value):
             return type(value) in (int, float) and value == key
@@ -1803,19 +1971,17 @@ def _table_rows(table: Any) -> tuple[tuple[Any, ...], ...]:
 
 
 def _lookup_row(keys: list[Any], key: Any, approximate: bool) -> int | ExcelError:
+    if not approximate:
+        result = exact_match(key, keys)
+        return result - 1 if isinstance(result, int) else result
     if not keys:
         return ExcelError("#N/A")
     if isinstance(keys, _IndexedKeys) and type(key) in (int, float, str, type(None)):
-        if approximate and type(key) not in (int, float):
+        if type(key) not in (int, float):
             return ExcelError("#N/A")
         index = keys.first.get(keys.normalize(key))
-        if index is not None and (not approximate or keys[index] == key):
+        if index is not None and keys[index] == key:
             return index
-        if not approximate:
-            return ExcelError("#N/A")
-    if not approximate:
-        selected = next((index for index, candidate in enumerate(keys) if _equal(candidate, key)), -1)
-        return selected if selected >= 0 else ExcelError("#N/A")
     if isinstance(key, (int, float)) and not isinstance(key, bool):
         numeric = [(index, candidate) for index, candidate in enumerate(keys)
                    if isinstance(candidate, (int, float)) and not isinstance(candidate, bool)]
@@ -1826,15 +1992,42 @@ def _lookup_row(keys: list[Any], key: Any, approximate: bool) -> int | ExcelErro
     return ExcelError("#N/A")
 
 
+def vlookup_mode(key, table, column, mode, error_type=ExcelError):
+    """Coerce the VLOOKUP flag after checking typed errors in operand order."""
+    if error := next((value for value in (key, table, column, mode) if isinstance(value, error_type)), None):
+        return error
+    if mode is None or type(mode) in (int, float, bool):
+        return bool(mode)
+    if isinstance(mode, str) and mode.isascii() and (flag := mode.upper()) in {"TRUE", "FALSE"}:
+        return flag == "TRUE"
+    return error_type("#VALUE!")
+
+
+def exact_vlookup_column(value, error_type=ExcelError):
+    column = _argument_number(value)
+    if column is not None and column >= 1:
+        return int(column)
+    return error_type("#VALUE!")
+
+
 def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callable[[], Any],
             approximate: Callable[[], Any] | None = None) -> Any:
     key = reference_value(force(lookup))
     table_value = literal(force(table))
-    try:
-        col = int(_number(force(column)))
-        approx = _truth(force(approximate)) if approximate is not None else True
-    except ExcelError as exc:
-        return exc
+    column_value = reference_value(force(column))
+    mode_value = reference_value(force(approximate)) if approximate is not None else True
+    approx = vlookup_mode(key, table_value, column_value, mode_value)
+    if isinstance(approx, ExcelError):
+        return approx
+    if approx:
+        try:
+            col = int(_number(column_value))
+        except ExcelError as exc:
+            return exc
+    else:
+        col = exact_vlookup_column(column_value)
+        if isinstance(col, ExcelError):
+            return col
     if (isinstance(table_value, LogicalReference)
             and (len(table_value.shape) == 2
                  or (len(table_value.shape) == 1 and table_value.source_shape is not None))):
@@ -1862,18 +2055,20 @@ def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callabl
         if isinstance(selected, ExcelError):
             return selected
         result = reference_value(cell(selected, col - 1))
-        return 0 if result is None or result == "" else result
+        return 0 if result is None or approx and result == "" else result
     error = _first_error([key, table_value])
     if error:
         return error
     if isinstance(table_value, ColumnOverlayTable):
+        if not approx and col > table_value.column_count:
+            return ExcelError("#REF!")
         try:
             keys = table_value.indexed_keys if table_value.index_keys else table_value.column(1)
             selected = _lookup_row(keys, key, approx)
             if isinstance(selected, ExcelError):
                 return selected
             result = reference_value(table_value.cell(col, selected))
-            return 0 if result is None or result == "" else result
+            return 0 if result is None or approx and result == "" else result
         except ExcelError as exc:
             return exc
     try:
@@ -1887,7 +2082,7 @@ def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callabl
     if isinstance(selected, ExcelError):
         return selected
     result = reference_value(rows[selected][col - 1])
-    return 0 if result is None or result == "" else result
+    return 0 if result is None or approx and result == "" else result
 
 
 def transpose(value: Callable[[], Any], *, aggregate_operand=False) -> Any:
@@ -1969,7 +2164,7 @@ _SCALAR_HELPERS = {
     "reference_value", "logical_reference", "literal", "binary", "unary", "minimum", "maximum",
     "excel_sum", "pv", "excel_if", "excel_iferror", "excel_ifna", "excel_and", "excel_or",
     "logical_reference_operand", "lookup_name", "reference_argument", "aggregate_binary", "aggregate_unary",
-    "date_function",
+    "date_function", "text_function",
 }
 
 
@@ -2002,6 +2197,10 @@ def _precedents(expression):
                     and ast.unparse(keyword.value) == "values.get('__criteria_epoch__')"):
                 covered.update((keyword.value, keyword.value.func.value))
                 reads.append("values.get('__criteria_epoch__')")
+            elif (keyword.arg == "version" and func.attr == "text_function"
+                    and ast.unparse(keyword.value) == "values.get('__text_compatibility_version__', 1)"):
+                covered.update((keyword.value, keyword.value.func.value))
+                reads.append("values.get('__text_compatibility_version__', 1)")
         if func.attr == "lookup_name":
             if (len(node.args) != 2 or node.keywords
                     or not isinstance(node.args[0], ast.Name) or node.args[0].id != "values"

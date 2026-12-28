@@ -49,9 +49,9 @@ from excel_to_act.steps.native_policy import has_native_macro_policy
 
 
 _LEGACY_GP_PRIMARY = {"C3", "C4", "C6", "C7", "C8", "J48", "O26"}
-_STDLIB = {"__future__", "argparse", "collections", "copy", "dataclasses", "datetime", "functools",
+_STDLIB = {"__future__", "argparse", "collections", "copy", "dataclasses", "datetime", "decimal", "functools",
            "hashlib", "itertools", "json", "math", "operator", "pathlib", "re",
-           "statistics", "sys", "typing"}
+           "statistics", "sys", "typing", "unicodedata"}
 _VARIANT_IMPORTS = {
     ast.dump(ast.parse(f'importlib.import_module(f"{prefix}_{{variant_id}}")', mode="eval").body)
     for prefix in ("formula_families", "pricing")
