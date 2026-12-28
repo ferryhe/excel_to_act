@@ -689,6 +689,36 @@ def _bound_private_fixed_literals(record: dict[str, Any], interface: dict[str, A
     return records
 
 
+def _bounded_raw_index(program, captured: set[str]) -> bool:
+    """Check a direct INDEX/MATCH whose selector, keys and all possible returns are captured raw inputs."""
+    if program[:2] != ("call", "INDEX") or program[2][0][0] != "reference":
+        return False
+    data, *positions = program[2]
+    returns = data[1]
+    width = returns.max_col - returns.min_col + 1
+    height = returns.max_row - returns.min_row + 1
+    match positions:
+        case [lookup] if width == 1:
+            pass
+        case [("literal", row), lookup] if height == 1 and type(row) in (int, float) and row == 1:
+            pass
+        case _:
+            return False
+    if lookup[:2] != ("call", "MATCH") or len(lookup[2]) != 3:
+        return False
+    key, keys, mode = lookup[2]
+    if (key[0] != "reference" or not key[1].single or keys[0] != "reference"
+            or mode[0] != "literal" or type(mode[1]) not in (int, float) or mode[1] != 0):
+        return False
+    key_range = keys[1]
+    key_height = key_range.max_row - key_range.min_row + 1
+    key_width = key_range.max_col - key_range.min_col + 1
+    if min(key_width, key_height) != 1 or not 1 <= width * height == key_width * key_height <= 10_000:
+        return False
+    return all(_address_key(address) in captured for area in (key[1], key_range, returns)
+               for address in _addresses(area.address))
+
+
 def _variable_contract_layout(definition: dict[str, Any], raw_bindings: list[dict[str, Any]],
                               external_bindings: list[dict[str, Any]],
                               trace_sha256: str, trace: dict[str, Any],
@@ -912,7 +942,18 @@ def _variable_contract_layout(definition: dict[str, Any], raw_bindings: list[dic
     pending, seen = [], set()
     verified_match_ranges: dict[str, set[str]] = {}
     if verified_cases is None:
-        pending.extend((address, address) for address in selection_cells)
+        direct_indexes = set()
+        if programs and trace.get("source_sha256") == definition["bindings"]["source"]["workbook_sha256"]:
+            input_sources = definition["source_provenance"]["inputs"]
+            captured = {_address_key(item["address"]) for item in raw_bindings
+                        if input_sources.get(item["variable_id"], {}).get("role") == "source_raw"}
+            captured = (captured & source_values.keys()) - external_addresses
+            direct_indexes = {address for address in lookups_by_owner.keys() - control_cells
+                              if (len(lookups_by_owner[address]) == 1
+                                  and lookups_by_owner[address][0].get("function") == "MATCH"
+                                  and _bounded_raw_index(programs.get(address, ()), captured))}
+        # Only the INDEX's own root is safe to omit. A downstream guard still follows the trace.
+        pending.extend((address, address) for address in selection_cells - direct_indexes)
         for owner, lookups in lookups_by_owner.items():
             for lookup in lookups:
                 if lookup.get("function") != "VLOOKUP":
@@ -1236,6 +1277,8 @@ def _augment_literal_sources(source_path: Path, source_hash: str, plan: dict[str
                     raise CalculationBlocked(f"declared raw source boundary is a formula cell: {address}")
                 continue
             literal = _raw_literal(cell.value, cell.data_type)
+            if criteria_metadata is not None and isinstance(literal, dict) and "excel_datetime" in literal:
+                criteria_metadata.setdefault("epoch", workbook.epoch.isoformat())
             if key in required_blanks and literal is not None:
                 raise CalculationBlocked(f"declared source blank is not blank: {address}")
             if key in metadata_addresses and key not in required_blanks and literal is None:

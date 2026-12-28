@@ -878,12 +878,17 @@ def test_optimized_indirect_label_keeps_aggregate_reference_origin():
     ("=SUMPRODUCT(A3:A5*1)", "#VALUE!"),
     ("=SUMPRODUCT((A9:A11>1)*(B9:B11))", 50),
 ])
-def test_source_sumproduct_array_arithmetic_and_generated_limit(aggregate_controls, formula, expected):
+def test_source_and_generated_sumproduct_array_arithmetic(aggregate_controls, formula, expected):
     result = aggregate_controls.evaluate_formula(formula, "Main", "Main!F1")
     assert getattr(result, "code", result) == expected
-    program = _compile(formula, resolver=lambda _: "runtime.logical_reference(values['items'], (0,), (3,))")
-    with pytest.raises(runtime.CalculationBlocked, match="SUMPRODUCT arithmetic requires scalar operands"):
-        _execute(program, {"items": [1, 2, 3]})
+    plan, trace = _unsupported_preflight_plan(formula, "Main!F1")
+    plan["variables"].extend([_offset_input("a", "Main!A1:A11", ("row",)),
+                              _offset_input("b", "Main!B9:B11", ("row",))])
+    compiled = compile_mapped_families(plan, trace, lambda *_: "None")
+    values = {"a": [True, "2", 3, None, "x", None, None, None, 1, 2, 3], "b": [10, 20, 30]}
+    for compact in (False, True):
+        generated = _run_offset_family(compiled, values, compact=compact)
+        assert getattr(generated, "code", generated) == expected
 
 
 @pytest.mark.parametrize(("distance", "address"), [(3, "main!A4"), (20, "main!A21")])

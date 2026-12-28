@@ -14,6 +14,7 @@ import struct
 import subprocess
 import tempfile
 from datetime import date, datetime
+from functools import partial
 from importlib.resources import files
 from typing import Any
 
@@ -30,6 +31,10 @@ _FORMULA_CACHE_POLICY = "Formula cells are evaluated from formula text; data_onl
 _ERRORS = {"#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#GETTING_DATA"}
 _CELL = re.compile(r"^\$?([A-Z]{1,3})\$?([1-9][0-9]*)$", re.IGNORECASE)
 _SHEET_PREFIX = re.compile(r"^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$")
+
+
+class IndexedRange(CellRange):
+    """An INDEX result remains a reference until it is returned from a worksheet formula."""
 
 
 class CalculationBlocked(ValueError):
@@ -86,6 +91,29 @@ class _Parser:
         self.position += 1
         return token
 
+    def _array(self) -> tuple:
+        rows, row = [], []
+        while True:
+            item = self._expression(0)
+            if (item[0] == "unary" and item[1] in {"+", "-"} and item[2][0] == "literal"
+                    and type(item[2][1]) is float):
+                item = ("literal", -item[2][1] if item[1] == "-" else item[2][1])
+            if item[0] != "literal":
+                raise CalculationBlocked("array constants require scalar literals")
+            row.append(item)
+            end = self._take()
+            if end.type == "SEP" and end.subtype == "ARG":
+                continue
+            rows.append(tuple(row))
+            if end.type == "ARRAY" and end.subtype == "CLOSE":
+                break
+            if end.type != "SEP" or end.subtype != "ROW":
+                raise CalculationBlocked("unsupported array constant separator")
+            row = []
+        if any(len(row) != len(rows[0]) for row in rows):
+            raise CalculationBlocked("array constants require equally sized rows")
+        return ("array", tuple(rows))
+
     def _expression(self, minimum: int) -> Any:
         token = self._take()
         if token.type == "OPERAND" and token.subtype == "RANGE":
@@ -114,6 +142,8 @@ class _Parser:
             left_node = ("literal", ExcelError(token.value.upper()))
         elif token.type == "OPERATOR-PREFIX" and token.value in {"+", "-"}:
             left_node = ("unary", token.value, self._expression(60))
+        elif token.type == "ARRAY" and token.subtype == "OPEN":
+            left_node = self._array()
         elif token.type == "PAREN" and token.subtype == "OPEN":
             left_node = self._expression(0)
             close = self._take()
@@ -161,6 +191,8 @@ class _Parser:
                 if self.tokens[self.position - 2].type == "SEP":
                     spans.append([])
                 self.offset_sites[site] = (args, spans)
+            if name == "INDEX" and self.tokens[self.position - 2].type == "SEP":
+                args.append(("literal", None))
             left_node = ("call", name, args)
             if separator:
                 reference = a1_reference(range_left, self.sheet)
@@ -367,6 +399,11 @@ class FormulaEvaluator:
         self._branch_sites = sites
         try:
             value = self._evaluate(tree, sheet, owner)
+            if isinstance(value, IndexedRange):
+                if not value.single:
+                    return [[0 if item is None else item for item in row] for row in self._range_values(value)]
+                scalar = self._scalar(value)
+                return 0 if scalar is None else scalar
             return self._scalar(value) if isinstance(value, CellRange) else value
         finally:
             self._branch_sites = previous
@@ -427,11 +464,13 @@ class FormulaEvaluator:
         finally:
             self.name_stack.pop()
 
-    def _evaluate(self, node: Any, sheet: str, owner: str, *, aggregate_operand: bool = False,
-                  criteria_operand: bool = False) -> Any:
+    def _evaluate(self, node: Any, sheet: str, owner: str, *, aggregate_operand: str | None = None,
+                  criteria_operand: bool = False, match_vector: bool = False) -> Any:
         kind = node[0]
         if kind == "literal":
             return node[1]
+        if kind == "array":
+            return [[item[1] for item in row] for row in node[1]]
         if kind == "reference" or kind == "columns" and criteria_operand:
             return node[1]
         if kind == "name":
@@ -456,31 +495,23 @@ class FormulaEvaluator:
             return result
         if kind == "call":
             return self._call(node[1], node[2], sheet, owner, aggregate_operand=aggregate_operand,
-                              criteria_operand=criteria_operand)
+                              criteria_operand=criteria_operand, match_vector=match_vector)
         if kind == "unary":
-            value = self._scalar(self._evaluate(node[2], sheet, owner, aggregate_operand=aggregate_operand))
-            if isinstance(value, ExcelError):
-                return value
-            if aggregate_operand:
-                if node[1] == "+":
-                    return 0 if value is None else value
-                try:
-                    number = _aggregate_text_number(value) if isinstance(value, str) else _number(value)
-                except ValueError:
-                    return ExcelError("#VALUE!")
-            else:
-                number = _number(value)
-            if node[1] == "%":
-                return number / 100.0
-            return number if node[1] == "+" else -number
+            value = self._evaluate(node[2], sheet, owner, aggregate_operand=aggregate_operand,
+                                   match_vector=match_vector)
+            if isinstance(value, list) or isinstance(value, CellRange) and not value.single:
+                return [[_unary(node[1], item, aggregate_operand) for item in row] for row in self._matrix(value)]
+            return _unary(node[1], self._scalar(value), aggregate_operand)
         if kind == "binary":
-            left = self._evaluate(node[2], sheet, owner, aggregate_operand=aggregate_operand)
-            right = self._evaluate(node[3], sheet, owner, aggregate_operand=aggregate_operand)
+            left = self._evaluate(node[2], sheet, owner, aggregate_operand=aggregate_operand,
+                                  match_vector=match_vector)
+            right = self._evaluate(node[3], sheet, owner, aggregate_operand=aggregate_operand,
+                                   match_vector=match_vector)
             return _array_binary(node[1], left, right, self, aggregate_operand=aggregate_operand)
         raise CalculationBlocked(f"unknown parsed expression {kind!r} at {owner}")
 
-    def _aggregate_arguments(self, args: list[Any], sheet: str, owner: str) -> list[Any]:
-        return [self._evaluate(arg, sheet, owner, aggregate_operand=True) for arg in args]
+    def _aggregate_arguments(self, args: list[Any], sheet: str, owner: str, name: str) -> list[Any]:
+        return [self._evaluate(arg, sheet, owner, aggregate_operand=name) for arg in args]
 
     def _aggregate_branch_value(self, value: Any) -> Any:
         if isinstance(value, CellRange) and value.single:
@@ -534,8 +565,8 @@ class FormulaEvaluator:
 
         return CriteriaRange((height, width), read, positions)
 
-    def _call(self, name: str, args: list[Any], sheet: str, owner: str, *, aggregate_operand: bool,
-              criteria_operand: bool = False) -> Any:
+    def _call(self, name: str, args: list[Any], sheet: str, owner: str, *, aggregate_operand: str | None,
+              criteria_operand: bool = False, match_vector: bool = False) -> Any:
         if name in {"COUNTIF", "COUNTIFS", "SUMIFS", "AVERAGEIFS"}:
             from excel_to_act.steps.step4.modular_runtime import criteria_range_operand, reduce_criteria
 
@@ -572,6 +603,8 @@ class FormulaEvaluator:
             if len(args) not in {2, 3}:
                 raise CalculationBlocked(f"IF requires two or three arguments at {owner}")
             condition = self._scalar(self._evaluate(args[0], sheet, owner))
+            if isinstance(condition, list):
+                raise CalculationBlocked(f"array-valued IF condition is unsupported at {owner}")
             if isinstance(condition, ExcelError):
                 self._record_branch(owner, "IF", args, None, condition_error=condition.code)
                 return condition
@@ -579,13 +612,23 @@ class FormulaEvaluator:
             self._record_branch(owner, "IF", args, selected, condition=_json_value(condition))
             return False if selected is None else self._evaluate(args[selected], sheet, owner,
                                                                  aggregate_operand=aggregate_operand,
-                                                                 criteria_operand=criteria_operand)
+                                                                 criteria_operand=criteria_operand,
+                                                                 match_vector=match_vector)
         if name in {"IFERROR", "IFNA", "_XLFN.IFNA"}:
             name = name.removeprefix("_XLFN.")
             if len(args) != 2:
                 raise CalculationBlocked(f"{name} requires two arguments at {owner}")
-            value = self._evaluate(args[0], sheet, owner, aggregate_operand=aggregate_operand)
-            if aggregate_operand:
+            value = self._evaluate(args[0], sheet, owner, aggregate_operand=aggregate_operand,
+                                   match_vector=match_vector)
+            array = False
+            if match_vector:
+                from excel_to_act.steps.step4.modular_runtime import is_singleton_matrix
+
+                array = is_singleton_matrix(value)
+            collapse = aggregate_operand and not match_vector
+            if array:
+                tested = value[0][0]
+            elif collapse:
                 tested = self._aggregate_branch_value(value)
             else:
                 tested = self._scalar(value) if isinstance(value, CellRange) and value.single else value
@@ -593,9 +636,15 @@ class FormulaEvaluator:
             failed = caught is not None and (name == "IFERROR" or caught == "#N/A")
             self._record_branch(owner, name, args, 2 if failed else 1, caught_error=caught)
             if failed:
-                value = self._evaluate(args[1], sheet, owner, aggregate_operand=aggregate_operand)
-                return self._aggregate_branch_value(value) if aggregate_operand else value
-            return tested if aggregate_operand else value
+                value = self._evaluate(args[1], sheet, owner, aggregate_operand=aggregate_operand,
+                                       match_vector=match_vector)
+                if collapse:
+                    return self._aggregate_branch_value(value)
+            elif collapse:
+                return tested
+            if match_vector and isinstance(value, CellRange) and value.single:
+                value = self._scalar(value)
+            return [[value]] if array and not isinstance(value, (CellRange, list)) else value
         if name in {"AND", "OR"}:
             values = []
             logical_types = (int, float, date, ExcelError)
@@ -616,7 +665,7 @@ class FormulaEvaluator:
             truth = map(_truthy, values)
             return all(truth) if name == "AND" else any(truth)
         if name in {"SUM", "MIN", "MAX"}:
-            values = self._aggregate_arguments(args, sheet, owner)
+            values = self._aggregate_arguments(args, sheet, owner, name)
             numbers: list[float] = []
             direct_error = None
             reference_error = None
@@ -648,7 +697,7 @@ class FormulaEvaluator:
                 return 0.0
             return min(numbers) if name == "MIN" else max(numbers)
         if name == "SUMPRODUCT":
-            values = self._aggregate_arguments(args, sheet, owner)
+            values = self._aggregate_arguments(args, sheet, owner, name)
             arrays = [self._matrix(value) for value in values]
             if not arrays:
                 return 0.0
@@ -678,8 +727,22 @@ class FormulaEvaluator:
                 matrix = [[0 if item is None else item for item in row] for row in matrix]
             result = [list(row) for row in zip(*matrix)]
             return self._aggregate_branch_value(result) if aggregate_operand else result
+        if name == "MOD" and len(args) == 2:
+            from excel_to_act.steps.step4.modular_runtime import mod_values
+
+            a, b = (self._scalar(self._evaluate(arg, sheet, owner)) for arg in args)
+            return mod_values(a, b, ExcelError)
+        if name == "ISNUMBER" and len(args) == 1:
+            from excel_to_act.steps.step4.modular_runtime import is_number
+
+            value = self._evaluate(args[0], sheet, owner, aggregate_operand=aggregate_operand)
+            if isinstance(value, list) or isinstance(value, CellRange) and not value.single:
+                return [[is_number(item) for item in row] for row in self._matrix(value)]
+            return is_number(self._scalar(value))
+        if name == "INDEX" and len(args) in {2, 3}:
+            return self._index(args, sheet, owner, match_vector=match_vector)
         if name == "MATCH":
-            return self._match(args, sheet, owner)
+            return self._match(args, sheet, owner, aggregate_operand)
         if name == "VLOOKUP":
             return self._vlookup(args, sheet, owner)
         if name == "OFFSET":
@@ -695,35 +758,78 @@ class FormulaEvaluator:
             return value
         return [[self._scalar(value)]]
 
-    def _match(self, args: list[Any], sheet: str, owner: str) -> Any:
+    def _index(self, args, sheet, owner, *, match_vector):
+        from excel_to_act.steps.step4.modular_runtime import index_selected, index_window
+
+        value = self._evaluate(args[0], sheet, owner, aggregate_operand="INDEX")
+        row, *column = [self._scalar(self._evaluate(arg, sheet, owner)) for arg in args[1:]]
+        if isinstance(value, ExcelError):
+            return value
+        if isinstance(value, CellRange):
+            shape = (value.max_row - value.min_row + 1, value.max_col - value.min_col + 1)
+        else:
+            matrix = self._matrix(value)
+            shape = (len(matrix), len(matrix[0]) if matrix else 0)
+        selection = index_window(shape, row, column, error_type=ExcelError)
+        if isinstance(selection, ExcelError):
+            return selection
+        start, size, whole_axis = selection
+        if isinstance(value, CellRange):
+            first_row, first_col = value.min_row + start[0], value.min_col + start[1]
+            return IndexedRange(value.sheet, first_row, first_col,
+                                first_row + size[0] - 1, first_col + size[1] - 1)
+        return index_selected(matrix, start, size, keep_vector=match_vector and whole_axis)
+
+    def _match(self, args: list[Any], sheet: str, owner: str, aggregate_operand: str | None) -> Any:
+        from excel_to_act.steps.step4.modular_runtime import exact_match, match_error_result
+
         if len(args) not in {2, 3}:
             raise CalculationBlocked(f"MATCH requires two or three arguments at {owner}")
-        needle = self._scalar(self._evaluate(args[0], sheet, owner))
-        lookup_range = self._evaluate(args[1], sheet, owner)
+        needle = self._evaluate(args[0], sheet, owner, aggregate_operand=aggregate_operand)
+        array_needle = isinstance(needle, list) or isinstance(needle, CellRange) and not needle.single
+        if not array_needle:
+            needle = self._scalar(needle)
+        lookup_range = self._evaluate(args[1], sheet, owner, aggregate_operand="MATCH", match_vector=True)
         if isinstance(needle, ExcelError):
             return needle
-        if not isinstance(lookup_range, CellRange) or (lookup_range.min_row != lookup_range.max_row and lookup_range.min_col != lookup_range.max_col):
-            return ExcelError("#N/A")
+        keys = self._matrix(needle) if array_needle else None
+        if isinstance(lookup_range, ExcelError):
+            return match_error_result(keys, lookup_range, ExcelError)
         mode_value = self._scalar(self._evaluate(args[2], sheet, owner)) if len(args) == 3 else 1
         if isinstance(mode_value, ExcelError):
-            return mode_value
-        mode = int(_number(mode_value))
-        if mode not in {-1, 0, 1}:
-            return ExcelError("#N/A")
-        values = [item for row in self._range_values(lookup_range) for item in row]
-        self.lookups.append({"formula_cell": owner, "function": "MATCH", "lookup_value": _json_value(needle),
-                             "lookup_range": lookup_range.address, "match_type": mode})
+            return match_error_result(keys, mode_value, ExcelError)
+        try:
+            mode = int(_number(mode_value))
+        except (CalculationBlocked, OverflowError, ValueError):
+            return match_error_result(keys, ExcelError("#VALUE!"), ExcelError)
+        if (mode not in {-1, 0, 1} or not isinstance(lookup_range, (CellRange, list))
+                or isinstance(lookup_range, CellRange) and lookup_range.min_row != lookup_range.max_row
+                and lookup_range.min_col != lookup_range.max_col):
+            return match_error_result(keys, ExcelError("#N/A"), ExcelError)
+        matrix = self._matrix(lookup_range)
+        if not matrix or len(matrix) > 1 and len(matrix[0]) > 1:
+            return match_error_result(keys, ExcelError("#N/A"), ExcelError)
+        values = [item for row in matrix for item in row]
+        if array_needle and mode != 0:
+            raise CalculationBlocked(f"array MATCH requires exact mode at {owner}")
+        if isinstance(lookup_range, CellRange):
+            self.lookups.append({"formula_cell": owner, "function": "MATCH",
+                                 "lookup_value": _json_value(needle if keys is None else keys),
+                                 "lookup_range": lookup_range.address, "match_type": mode})
         if mode == 0:
-            index = next((i for i, value in enumerate(values) if _excel_compare(value, needle) == 0), None)
-        elif mode == 1:
+            if keys is not None:
+                return exact_match(keys, values, ExcelError, epoch=self.workbook.epoch)
+            return exact_match(needle, values, ExcelError)
+        label = lookup_range.address if isinstance(lookup_range, CellRange) else "array constant"
+        if mode == 1:
             index = next((i for i in range(len(values) - 1, -1, -1)
                           if not isinstance(values[i], ExcelError) and _excel_compare(values[i], needle) <= 0), None)
             if index is not None and any(_excel_compare(values[i], values[i + 1]) > 0 for i in range(len(values) - 1)):
-                raise CalculationBlocked(f"MATCH approximate lookup range is not ascending at {owner}: {lookup_range.address}")
+                raise CalculationBlocked(f"MATCH approximate lookup range is not ascending at {owner}: {label}")
         else:
             index = next((i for i, value in enumerate(values) if not isinstance(value, ExcelError) and _excel_compare(value, needle) >= 0), None)
             if index is not None and any(_excel_compare(values[i], values[i + 1]) < 0 for i in range(len(values) - 1)):
-                raise CalculationBlocked(f"MATCH reverse approximate lookup range is not descending at {owner}: {lookup_range.address}")
+                raise CalculationBlocked(f"MATCH reverse approximate lookup range is not descending at {owner}: {label}")
         return index + 1 if index is not None else ExcelError("#N/A")
 
     def _vlookup(self, args: list[Any], sheet: str, owner: str) -> Any:
@@ -941,31 +1047,38 @@ def _binary(operator: str, left: Any, right: Any, *, aggregate_operand: bool = F
     raise CalculationBlocked(f"unsupported operator {operator!r}")
 
 
-def _matrix(value: Any, evaluator: FormulaEvaluator) -> list[list[Any]]:
-    return evaluator._matrix(value)
+def _unary(operator, value, aggregate_operand):
+    if isinstance(value, ExcelError):
+        return value
+    if aggregate_operand:
+        if operator == "+":
+            return 0 if value is None else value
+        value = _numeric_text_value(value)
+        if isinstance(value, ExcelError):
+            return value
+    number = _number(value)
+    if operator == "%":
+        return number / 100.0
+    return number if operator == "+" else -number
 
 
 def _array_binary(operator: str, left: Any, right: Any, evaluator: FormulaEvaluator, *,
-                  aggregate_operand: bool = False) -> Any:
+                  aggregate_operand: str | None = None) -> Any:
     left_multi = isinstance(left, CellRange) and not left.single or isinstance(left, list)
     right_multi = isinstance(right, CellRange) and not right.single or isinstance(right, list)
-    if not left_multi and not right_multi:
+    comparison = operator in {"=", "<>", "<", ">", "<=", ">="}
+    array_comparison = comparison and (left_multi or right_multi or aggregate_operand == "SUMPRODUCT")
+    if not left_multi and not right_multi and not array_comparison:
         return _binary(operator, evaluator._scalar(left), evaluator._scalar(right),
-                       aggregate_operand=aggregate_operand)
-    left_matrix, right_matrix = _matrix(left, evaluator), _matrix(right, evaluator)
-    rows = len(left_matrix) if left_multi else len(right_matrix)
-    cols = (len(left_matrix[0]) if left_matrix else 0) if left_multi else (len(right_matrix[0]) if right_matrix else 0)
-    if left_multi and right_multi and (len(left_matrix), len(left_matrix[0]) if left_matrix else 0) != (len(right_matrix), len(right_matrix[0]) if right_matrix else 0):
-        return ExcelError("#VALUE!")
-    result: list[list[Any]] = []
-    for row in range(rows):
-        values: list[Any] = []
-        for col in range(cols):
-            first = left_matrix[row][col] if left_multi else left_matrix[0][0]
-            second = right_matrix[row][col] if right_multi else right_matrix[0][0]
-            values.append(_binary(operator, first, second))
-        result.append(values)
-    return result
+                       aggregate_operand=bool(aggregate_operand))
+
+    from excel_to_act.steps.step4.modular_runtime import array_binary_values, array_compare
+
+    apply = (partial(array_compare, error_type=ExcelError, epoch=evaluator.workbook.epoch) if array_comparison
+             else partial(_binary, aggregate_operand=bool(aggregate_operand)))
+    if not left_multi and not right_multi:
+        return apply(operator, evaluator._scalar(left), evaluator._scalar(right))
+    return array_binary_values(operator, evaluator._matrix(left), evaluator._matrix(right), apply, ExcelError)
 
 
 def _json_value(value: Any) -> Any:
