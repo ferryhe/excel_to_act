@@ -2414,7 +2414,9 @@ def _emit_node(
         right = emit(node[3], aggregate_operand=aggregate_operand, match_vector=match_vector)
         helper = "aggregate_binary" if aggregate_operand else "binary"
         options = ""
-        if aggregate_operand and node[1] in {"=", "<>", "<", ">", "<=", ">="}:
+        if node[1] in {"+", "-"}:
+            options = ", epoch=values.get('__criteria_epoch__')"
+        elif aggregate_operand and node[1] in {"=", "<>", "<", ">", "<=", ">="}:
             options = ", epoch=values.get('__criteria_epoch__')"
             if aggregate_operand == "SUMPRODUCT":
                 options += ", compare_singletons=True"
@@ -2485,6 +2487,8 @@ def _emit_node(
             call_args += f", hits=values.get('__branches__'), site={node[3]!r}"
         if name == "INDEX" and match_vector:
             call_args += ", keep_vector=True"
+        if name in {"YEAR", "DAY", "DATE"}:
+            return f"runtime.date_function({name!r}, {call_args}, epoch=values.get('__criteria_epoch__'))"
         if name == "MATCH":
             call_args += ", epoch=values.get('__criteria_epoch__')"
         if error_handler and match_vector:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 from bisect import bisect_left
 from dataclasses import dataclass, replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from functools import cached_property, lru_cache, partial
 import math
 import operator as op
@@ -868,7 +868,7 @@ def _criterion_text_order(text):
             tuple((index, ch) for index, ch in enumerate(folded) if ch in "'-"))
 
 
-def _criteria_serial(value, epoch):
+def excel_serial(value, epoch):
     if epoch is None or value is None or type(value) in (int, float, bool, str):
         return value
     if isinstance(value, dict) and "excel_datetime" in value:
@@ -880,12 +880,45 @@ def _criteria_serial(value, epoch):
         instant = datetime.combine(value, time())
     elif isinstance(value, time):
         return (3600 * value.hour + 60 * value.minute + value.second + value.microsecond / 1_000_000) / 86400
+    elif isinstance(value, timedelta):
+        return value.total_seconds() / 86_400
     else:
         return value
     delta = instant - epoch
     # The Windows date system reserves a serial for Excel's fictitious 1900 leap day.
     days = delta.days - (epoch.year == 1899 and 0 < delta.days <= 60)
-    return days + (delta.seconds + delta.microseconds / 1_000_000) / 86400
+    fraction = (delta.seconds + delta.microseconds / 1_000_000) / 86_400
+    return days + fraction if fraction else days
+
+
+_ISO_CALENDAR_TEXT = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})"
+    r"(?: (24:00(?::00(?:\.0+)?)?)| ([0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?))?"
+)
+
+
+def iso_date_serial(text, epoch):
+    match = _ISO_CALENDAR_TEXT.fullmatch(text) if epoch is not None else None
+    if match is None:
+        return text
+    if isinstance(epoch, str):
+        epoch = datetime.fromisoformat(epoch)
+    date_text, midnight, clock = match.groups()
+    fictitious_day = epoch.year == 1899 and date_text == "1900-02-29"
+    if fictitious_day:
+        date_text = "1900-02-28"
+    if clock:
+        if clock[1] == ":":
+            clock = "0" + clock
+        date_text += " " + clock
+    try:
+        instant = datetime.fromisoformat(date_text)
+    except ValueError:
+        return text
+    if instant.date() < (date(1900, 1, 1) if epoch.year == 1899 else epoch.date()):
+        return text
+    # Advance the serial rather than the civil date across Excel's fictitious leap day.
+    return excel_serial(instant, epoch) + fictitious_day + (midnight is not None)
 
 
 def reduce_criteria(name, ranges, criteria, error_type=ExcelError, *, epoch=None):
@@ -901,7 +934,7 @@ def reduce_criteria(name, ranges, criteria, error_type=ExcelError, *, epoch=None
     size = height * width
     counting = name in {"COUNTIF", "COUNTIFS"}
     tests = ranges if counting else ranges[1:]
-    matches = [criterion_matcher(_criteria_serial(criterion, epoch), error_type) for criterion in criteria]
+    matches = [criterion_matcher(excel_serial(criterion, epoch), error_type) for criterion in criteria]
     if all(value.positions is not None for value in ranges):
         positions = sorted({position for value in ranges for position in value.positions})
         count = size - len(positions) if counting and all(match(None) for match in matches) else 0
@@ -912,13 +945,13 @@ def reduce_criteria(name, ranges, criteria, error_type=ExcelError, *, epoch=None
     result_error = None
     for position in positions:
         # Every criterion range is an input even when another criterion rejects this position.
-        matched = all([match(_criteria_serial(value.read(position), epoch))
+        matched = all([match(excel_serial(value.read(position), epoch))
                        for value, match in zip(tests, matches, strict=True)])
         if matched:
             if counting:
                 count += 1
             else:
-                value = _criteria_serial(ranges[0].read(position), epoch)
+                value = excel_serial(ranges[0].read(position), epoch)
                 if isinstance(value, error_type):
                     result_error = result_error or value
                 elif type(value) in (int, float):
@@ -1024,7 +1057,7 @@ def array_compare(operator, a, b, error_type=ExcelError, *, epoch=None):
         return b
     if epoch is not None and (isinstance(a, (date, time, dict)) or isinstance(b, (date, time, dict))):
         calendar = datetime.fromisoformat(epoch) if isinstance(epoch, str) else epoch
-        a, b = _criteria_serial(a, calendar), _criteria_serial(b, calendar)
+        a, b = excel_serial(a, calendar), excel_serial(b, calendar)
     if a is None:
         a = "" if isinstance(b, str) else False if isinstance(b, bool) else 0
     if b is None:
@@ -1046,9 +1079,11 @@ def array_compare(operator, a, b, error_type=ExcelError, *, epoch=None):
     return _COMPARISONS[operator](key(a), key(b))
 
 
-def _aggregate_arithmetic_operand(value: Any, *, numeric: bool) -> Any:
+def _aggregate_arithmetic_operand(value: Any, *, numeric: bool, epoch=None) -> Any:
     if numeric and isinstance(value, str):
-        return _numeric_text_value(value)
+        value = iso_date_serial(value, epoch)
+        if isinstance(value, str):
+            return _numeric_text_value(value)
     return value
 
 
@@ -1062,9 +1097,10 @@ def _numeric_text_value(value: str) -> Any:
 _COMPARISONS = {"=": op.eq, "<>": op.ne, "<": op.lt, ">": op.gt, "<=": op.le, ">=": op.ge}
 
 
-def binary(operator: str, left: Callable[[], Any], right: Callable[[], Any]) -> Any:
+def binary(operator: str, left: Callable[[], Any], right: Callable[[], Any], *, epoch=None) -> Any:
     # Both operands are precedents, even when IFERROR will handle the left error.
-    return binary_values(operator, reference_value(force(left)), reference_value(force(right)))
+    return binary_values(operator, _error_handler_value(force(left)), _error_handler_value(force(right)),
+                         epoch=epoch)
 
 
 def aggregate_binary(operator: str, left: Callable[[], Any], right: Callable[[], Any], *,
@@ -1073,8 +1109,8 @@ def aggregate_binary(operator: str, left: Callable[[], Any], right: Callable[[],
     a, b = force(left), force(right)
 
     def apply(operator, first, second):
-        return binary_values(operator, _aggregate_arithmetic_operand(first, numeric=numeric),
-                             _aggregate_arithmetic_operand(second, numeric=numeric))
+        return binary_values(operator, _aggregate_arithmetic_operand(first, numeric=numeric, epoch=epoch),
+                             _aggregate_arithmetic_operand(second, numeric=numeric, epoch=epoch))
 
     first, second = _array_matrix(a), _array_matrix(b)
     if first is not None or second is not None:
@@ -1088,7 +1124,7 @@ def aggregate_binary(operator: str, left: Callable[[], Any], right: Callable[[],
     return apply(operator, _error_handler_value(a), _error_handler_value(b))
 
 
-def binary_values(operator: str, a: Any, b: Any) -> Any:
+def binary_values(operator: str, a: Any, b: Any, *, epoch=None) -> Any:
     if isinstance(a, ExcelError):
         return a
     if isinstance(b, ExcelError):
@@ -1109,6 +1145,9 @@ def binary_values(operator: str, a: Any, b: Any) -> Any:
             elif isinstance(a, str) and isinstance(b, str):
                 a, b = a.casefold(), b.casefold()
             return _COMPARISONS[operator](a, b)
+        if epoch is not None and operator in {"+", "-"}:
+            a = iso_date_serial(a, epoch) if isinstance(a, str) else a
+            b = iso_date_serial(b, epoch) if isinstance(b, str) else b
         x, y = _number(a), _number(b)
         if operator == "+":
             return x + y
@@ -1182,6 +1221,55 @@ def _numeric_arguments(values, error_type):
             return error_type("#NUM!")
         numbers.append(number)
     return numbers
+
+
+def date_function_values(name, values, epoch, error_type=ExcelError):
+    if isinstance(epoch, str):
+        epoch = datetime.fromisoformat(epoch)
+    windows = epoch.year == 1899
+    last_serial = (date.max - epoch.date()).days
+    values = _numeric_arguments(
+        (iso_date_serial(value, epoch) if isinstance(value, str) else value for value in values), error_type
+    )
+    if isinstance(values, error_type):
+        return values
+    if name == "DATE":
+        year, month, day = values
+        if not 0 <= year < 10_000:
+            return error_type("#NUM!")
+        year = int(year)
+        if year < 1900:
+            year += 1900
+        month, day = math.floor(month), math.floor(day)
+        if not -32_767 <= month < 32_767:
+            return error_type("#NUM!")
+        # Excel uses the maximum day offset when its signed day argument overflows.
+        if not -32_768 <= day <= 32_767:
+            day = 32_767
+        year_offset, month = divmod(month - 1, 12)
+        year += year_offset
+        if not (1900 if windows else 1904) <= year <= 9999:
+            return error_type("#NUM!")
+        # Roll days in Excel's own timeline, including the extra day in February 1900.
+        serial = excel_serial(date(year, month + 1, 1), epoch) + day - 1
+        return serial if 0 <= serial <= last_serial else error_type("#NUM!")
+    number, = values
+    if not 0 <= number < last_serial + 1:
+        return error_type("#NUM!")
+    # Excel extracts the date after rounding to a second, without changing the stored serial.
+    serial = int(number + 0.5 / 86_400)
+    if serial > last_serial:
+        return error_type("#NUM!")
+    if windows and serial in (0, 60):
+        return 1900 if name == "YEAR" else (29 if serial == 60 else 0)
+    instant = epoch.date() + timedelta(days=serial + (windows and serial < 60))
+    return instant.year if name == "YEAR" else instant.day
+
+
+def date_function(name, *args, epoch):
+    if epoch is None:
+        raise CalculationBlocked("date function is missing the workbook epoch")
+    return date_function_values(name, [_error_handler_value(force(arg)) for arg in args], epoch)
 
 
 def mod_values(dividend, divisor, error_type=ExcelError):
@@ -1554,8 +1642,8 @@ def exact_match(key, source, error_type=ExcelError, *, epoch=None):
     if isinstance(key, (list, tuple)):
         calendar = datetime.fromisoformat(epoch) if isinstance(epoch, str) else epoch
         if calendar is not None and not isinstance(source, _IndexedKeys):
-            source = [_criteria_serial(item, calendar) for item in source]
-        return [[exact_match(_criteria_serial(item, calendar), source, error_type) for item in row]
+            source = [excel_serial(item, calendar) for item in source]
+        return [[exact_match(excel_serial(item, calendar), source, error_type) for item in row]
                 for row in key]
     if isinstance(key, error_type):
         return key
@@ -1816,6 +1904,7 @@ _SCALAR_HELPERS = {
     "reference_value", "logical_reference", "literal", "binary", "unary", "minimum", "maximum",
     "excel_sum", "pv", "excel_if", "excel_iferror", "excel_ifna", "excel_and", "excel_or",
     "logical_reference_operand", "lookup_name", "reference_argument", "aggregate_binary", "aggregate_unary",
+    "date_function",
 }
 
 
@@ -1844,6 +1933,10 @@ def _precedents(expression):
             if (keyword.arg == "hits" and func.attr in {"excel_if", "excel_iferror", "excel_ifna"}
                     and ast.unparse(keyword.value) == "values.get('__branches__')"):
                 covered.update((keyword.value, keyword.value.func.value))
+            elif (keyword.arg == "epoch" and func.attr in {"binary", "aggregate_binary", "date_function"}
+                    and ast.unparse(keyword.value) == "values.get('__criteria_epoch__')"):
+                covered.update((keyword.value, keyword.value.func.value))
+                reads.append("values.get('__criteria_epoch__')")
         if func.attr == "lookup_name":
             if (len(node.args) != 2 or node.keywords
                     or not isinstance(node.args[0], ast.Name) or node.args[0].id != "values"

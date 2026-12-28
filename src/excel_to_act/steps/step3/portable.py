@@ -58,7 +58,7 @@ def _extend(book, spec, definition, plan, layout, raw):
         cell = book[sheet][local]
         if cell.data_type in ("f", "e"):
             raise ValueError(f"Expected a source literal at {address}")
-        raw[bundle._address_key(address)] = cell.value
+        raw[bundle._address_key(address)] = bundle._raw_literal(cell.value, cell.data_type, book.epoch)
 
     def declare(key, value):
         definition["inputs"][key] = dict(module="source", boundary_id=key, binding="fixed_source",
@@ -149,7 +149,7 @@ def export_portable(workflow: Path, domain: Path, ontology: Path, out: Path, ext
     source, plan, _, definition, _, layout, raw, assets, metadata = prepare_model(workflow, domain, out, ontology)
     spec = read_json(extension) if extension else {}
     if spec:
-        book = load_formula_workbook(source)
+        book = load_formula_workbook(source, date_serials=True)
         try:
             _extend(book, spec, definition, plan, layout, raw)
         finally:

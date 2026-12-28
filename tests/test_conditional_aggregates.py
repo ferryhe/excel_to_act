@@ -272,7 +272,7 @@ def test_conditional_criteria_numeric_date_formats(tmp_path, epoch):
     raw = {"dates": "Schedule!B7:B10", "flags": "Schedule!C7:C10"}
     plan, _ = build_plan(trace, raw, outputs)
     saved = {cell["address"]: cell["value"] for cell in trace["cells"] if cell["role"] == "source_value"}
-    assert isinstance(saved["Schedule!B7"], str)
+    assert saved["Schedule!B7"] == serial
     result = run_standalone(path, plan, trace, source_programs(trace), saved, expected, "numeric dates", tmp_path)
     assert result["targets"] == expected
 

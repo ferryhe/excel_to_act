@@ -258,6 +258,9 @@ class _FormulaArchive:
 
 class _FormulaReader(ExcelReader):
     def read_worksheets(self):
+        if self.date_serials:
+            # openpyxl folds serials 59 and 60 into the same date and rounds fractional days.
+            self.wb._date_formats = set()
         sheets = {rel.target: sheet.name for sheet, rel in self.parser.find_sheets()
                   if rel.Type.endswith("/worksheet")}
         archive = _FormulaArchive(self.archive, sheets, self.read_only, self.row_limit)
@@ -269,10 +272,12 @@ class _FormulaReader(ExcelReader):
             self.wb._archive = archive
 
 
-def load_formula_workbook(filename, *, read_only=False, keep_vba=False, keep_links=True, row_limit=None):
+def load_formula_workbook(filename, *, read_only=False, keep_vba=False, keep_links=True, row_limit=None,
+                          date_serials=False):
     """Open corrected formulas; row_limit bounds a read-only caller's requested viewport."""
     reader = _FormulaReader(filename, read_only, keep_vba, False, keep_links)
     reader.row_limit = row_limit if read_only else None
+    reader.date_serials = date_serials
     try:
         reader.read()
     except Exception as exc:

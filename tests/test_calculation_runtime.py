@@ -48,6 +48,9 @@ def test_reuse_axes_follow_real_compiler_owners_and_reject_cross_case_conflicts(
         for _ in range(2):
             assert sorted(f(values, [], i) for i, f in enumerate(bindings.values())) == [11, 12]
         assert values["__reuse__"][1] == {"PT": 2}
+        values["__criteria_epoch__"] = "1904-01-01T00:00:00"
+        assert sorted(f(values, [], i) for i, f in enumerate(bindings.values())) == [11, 12]
+        assert values["__reuse__"][1] == {"PT": 2}
     for cases in ((compiled, compile_owner("different"), compiled), (compile_owner("unclassified"),)):
         assert "compute_cost" not in _function_optimization(plan, *cases)["reuse_axes"]
     assert _function_optimization({"reuse_axes": {}}, compiled) == {"reuse_axes": {}}

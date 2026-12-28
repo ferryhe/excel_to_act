@@ -317,9 +317,11 @@ def add_adapter_metadata(plan: dict[str, Any], catalog: dict[str, Any],
             "metadata_seed_binding_count": len(plan["metadata_seed_bindings"])}
 
 
-def _raw_literal(value: Any, data_type: str) -> Any:
+def _raw_literal(value: Any, data_type: str, epoch=None) -> Any:
     if data_type == "e" and isinstance(value, str):
         return {"excel_error": value.upper()}
+    if data_type == "d" and epoch is not None:
+        return modular_runtime.excel_serial(value, epoch)
     if hasattr(value, "isoformat"):
         return {"excel_datetime": value.isoformat(), "date_only": type(value).__name__ == "date"}
     if isinstance(value, (str, int, float, bool)) or value is None:
@@ -1205,8 +1207,10 @@ def _augment_literal_sources(source_path: Path, source_hash: str, plan: dict[str
 
     # Open formula mode once. The workbook is never saved; normal worksheet access
     # avoids repeatedly rescanning XML for thousands of sparse source coordinates.
-    workbook = load_formula_workbook(source_path, keep_vba=True)
+    workbook = load_formula_workbook(source_path, keep_vba=True, date_serials=True)
     try:
+        if criteria_metadata is not None:
+            criteria_metadata["epoch"] = workbook.epoch.isoformat()
         sheet_lookup = {sheet.title.casefold(): sheet.title for sheet in workbook.worksheets}
         verified_names = set()
         if criteria_presence is not None:
@@ -1258,7 +1262,7 @@ def _augment_literal_sources(source_path: Path, source_hash: str, plan: dict[str
                     populated = populated_columns(workbook[sheet_lookup[key]])
                     criteria_presence[key] = {str(col): populated.get(col, ()) for col in selected}
             if owners and criteria_metadata is not None:
-                criteria_metadata.update(epoch=workbook.epoch.isoformat(), names=verified_names)
+                criteria_metadata["names"] = verified_names
         for name, area in header_vectors:
             if name not in verified_names:
                 requested.update(_address(area.sheet, row, col)
@@ -1276,16 +1280,12 @@ def _augment_literal_sources(source_path: Path, source_hash: str, plan: dict[str
                 if key in required_literals or key in required_blanks:
                     raise CalculationBlocked(f"declared raw source boundary is a formula cell: {address}")
                 continue
-            literal = _raw_literal(cell.value, cell.data_type)
-            if criteria_metadata is not None and isinstance(literal, dict) and "excel_datetime" in literal:
-                criteria_metadata.setdefault("epoch", workbook.epoch.isoformat())
+            literal = _raw_literal(cell.value, cell.data_type, workbook.epoch)
             if key in required_blanks and literal is not None:
                 raise CalculationBlocked(f"declared source blank is not blank: {address}")
             if key in metadata_addresses and key not in required_blanks and literal is None:
                 raise CalculationBlocked(f"catalog metadata source coordinate is unexpectedly blank: {address}")
-            if (key in values and values[key] != literal
-                    and not (criteria_metadata and isinstance(literal, dict)
-                             and "excel_datetime" in literal and literal["excel_datetime"] == values[key])):
+            if key in values and values[key] != literal:
                 raise CalculationBlocked(f"trace source value differs from current workbook: {address}")
             values[key] = literal
     finally:

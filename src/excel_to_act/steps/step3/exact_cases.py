@@ -199,6 +199,8 @@ def _oracle_cuts(boundary: dict[str, Any], oracle: dict[str, Any], public: dict[
 
 
 def _verify_fixed_literals(boundary: dict[str, Any], workbook: Any, source_hash: str) -> None:
+    from excel_to_act.steps.step4.modular_runtime import excel_serial
+
     sample = boundary["sample_boundary"]
     sheets = {name.casefold(): name for name in workbook.sheetnames}
     if "matrix_cases" not in sample:
@@ -212,13 +214,13 @@ def _verify_fixed_literals(boundary: dict[str, Any], workbook: Any, source_hash:
             raise ValueError("fixed source literal address is malformed")
         cell = workbook[sheets[ref.sheet.casefold()]]._cells.get((ref.min_row, ref.min_col))
         if ((cell is not None) != item["present"]
-                or (cell.value if cell is not None else None) != item["source_literal"]
+                or (excel_serial(cell.value, workbook.epoch) if cell is not None else None) != item["source_literal"]
                 or (cell is not None and cell.data_type == "f")):
             raise ValueError(f"fixed source literal differs from workbook: {item['address']}")
     for item in sample["fixed_source_fields"]:
         ref = _parse_reference(item["address"], "")
         cell = workbook[sheets[ref.sheet.casefold()]].cell(ref.min_row, ref.min_col)
-        if cell.data_type == "f" or cell.value != item["source_literal"]:
+        if cell.data_type == "f" or excel_serial(cell.value, workbook.epoch) != item["source_literal"]:
             raise ValueError(f"fixed source field differs from workbook: {item['address']}")
     if sample["source_workbook_sha256"] != source_hash:
         raise ValueError("fixed source literals refer to another workbook")
@@ -520,7 +522,7 @@ def produce_exact_cases(workflow_dir: Path, manifest_path: Path, out_dir: Path, 
         if out.exists():
             raise ValueError("exact-case output already exists")
         out.mkdir(parents=True)
-        workbook = load_workbook(source)
+        workbook = load_workbook(source, date_serials=True)
         try:
             _verify_fixed_literals(boundary, workbook, source_hash)
             results = []
