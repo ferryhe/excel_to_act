@@ -10,9 +10,10 @@ from types import SimpleNamespace
 from typing import Any
 
 from openpyxl.formula.tokenizer import Tokenizer, TokenizerError
-from openpyxl.formula.translate import Translator, TranslatorError
+from openpyxl.formula.translate import TranslatorError
 from openpyxl.utils.cell import get_column_letter, range_boundaries
 
+from excel_to_act.references import A1Translator
 from excel_to_act.steps.step3 import workflow
 from excel_to_act.steps.step3.offset_candidates import check_selector_evidence, offset_calls, verify_offset_geometry
 
@@ -114,7 +115,7 @@ def _profile_source_families(
             for sheet in inventory["sheets"]
             for cell in sheet.get("cells", [])
         }
-        families: dict[tuple[str, str, str], dict[str, Any]] = {}
+        families: dict[tuple[str, ...], dict[str, Any]] = {}
         seen: set[str] = set()
         for record in records:
             if not isinstance(record, dict) or record.get("role") != "calculated_formula":
@@ -137,10 +138,16 @@ def _profile_source_families(
             try:
                 compact = "=" + "".join(token.value for token in Tokenizer(formula).items
                                          if token.type != "WHITE-SPACE")
-                normalized = Translator(compact, origin=local_address).translate_formula(f"{column}1000")
-            except (TokenizerError, TranslatorError, ValueError, TypeError, IndexError) as exc:
+                translator = A1Translator(compact, origin=local_address)
+                try:
+                    normalized = translator.translate_formula(f"{column}1000")
+                    family_key = (sheet.casefold(), column, normalized)
+                except TranslatorError:
+                    # A valid formula can cross the sheet edge at the synthetic origin.
+                    normalized = compact
+                    family_key = (sheet.casefold(), column, normalized, local_address)
+            except (TokenizerError, ValueError, TypeError, IndexError) as exc:
                 raise ValueError(f"cannot normalize source formula at {key}: {type(exc).__name__}") from exc
-            family_key = (sheet.casefold(), column, normalized)
             family = families.setdefault(family_key, {
                 "sheet": sheet, "column": column, "normalized_formula": normalized,
                 "representative_address": f"{sheet}!{local_address}", "representative_formula": formula,
@@ -153,7 +160,7 @@ def _profile_source_families(
         ordered: list[dict[str, Any]] = []
         for key, family in sorted(families.items()):
             family_id = "syntax-" + workflow._hash_bytes(
-                workflow._json_bytes([family["sheet"], family["column"], family["normalized_formula"]])
+                workflow._json_bytes([family["sheet"], *key[1:]])
             )[:16]
             ordered.append({**family, "family_id": family_id,
                             "source_members": sorted(family["source_members"], key=str.casefold),

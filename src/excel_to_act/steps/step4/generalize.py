@@ -9,11 +9,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-from openpyxl import load_workbook
-
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.schemas.step3_ontology import ModelOntology
 from excel_to_act.steps.conversion_workflow import hash_file, read_json
-from excel_to_act.steps.step3.calculation import CalculationBlocked
+from excel_to_act.steps.step3.calculation import CalculationBlocked, _parse_reference
 from excel_to_act.steps.step3.input_boundary import _address_key, confirmed_boundary_reference
 from excel_to_act.steps.step3.offset_candidates import (
     check_saved_selector_values, check_selector_contract, check_selector_evidence, check_selector_values,
@@ -74,11 +73,13 @@ def _extra_literals(source, ranges, names):
     result = {}
     if not ranges:
         return result
-    book = load_workbook(source, read_only=True, data_only=False)
+    if any(not isinstance(extent, str) or "!" not in extent for extent in ranges):
+        raise ValueError("Each additional lookup extent needs its sheet")
+    last_row = max((ref.max_row for extent in ranges
+                    if (ref := _parse_reference(extent, "Main")) is not None), default=0)
+    book = load_formula_workbook(source, read_only=True, row_limit=last_row)
     try:
         for extent in ranges:
-            if not isinstance(extent, str) or "!" not in extent:
-                raise ValueError("Each additional lookup extent needs its sheet")
             for ref in bundle._addresses(extent):
                 address = bundle._address_key(ref)
                 sheet, local = ref.rsplit("!", 1)

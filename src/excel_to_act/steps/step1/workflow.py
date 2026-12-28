@@ -565,11 +565,18 @@ def _write_control_artifacts(
     (run_dir / "vba_handoff.md").write_bytes(vba_handoff_markdown(vba).encode("utf-8"))
 
 
+def _source_facts(scan: dict[str, Any]) -> dict[str, Any]:
+    facts = {"date_system": scan["date_system"], "cells": scan["cells"]}
+    if scan["shared_formula_masters"]:
+        facts["shared_formula_masters"] = scan["shared_formula_masters"]
+    return facts
+
+
 def _write_base(source_path: Path, run_dir: Path, scan: dict[str, Any]) -> tuple[WorkbookManifest, WorkbookInventory, list[dict[str, Any]]]:
     manifest, inventory, checkboxes, activex, vba, sources = _build_conversion(source_path, scan)
     _write_json(run_dir / "workbook_manifest.json", manifest.model_dump(mode="json"))
     _write_json(run_dir / "inventory.json", inventory.model_dump(mode="json"))
-    _write_json(run_dir / "source_facts.json", {"date_system": scan["date_system"], "cells": scan["cells"]})
+    _write_json(run_dir / "source_facts.json", _source_facts(scan))
     ids = _inventory_ids(inventory)
     logical = [
         {**item, "accounted": item["identity"] in ids, "opaque": False}
@@ -962,13 +969,18 @@ def _check_run(run_dir: Path, *, write: bool = True) -> dict[str, Any]:
             raw_missing = set(expected_cells) - set(actual_cells)
             raw_extra = set(actual_cells) - set(expected_cells)
             raw_changed = [identity for identity in set(expected_cells) & set(actual_cells) if _json_bytes(expected_cells[identity]) != _json_bytes(actual_cells[identity])]
-            if raw_missing or raw_extra or raw_changed or _json_bytes(candidate_facts.get("date_system")) != _json_bytes(fresh_scan["date_system"]):
+            # Older receipts already carry the raw index, range, and formula; compare the
+            # resolved expansion map when present.
+            wrong_masters = ("shared_formula_masters" in candidate_facts
+                             and candidate_facts["shared_formula_masters"] != fresh_scan["shared_formula_masters"])
+            if (raw_missing or raw_extra or raw_changed or wrong_masters
+                    or candidate_facts.get("date_system") != fresh_scan["date_system"]):
                 hard_blockers.append("raw source facts do not match the current workbook")
                 diagnostics.append(
                     _diagnostic(
                         "raw_source_facts_mismatch",
                         "error",
-                        f"Raw source facts differ (missing={len(raw_missing)}, extra={len(raw_extra)}, changed={len(raw_changed)}).",
+                        f"Raw source facts differ (missing={len(raw_missing)}, extra={len(raw_extra)}, changed={len(raw_changed)}, wrong_shared_masters={wrong_masters}).",
                     )
                 )
 
@@ -1675,7 +1687,7 @@ def _refresh_from_source(run_dir: Path, component: str) -> dict[str, Any]:
         _write_json(run_dir / "inventory.json", inventory.model_dump(mode="json"))
         _write_control_artifacts(run_dir, checkboxes, activex, vba, sources)
     if component == "source_facts.refresh":
-        _write_json(run_dir / "source_facts.json", {"date_system": scan["date_system"], "cells": scan["cells"]})
+        _write_json(run_dir / "source_facts.json", _source_facts(scan))
         ids = _inventory_ids(_load_run_inventory(run_dir))
         _write_json(run_dir / "logical_objects.json", [{**item, "accounted": item["identity"] in ids, "opaque": False} for item in scan["objects"]])
     if component == "package.preserve":

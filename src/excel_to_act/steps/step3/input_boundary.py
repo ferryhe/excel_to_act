@@ -13,9 +13,9 @@ from typing import Any
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
-from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter, range_boundaries
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps import conversion_workflow as conversion
 from excel_to_act.steps.step3 import workflow as step3
 
@@ -536,8 +536,7 @@ def _validate_sample_boundary(sample: Any, variables: list[dict[str, Any]],
                                             "range": vector["age_extent"].rsplit("!", 1)[1]})) != len(keys)):
             raise ValueError("sample external vector does not match the source catalog or age extent")
         vector_names.add(name)
-    workbook = load_workbook(workbook_path, data_only=False, read_only=False,
-                             keep_vba=workbook_path.suffix.casefold() == ".xlsm")
+    workbook = load_formula_workbook(workbook_path, keep_vba=workbook_path.suffix.casefold() == ".xlsm")
     try:
         checked_literals: set[str] = set()
         for vector in vectors:

@@ -6,13 +6,13 @@ from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
 
-from openpyxl import load_workbook
 from openpyxl.cell.cell import Cell
 from openpyxl.styles.numbers import is_date_format
 from openpyxl.utils import column_index_from_string, get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook as load_workbook
 from excel_to_act.ingest.cached_values import read_cached_values
 from excel_to_act.ingest.data_table import PACKAGE_READ_ERRORS, read_data_tables
 from excel_to_act.ingest.form_controls import read_form_controls
@@ -95,7 +95,7 @@ class OpenpyxlInventoryExtractor:
     def extract(self, workbook_path: Path, manifest: WorkbookManifest) -> WorkbookInventory:
         workbook_path = workbook_path.expanduser().resolve()
         try:
-            wb = load_workbook(workbook_path, data_only=False, read_only=False, keep_vba=workbook_path.suffix.lower() == ".xlsm")
+            wb = load_workbook(workbook_path, keep_vba=workbook_path.suffix.lower() == ".xlsm")
         except Exception as exc:
             raise InvalidFileException(
                 f"openpyxl could not read workbook: {type(exc).__name__}: {exc}"

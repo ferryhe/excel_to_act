@@ -140,9 +140,10 @@ def lower_program(program: Operation, row: int, sites=None) -> tuple:
     args = [lower_program(arg, row, sites) for arg in program.args]
     if op == "area":
         start, end = (arg[1] for arg in args)
-        if start.sheet != end.sheet:
+        if start.sheet.casefold() != end.sheet.casefold():
             raise CalculationBlocked("area endpoints must use the same sheet")
-        return ("reference", CellRange(start.sheet, start.min_row, start.min_col, end.max_row, end.max_col))
+        return ("reference", CellRange(start.sheet, min(start.min_row, end.min_row), min(start.min_col, end.min_col),
+                                       max(start.max_row, end.max_row), max(start.max_col, end.max_col)))
     if op == "range":
         return ("range", *args)
     if op == "discount":

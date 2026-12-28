@@ -3,9 +3,10 @@
 from collections import defaultdict
 
 from openpyxl.formula.tokenizer import TokenizerError
-from openpyxl.formula.translate import Translator, TranslatorError
+from openpyxl.formula.translate import TranslatorError
 from openpyxl.utils.cell import coordinate_from_string
 
+from excel_to_act.references import A1Translator
 from excel_to_act.schemas.step3_ontology import ModelOntology
 from excel_to_act.steps.step3.calculation import CalculationBlocked
 from excel_to_act.steps.step3.operators import formula_program
@@ -39,7 +40,7 @@ def _templates(mapping, formulas):
                          fill=address, expression=expression))
         previous = (sheet, column, row)
         try:
-            translator = Translator(expression, origin=local)
+            translator = A1Translator(expression, origin=local)
         except (TokenizerError, ValueError, IndexError):
             translator = None
     return runs

@@ -8,9 +8,9 @@ import zlib
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook as load_workbook
 from excel_to_act.ingest.ooxml_package import scan_ooxml_package
 from excel_to_act.schemas import SheetManifest, SourceLocation, UnsupportedFeature, UnsupportedSeverity, WorkbookManifest
 from excel_to_act.steps.step1.source_scan import SourceScanError, object_identity, scan_step1_source
@@ -81,7 +81,7 @@ class OpenpyxlWorkbookReader:
                 if name in source_scan["parts"]:
                     feature.opaque = source_scan["parts"][name]["opaque"]
             try:
-                wb = load_workbook(workbook_path, data_only=False, read_only=False, keep_vba=workbook_path.suffix.lower() == ".xlsm")
+                wb = load_workbook(workbook_path, keep_vba=workbook_path.suffix.lower() == ".xlsm")
             except Exception as exc:
                 raise InvalidFileException(
                     f"openpyxl could not read workbook: {type(exc).__name__}: {exc}"

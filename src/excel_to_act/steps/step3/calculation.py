@@ -22,6 +22,8 @@ from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.utils.cell import column_index_from_string, get_column_letter, range_boundaries
 
+from excel_to_act.ingest.shared_formulas import SharedFormulaError, load_formula_workbook
+from excel_to_act.references import CellRange, a1_reference
 from excel_to_act.steps.native_policy import has_native_macro_policy, require_xlm_free_workbook
 
 _FORMULA_CACHE_POLICY = "Formula cells are evaluated from formula text; data_only formula caches are never loaded."
@@ -39,44 +41,9 @@ class ExcelError:
     code: str
 
 
-@dataclass(frozen=True)
-class CellRange:
-    sheet: str
-    min_row: int
-    min_col: int
-    max_row: int
-    max_col: int
-
-    @property
-    def address(self) -> str:
-        start = f"{get_column_letter(self.min_col)}{self.min_row}"
-        end = f"{get_column_letter(self.max_col)}{self.max_row}"
-        return f"{self.sheet}!{start}" if start == end else f"{self.sheet}!{start}:{end}"
-
-    @property
-    def single(self) -> bool:
-        return self.min_row == self.max_row and self.min_col == self.max_col
-
-
 def _parse_reference(text: str, current_sheet: str) -> CellRange | None:
-    sheet = current_sheet
-    local = text
-    match = _SHEET_PREFIX.fullmatch(text)
-    if match:
-        sheet = (match.group(1).replace("''", "'") if match.group(1) is not None else match.group(2)).strip()
-        local = match.group(3)
-    elif "!" in text or "[" in text or "]" in text:
-        return None
-    try:
-        bounds = range_boundaries(local.replace("$", ""))
-    except (TypeError, ValueError):
-        return None
-    if any(value is None for value in bounds):
-        return None
-    min_col, min_row, max_col, max_row = bounds
-    if min_col < 1 or min_row < 1 or max_col > 16_384 or max_row > 1_048_576:
-        return None
-    return CellRange(sheet, min_row, min_col, max_row, max_col)
+    result = a1_reference(text, current_sheet)
+    return result[0] if result else None
 
 
 class _Parser:
@@ -95,9 +62,9 @@ class _Parser:
         self.branch_sites = branch_sites
         self.offset_sites = offset_sites
 
-    def _reference_node(self, reference: CellRange, token: str) -> tuple:
+    def _reference_node(self, reference: CellRange, anchors: str) -> tuple:
         if self.keep_anchors:
-            return ("reference", reference, token.rsplit("!", 1)[-1])
+            return ("reference", reference, anchors)
         return ("reference", reference)
 
     def parse(self) -> Any:
@@ -128,11 +95,13 @@ class _Parser:
             elif "[" in left or "]" in left:
                 left_node = ("unsupported_reference", left)
             else:
-                reference = _parse_reference(left, self.sheet)
-                if reference is None and any(character in left for character in "[]!:"):
+                reference = a1_reference(left, self.sheet)
+                if reference:
+                    left_node = self._reference_node(*reference)
+                elif any(character in left for character in "[]!:"):
                     left_node = ("unsupported_reference", left)
                 else:
-                    left_node = self._reference_node(reference, left) if reference else ("name", left)
+                    left_node = ("name", left)
         elif token.type == "OPERAND" and token.subtype == "NUMBER":
             left_node = ("literal", float(token.value))
         elif token.type == "OPERAND" and token.subtype == "TEXT":
@@ -192,10 +161,10 @@ class _Parser:
                 self.offset_sites[site] = (args, spans)
             left_node = ("call", name, args)
             if separator:
-                reference = _parse_reference(range_left, self.sheet)
-                if reference is None or not reference.single:
+                reference = a1_reference(range_left, self.sheet)
+                if reference is None or not reference[0].single:
                     raise CalculationBlocked(f"unsupported range endpoint {range_left!r}")
-                left_node = ("range", self._reference_node(reference, range_left), left_node)
+                left_node = ("range", self._reference_node(*reference), left_node)
         else:
             raise CalculationBlocked(f"unsupported formula token {token.value!r}")
 
@@ -223,7 +192,10 @@ class FormulaEvaluator:
     def __init__(self, workbook_path: Path,
                  external_overrides: dict[str, dict[str, Any]] | None = None, *, track_branch_sites=False):
         self.workbook_path = workbook_path.resolve()
-        self.workbook = load_workbook(self.workbook_path, data_only=False, read_only=False, keep_vba=False)
+        try:
+            self.workbook = load_formula_workbook(self.workbook_path)
+        except SharedFormulaError as exc:
+            raise CalculationBlocked(str(exc)) from exc
         self.sheet_names = {sheet.casefold(): sheet for sheet in self.workbook.sheetnames}
         self.cache: dict[tuple[str, int, int], Any] = {}
         self.stack: list[tuple[str, int, int]] = []
@@ -455,7 +427,7 @@ class FormulaEvaluator:
         if kind == "name":
             return self._name(node[1], sheet)
         if kind == "unsupported_reference":
-            raise CalculationBlocked(f"unsupported or external reference syntax {node[1]!r}")
+            raise CalculationBlocked(f"{owner}: unsupported or external reference syntax {node[1]!r}")
         if kind == "range":
             left = self._evaluate(node[1], sheet, owner)
             right = self._evaluate(node[2], sheet, owner)
@@ -1405,8 +1377,15 @@ def capture_excel_oracle(workbook_path: Path, out_dir: Path, *, targets: list[st
     total_cells = 0
     try:
         require_xlm_free_workbook(source)
-        # A streaming sheet reparses all preceding rows for every rate coordinate.
-        workbook = load_workbook(source, data_only=False, read_only=not rate_overrides, keep_vba=False)
+        if rate_overrides:
+            workbook = load_formula_workbook(source)
+        elif isinstance(input_overrides, list) and input_overrides:
+            last_row = max((ref.min_row for item in input_overrides
+                            if isinstance(item, dict) and isinstance(address := item.get("address"), str)
+                            and (ref := _parse_reference(address, "")) is not None), default=0)
+            workbook = load_formula_workbook(source, read_only=True, row_limit=last_row)
+        else:
+            workbook = load_workbook(source, read_only=True)
         try:
             sheet_titles = {title.casefold(): title for title in workbook.sheetnames}
             if primary_input_addresses is None:

@@ -8,6 +8,7 @@ from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.utils.cell import column_index_from_string, range_boundaries
 
+from excel_to_act.references import a1_reference
 from excel_to_act.schemas import (
     FormulaGraph,
     GraphEdge,
@@ -225,19 +226,21 @@ class RegexFormulaGraphBuilder:
                             "address": normalized,
                         },
                     )
-            if not _CELL_REF_RE.fullmatch(reference):
-                if sheet_name is not None and sheet_name.casefold() not in sheets:
+            parsed = a1_reference(operand, current_sheet)
+            if parsed is None:
+                if _CELL_REF_RE.fullmatch(reference) or sheet_name is not None and sheet_name.casefold() not in sheets:
                     return None
                 scope_sheet = sheets.get(sheet_name.casefold(), sheet_name) if sheet_name else current_sheet
                 return name_reference(reference, scope_sheet)
-            if not _valid_a1_reference(reference):
-                return None
-            actual_sheet = sheets.get(sheet_name.casefold()) if sheet_name else current_sheet
+            area, anchored = parsed
+            actual_sheet = sheets.get(area.sheet.casefold())
             if actual_sheet is None:
                 return None
-            normalized = reference.replace("$", "").upper()
+            normalized = area.address.rsplit("!", 1)[-1]
+            kind = GraphNodeKind.range if ":" in anchored else GraphNodeKind.cell
+            if kind == GraphNodeKind.range and area.single:
+                normalized = f"{normalized}:{normalized}"
             label = f"{actual_sheet}!{normalized}"
-            kind = GraphNodeKind.range if ":" in normalized else GraphNodeKind.cell
             return GraphNode(
                 id=_node_id(kind.value, label),
                 kind=kind,

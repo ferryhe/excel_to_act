@@ -10,8 +10,8 @@ import shutil
 from typing import Any
 from importlib.resources import files
 
-from openpyxl import load_workbook
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps import conversion_workflow as conversion
 from excel_to_act.steps.conversion_workflow import (
     hash_file,
@@ -310,7 +310,7 @@ def _read_source_cut_facts(context: dict[str, Any]) -> tuple[dict[str, dict[str,
     source_path = context["source_path"]
     source_hash = context["source_sha256"]
     source_before = hash_file(source_path)
-    workbook = load_workbook(source_path, data_only=False, read_only=False, keep_vba=True)
+    workbook = load_formula_workbook(source_path, keep_vba=True)
     try:
         formula_records: dict[str, dict[str, Any]] = {}
         expected_cut_by_id = {

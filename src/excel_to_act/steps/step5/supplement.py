@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 
 from openpyxl import load_workbook
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps import conversion_workflow as wf
 from excel_to_act.steps.step3.calculation import FormulaEvaluator, _parse_reference, _Parser
 from excel_to_act.steps.step3.exact_cases import _ref
@@ -29,7 +30,7 @@ _DEFERRED_ARGUMENTS = {"MATCH": 2, "OFFSET": 1, "INDIRECT": 1}
 
 def _pricing_guards(source):
     # shortcut: requires Pricing's named inputs and maturity cap, extend after verifying another workbook's constraints.
-    with closing(load_workbook(source, read_only=True, data_only=False)) as book:
+    with closing(load_formula_workbook(source, read_only=True)) as book:
         maturity = book.defined_names.get("MaturityAge")
         names = [book.defined_names.get(name) for name in (*_INPUTS, *_OUTPUTS)]
         if maturity is None or any(name is None for name in names):

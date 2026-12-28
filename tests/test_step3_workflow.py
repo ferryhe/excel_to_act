@@ -2252,6 +2252,53 @@ def test_step3_profile_is_reusable_source_bound_and_preserves_prior_outputs_on_b
     assert markdown_path.read_bytes() == before_md
 
 
+def test_step3_profile_keeps_unshiftable_moved_formulas_separate(tmp_path, monkeypatch):
+    from excel_parity_support import read_source
+    from excel_to_act.ingest.openpyxl_reader import OpenpyxlWorkbookReader
+    from excel_to_act.inventory.extractor import OpenpyxlInventoryExtractor
+    from excel_to_act.steps.step3.profiling import profile_source_families
+
+    path = tmp_path / "moved.xlsx"
+    book = Workbook()
+    main = book.active
+    main.title = "Main"
+    rates = book.create_sheet("Data Lane")
+    rates["B2"], rates["D6"] = 4, 21
+    moved = "=SUM('Data Lane'!$D6:'data lane'!B$2)"
+    invalid = '="unclosed'
+    main["F1464"], main["F1465"], main["F2000"] = moved, moved, invalid
+    main["G2"], main["G3"] = "=A2*2", "=A3*2"
+    main["A2"], main["A3"] = 3, 4
+    book.save(path)
+    book.close()
+    wanted = {"Main!F1464": 25, "Main!F1465": 25, "Main!G2": 6, "Main!G3": 8}
+    values, trace = read_source(path, wanted)
+    assert values == wanted
+    trace.update(schema_version="gp.active_trace.v1", native_excel_called=False, formula_cache_inputs=False)
+    trace_path = tmp_path / "active.json"
+    _write_json(trace_path, trace)
+    manifest = OpenpyxlWorkbookReader().read_manifest(path)
+    inventory = OpenpyxlInventoryExtractor().extract(path, manifest).model_dump(mode="json")
+    analysis, _, prepared = _prepared_fixture(tmp_path, monkeypatch, inventory=inventory)
+    assert prepared["status"] == "pass"
+    profile_dir = tmp_path / "profile"
+    result = profile_source_families(analysis, trace_path, profile_dir)
+    assert result["status"] == "pass", result
+    profile = workflow._read_json(Path(result["profile"]))
+    families = {tuple(item["source_members"]): item for item in profile["families"]}
+    first, second = families[("Main!F1464",)], families[("Main!F1465",)]
+    assert first["normalized_formula"] == second["normalized_formula"] == moved
+    assert first["family_id"] != second["family_id"]
+    assert families[("Main!G2", "Main!G3")]["normalized_formula"] == "=A1000*2"
+
+    trace["cells"].append({"role": "calculated_formula", "sheet": "Main",
+                           "address": "Main!F2000", "formula": invalid})
+    _write_json(trace_path, trace)
+    blocked = profile_source_families(analysis, trace_path, profile_dir)
+    assert blocked["status"] == "blocked"
+    assert "TokenizerError" in blocked["diagnostics"][0]["message"]
+
+
 def test_query_rejects_changed_source_and_output_over_bound_inputs(tmp_path: Path, monkeypatch) -> None:
     out, root, prepared = _prepared_fixture(tmp_path, monkeypatch)
     assert prepared["status"] == "pass"

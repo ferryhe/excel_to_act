@@ -8,11 +8,11 @@ import re
 from xml.etree.ElementTree import ParseError, fromstring
 from zipfile import BadZipFile, ZipFile
 
-from openpyxl import load_workbook
 from openpyxl.utils.cell import column_index_from_string, get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from .calculation import _bounds
 from .step3.objects import _axes
 from .step3.workflow import _scc
@@ -48,7 +48,8 @@ def _bound_source(design, binding, sheet_limits):
             if file_digest(stream, "sha256").hexdigest() != expected:
                 return {}, {}
             stream.seek(0)
-            book = load_workbook(stream, read_only=True, keep_links=False)
+            book = load_formula_workbook(stream, read_only=True, keep_links=False,
+                                         row_limit=min(10000, max(row for _, row in sheet_limits.values())))
             try:
                 names = {"": {k.casefold(): v.attr_text for k, v in book.defined_names.items()}}
                 clocks = {}
@@ -112,7 +113,8 @@ def _verified_blank_cells(design, binding, missing):
                 if any(part.get("ContentType", "").endswith(populated) for part in types):
                     return set()
             stream.seek(0)
-            book = load_workbook(stream, read_only=True, keep_links=False, data_only=False)
+            book = load_formula_workbook(stream, read_only=True, keep_links=False,
+                                         row_limit=max(row for cells in targets.values() for _, row in cells))
             try:
                 blanks = set()
                 for sheet in book.worksheets:

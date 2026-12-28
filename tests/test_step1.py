@@ -552,6 +552,7 @@ def test_raw_facts_normalized_fidelity_and_persisted_recovery(tmp_path: Path) ->
     assert shared_follower["raw_formula_text"] is None
     assert shared_follower["raw_formula_attributes"] == {"t": "shared", "si": "0"}
     assert shared_follower["normalized_formula"] == "=B3*2"
+    assert facts["shared_formula_masters"][shared_follower["identity"]] == "D2"
     assert shared_master["cached_text"] == "0" and shared_master["normalized_cached_value"] == 0
     assert shared_master["normalized_cached_value_available"] is True
     assert cells[("Facts", "D3")]["normalized_cached_value"] is False

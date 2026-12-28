@@ -4,8 +4,8 @@ from math import isfinite
 from pathlib import Path
 import re
 
-from openpyxl import load_workbook
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.steps.step3 import drafts, exact_cases, input_boundary, profiling, semantic
 from excel_to_act.steps.step3.calculation import capture_excel_oracle
@@ -135,7 +135,7 @@ def prepare_boundary(root: Path, analysis: Path, targets_path: Path, catalog_pat
     _, state = workflow.load_workflow(root)
     source = state["source"]
     catalog = workflow.read_json(catalog_path)
-    book = load_workbook(source["step1_source_copy_path"], read_only=False, data_only=False)
+    book = load_formula_workbook(source["step1_source_copy_path"])
     try:
         for target in catalog["target_selection"]["targets"]:
             address = _selector_address(book, target["selector"])

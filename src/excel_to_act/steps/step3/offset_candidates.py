@@ -8,8 +8,8 @@ from pathlib import Path
 import re
 from typing import Any, Iterable
 
-from openpyxl import load_workbook
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps.conversion_workflow import hash_file, read_json
 from excel_to_act.steps.step3.calculation import CalculationBlocked, CellRange, _Parser
 from excel_to_act.steps.step3.input_boundary import _address_key, _catalog_selector_domains
@@ -247,7 +247,7 @@ def check_saved_selector_values(domains: dict[str, dict], source: Path, source_s
         return
     if hash_file(source) != source_sha256:
         raise ValueError("OFFSET selector workbook changed before the source literal check")
-    workbook = load_workbook(source, read_only=False, data_only=False, keep_vba=False)
+    workbook = load_formula_workbook(source)
     try:
         titles = {name.casefold(): name for name in workbook.sheetnames}
         observed = []

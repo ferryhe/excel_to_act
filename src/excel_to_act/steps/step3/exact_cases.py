@@ -11,8 +11,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from openpyxl import load_workbook
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook as load_workbook
 from excel_to_act.steps.conversion_workflow import hash_file, load_workflow, read_json
 from excel_to_act.steps.step3.calculation import FormulaEvaluator, _parse_reference, _verify_oracle_rate_readback
 from excel_to_act.steps.step3.input_boundary import confirmed_boundary_reference
@@ -123,7 +123,7 @@ def _source_cells(boundary: dict[str, Any], public: dict[str, Any]) -> dict[str,
 @lru_cache(maxsize=1)
 def _source_columns(source: Path, source_hash: str, extents: tuple[str, ...]) -> dict:
     """Reuse only the original formula text and age keys across requests for one verified workbook."""
-    workbook = load_workbook(source, data_only=False, read_only=False, keep_vba=False)
+    workbook = load_workbook(source)
     try:
         columns = {}
         for extent in extents:
@@ -520,7 +520,7 @@ def produce_exact_cases(workflow_dir: Path, manifest_path: Path, out_dir: Path, 
         if out.exists():
             raise ValueError("exact-case output already exists")
         out.mkdir(parents=True)
-        workbook = load_workbook(source, data_only=False, read_only=False, keep_vba=False)
+        workbook = load_workbook(source)
         try:
             _verify_fixed_literals(boundary, workbook, source_hash)
             results = []

@@ -13,9 +13,10 @@ from typing import Any
 
 from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import TokenizerError
-from openpyxl.formula.translate import Translator, TranslatorError
+from openpyxl.formula.translate import TranslatorError
 from openpyxl.utils.cell import range_boundaries
 
+from excel_to_act.references import A1Translator
 from excel_to_act.graph.builder import RegexFormulaGraphBuilder
 from excel_to_act.schemas import Step2Index, WorkbookInventory
 from excel_to_act.steps.step2.workflow import _validate_saved_index
@@ -338,7 +339,7 @@ def _name_descriptors(inventory: dict[str, Any]) -> tuple[list[dict[str, Any]], 
 
 def _formula_profile(formula: str, origin: str) -> tuple[str, list[str]]:
     try:
-        family = Translator(formula, origin=origin).translate_formula("A1")
+        family = A1Translator(formula, origin=origin).translate_formula("A1")
     except (ValueError, TypeError, IndexError, TranslatorError, TokenizerError):
         # ponytail: formulas that cannot shift to A1 keep their text; adjacent-copy checks still group safe runs.
         family = formula
@@ -356,7 +357,7 @@ def _formula_profile(formula: str, origin: str) -> tuple[str, list[str]]:
 
 def _same_copied_formula(previous: dict[str, Any], current: dict[str, Any]) -> bool:
     try:
-        return Translator(previous["formula"], origin=previous["address"]).translate_formula(current["address"]) == current["formula"]
+        return A1Translator(previous["formula"], origin=previous["address"]).translate_formula(current["address"]) == current["formula"]
     except (ValueError, TypeError, IndexError, TranslatorError, TokenizerError):
         return previous["formula"] == current["formula"]
 
