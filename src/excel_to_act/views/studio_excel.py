@@ -7,6 +7,7 @@ from zipfile import BadZipFile
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import CellCoordinatesException
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps import conversion_workflow as wf
 from excel_to_act.steps.step3.naming import workbook_names
 from excel_to_act.views import studio_codex as codex
@@ -41,11 +42,15 @@ def _formula(cell):
     return cell.value if isinstance(cell.value, str) else getattr(cell.value, "text", "") or ""
 
 
+def _window_end_row(row):
+    return min(1048576, row + 31)
+
+
 def _window(book, source, sheet, row, column, names):
     ws = book[sheet]
     if ws.max_row is None or ws.max_column is None:
         ws.calculate_dimension(force=True)
-    end_row, end_col = min(1048576, row + 31), min(16384, column + 13)
+    end_row, end_col = _window_end_row(row), min(16384, column + 13)
     bounds = dict(min_row=row, min_col=column, max_row=end_row, max_col=end_col)
     labels = {}
     for name, address in names.items():
@@ -118,7 +123,7 @@ def read_excel(root: Path, body: dict) -> dict:
     if (type(row) is not int or type(column) is not int or not 1 <= row <= 1048576 or not 1 <= column <= 16384
             or body.get("op") not in ("grid", "suggest")):
         raise ValueError("请选择有效的 Excel 区域。")
-    with closing(load_workbook(source, read_only=True, data_only=False, keep_links=False)) as book:
+    with closing(load_formula_workbook(source, read_only=True, keep_links=False, row_limit=_window_end_row(row))) as book:
         names = defined_cells(book)
         sheet = body.get("sheet") or book.active.title
         if sheet not in book.sheetnames:

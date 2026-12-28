@@ -3,9 +3,9 @@
 import json
 from pathlib import Path
 
-from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.schemas.step3_ontology import ModelOntology
 from excel_to_act.steps.conversion_workflow import hash_file, read_json
 from excel_to_act.steps.step3.calculation import _parse_reference
@@ -149,7 +149,7 @@ def export_portable(workflow: Path, domain: Path, ontology: Path, out: Path, ext
     source, plan, _, definition, _, layout, raw, assets, metadata = prepare_model(workflow, domain, out, ontology)
     spec = read_json(extension) if extension else {}
     if spec:
-        book = load_workbook(source, data_only=False)
+        book = load_formula_workbook(source)
         try:
             _extend(book, spec, definition, plan, layout, raw)
         finally:

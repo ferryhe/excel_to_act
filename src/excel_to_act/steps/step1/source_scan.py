@@ -10,13 +10,13 @@ from typing import Any
 from xml.etree import ElementTree as ET
 
 from openpyxl.cell.text import Text
-from openpyxl.formula.translate import Translator
 from openpyxl.styles.numbers import BUILTIN_FORMATS, is_date_format
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900, from_excel
 
 from excel_to_act.ingest.data_table import resolve_package_part
 from excel_to_act.ingest.ooxml_package import OPAQUE_MARKERS
+from excel_to_act.ingest.shared_formulas import SharedFormulaError, expand_shared_formulas
 
 DOC_REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 PKG_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
@@ -222,6 +222,7 @@ def scan_step1_source(path: Path) -> dict[str, Any]:
                     style_formats.append(custom_formats.get(num_fmt, BUILTIN_FORMATS.get(num_fmt, "General")))
 
         sheets: list[dict[str, Any]] = []
+        shared_formula_masters: dict[str, str] = {}
         cells: list[dict[str, Any]] = []
         objects: list[dict[str, Any]] = []
         errors: list[str] = []
@@ -264,14 +265,17 @@ def scan_step1_source(path: Path) -> dict[str, Any]:
             sheet_rels = _rels(zf, part, str(PurePosixPath(part).parent), parsed_parts)
             table_parts = [r["part"] for r in sheet_rels if r["type"].endswith("/table") and r["part"]]
 
-            # Formula masters are expanded by reference for a source-level normalized formula.
-            shared_formulas: dict[str, tuple[str, str]] = {}
+            shared_records = []
             for cell in root.iter():
                 if _local(cell.tag) != "c":
                     continue
                 formula_node = next((child for child in cell if _local(child.tag) == "f"), None)
-                if formula_node is not None and formula_node.attrib.get("t") == "shared" and formula_node.text:
-                    shared_formulas[formula_node.attrib.get("si", "")] = (cell.attrib.get("r", ""), formula_node.text)
+                if formula_node is not None and formula_node.attrib.get("t") == "shared":
+                    shared_records.append((cell.attrib.get("r", ""), formula_node.attrib, formula_node.text))
+            try:
+                shared_formulas = expand_shared_formulas(shared_records, name)
+            except SharedFormulaError as exc:
+                raise SourceScanError(f"{part}: {exc}") from exc
 
             for cell_node in root.iter():
                 if _local(cell_node.tag) != "c":
@@ -291,17 +295,10 @@ def scan_step1_source(path: Path) -> dict[str, Any]:
                 formula = None
                 if formula_node is not None:
                     formula_text = raw_formula or ""
-                    if formula_attrs.get("t") == "shared" and not formula_text:
-                        master = shared_formulas.get(formula_attrs.get("si", ""))
-                        if master:
-                            try:
-                                formula_text = Translator(f"={master[1]}", origin=master[0]).translate_formula(ref)
-                            except (ValueError, TypeError):
-                                formula_text = ""
-                    if formula_attrs.get("t") == "dataTable":
-                        formula = f"={formula_text}" if formula_text and not formula_text.startswith("=") else (formula_text or None)
-                    else:
-                        formula = f"={formula_text}" if formula_text and not formula_text.startswith("=") else (formula_text or None)
+                    if ref in shared_formulas and formula_attrs.get("t") == "shared" and not formula_text:
+                        formula_text, master = shared_formulas[ref]
+                        shared_formula_masters[object_identity("cell", part, ref)] = master
+                    formula = f"={formula_text}" if formula_text and not formula_text.startswith("=") else (formula_text or None)
                     if formula_attrs.get("t") == "dataTable":
                         add_object(
                             "data_table",
@@ -524,6 +521,7 @@ def scan_step1_source(path: Path) -> dict[str, Any]:
             "date_system": date_system,
             "sheets": sheets,
             "cells": cells,
+            "shared_formula_masters": shared_formula_masters,
             "objects": objects,
             "parts": part_hashes,
             "parsed_parts": sorted(parsed_parts),

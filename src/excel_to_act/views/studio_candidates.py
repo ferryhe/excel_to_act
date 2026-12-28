@@ -6,11 +6,12 @@ from functools import lru_cache
 from pathlib import Path
 import re
 
-from openpyxl import load_workbook
 from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.utils import get_column_letter, range_boundaries
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
+from excel_to_act.references import a1_reference
 from excel_to_act.steps import conversion_workflow as wf
 
 
@@ -24,6 +25,13 @@ def _resolver(book):
         key = operand.casefold()
         text = names.get((sheet, key), names.get(("", key), operand))
         if not text:
+            return None
+        parsed = a1_reference(text, sheet)
+        if parsed:
+            area, _ = parsed
+            ws = sheets.get(area.sheet.casefold())
+            if ws is not None:
+                return ws.title, area.min_col, area.min_row, area.max_col, area.max_row
             return None
         prefix, sep, local = text.rpartition("!")
         ws = sheets.get((prefix.strip("'").replace("''", "'") if sep else sheet).casefold())
@@ -146,7 +154,7 @@ def _outputs(book, names, ranges, consumers, copies):
 
 @lru_cache(maxsize=2)
 def scan(source, digest):
-    with closing(load_workbook(source, data_only=False, keep_links=False)) as book:
+    with closing(load_formula_workbook(source, keep_links=False)) as book:
         counts, examples, names, unresolved, consumers, copies = _references(book)
         ranges, inputs, vectors = {}, [], []
         indirect = {}

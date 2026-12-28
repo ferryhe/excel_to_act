@@ -6,9 +6,9 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from openpyxl import load_workbook
 from openpyxl.utils.cell import column_index_from_string, get_column_letter, range_boundaries
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps.step3 import workflow
 
 
@@ -637,11 +637,12 @@ def _validate_source_blank_inputs(reference_resolution: dict[str, Any],
                 array_ranges.append((sheet_name.casefold(), bounds))
 
     verified: list[dict[str, Any]] = []
-    workbook = load_workbook(source_path, data_only=False, read_only=True, keep_vba=True)
+    coordinates = [(item, *_qualified_address(item["source_ref"])) for item in blank_inputs]
+    last_row = max(range_boundaries(local.replace("$", ""))[3] or 0 for _, _, local in coordinates)
+    workbook = load_formula_workbook(source_path, read_only=True, keep_vba=True, row_limit=last_row)
     try:
-        for item in blank_inputs:
+        for item, sheet, local in coordinates:
             address = item["source_ref"]
-            sheet, local = _qualified_address(address)
             if sheet not in workbook.sheetnames:
                 raise ValueError(f"source blank sheet is absent from the bound workbook: {address}")
             min_col, min_row, max_col, max_row = range_boundaries(local.replace("$", ""))

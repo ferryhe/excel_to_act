@@ -9,8 +9,8 @@ import os
 import shutil
 from typing import Any
 
-from openpyxl import load_workbook
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps import conversion_workflow as conversion
 from excel_to_act.steps.conversion_workflow import hash_file, load_workflow, read_json, require_stage_approved
 from excel_to_act.steps.step3.calculation import CellRange, FormulaEvaluator, _json_value, _parse_reference
@@ -115,7 +115,7 @@ def _approved_stored_empty_addresses(source_path: Path, source_hash: str,
     before = hash_file(source_path)
     if before != source_hash:
         raise ValueError("source workbook changed before stored-empty adapter verification")
-    workbook = load_workbook(source_path, data_only=False, read_only=False, keep_vba=True)
+    workbook = load_formula_workbook(source_path, keep_vba=True)
     try:
         _verify_stored_blanks(workbook, traced_candidates)
     finally:
@@ -220,7 +220,7 @@ def _exact_matrix_baseline(context: dict[str, Any], fresh_trace: dict[str, Any],
             if key not in unrepresented or key in request or "value" not in cell or cell["value"] is not None:
                 raise ValueError(f"active source read is outside the accepted boundary: {cell['address']}")
             blanks.add(key)
-    workbook = load_workbook(source_path, data_only=False, read_only=False, keep_vba=False)
+    workbook = load_formula_workbook(source_path)
     try:
         titles = {title.casefold(): title for title in workbook.sheetnames}
         for address, value in request.items():

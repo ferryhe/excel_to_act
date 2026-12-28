@@ -11,9 +11,9 @@ from pathlib import Path
 import re
 from typing import Any, Callable, Iterable
 
-from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter, range_boundaries
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps.conversion_workflow import hash_bytes, hash_file, json_bytes
 from excel_to_act.steps.step3.calculation import (
     CalculationBlocked, FormulaEvaluator, _excel_compare, _parse_reference,
@@ -1154,7 +1154,7 @@ def _augment_literal_sources(source_path: Path, source_hash: str, plan: dict[str
 
     # Open formula mode once. The workbook is never saved; normal worksheet access
     # avoids repeatedly rescanning XML for thousands of sparse source coordinates.
-    workbook = load_workbook(source_path, data_only=False, read_only=False, keep_vba=True)
+    workbook = load_formula_workbook(source_path, keep_vba=True)
     try:
         sheet_lookup = {sheet.title.casefold(): sheet.title for sheet in workbook.worksheets}
         for address in requested:

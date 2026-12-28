@@ -8,8 +8,8 @@ from pathlib import Path
 import re
 from typing import Any
 
-from openpyxl import load_workbook
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps.conversion_workflow import (
     _delegation_state,
     append_stage_artifact,
@@ -510,8 +510,7 @@ def _check_scenario_source_literals(design: dict[str, Any], workbook_path: Path,
     ]
     if hash_file(workbook_path) != expected_source_sha256:
         raise ValueError("source-bound Step 3 workbook changed before scenario literal checks")
-    workbook = load_workbook(workbook_path, data_only=False, read_only=False,
-                             keep_vba=workbook_path.suffix.casefold() == ".xlsm")
+    workbook = load_formula_workbook(workbook_path, keep_vba=workbook_path.suffix.casefold() == ".xlsm")
     checked: list[dict[str, Any]] = []
     try:
         sheet_by_casefold = {name.casefold(): name for name in workbook.sheetnames}

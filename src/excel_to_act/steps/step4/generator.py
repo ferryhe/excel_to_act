@@ -12,9 +12,9 @@ import sys
 import tempfile
 from typing import Any
 
-from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter, range_boundaries
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps import calculation_plan, conversion_workflow as conversion
 from excel_to_act.steps.conversion_workflow import (
     append_stage_artifact,
@@ -401,7 +401,7 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
     external_capture_artifact_sha256 = validated["capture_file_sha256"]
 
     before = hash_file(source_path)
-    workbook = load_workbook(source_path, data_only=False, read_only=False, keep_vba=False)
+    workbook = load_formula_workbook(source_path)
     try:
         scenario_ids, scenario_guard = _saved_scenario_guard(design, trace, semantic_plan, workbook)
         raw_values: dict[str, Any] = {}

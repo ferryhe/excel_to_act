@@ -8,7 +8,9 @@ from tempfile import TemporaryDirectory
 from uuid import UUID
 
 from openpyxl import load_workbook
+from openpyxl.utils.cell import coordinate_to_tuple
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.views import studio_actions as actions, studio_drafts as drafts, studio_matrix as matrix
 from excel_to_act.workbench.evidence import _step_id, stage_report
@@ -115,15 +117,22 @@ def _checked_source(manifest, data):
     return source
 
 
-def _formula_outputs(workbook, names):
+def _formula_outputs(workbook, selections):
     targets = {}
-    for name in names:
-        canonical, address = actions._selector_target(workbook, name)
+    for canonical, address in selections:
         sheet, cell = address.rsplit("!", 1)
         if address in targets or workbook[sheet][cell].data_type != "f":
             raise ValueError(f"请选择不同的公式输出 · {address}")
         targets[address] = canonical if "!" not in canonical else address
     return list(targets.values())
+
+
+def _source_formula_outputs(source, names):
+    with closing(load_workbook(source, read_only=True)) as workbook:
+        selections = [actions._selector_target(workbook, name) for name in names]
+    last_row = max(coordinate_to_tuple(address.rsplit("!", 1)[1])[0] for _, address in selections)
+    with closing(load_formula_workbook(source, read_only=True, row_limit=last_row)) as workbook:
+        return _formula_outputs(workbook, selections)
 
 
 def _selections(root, data, fields, intent):
@@ -134,7 +143,7 @@ def _selections(root, data, fields, intent):
             and all(isinstance(value, str) and 0 < len(value) <= 250 for value in items)
             for items in (inputs, outputs)) or fields.keys() - set(inputs)):
         raise ValueError("请选择明确的 Excel 输入地址和输出名称或地址。")
-    workbook = load_workbook(source, data_only=False)
+    workbook = load_formula_workbook(source)
     try:
         selected = {}
         for name in inputs:
@@ -151,7 +160,7 @@ def _selections(root, data, fields, intent):
                     or not all(matrix._valid_option({"base": item.value, **limits}, value) for value in options)):
                 raise ValueError(f"请提供 1 至 6 个符合 Excel 源类型和校验规则的变化值 · {address}")
             selected[address] = list(dict.fromkeys(options))
-        outputs = _formula_outputs(workbook, outputs)
+        outputs = _formula_outputs(workbook, [actions._selector_target(workbook, name) for name in outputs])
     finally:
         workbook.close()
     with TemporaryDirectory(prefix="studio-selection-") as scratch:
@@ -230,8 +239,7 @@ def _preview(root, data, stage, intent, *, message=""):
             raise ValueError("当前项目没有可用于实算验证的封存工作簿。")
         source = _checked_source(manifest, data)
         if outputs:
-            with closing(load_workbook(source, read_only=True)) as workbook:
-                outputs = _formula_outputs(workbook, outputs)
+            outputs = _source_formula_outputs(source, outputs)
         scope.update(object=outputs[0] if outputs else label)
         after = {"outputs": outputs, "excel": True}
         effects.extend(["native-excel", "input-verification-evidence"])
@@ -286,8 +294,7 @@ def _preview(root, data, stage, intent, *, message=""):
             if outputs:
                 _, manifest = workflow.load_workflow(root)
                 source = _checked_source(manifest, data)
-                with closing(load_workbook(source, read_only=True)) as workbook:
-                    outputs = _formula_outputs(workbook, outputs)
+                outputs = _source_formula_outputs(source, outputs)
                 values["outputs"] = "\n".join(outputs)
             after = {"outputs": outputs or before["outputs"], "report": kind}
             if not after["outputs"]:

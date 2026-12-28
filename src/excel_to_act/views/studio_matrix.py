@@ -11,6 +11,7 @@ import re
 from openpyxl import load_workbook
 from openpyxl.utils import range_boundaries
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps import conversion_workflow as wf
 from excel_to_act.steps.step3.input_boundary import _variable_coordinates
 from excel_to_act.views import studio_actions as actions, studio_codex as codex
@@ -195,7 +196,7 @@ def _new(root, manifest, outputs, log):
     source = Path(manifest["source"]["step1_source_copy_path"])
     if wf.hash_file(source) != manifest["source"]["workbook_sha256"]:
         raise ValueError("工作簿已变化，请重新提取。")
-    book = load_workbook(source, data_only=False)
+    book = load_formula_workbook(source)
     try:
         names = {address: name for name, address in defined_cells(book).items()}
         inputs = []

@@ -22,6 +22,7 @@ from openpyxl import load_workbook
 from openpyxl.utils.cell import get_column_letter
 from openpyxl.utils.datetime import MAC_EPOCH, WINDOWS_EPOCH, from_excel
 
+from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps import conversion_workflow as conversion
 from excel_to_act.steps.conversion_workflow import (
     append_stage_artifact,
@@ -958,7 +959,7 @@ def _active_formula_details(report: dict[str, Any], manifest: dict[str, Any],
     if not formula_texts and source_path is not None:
         if not isinstance(source_hash, str) or not source_path.is_file() or hash_file(source_path) != source_hash:
             raise ValueError("legacy active formula source is missing or differs from the bound workbook")
-        workbook = load_workbook(source_path, data_only=False, read_only=False)
+        workbook = load_formula_workbook(source_path)
         try:
             sheet_names = {name.casefold(): name for name in workbook.sheetnames}
             for address in addresses:
