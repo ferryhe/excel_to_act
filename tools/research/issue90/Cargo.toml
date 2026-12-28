@@ -1,0 +1,16 @@
+[package]
+name = "issue90-benchmark"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "_issue90_rust"
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "issue90-subprocess"
+path = "src/main.rs"
+
+[dependencies]
+pyo3 = { version = "=0.24.2", features = ["extension-module", "generate-import-lib"] }
+serde_json = { version = "=1.0.145", features = ["raw_value", "float_roundtrip"] }
