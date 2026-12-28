@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from statistics import median
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -100,7 +101,7 @@ class PagesBuildTests(unittest.TestCase):
             if name.startswith("datasets/"):
                 self.assertEqual(updated[name], body)
                 self.assertEqual(rolled_back[name], body)
-        self.assertIn(b"2027-01-01.1,2026-12-28.2,2026-12-28.1", rolled_back["index.html"])
+        self.assertIn(b"2027-01-01.1,2026-12-28.3,2026-12-28.2,2026-12-28.1", rolled_back["index.html"])
         self.assertIn(b'<noscript><p>', rolled_back["index.html"])
         self.assertIn(b'href="datasets/2027-01-01.1/benchmarks.json"', updated["index.html"])
         self.assertIn(b'href="datasets/2026-12-28.1/benchmarks.json"', rolled_back["index.html"])
@@ -108,6 +109,45 @@ class PagesBuildTests(unittest.TestCase):
         self.assertIn(b'data-default="2026-12-28.1"', rolled_back["index.html"])
         with patch.object(build, "DEFAULT_RELEASE", newest), self.assertRaises(build.PublishError):
             build.site_files(build.ROOT)
+
+    def test_latest_comparison_uses_shared_passing_workbooks(self):
+        files = build.site_files(build.ROOT)
+        old_files = f"datasets/{build.SYNTHETIC_RELEASE}/"
+        new_files = f"datasets/{build.AFTER_108_RELEASE}/"
+        old, *other_groups = json.loads(files[old_files + "benchmarks.json"])["groups"]
+        new, *unchanged = json.loads(files[new_files + "benchmarks.json"])["groups"]
+        self.assertEqual(other_groups, unchanged)
+        self.assertNotIn("comparison", old)
+        self.assertEqual(files[old_files + "catalog-export.json"], files[new_files + "catalog-export.json"])
+        for release, digest in (
+            (build.RELEASE, "b3e131c46ee5d2e5e4437218ee900ec048176d213004681b5142decb9729c2b1"),
+            (build.SYNTHETIC_RELEASE, "c4ba09904b6cc446f1531fa61ef587d19b7605b0471eeb52ca425e09069e61af"),
+        ):
+            self.assertEqual(hashlib.sha256(files[f"datasets/{release}/benchmarks.json"]).hexdigest(), digest)
+
+        before, after = (json.loads(files[prefix + "samples24-measurements.json"])
+                         for prefix in (old_files, new_files))
+        comparison = new["comparison"]
+        shared = {s["name"] for s in old["details"] if s["common"]} & {
+            s["name"] for s in new["details"] if s["common"]
+        }
+        self.assertEqual(comparison["files"], len(shared))
+        self.assertEqual(comparison["cells"], sum(s["targets"] for s in old["details"] if s["name"] in shared))
+        for row in comparison["rows"]:
+            for key, run in (("before", before), ("after", after)):
+                engines = [s["engines"][row["name"]] for s in run["samples"] if s["name"] in shared]
+                self.assertEqual(row[key]["first_load"], sum(e["ms"][0] for e in engines))
+                self.assertEqual(row[key]["reload"], median(sum(e["ms"][i] for e in engines) for i in range(1, 6)))
+                self.assertEqual(row[key]["file_peak"], median(e["mib"] for e in engines))
+            for key in ("first_load", "reload"):
+                self.assertEqual(row["speedup"][key], row["before"][key] / row["after"][key])
+        self.assertEqual(len(comparison["rows"]), 4)
+
+        removed = next(s for s in after["samples"] if s["name"] in shared)
+        removed["engines"]["project"]["correct"] = 0
+        reduced = build.synthetic_comparison(before, after, old)
+        self.assertEqual(reduced["files"], len(shared) - 1)
+        self.assertEqual(reduced["cells"], comparison["cells"] - removed["targets"])
 
     def test_missing_metric_and_invalid_counts(self):
         self.assertEqual(build.metric(None), {"status": "unmeasured"})

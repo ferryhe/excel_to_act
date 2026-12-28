@@ -153,10 +153,38 @@ function renderRankings(group, rows) {
     ]), "计时观察与缺失项");
 }
 
+function renderComparison(group, rows) {
+  const comparison = group.comparison;
+  $("comparison").hidden = !comparison || !rows.length;
+  if (!comparison || !rows.length) return;
+  const pairs = rows.map((row) => [comparison.rows.find((old) => old.name === row.name), row]);
+  $("comparison-scope").textContent = `${comparison.release} → ${$("release").value}。四个工具按相同的样本与参考值核对。`;
+  const change = (before, after) => `${before} → ${after}`;
+  const count = (value, total) => `${number(value)} / ${number(total)}`;
+  table($("comparison-quality"), ["工具", "整份通过", "逐格通过", "改值与恢复全对", "独立 Python 包全对"],
+    pairs.map(([old, after]) => {
+      const a = old.accuracy;
+      const b = after.accuracy;
+      return [old.name, change(count(a.pass, a.total), count(b.pass, b.total)),
+        change(count(a.formula_pass, a.formula_total), count(b.formula_pass, b.formula_total)),
+        change(count(old.code.edit, 10), count(after.code.edit, 10)),
+        after.code.standalone == null ? "未测" :
+          change(count(old.code.standalone, a.total), count(after.code.standalone, b.total))];
+    }), "正确性与代码质量对照");
+  $("comparison-timing-scope").textContent = `两个版本均由四工具全对的文件共 ${comparison.files} 份、${number(comparison.cells)} 格。加速比为旧版耗时除以新版耗时。`;
+  const timing = (row, key) => change(number(row.before[key]), number(row.after[key])) +
+    `（${number(row.speedup[key])}×）`;
+  table($("comparison-timing"), ["工具", "首次合计（ms）", "后 5 次合计中位数（ms）", "文件内存峰值中位数（MiB）"],
+    pairs.map(([row]) => [row.name, timing(row, "first_load"), timing(row, "reload"),
+      change(number(row.before.file_peak), number(row.after.file_peak))]), "耗时与内存对照");
+}
+
 function renderAccuracy(group, rows) {
   $("file-results").hidden = !rows.length || !group.details;
   if (group.details) {
-    $("accuracy-context").textContent = "23 份含公式，其中 2 份缺外链参考值，不能算整份通过。另测 1 份无效文件。最大样本占 14,501 格，formulas 在此超过 180 秒，计入无有效值。表格按整份通过数排列。";
+    const timeout = group.details.some((file) => file.name === "shared_formula_loading.xlsx"
+      && file.engines.formulas.status === "timeout") ? "，formulas 在此超过 180 秒，计入无有效值" : "";
+    $("accuracy-context").textContent = `23 份含公式，其中 2 份缺外链参考值，不能算整份通过。另测 1 份无效文件。最大样本占 14,501 格${timeout}。表格按整份通过数排列。`;
     const sorted = [...rows].sort((a, b) => b.accuracy.pass - a.accuracy.pass
       || b.accuracy.formula_pass - a.accuracy.formula_pass);
     table($("accuracy"), ["工具 · 版本", "整份通过", "逐格通过", "通过率", "返回不符", "无有效值", "拒绝无效文件"],
@@ -235,6 +263,7 @@ function render() {
     && (!filters.environment || group.host === filters.environment)
     && (!filters.device || row.device === filters.device));
   renderRankings(group, rows);
+  renderComparison(group, rows);
   $("accuracy").hidden = !rows.length;
   renderAccuracy(group, rows);
   $("code-method").textContent = group.code_method;
