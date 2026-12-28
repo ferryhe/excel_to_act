@@ -6,7 +6,7 @@ import ast
 from bisect import bisect_left
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from functools import cached_property, lru_cache, partial
 from itertools import groupby
 import math
@@ -397,7 +397,7 @@ def mapped_worksheet_reference(values, anchor, shape, owner, logical_rank=None, 
             index, offset = divmod(position, width)
             return read_cell(row + index, col + offset, allow_blank=True)
 
-        return CriteriaRange(shape, read, positions)
+        return CriteriaRange(shape, read, positions, partial(resize_sumif, start, partial(criteria_range, start)))
     if criteria:
         return criteria_range((row, col), shape)
     return _worksheet_reference(sheet, (row, col), shape, read_cell,
@@ -746,7 +746,7 @@ def _aggregate_text_number(value: str) -> float:
     return number / 100 if text.endswith("%") else number
 
 
-CONDITIONAL_AGGREGATES = frozenset({"COUNTIF", "COUNTIFS", "SUMIFS", "AVERAGEIFS"})
+CONDITIONAL_AGGREGATES = frozenset({"COUNTIF", "COUNTIFS", "SUMIF", "SUMIFS", "AVERAGEIFS"})
 _CRITERION_OPERATORS = {"=": op.eq, "<>": op.ne, "<": op.lt, ">": op.gt, "<=": op.le, ">=": op.ge}
 _CRITERION_ERRORS = ("#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#GETTING_DATA")
 _CRITERION_FORMATTED_NUMBER = re.compile(
@@ -760,6 +760,22 @@ class CriteriaRange:
     shape: tuple[int, int]
     read: Callable[[int], Any]
     positions: Iterable[int] | None = None
+    resize: Callable[[tuple[int, int]], CriteriaRange | ExcelError] | None = None
+
+
+def resize_sumif(start, resize, shape):
+    height = min(shape[0], 1_048_577 - start[0])
+    width = min(shape[1], 16_385 - start[1])
+    area = resize((height, width))
+    if shape == (height, width):
+        return area
+
+    # SUMIF ignores the part of its implied sum range outside the worksheet.
+    def read(position):
+        row, col = divmod(position, shape[1])
+        return area.read(row * width + col) if row < height and col < width else None
+
+    return CriteriaRange(shape, read)
 
 
 def row_count(value, error_type=ExcelError):
@@ -779,6 +795,19 @@ def row_count(value, error_type=ExcelError):
 
 def rows(operand):
     return row_count(force(operand))
+
+
+def row_numbers(start, height, array):
+    return [[row] for row in range(start, start + height)] if array and height > 1 else start
+
+
+def row(operand, *, array=False):
+    reference = force(operand)
+    if isinstance(reference, ExcelError):
+        return reference
+    if not isinstance(reference, LogicalReference) or not reference.start:
+        return ExcelError("#VALUE!")
+    return row_numbers(reference.start[0], row_count(reference), array)
 
 
 _CLOCK_TEXT = re.compile(
@@ -1050,6 +1079,13 @@ def reduce_criteria(name, ranges, criteria, error_type=ExcelError, *, epoch=None
         return error
     if not ranges or not all(isinstance(value, CriteriaRange) for value in ranges):
         return error_type("#VALUE!")
+    if name == "SUMIF":
+        test, amounts = ranges[0], ranges[-1]
+        if test.shape != amounts.shape and amounts.resize is not None:
+            amounts = amounts.resize(test.shape)
+            if isinstance(amounts, error_type):
+                return amounts
+        ranges = [amounts, test]
     shape = ranges[0].shape
     if any(value.shape != shape for value in ranges):
         return error_type("#VALUE!")
@@ -1152,11 +1188,12 @@ def _array_matrix(value):
     return None
 
 
+def _broadcast_at(matrix, row, col):
+    return matrix[0 if len(matrix) == 1 else row][0 if len(matrix[0]) == 1 else col]
+
+
 def array_binary_values(operator, left, right, apply, error_type=ExcelError):
     """Broadcast singleton axes and fill uncovered array positions with #N/A."""
-    def at(matrix, row, col):
-        return matrix[0 if len(matrix) == 1 else row][0 if len(matrix[0]) == 1 else col]
-
     if not left or not right or not left[0] or not right[0]:
         return error_type("#VALUE!")
     result = []
@@ -1164,7 +1201,7 @@ def array_binary_values(operator, left, right, apply, error_type=ExcelError):
         items = []
         for col in range(max(len(left[0]), len(right[0]))):
             try:
-                a, b = at(left, row, col), at(right, row, col)
+                a, b = _broadcast_at(left, row, col), _broadcast_at(right, row, col)
             except IndexError:
                 items.append(error_type("#N/A"))
             else:
@@ -1338,6 +1375,144 @@ def _numeric_arguments(values, error_type):
     return numbers
 
 
+def round_values(value, digits, error_type=ExcelError):
+    numbers = _numeric_arguments((value, digits), error_type)
+    if isinstance(numbers, error_type):
+        return numbers
+    value, places = numbers
+    places = int(places)
+    if places > 323:
+        return value
+    if places < -308:
+        return 0.0
+    scaled = Decimal(str(value)).scaleb(places)
+    rounded = float(scaled.to_integral_value(rounding=ROUND_HALF_UP).scaleb(-places))
+    return rounded if math.isfinite(rounded) else error_type("#NUM!")
+
+
+def excel_round(value, digits):
+    return round_values(_error_handler_value(force(value)), _error_handler_value(force(digits)))
+
+
+def rank_values(name, items, rank, direct, error_type=ExcelError):
+    if error := next((item for item in items if isinstance(item, error_type)), None):
+        return error
+    position = _numeric_arguments([rank], error_type)
+    if isinstance(position, error_type):
+        return position
+    if direct:
+        numbers = _numeric_arguments(items, error_type)
+        if isinstance(numbers, error_type):
+            return numbers
+    else:
+        numbers = sorted(item for item in items if type(item) in (int, float))
+    k = position[0]
+    if not 1 <= k <= len(numbers):
+        return error_type("#NUM!")
+    return numbers[int(k - 1 if name == "SMALL" else len(numbers) - k)]
+
+
+def rank(name, array, position):
+    value = force(array)
+    direct = not isinstance(value, (LogicalReference, TableView, ColumnOverlayTable, list, tuple))
+    return rank_values(name, _aggregate_items(value), _error_handler_value(force(position)), direct)
+
+
+def _xirr(values, dates, guess, error_type):
+    if len(values) != len(dates) or not dates:
+        return error_type("#NUM!")
+    flows = []
+    for amount, day in zip(values, dates, strict=True):
+        if isinstance(amount, bool) or isinstance(day, bool):
+            return error_type("#VALUE!")
+        pair = _numeric_arguments((amount, day), error_type)
+        if isinstance(pair, error_type):
+            return pair
+        if not 0 <= pair[1] < 2958466:
+            return error_type("#NUM!")
+        if not flows:
+            origin = int(pair[1])
+        flows.append((pair[0], (int(pair[1]) - origin) / 365))
+    amounts = [amount for amount, _ in flows]
+    if not min(amounts) < 0 < max(amounts) or all(t == 0 for _, t in flows):
+        return error_type("#NUM!")
+
+    # Excel brackets XIRR from zero, doubling positive rates or halving the distance to -1.
+    total = sum(amounts)
+    positive = amounts[0] * total <= 0
+    if total == 0 and amounts[0]:
+        positive = guess >= 0
+    if positive and guess < 0 or not positive and abs(guess) >= 1:
+        return error_type("#NUM!")
+
+    def crossed(rate):
+        if amounts[0] == 0:
+            # Excel bisects the initial bracket toward zero, retaining its normal tolerance.
+            return True
+        balance = sum(amount / (1 + rate) ** t for amount, t in flows)
+        if total == 0:
+            # Zero is already a root. Search in the guessed direction for the next crossing.
+            return balance * amounts[0] * rate >= 0
+        return balance < 0 < total or total < 0 < balance
+
+    near, far = 0.0, guess or 0.00001
+    if not positive:
+        far = -abs(far)
+    for _ in range(100):
+        if far <= -1:
+            break
+        if crossed(far):
+            for _ in range(100):
+                mid = (near + far) / 2
+                if crossed(mid):
+                    far = mid
+                else:
+                    near = mid
+                if abs(far - near) <= 1e-8 * (0.5 + abs(mid)):
+                    return mid
+            break
+        near, far = far, (2 * far if positive else (far - 1) / 2)
+    return error_type("#NUM!")
+
+
+def return_rate_values(values, dates, guess, error_type=ExcelError):
+    estimate = _numeric_arguments([guess], error_type)
+    if isinstance(estimate, error_type):
+        return estimate
+    if dates is not None:
+        try:
+            return _xirr(values, dates, estimate[0], error_type)
+        except (OverflowError, ZeroDivisionError):
+            return error_type("#NUM!")
+    if estimate[0] <= -1 or any(isinstance(value, error_type) for value in values):
+        return error_type("#VALUE!")
+    amounts = [value for value in values if type(value) in (int, float)]
+    if not amounts or not min(amounts) < 0 < max(amounts):
+        return error_type("#NUM!")
+
+    # Solve discounted cash flow in log growth. A common scaling keeps distant payments finite.
+    flows = [(t, amount) for t, amount in enumerate(amounts) if amount]
+    growth = math.log1p(estimate[0])
+    for _ in range(100):
+        offset = flows[0 if growth >= 0 else -1][0]
+        terms = [amount * math.exp((offset - t) * growth) for t, amount in flows]
+        total = math.fsum(terms)
+        if abs(total) <= 1e-14 * math.fsum(map(abs, terms)):
+            return math.expm1(growth)
+        slope = -math.fsum(t * term for (t, _), term in zip(flows, terms, strict=True))
+        if not slope:
+            break
+        growth -= max(-1, min(1, total / slope))
+        if growth < -37 or growth > 709:
+            break
+    return error_type("#NUM!")
+
+
+def return_rate(values, dates=None, guess=None):
+    return return_rate_values(_aggregate_items(force(values)), _aggregate_items(force(dates)) if dates else None,
+                              _error_handler_value(force(guess)) if guess else 0.1)
+
+
 def date_function_values(name, values, epoch, error_type=ExcelError):
     if isinstance(epoch, str):
         epoch = datetime.fromisoformat(epoch)
@@ -1473,11 +1648,15 @@ def index(array, row, column=None, *, keep_vector=False):
     return index_selected(matrix, start, size, keep_vector=keep_vector and whole_axis)
 
 
-def formula_result(value):
+def formula_result(value, *, array_formula=False):
     if isinstance(value, IndexedReference):
         if value.shape:
             return [[0 if item is None else item for item in row] for row in _array_matrix(value)]
         scalar = reference_value(value)
+        return 0 if scalar is None else scalar
+    if (not array_formula and isinstance(value, LogicalReference)
+            and value.shape and value.source_shape == (1, 1)):
+        scalar = _reference_values(value)[0]
         return 0 if scalar is None else scalar
     return reference_value(value)
 
@@ -1509,17 +1688,72 @@ def pv(rate, periods, payment):
         return ExcelError("#NUM!")
 
 
+def if_condition(value, error_type=ExcelError):
+    if isinstance(value, str):
+        return {"true": True, "false": False}.get(value.casefold(), error_type("#VALUE!"))
+    return value if isinstance(value, error_type) else bool(value)
+
+
+def if_result(value):
+    if isinstance(value, LogicalReference) and not value.shape:
+        value = reference_value(value)
+    return 0 if value is None else value
+
+
+def array_if(conditions, branch, record, error_type=ExcelError, *, arm_shape=(1, 1)):
+    tests = [[if_condition(item, error_type) for item in row] for row in conditions]
+    selected = {test for row in tests for test in row if isinstance(test, bool)}
+    record((1 if True in selected else 0) | (2 if False in selected else 0))
+    # Keep worksheet arms lazy until the corresponding condition chooses a coordinate.
+    def arm(value):
+        if isinstance(value, LogicalReference) and value.read_cell is not None:
+            return value.source_shape, lambda r, c: value.read_cell(value.start[0] + r, value.start[1] + c)
+        matrix = _array_matrix(value)
+        if matrix is None:
+            matrix = [[reference_value(value)]]
+        return (len(matrix), len(matrix[0])), lambda r, c: matrix[r][c]
+
+    arms = {key: arm(branch(key)) for key in (True, False) if key in selected}
+    shapes = [(len(tests), len(tests[0])), arm_shape, *(shape for shape, _ in arms.values())]
+
+    def choose(row, col):
+        try:
+            test = _broadcast_at(tests, row, col)
+        except IndexError:
+            return error_type("#N/A")
+        if isinstance(test, error_type):
+            return test
+        (height, width), read = arms[test]
+        row, col = 0 if height == 1 else row, 0 if width == 1 else col
+        if row >= height or col >= width:
+            return error_type("#N/A")
+        item = read(row, col)
+        return 0 if item is None else item
+
+    height, width = map(max, zip(*shapes))
+    return [[choose(row, col) for col in range(width)] for row in range(height)]
+
+
 def excel_if(test: Callable[[], Any], yes: Callable[[], Any], no: Callable[[], Any],
-             *, hits=None, site=None) -> Any:
+             *, hits=None, site=None, arm_shape=(1, 1)) -> Any:
+    def record(mask):
+        if hits is not None and mask:
+            hits[site] = hits.get(site, 0) | mask
+
+    def branch(selected):
+        return force(yes if selected else no)
+
     try:
         condition = force(test)
-        if isinstance(condition, (list, tuple, TableView, ColumnOverlayTable)) or (
-                isinstance(condition, LogicalReference) and condition.shape):
-            raise CalculationBlocked("array-valued IF condition is unsupported")
-        selected = _truth(condition)
-        if hits is not None:
-            hits[site] = hits.get(site, 0) | (1 if selected else 2)
-        return force(yes) if selected else force(no)
+        if isinstance(condition, LogicalReference) and condition.source_shape == (1, 1):
+            condition = _error_handler_value(condition)
+        if (matrix := _array_matrix(condition)) is not None:
+            return array_if(matrix, branch, record, arm_shape=arm_shape)
+        selected = if_condition(reference_value(condition))
+        if isinstance(selected, ExcelError):
+            return selected
+        record(1 if selected else 2)
+        return force(yes if selected else no)
     except ExcelError as exc:
         return exc
 
@@ -1631,7 +1865,7 @@ def _overlay_rows(value: ColumnOverlayTable):
     return zip(*(value.column(i) for i in range(1, value.column_count + 1)))
 
 
-def _aggregate(reducer, values: Iterable[Callable[[], Any]]) -> Any:
+def _aggregate(reducer, values: Iterable[Callable[[], Any]], *, empty=0) -> Any:
     numbers = []
     direct_error = None
     reference_error = None
@@ -1663,7 +1897,7 @@ def _aggregate(reducer, values: Iterable[Callable[[], Any]]) -> Any:
                     direct_error = ExcelError("#VALUE!")
             elif direct and isinstance(item, bool):
                 numbers.append(float(item))
-    return direct_error or reference_error or (reducer(numbers) if numbers else 0)
+    return direct_error or reference_error or (reducer(numbers) if numbers else empty)
 
 
 def minimum(*values: Callable[[], Any]) -> Any:
@@ -1676,6 +1910,10 @@ def maximum(*values: Callable[[], Any]) -> Any:
 
 def excel_sum(*values: Callable[[], Any]) -> Any:
     return _aggregate(sum, values)
+
+
+def average(*values):
+    return _aggregate(lambda numbers: sum(numbers) / len(numbers), values, empty=ExcelError("#DIV/0!"))
 
 
 def _vector(value: Any) -> list[Any]:
@@ -2164,7 +2402,7 @@ _SCALAR_HELPERS = {
     "reference_value", "logical_reference", "literal", "binary", "unary", "minimum", "maximum",
     "excel_sum", "pv", "excel_if", "excel_iferror", "excel_ifna", "excel_and", "excel_or",
     "logical_reference_operand", "lookup_name", "reference_argument", "aggregate_binary", "aggregate_unary",
-    "date_function", "text_function",
+    "date_function", "text_function", "if_result",
 }
 
 

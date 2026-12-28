@@ -72,6 +72,11 @@ def test_direct_family_function_uses_logical_values_and_python_literals() -> Non
                              "policy.premium": 9}) == 0
 
 
+def test_offset_output_preserves_multi_cell_reference_values() -> None:
+    source = _compile("=OFFSET(B1:B2,0,0)")
+    assert _execute(source, {"policy.year_keys": [2, 3]}) == [2, 3]
+
+
 def test_false_and_blank_operands_emit_valid_python_and_if_is_lazy() -> None:
     source = compile_formula_function(
         "source_equation", "=IF(FALSE,1/0,\"\")", "Main", "Main!D1",
@@ -129,7 +134,7 @@ def test_compiled_error_handler_checks_single_cell_offset(handler) -> None:
         hits = {}
         assert _execute(source, {"policy.year_keys": [first, 7], "__branches__": hits}) == result
         assert hits == {"site": mask}
-    assert _execute(_compile(handled), {"policy.year_keys": [3, 7]}) == [3]
+    assert _execute(_compile(handled), {"policy.year_keys": [3, 7]}) == 3
 
 
 def test_dynamic_reference_is_lazy_but_active_unmapped_name_blocks() -> None:

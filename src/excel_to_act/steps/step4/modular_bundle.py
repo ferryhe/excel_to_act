@@ -1244,7 +1244,7 @@ def _augment_literal_sources(source_path: Path, source_hash: str, plan: dict[str
                         actual = static_range((definition.attr_text or "").removeprefix("="), sheet) if definition else None
                         if (scope.casefold() != declared[0] or not actual
                                 or approved.address.casefold() != actual.address.casefold()):
-                            raise CalculationBlocked(f"{record['address']}: ROWS name differs from current source: {operand}")
+                            raise CalculationBlocked(f"{record['address']}: named reference differs from current source: {operand}")
                         verified_geometry.add(local)
                 if not has_sparse_aggregate(formula):
                     continue

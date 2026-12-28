@@ -87,7 +87,9 @@ TEXT_ARITY = {
 }
 ARITY = {
     "if": (2, 3), "iferror": (2, 2), "ifna": (2, 2), "and": (1, 255), "or": (1, 255),
-    "min": (1, 255), "max": (1, 255), "sum": (1, 255), "sumproduct": (1, 255),
+    "min": (1, 255), "max": (1, 255), "sum": (1, 255), "sumproduct": (1, 255), "average": (1, 255),
+    "row": (0, 1), "small": (2, 2), "large": (2, 2), "sumif": (2, 3),
+    "irr": (1, 2), "xirr": (2, 3), "round": (2, 2),
     "rows": (1, 1), "count": (1, 255), "countif": (2, 2), "countifs": (2, 254), "sumifs": (3, 255), "averageifs": (3, 255),
     "isnumber": (1, 1), "index": (2, 3), "mod": (2, 2),
     "year": (1, 1), "day": (1, 1), "date": (3, 3),
@@ -102,6 +104,7 @@ class Apply(Record):
         "positive", "negative", "percent", "add", "subtract", "multiply", "divide", "power",
         "concat", "eq", "ne", "lt", "le", "gt", "ge", "area", "range", "discount",
         "if", "iferror", "ifna", "and", "or", "min", "max", "sum", "sumproduct",
+        "average", "row", "small", "large", "sumif", "irr", "xirr", "round",
         "rows", "count", "countif", "countifs", "sumifs", "averageifs",
         "isnumber", "index", "mod", "match", "lookup", "transpose", "offset", "indirect", "pv",
         "year", "day", "date", "exact", "len", "lenb", "search", "searchb", "find", "findb",

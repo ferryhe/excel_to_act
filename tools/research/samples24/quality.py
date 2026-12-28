@@ -9,21 +9,29 @@ from .benchmark import matches, ROOT, sources
 
 
 def standalone(path, targets, expected):
-    from excel_parity_support import build_plan, read_source, run_standalone, source_programs
+    from excel_parity_support import read_source, run_standalone, source_programs, standalone_plan
 
-    _, trace = read_source(path, targets)
+    targets = tuple(targets)
+    approved = {k.casefold(): k for k in targets}
+    if not approved or len(approved) != len(targets):
+        return False
+    _, trace = read_source(path, targets, complete_arrays=True)
     raw = {c["address"]: c["value"] for c in trace["cells"] if c["role"] == "source_value"}
-    outputs = {f"y{i}": addr for i, addr in enumerate(targets)}
-    plan, _ = build_plan(trace, {f"x{i}": k for i, k in enumerate(raw)}, outputs)
+    formulas = {c["address"].casefold() for c in trace["cells"]
+                if c["role"] in {"calculated_formula", "calculated_array_formula"}}
+    plan = standalone_plan(trace, raw)
     with TemporaryDirectory() as temp:
         directory = Path(temp)
         # run_standalone removes only this temporary copy before isolated replay.
         copy = directory / path.name
         shutil.copyfile(path, copy)
         result = run_standalone(copy, plan, trace, source_programs(trace), raw, targets, "base", directory)
-        cells = {k.upper(): v for k, v in result["cells"].items()}
-        return (result["status"] == "pass" and result["formula_count"] == len(targets)
-                and all(matches(expected[k], cells[k.upper()]) for k in targets))
+        cells = {k.casefold(): v for k, v in result["cells"].items()}
+        outputs = result["targets"]
+        return (result["status"] == "pass" and result["formula_count"] == len(formulas)
+                and cells.keys() == formulas and approved.keys() <= formulas and outputs.keys() == set(targets)
+                and all(k in expected and matches(expected[k], cells[key]) and matches(expected[k], outputs[k])
+                        for key, k in approved.items()))
 
 
 if __name__ == "__main__":

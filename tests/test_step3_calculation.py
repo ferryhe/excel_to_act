@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -154,6 +155,7 @@ def test_external_cut_override_stops_formula_traversal_and_keeps_edge(tmp_path: 
     workbook["Main"]["E1"] = "=E2"
     workbook["Main"]["E2"] = "=E2+1"
     workbook["Main"]["F1"] = "=E1+2"
+    workbook["Main"]["F2"] = "=SUM(E1:E1)"
     workbook.save(source)
     workbook.close()
     formula = "=E2"
@@ -170,8 +172,61 @@ def test_external_cut_override_stops_formula_traversal_and_keeps_edge(tmp_path: 
         assert evaluator.cells["Main!E1"]["formula_sha256"] == formula_hash
         assert any(edge["consumer"] == "Main!F1" and edge["prerequisite"] == "Main!E1"
                    for edge in evaluator.edges.values())
+        evaluator.workbook["Main"]["E1"] = "=E2+1"
+        with pytest.raises(CalculationBlocked, match="external boundary source formula changed: Main!E1"):
+            evaluator.evaluate_cell("Main", 2, 6)
     finally:
         evaluator.close()
+
+
+def test_reused_formula_tree_keeps_sheet_scope_active_ranges_and_edits(tmp_path: Path) -> None:
+    workbook = Workbook()
+    main = workbook.active
+    main.title = "Main"
+    other = workbook.create_sheet("Other")
+    inputs = workbook.create_sheet("Input's")
+    inputs["A1"], inputs["A3"] = 2, 5
+    formula = "=IF(A1,SUM('iNPUT''s'!A1:A3),B1)"
+    main["A1"], main["B1"] = True, 4
+    main["C1"], main["C2"], main["C3"] = formula, formula, formula
+    other["A1"], other["B1"], other["C1"] = False, 11, formula
+    source = tmp_path / "scope.xlsx"
+    workbook.save(source)
+    workbook.close()
+
+    with closing(FormulaEvaluator(source, track_branch_sites=True)) as evaluator:
+        assert [evaluator.evaluate_cell("mAIN", row, 3) for row in (1, 2)] == [7, 7]
+        assert evaluator.evaluate_cell("Other", 1, 3) == 11
+        assert list(evaluator.edges) == [
+            ("Main!C1", "Main!A1"), ("Main!C1", "Input's!A1:A3"),
+            ("Main!C2", "Main!A1"), ("Main!C2", "Input's!A1:A3"),
+            ("Other!C1", "Other!A1"), ("Other!C1", "Other!B1"),
+        ]
+        assert evaluator.edges["Main!C2", "Input's!A1:A3"]["relationship"] == "range_read"
+        assert "Main!B1" not in evaluator.cells
+        assert evaluator.cells["Input's!A2"]["value"] is None
+
+        evaluator.workbook["Main"]["A1"] = False
+        evaluator.cache.clear()
+        assert evaluator.evaluate_cell("Main", 3, 3) == 4
+        assert ("Main!C3", "Input's!A1:A3") not in evaluator.edges
+
+        evaluator.workbook["Main"]["C1"] = "=B1+1"
+        evaluator.cache.clear()
+        assert evaluator.evaluate_cell("Main", 1, 3) == 5
+        assert [(branch["formula_cell"], branch["site"], branch["selected_argument"])
+                for branch in evaluator.branches] == [
+            ("Main!C1", "1:if", 1), ("Main!C2", "1:if", 1),
+            ("Other!C1", "1:if", 2), ("Main!C3", "1:if", 2),
+        ]
+
+        evaluator.workbook["Main"]["C1"] = formula
+        evaluator.workbook["Main"]["B1"] = 28
+        evaluator.workbook.save(source)
+
+    with closing(FormulaEvaluator(source, track_branch_sites=True)) as reopened:
+        assert reopened.evaluate_cell("Main", 1, 3) == 28
+        assert not any("Input's!" in edge["prerequisite"] for edge in reopened.edges.values())
 
 
 def test_external_cut_override_rejects_array_overlap_and_stale_formula(tmp_path: Path) -> None:

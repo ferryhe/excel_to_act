@@ -28,9 +28,9 @@ _ROWS = re.compile(
     rf"(?P<end_sheet>{_QUALIFIER})?(?P<end>\$?[1-9][0-9]{{0,6}})",
     re.IGNORECASE | re.ASCII,
 )
-_SPARSE_AGGREGATE = re.compile(r"\b(?:COUNT(?:IFS?)?|SUMIFS|AVERAGEIFS)\(", re.IGNORECASE)
+_SPARSE_AGGREGATE = re.compile(r"\b(?:COUNT(?:IFS?)?|SUMIFS?|AVERAGEIFS)\(", re.IGNORECASE)
 _TABLE_COLUMN = re.compile(r"(?P<table>[^!\[\]]+)\[(?P<column>[^\[\]]+)\]")
-_ROWS_CALL = re.compile(r"\bROWS\(", re.IGNORECASE)
+_ROWS_CALL = re.compile(r"\bROWS?\(", re.IGNORECASE)
 EMPTY_TABLE_COLUMN = object()
 
 
@@ -139,6 +139,40 @@ def approved_reference_geometry(declarations):
         if area and area.sheet and (kind == "range" or area.single and kind in {"scalar", "variable_coordinate"}):
             result[item.get("scope", "workbook").casefold(), item["name"].casefold()] = area
     return result
+
+
+def if_arm_shape(arms, sheet, resolve_name):
+    """Static array dimensions for IF, without evaluating either branch or reading its cells."""
+    def shape(node):
+        kind = node[0]
+        if kind == "array":
+            return len(node[1]), len(node[1][0])
+        if kind == "reference" or kind == "name" and resolve_name:
+            area = node[1] if kind == "reference" else resolve_name(node[1], sheet)
+            if area is not None:
+                return area.max_row - area.min_row + 1, area.max_col - area.min_col + 1
+        if kind == "unary":
+            return shape(node[2])
+        if kind == "binary":
+            return extent(node[2:4])
+        if kind == "call":
+            name, args = node[1:3]
+            if name == "IF" and args:
+                return extent(args)
+            if name == "ROW" and args:
+                return shape(args[0])[0], 1
+            if name == "OFFSET" and args:
+                dims = list(shape(args[0]))
+                for axis, arg in enumerate(args[3:5]):
+                    dims[axis] = (int(arg[1]) if arg[0] == "literal" and type(arg[1]) in (int, float)
+                                  and 1 <= arg[1] <= (1_048_576, 16_384)[axis] else 1)
+                return tuple(dims)
+        return 1, 1
+
+    def extent(nodes):
+        return tuple(map(max, zip(*(shape(node) for node in nodes))))
+
+    return extent(arms)
 
 
 def table_column_parts(operand):
@@ -251,8 +285,8 @@ def sparse_operands(formula):
         yield tokens[index].value
 
 
-def geometry_operands(formula, tokens):
-    """Find static reference operands of ROWS, including reference-valued IF arms."""
+def geometry_operands(formula, tokens, *, include_anchors=False):
+    """Find ROW/ROWS operands, plus lazy worksheet anchors for bundle verification."""
     if formula is not None and not _ROWS_CALL.search(formula):
         return set()
     significant = [(index, token) for index, token in enumerate(tokens)
@@ -283,22 +317,32 @@ def geometry_operands(formula, tokens):
             if close == end - 1 and len(separators) in {1, 2}:
                 for left, right in zip(separators, (*separators[1:], close), strict=True):
                     visit(left + 1, right)
+        elif include_anchors and token.type == "FUNC" and token.value.upper() == "OFFSET(" and start in groups:
+            close, separators = groups[start]
+            if close == end - 1 and separators:
+                visit(start + 1, separators[0])
 
     for start, (end, separators) in groups.items():
         token = significant[start][1]
-        if token.type == "FUNC" and token.value.upper().removeprefix("_XLFN.") == "ROWS(" and not separators:
+        if token.type == "FUNC" and token.value.upper().removeprefix("_XLFN.") in {"ROW(", "ROWS("} and not separators:
             visit(start + 1, end)
+        elif include_anchors and token.type == "FUNC":
+            if token.value.upper() == "IF(":
+                visit(start, end + 1)
+            elif token.value.upper() == "SUMIF(" and len(separators) == 2:
+                visit(separators[-1] + 1, end)
     return result
 
 
 def geometry_operand_texts(formula):
-    if _ROWS_CALL.search(formula):
+    if _ROWS_CALL.search(formula) or "IF(" in formula.upper():
         try:
             tokens = Tokenizer(formula).items
         except (TokenizerError, IndexError, ValueError):
             return
-        for index in sorted(geometry_operands(formula, tokens)):
+        for index in sorted(geometry_operands(None, tokens, include_anchors=True)):
             yield tokens[index].value
+
 
 def static_name_definition(workbook, sheet, name):
     key = name.casefold()
