@@ -80,6 +80,8 @@ select, .reset {
 .ratio { color: var(--accent); font-size: .78rem; }
 .range-value { display: block; color: var(--muted); font-size: .78rem; }
 #observations { margin-top: 16px; }
+#comparison-timing-scope { margin-top: 14px; color: var(--muted); font-size: .91rem; }
+#comparison td { white-space: nowrap; }
 .table-scroll { overflow-x: auto; margin-top: 10px; }
 .scroll-hint { display: none; }
 table { width: 100%; border-collapse: collapse; font-size: .84rem; }

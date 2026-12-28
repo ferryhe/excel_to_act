@@ -12,7 +12,9 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[3]
 RELEASE = "2026-12-28.1"
 SYNTHETIC_RELEASE = "2026-12-28.2"
+AFTER_108_RELEASE = "2026-12-28.3"
 SOURCE_24 = "tools/research/samples24"
+SOURCE_AFTER_108 = SOURCE_24 + "/after108"
 SOURCE_93 = "tools/research/issue95/approved"
 SOURCE_94 = "tools/research/issue94"
 PIN = "7d6bedb9303d727bc4deb33d6c131ed768a46474"
@@ -25,6 +27,8 @@ APPROVED = {
     f"{SOURCE_24}/report.md": "5ddde9c0de466414a87ebab6cb33a7b7b46a2ca051ff61b88f55e270f31d06c7",
     f"{SOURCE_24}/catalog-export.json": "16874c3b35aa926b3e5bbbb6a997371e326c5232a82a2e0e78f0308e4da4ca89",
     f"{SOURCE_24}/measurements.json": "5abba956e7d46e0a005cd7a472af5900f3934e66d53f550692e767d2570fea10",
+    f"{SOURCE_AFTER_108}/measurements.json": "57abcad7b5e39c5c2fe4f148ddd874f2da680292b2d2bf8f0aae05b71de0dc6b",
+    f"{SOURCE_AFTER_108}/report.md": "c6c141862984f12746966a0f7283dde3498626a6668249b8096985ed8410ccc7",
     f"{SOURCE_93}/catalog-export.json": "070fdb9f06b3de5426735b82a3fa059ea575d721d08ff61857dc39a8d232fb9e",
     f"{SOURCE_93}/public-comparison.json": "1bef0f68926d57eb0e1c926787658506e1f453b4750ec996afe5219fbafed158",
     f"{SOURCE_93}/public-comparison.md": "fa8cc97de3728dd80e6cdb0fd254aec082bedc38fc2985346de6524833c1868b",
@@ -247,6 +251,23 @@ def initial_dataset(root):
     }
 
 
+def synthetic_common(sample):
+    return sample["targets"] > 0 and all(v.get("correct") == sample["targets"]
+                                         for v in sample["engines"].values())
+
+
+def synthetic_metrics(samples, engine):
+    runs = [s["engines"][engine] for s in samples]
+    times = [sum(v["ms"][i] for v in runs) for i in range(6)]
+
+    def observed(values):
+        return metric({"min": min(values), "median": median(values), "max": max(values)},
+                      samples=len(values), status="comparable")
+
+    return {"reload": observed(times[1:]), "first_load": observed(times[:1]),
+            "file_peak": observed([v["mib"] for v in runs])}
+
+
 def synthetic_group(measurements, catalog):
     samples = measurements["samples"]
     versions = measurements["versions"]
@@ -259,26 +280,19 @@ def synthetic_group(measurements, catalog):
                 and sample["engines"].keys() == versions.keys(), "invalid synthetic provenance")
     books = [s for s in samples if s["targets"]]
     invalid, = [s for s in samples if not s["targets"]]
-    common = [s for s in books if all(v.get("correct") == s["targets"] for v in s["engines"].values())]
+    common = [s for s in books if synthetic_common(s)]
     require(len(books) == 23 and common, "missing synthetic comparison")
     total = sum(s["checked"] for s in books)
     rows = []
 
-    def observed(values):
-        return metric({"min": min(values), "median": median(values), "max": max(values)},
-                      samples=len(values), status="comparable")
-
     for engine, version in versions.items():
-        runs = [s["engines"][engine] for s in common]
         cases = [s["engines"][engine] for s in books]
         correct = sum(v.get("correct", 0) for v in cases)
         returned = sum(v.get("returned", 0) for v in cases)
         validate_counts((correct, returned - correct, total - returned), total)
-        times = [sum(v["ms"][i] for v in runs) for i in range(6)]
         rows.append({
             "name": engine, "version": version, "device": "CPU · 单子进程",
-            "metrics": {"reload": observed(times[1:]), "first_load": observed(times[:1]),
-                        "file_peak": observed([v["mib"] for v in runs])},
+            "metrics": synthetic_metrics(common, engine),
             "accuracy": {"pass": sum(s["targets"] == s["engines"][engine].get("correct") for s in books),
                          "total": len(books), "formula_pass": correct, "formula_total": total,
                          "wrong": returned - correct, "missing": total - returned,
@@ -317,26 +331,56 @@ def synthetic_group(measurements, catalog):
     }
 
 
-def synthetic_dataset(root):
+def synthetic_comparison(before, after, old_group):
+    require(before["versions"].keys() == after["versions"].keys(), "different comparison tools")
+    pairs = []
+    for old, new in zip(before["samples"], after["samples"], strict=True):
+        require(all(old[key] == new[key] for key in ("sample_id", "targets", "checked", "reference")),
+                "different comparison workload")
+        if synthetic_common(old) and synthetic_common(new):
+            pairs.append((old, new))
+    require(pairs, "missing shared comparison workload")
+    old_samples, new_samples = zip(*pairs)
+    rows = []
+    for row in old_group["rows"]:
+        name = row["name"]
+        old = {key: value["median"] for key, value in synthetic_metrics(old_samples, name).items()}
+        new = {key: value["median"] for key, value in synthetic_metrics(new_samples, name).items()}
+        rows.append({"name": name, "version": row["version"], "accuracy": row["accuracy"], "code": row["code"],
+                     "before": old, "after": new,
+                     "speedup": {key: old[key] / new[key] for key in ("first_load", "reload")}})
+    return {"release": SYNTHETIC_RELEASE, "files": len(pairs),
+            "cells": sum(s["targets"] for s in old_samples), "rows": rows}
+
+
+def synthetic_dataset(root, release=SYNTHETIC_RELEASE):
     files = initial_dataset(root)
     approved = read_approved(root)
     catalog = json.loads(files["catalog-export.json"])
     extra = json.loads(approved[f"{SOURCE_24}/catalog-export.json"])
-    raw = approved[f"{SOURCE_24}/measurements.json"]
-    group = synthetic_group(json.loads(raw), extra)
+    source = SOURCE_24 if release == SYNTHETIC_RELEASE else SOURCE_AFTER_108
+    raw = approved[f"{source}/measurements.json"]
+    measurements = json.loads(raw)
+    group = synthetic_group(measurements, extra)
+    if release == AFTER_108_RELEASE:
+        before = json.loads(approved[f"{SOURCE_24}/measurements.json"])
+        group["version"] = "合成样本 · v2 · 8a9df06"
+        group["baseline"] = f"project（excel_to_act {measurements['versions']['project']}）"
+        group["comparison"] = synthetic_comparison(before, measurements, synthetic_group(before, extra))
     catalog["sources"].extend(extra["sources"])
     data = json.loads(files["benchmarks.json"])
-    data["release"] = SYNTHETIC_RELEASE
+    data["release"] = release
     data["groups"].insert(0, group)
     for name, obj in (("benchmarks.json", data), ("catalog-export.json", catalog)):
         files[name] = (json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n").encode()
-    files["samples24-report.md"] = approved[f"{SOURCE_24}/report.md"]
+    files["samples24-report.md"] = approved[f"{source}/report.md"]
     files["samples24-measurements.json"] = raw
     return files
 
 
-DATASETS = {RELEASE: initial_dataset, SYNTHETIC_RELEASE: synthetic_dataset}
-DEFAULT_RELEASE = SYNTHETIC_RELEASE
+DATASETS = {RELEASE: initial_dataset, SYNTHETIC_RELEASE: synthetic_dataset,
+            AFTER_108_RELEASE: lambda root: synthetic_dataset(root, AFTER_108_RELEASE)}
+DEFAULT_RELEASE = AFTER_108_RELEASE
 
 
 def site_files(root):

@@ -51,6 +51,30 @@ def check_page(context, origin, layout, temp, screenshots):
     expect(page.get_by_label("数据版本")).to_have_value(build.DEFAULT_RELEASE)
     rank = page.locator(".rank-item")
     expect(rank).to_have_count(4)
+    comparison = page.locator("#comparison")
+    expect(comparison).to_be_visible()
+    expect(comparison.get_by_role("rowheader")).to_have_text(
+        ["project", "formualizer", "formulas", "pycel"] * 2
+    )
+    for heading in ("逐格通过", "改值与恢复全对", "独立 Python 包全对", "首次合计（ms）", "后 5 次合计中位数（ms）",
+                    "文件内存峰值中位数（MiB）"):
+        expect(comparison.get_by_role("columnheader", name=heading)).to_be_visible()
+    expect(page.locator("#comparison-timing")).to_contain_text("×")
+    expect(page.locator("#comparison-quality")).to_contain_text("未测")
+    project_quality = page.locator("#comparison-quality").get_by_role("row").filter(has_text="project")
+    expect(project_quality.get_by_role("cell")).to_have_text(
+        ["11 / 23 → 18 / 23", "14,950 / 16,475 → 15,879 / 16,475", "7 / 10 → 10 / 10", "11 / 23 → 17 / 23"]
+    )
+    expect(page.locator("#comparison-timing-scope")).to_contain_text("11 份、65 格")
+    expect(page.locator("#ranking-context")).to_contain_text("12 份共同全对 · 71 格")
+    page.get_by_label("工具版本").select_option("project · 0.1.0")
+    expect(comparison.get_by_role("rowheader")).to_have_text(["project", "project"])
+    expect(page.locator("#comparison-timing-scope")).to_contain_text("11 份、65 格")
+    page.get_by_label("样本类别").select_option("lifelib 合成在保保单")
+    expect(comparison).to_be_hidden()
+    page.get_by_role("button", name="清空筛选").click()
+    expect(comparison).to_be_visible()
+    expect(comparison.get_by_role("rowheader")).to_have_count(8)
     expect(page.locator("#accuracy")).to_contain_text("整份通过")
     page.locator("#file-results summary").click()
     expect(page.locator("#files tbody tr")).to_have_count(24)
@@ -64,6 +88,7 @@ def check_page(context, origin, layout, temp, screenshots):
         page.screenshot(path=screenshots / f"{layout}-synthetic.png", full_page=True)
     initial = transfer(page)
     page.goto(origin + "excel_to_act/?group=claims", wait_until="networkidle")
+    expect(comparison).to_be_hidden()
     expect(rank).to_have_count(2)
     expect(rank.first).to_contain_text("formulas")
     expect(rank.first).to_contain_text("7.085 ms")
@@ -133,6 +158,13 @@ def check_page(context, origin, layout, temp, screenshots):
     if screenshots:
         page.get_by_role("button", name="清空筛选").click()
         page.screenshot(path=screenshots / f"worker-{layout}-lifelib.png", full_page=True)
+    page.goto(origin + f"excel_to_act/?release={build.SYNTHETIC_RELEASE}&group=synthetic24", wait_until="networkidle")
+    expect(page.get_by_label("数据版本")).to_have_value(build.SYNTHETIC_RELEASE)
+    expect(comparison).to_be_hidden()
+    expect(rank).to_have_count(4)
+    expect(page.get_by_role("link", name="下载逐轮测量（JSON）")).to_have_attribute(
+        "href", f"datasets/{build.SYNTHETIC_RELEASE}/samples24-measurements.json"
+    )
     page.goto(origin + f"excel_to_act/?release={NEW_ARCHIVE}", wait_until="networkidle")
     expect(page.get_by_label("数据版本")).to_have_value(NEW_ARCHIVE)
     expect(page.get_by_role("link", name="下载此版汇总数据（JSON）")).to_have_attribute(
