@@ -469,6 +469,8 @@ const studioStrings = {
     "用当前设计草稿生成待审核的第 3 步报告。": "Generate the Stage 3 report from the current draft for review.",
     "提交新设计会使下游审批及已生效的交付失效。": "Submitting a new design invalidates later approvals and active delivery.",
     "生成 Python 模型": "Generate Python model",
+    "Formualizer 数值试算": "Formualizer numerical preview",
+    "对比已批准目标的数值，仅供预览。审批和生成继续使用 Python 追踪。": "Compare approved target values. Approvals and generation still use Python tracing.",
     "按已确认的设计检查接口、执行计划和独立模型。": "Check the interface, execution plan, and standalone model against the confirmed design.",
     "新模型需要重新审核和验证。": "The new model requires review and validation.",
     "用 Excel 对比保存情景": "Reconcile saved scenario in Excel",
@@ -2630,6 +2632,22 @@ function updateJob(state) {
     if (reviewBoundary)
         sessionStorage.removeItem(viewKey + ".reviewJob");
     jobId = undefined;
+    if (state.status === "done" && state.result?.schema_version === "step4.numeric_preview.v1") {
+        setJobBusy(false);
+        $("live-job").hidden = true;
+        const { status, reason, engine, engine_version, source_sha256, targets } = state.result;
+        const outcome = status === "match" ? t("目标数值一致", "Target values agree")
+            : status === "mismatch" ? t("目标数值有差异", "Target values differ")
+                : status === "fallback" ? t("已回退到 Python", "Fell back to Python")
+                    : t("试算受阻", "Preview blocked");
+        modal(t("Formualizer 数值试算"), ui `<p>${esc(outcome)}${engine ? " · " + esc([engine, engine_version].filter(Boolean).join(" ")) : ""}</p>
+      <p>${esc(t("仅供数值对照。活动路径、审批和对账依据仍由工作流核验。", "Numerical comparison only. The workflow still verifies activity, approvals, and reconciliation."))}</p>
+      ${reason ? `<p>${esc(reason)}</p>` : ""}
+      ${source_sha256 ? `<p>SHA-256 <code>${esc(source_sha256)}</code></p>` : ""}
+      ${targets ? `<details><summary>${esc(t("查看目标值", "View target values"))}</summary>
+        <pre>${esc(JSON.stringify(targets, null, 2))}</pre></details>` : ""}`);
+        return;
+    }
     if (state.status === "done" && (state.result?.rustStatus !== undefined || state.result?.gpuStatus !== undefined)) {
         setJobBusy(false);
         $("live-job").hidden = true;

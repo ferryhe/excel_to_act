@@ -413,7 +413,8 @@ class Studio:
                 job.log("任务开始")
                 with workflow.report_verification_to(job.log):
                     result = execute(job.log)
-                if result.get("status") in ("blocked", "fail", "failed", "not_ready", "error"):
+                if (result.get("status") in ("blocked", "fail", "failed", "not_ready", "error")
+                        and result.get("schema_version") != "step4.numeric_preview.v1"):
                     reason = result.get("reason") or result.get("message")
                     if reconciliation_model is not None:
                         from excel_to_act.views.studio_reconciliation import failure_evidence
@@ -917,8 +918,10 @@ class Studio:
             raise ValueError(spec["disabledReason"])
         fields = action_fields(spec, body["fields"])
         log(spec["label"])
-        design = drafts.edited_design(data, live["draft"])
-        self.verified.pop(root, None)
+        design = None
+        if spec["id"] != "step4-numeric-preview":
+            design = drafts.edited_design(data, live["draft"])
+            self.verified.pop(root, None)
         return run_action(root, data, spec["id"], fields, design, log)
 
     def _recommend_inputs(self, root, selectors, message, locale, log, *, origin, check_cancel=None):

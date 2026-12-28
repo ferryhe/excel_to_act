@@ -1211,7 +1211,10 @@ document.addEventListener("click", e=>{
     }
   }
 });
-interface JobResult { project?: string; ontologyReady?: boolean; markdown?: string; answer?: string; revision?:number; retryPrompt?:string; rustStatus?:string; gpuStatus?:string; artifact?:{json_sha256:string; md_sha256:string} }
+interface JobResult { project?: string; ontologyReady?: boolean; markdown?: string; answer?: string; revision?:number; retryPrompt?:string; rustStatus?:string; gpuStatus?:string; artifact?:{json_sha256:string; md_sha256:string};
+  schema_version?: string; status?: string; reason?: string; engine?: string; engine_version?: string;
+  source_sha256?: string; targets?: Record<string, unknown>;
+}
 interface JobState {
   status: "running" | "pausing" | "done" | "error" | "paused"; logs: string[]; elapsed?: number;
   progress?: {phase:"boundary"|"analysis"|"excel"|"trace"|"mapping"|"design"|"discovery"; completed?:number; total?:number; caseId?:string;
@@ -1551,6 +1554,23 @@ function updateJob(state: JobState) {
   if (reconciliation) live.reconciliationJob=undefined;
   if (reviewBoundary) sessionStorage.removeItem(viewKey+".reviewJob");
   jobId = undefined;
+  if (state.status==="done" && state.result?.schema_version==="step4.numeric_preview.v1") {
+    setJobBusy(false);
+    $("live-job").hidden=true;
+    const {status,reason,engine,engine_version,source_sha256,targets}=state.result;
+    const outcome=status==="match" ? t("目标数值一致","Target values agree")
+      : status==="mismatch" ? t("目标数值有差异","Target values differ")
+      : status==="fallback" ? t("已回退到 Python","Fell back to Python")
+      : t("试算受阻","Preview blocked");
+    modal(t("Formualizer 数值试算"), ui`<p>${esc(outcome)}${engine ? " · "+esc([engine,engine_version].filter(Boolean).join(" ")) : ""}</p>
+      <p>${esc(t("仅供数值对照。活动路径、审批和对账依据仍由工作流核验。",
+        "Numerical comparison only. The workflow still verifies activity, approvals, and reconciliation."))}</p>
+      ${reason ? `<p>${esc(reason)}</p>` : ""}
+      ${source_sha256 ? `<p>SHA-256 <code>${esc(source_sha256)}</code></p>` : ""}
+      ${targets ? `<details><summary>${esc(t("查看目标值","View target values"))}</summary>
+        <pre>${esc(JSON.stringify(targets,null,2))}</pre></details>` : ""}`);
+    return;
+  }
   if (state.status==="done" && (state.result?.rustStatus!==undefined || state.result?.gpuStatus!==undefined)) {
     setJobBusy(false);
     $("live-job").hidden=true;

@@ -250,8 +250,14 @@ def _exact_matrix_baseline(context: dict[str, Any], fresh_trace: dict[str, Any],
     return result
 
 
-def discover_active_trace(workflow_dir: Path) -> dict[str, Any]:
-    """Evaluate approved targets from formula text and raw values; do not invoke Excel."""
+def discover_active_trace(workflow_dir: Path, *, formualizer_preview: bool = False) -> dict[str, Any]:
+    """Evaluate approved targets, optionally returning a read-only numerical comparison."""
+    preview = None
+    if formualizer_preview:
+        from excel_to_act.steps.step4.numeric_preview import compare_targets, preview_result
+
+        preview = preview_result()
+    preview_targets = {}
     evaluator: FormulaEvaluator | None = None
     out: Path | None = None
     created_out = False
@@ -266,6 +272,9 @@ def discover_active_trace(workflow_dir: Path) -> dict[str, Any]:
         source = manifest["source"]
         source_path = Path(source["workbook_path"]).expanduser().resolve()
         source_hash = source["workbook_sha256"]
+        if preview is not None:
+            preview.update(source_path=str(source_path), source_sha256=source_hash,
+                           stage3_artifact_sha256=stage3_revision["artifact"]["json_sha256"])
         if not source_path.is_file() or hash_file(source_path) != source_hash:
             raise ValueError("bound source workbook is missing or changed")
         stage4_root = (root / "stage4").resolve()
@@ -365,6 +374,8 @@ def discover_active_trace(workflow_dir: Path) -> dict[str, Any]:
                 raise ValueError("each approved target must have a target_id")
             target_values[target_id] = {"selector": selector, "result_order": item.get("result_order"),
                                         "shape": item.get("shape"), "value": _json_value(value)}
+            if preview is not None:
+                preview_targets[target_id] = (resolved if isinstance(resolved, CellRange) else None, value)
 
         if hash_file(source_path) != source_hash:
             raise ValueError("source workbook changed during Step 4 discovery")
@@ -420,6 +431,12 @@ def discover_active_trace(workflow_dir: Path) -> dict[str, Any]:
                                  + ", ".join(unbound_raw[:8]))
         if not trace["cells"]:
             raise ValueError("approved targets did not reach any source cells")
+        if preview is not None:
+            comparison = compare_targets(source_path, target_values, preview_targets,
+                                         external_overrides, evaluator.sheet_names)
+            if hash_file(source_path) != source_hash:
+                raise ValueError("source workbook changed during Formualizer preview")
+            return {**preview, **comparison, "external_capture_sha256": external_capture_file_hash}
         discovery_root = stage4_root / "discovery"
         revisions = [path for path in discovery_root.glob("revision-*") if path.is_dir()] if discovery_root.exists() else []
         revision_number = max((int(path.name.removeprefix("revision-")) for path in revisions
@@ -486,6 +503,8 @@ def discover_active_trace(workflow_dir: Path) -> dict[str, Any]:
         if (created_out and out is not None and out.exists()
                 and stage4_root is not None and out.resolve().is_relative_to(stage4_root)):
             shutil.rmtree(out, ignore_errors=True)
+        if preview is not None:
+            return {**preview, "reason": str(exc)}
         return {"schema_version": "step4.discovery.v1", "tool": "step4.discover",
                 "status": "blocked", "reason": str(exc)}
     finally:
