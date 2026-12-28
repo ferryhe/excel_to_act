@@ -201,6 +201,7 @@ class OpenpyxlInventoryExtractor:
                             "header_row_count": table.headerRowCount,
                             "totals_row_count": totals_row_count,
                             "totals_row_shown": table.totalsRowShown,
+                            **({"insert_row": True} if table.insertRow is True else {}),
                         },
                     ))
                     recognized += 1

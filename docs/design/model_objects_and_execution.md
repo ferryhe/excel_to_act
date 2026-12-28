@@ -94,9 +94,17 @@ program:
 | `discount` | Compute `amount / (1 + rate) ^ periods` with that grouping. Only this exact pattern is specialized. Preserve fractional periods and separate discount operations. |
 | `pv` | Three arguments give the per-period rate, number of periods and level payment. This version handles end-of-period payments and a zero final balance. At zero rate the result is the negative sum of the payments. |
 | `sum`, `sumproduct`, `min`, `max` | Reduce arguments with the existing Excel-compatible helpers. Maintain range boundaries and element order. |
+| `rows` | Read the height of a reference without evaluating its cells. Direct references can use whole-row spans. |
+| `count` | Count numeric reference values. Whole columns visit stored cells and declared inputs only. Direct logical values and numeric text also count. |
 | `countif`, `countifs`, `sumifs`, `averageifs` | Compare equally shaped worksheet ranges against criteria. Read the sum or average range only at matching positions. |
 | `positive`, `negative`, `percent`, `add`, `subtract`, `multiply`, `divide`, `power`, `concat`, `eq`, `ne`, `lt`, `le`, `gt`, `ge` | Ordered unary or binary operators. Retain repeated factors and the original order of arithmetic. |
 | `unsupported` | Preserve a diagnostic for review. Generation stops at the affected coordinate. |
+
+The executable structured-reference syntax is `TableName[Column Header]`. It uses
+the workbook table display name and declared header, compared case-insensitively.
+The reference includes the full data column, including interior blanks, and
+excludes header and totals rows. Other selectors and missing columns produce a
+source-located diagnostic when evaluated.
 
 Step 4 checks workbook and semantic-plan hashes, object IDs, shapes, family ownership and complete, non-overlapping fills before selecting active cases. The same programs supply alignment inference, preflight, the base bundle and exact-case variants. An older design without operator programs retains its original text compiler. A missing or invalid v2 node cannot fall back to text. The semantic plan still supplies coordinate mappings, names and execution order. Input data, metadata, initial states and external rate vectors remain separate from the program.
 

@@ -759,6 +759,48 @@ class CriteriaRange:
     positions: Iterable[int] | None = None
 
 
+def row_count(value, error_type=ExcelError):
+    if isinstance(value, error_type):
+        return value
+    if isinstance(value, LogicalReference):
+        shape = value.source_shape or value.shape
+        return shape[0] if shape else 1
+    if isinstance(value, CriteriaRange):
+        return value.shape[0]
+    if isinstance(value, ColumnOverlayTable):
+        return value.row_count
+    if isinstance(value, TableView):
+        return len(value.rows)
+    return len(value) if isinstance(value, (list, tuple)) else 1
+
+
+def rows(operand):
+    return row_count(force(operand))
+
+
+_CLOCK_TEXT = re.compile(
+    r"(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]+)?)?"
+    r"|(?:0?[1-9]|1[0-2]):[0-5][0-9](?::[0-5][0-9])? ?(?:AM|PM)", re.IGNORECASE)
+
+
+def count_argument(value, *, epoch=None):
+    if isinstance(value, CriteriaRange):
+        height, width = value.shape
+        positions = range(height * width) if value.positions is None else sorted(value.positions)
+        return sum(is_number(value.read(position)) for position in positions)
+    if isinstance(value, LogicalReference) and not value.shape:
+        return int(is_number(reference_value(value)))
+    if (matrix := _array_matrix(value)) is not None:
+        return sum(is_number(literal(item)) for row in matrix for item in row)
+    return int(is_number(value) or type(value) is bool or isinstance(value, str) and (
+        _criterion_number(value) is not None or is_number(iso_date_serial(value, epoch))
+        or _CLOCK_TEXT.fullmatch(value.strip()) is not None))
+
+
+def count(*operands, epoch=None):
+    return sum(count_argument(force(operand), epoch=epoch) for operand in operands)
+
+
 def criteria_range_operand(name, index):
     return index % 2 == (1 if name in {"SUMIFS", "AVERAGEIFS"} else 0) or (
         index == 0 and name in {"SUMIFS", "AVERAGEIFS"})
@@ -1486,6 +1528,26 @@ def _aggregate_branch_value(value: Any) -> Any:
     return 0 if item is None else item
 
 
+def count_error_values(name, rows, fallback, error_type=ExcelError):
+    """Apply an error handler to the finite reference consumed by COUNT."""
+    def catches(item):
+        return isinstance(item, error_type) and (name == "IFERROR" or item.code == "#N/A")
+
+    caught = next((item for row in rows for item in row if catches(item)), None)
+    replacement = fallback() if caught is not None else None
+    if isinstance(replacement, (LogicalReference, TableView, ColumnOverlayTable, CriteriaRange, list, tuple)):
+        raise CalculationBlocked("COUNT error replacement must be a scalar")
+    return [[replacement if catches(item) else 0 if item is None else item for item in row] for row in rows], caught
+
+
+def count_error_range(name, value, fallback, *, hits=None, site=None):
+    rows = _array_matrix(force(value))
+    result, caught = count_error_values(name, rows, lambda: _aggregate_branch_value(force(fallback)))
+    if hits is not None:
+        hits[site] = hits.get(site, 0) | (2 if caught is not None else 1)
+    return result
+
+
 def _aggregate_items(value: Any) -> list[Any]:
     if isinstance(value, ColumnOverlayTable):
         return [item for row in _overlay_rows(value) for item in row]
@@ -1563,10 +1625,13 @@ def _aggregate_shape(value: Any, size: int) -> tuple[int, int]:
 def sumproduct(*values: Callable[[], Any]) -> Any:
     vectors, shapes = [], []
     direct_error = None
+    blank_single = False
     for value in map(force, values):
         vector = _aggregate_items(value)
         vectors.append(vector)
         shapes.append(_aggregate_shape(value, len(vector)))
+        if len(vector) == 1 and vector[0] is None:
+            blank_single = True
         if isinstance(value, ExcelError):
             direct_error = direct_error or value
     if not vectors:
@@ -1587,7 +1652,7 @@ def sumproduct(*values: Callable[[], Any]) -> Any:
             else:
                 product *= 0.0
         total += product
-    return total
+    return ExcelError("#VALUE!") if blank_single else total
 
 
 def logical_reference_operand(value: Any) -> Any:

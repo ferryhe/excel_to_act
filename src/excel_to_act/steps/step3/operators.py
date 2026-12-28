@@ -5,7 +5,7 @@ import re
 
 from openpyxl.utils.cell import column_index_from_string, coordinate_from_string
 
-from excel_to_act.references import a1_columns
+from excel_to_act.references import a1_columns, traced_table_column
 from excel_to_act.schemas.step3_ontology import ARITY, BINARY, UNARY, Operation
 from excel_to_act.steps.step3.calculation import CalculationBlocked, CellRange, ExcelError, _parse_reference, _Parser
 
@@ -16,7 +16,7 @@ CALLS = {op: "VLOOKUP" if op == "lookup" else op.upper()
 _FUNCTIONS = {name: op for op, name in CALLS.items()}
 
 
-def formula_program(expression: str, origin: str, *, projection: bool) -> dict:
+def formula_program(expression: str, origin: str, *, projection: bool, table_columns=None, resolve_table=None) -> dict:
     sheet, local = origin.rsplit("!", 1)
     _, row = coordinate_from_string(local)
 
@@ -63,7 +63,11 @@ def formula_program(expression: str, origin: str, *, projection: bool) -> dict:
             return dict(op=_INFIX[value], args=[encode(left), encode(right)])
         raise CalculationBlocked(f"unsupported {kind}: {value}")
 
-    return encode(_Parser(expression, sheet, keep_anchors=True).parse())
+    if table_columns:
+        def resolve_table(operand):
+            return traced_table_column(table_columns, operand, sheet)
+
+    return encode(_Parser(expression, sheet, keep_anchors=True, resolve_table=resolve_table).parse())
 
 
 def decision_sites(key, calculation):

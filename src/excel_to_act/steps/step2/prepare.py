@@ -12,6 +12,7 @@ from typing import Any
 from openpyxl.utils import get_column_letter, range_boundaries
 
 from excel_to_act.graph.builder import RegexFormulaGraphBuilder
+from excel_to_act.references import a1_reference
 from excel_to_act.schemas import (
     ActiveXEvents,
     CheckboxBindings,
@@ -218,6 +219,10 @@ def _destination(node: GraphNode, source_location: SourceLocation | None = None)
     location = node.source_location
     if node.kind in {GraphNodeKind.cell, GraphNodeKind.range} and location:
         if node.metadata.get("structured_reference"):
+            if data_range := node.metadata.get("data_range"):
+                if parsed := a1_reference(data_range, location.sheet_name or ""):
+                    area, local = parsed
+                    return area.sheet, f"{local}:{local}" if area.single else local
             table_address = node.metadata.get("table_ref")
             sheet = node.metadata.get("sheet") or location.sheet_name
             operand = node.metadata.get("structured_reference")
@@ -335,7 +340,8 @@ def _dependency_data(
             if edge.source_location is not None:
                 unresolved.append((edge.source_location, f"Defined-name destination {target.metadata.get('address', '')!r} is not an absolute A1 reference"))
             continue
-        if not target_sheet or target_sheet.casefold() not in excluded_keys or not address:
+        if (edge.relationship == "reference_geometry" or not target_sheet
+                or target_sheet.casefold() not in excluded_keys or not address):
             continue
         try:
             if any(value is None for value in range_boundaries(address)):
