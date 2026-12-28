@@ -42,6 +42,8 @@ python -m tools.research.samples24.summarize $work
 
 工作目录保留参考记录和日志。仅汇总文件 measurements.json 和 report.md 供核对后发布。页面构建方法见[实测档案](../issue95/README.md)。
 
+现有 #100 报告保留原样。Formualizer 双路径和第 12 份配对复跑见 [#101 试验](../issue101/README.md)。
+
 ## 逐文件依据
 
 文件名链接固定版本原件，项目名链接生成脚本，许可链接本地完整声明。

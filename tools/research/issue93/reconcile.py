@@ -86,7 +86,10 @@ def compare(actual, reference):
                 else:
                     matches = left == right and value == oracle
                 if not matches:
-                    reason = left if left in ("missing", "invalid") else "type" if left != right else "value"
+                    if value == {"excel_error": "#N/IMPL!"}:
+                        reason = "unsupported"
+                    else:
+                        reason = left if left in ("missing", "invalid") else "type" if left != right else "value"
                     mismatches.append({"reason": reason, "target": target_id, "actual": value,
                                        "expected": oracle, "actual_type": left, "expected_type": right})
         status = "fail" if mismatches else "pass"

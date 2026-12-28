@@ -14,6 +14,8 @@ python -m tools.research.issue93.benchmark --capture --engine-python C:/bench/is
 
 离线重放时，把原生收据和同目录的合成工作簿一起保留。基准会复制原件，验证字节和工作量与收据一致，可用同一命令重放。Linux 虚拟环境可传 `bin/python`。省略 `--engine-python` 时只跑项目，三个外部引擎会列为跳过。
 
+用 `--formualizer-mode targets` 选择有序指定目标求值。默认 `full` 使用全算后逐格读。两种方式的安装、许可和对照见 [#101 试验](../issue101/README.md)。
+
 ~~~powershell
 python -m tools.research.issue93.benchmark --replay C:/bench/issue93-capture/native-receipt.json --engine-python C:/bench/issue93-engines/Scripts/python.exe --out C:/bench/issue93-replay
 ~~~
@@ -44,6 +46,6 @@ python -m tools.research.issue93.benchmark --replay C:/bench/issue93-capture/nat
 
 - `comparison.json` 和 `comparison.md` 记录案例计数、失败与跳过原因、逐次样本及范围。支持范围限本工作簿的 `IF`、`SUM`、算术、比较、单元格与范围引用。异常详情关联案例和目标 ID，可在 `workload.json` 找到坐标、公式和依赖。
 - 每个引擎默认做六次顺序独立进程测量，按轮换顺序启动。调用时间覆盖应用输入、求值、读取并形成有序结果。端到端额外含新进程、解析或编译及写结果。解析或编译一列列出各路径实际暴露的阶段，项目路径还包含为有限设计生成并写出独立模型。内存取同一轮采样下进程及当前子进程的工作集或 RSS 之和，短暂峰值可能落在采样间隔内。系统文件缓存可以保留，基准只跑 CPU。
-- Formualizer 的 `evaluate_all` 和 formulas 的 `calculate` 单列求值 API 时间。Pycel 和项目路径没有单独暴露纯求值时间。Pycel 读回缓存单列，先检查目标节点已有值且无需重算，再与恢复基线的原生结果核对。倍数只用于原生对账全部通过、工作量与测量边界一致且无回退的调用。Formualizer 和 Pycel 用增量路径，结果用于各自的计时观察。
+- Formualizer 的 `evaluate_all` 或 `evaluate_cells` 和 formulas 的 `calculate` 单列求值 API 时间。`evaluate_cells` 的 API 时间包括原生结果转换。Pycel 和项目路径没有单独暴露纯求值时间。Pycel 读回缓存单列，先检查目标节点已有值且无需重算，再与恢复基线的原生结果核对。倍数只用于原生对账全部通过、工作量与测量边界一致且无回退的调用。Formualizer 和 Pycel 用增量路径，结果用于各自的计时观察。
 - `quality.json` 收录生成业务函数名、每个案例实际调用次数、生成文件散列和依赖变更证据。单改输入沿用同一 bundle。另有一个独立的维护试验，只编辑第二期赔款公式、重新生成，并以相同五个案例在标准库环境重跑。它报告直接依赖和输出变动，耗时不计入基准。
 - `--catalog CATALOG` 额外输出 `public-comparison.json` 和 `public-comparison.md`。需要 [Issue #92 目录](../issue92/README.md) 对 [本合成样本](https://github.com/ferryhe/excel_to_act/issues/93) 的工作簿字节和 SHA-256 版本有当前的 `aggregates` 批准，审核范围为 `issue93.synthetic_comparison.v1`。公开投影含目录批准的元数据、引擎标识和版本、转换和案例统计、验证公式数、聚合耗时和内存以及符合条件的倍数。本地目录、逐格数据、收据、生成模型、异常、私有路径和原始测量留在工作树之外。

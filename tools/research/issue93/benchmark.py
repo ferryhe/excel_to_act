@@ -16,6 +16,7 @@ from tools.research.issue92 import catalog
 
 from .engines import PINS, THREAD_LIMITS
 from .fixture import CASES, PUBLIC_SCOPE, SOURCE, TARGETS, WORKBOOK, create_workbook, make_workload, write_json
+from .formualizer_engine import MODES
 from .reconcile import STATUS, capture, compare, verify_receipt
 
 
@@ -83,13 +84,15 @@ def monitor(pid, stop, samples, errors):
         stop.wait(max(0, SAMPLE_SECONDS - (ended - started)))
 
 
-def run_sample(engine, interpreter, out, sample, timeout):
+def run_sample(engine, interpreter, out, sample, timeout, formualizer_mode="full"):
     from psutil import NoSuchProcess, Process
 
     destination = out / engine / str(sample)
     destination.mkdir(parents=True)
     command = [str(interpreter), "-B", "-m", "tools.research.issue93.engines",
                engine, str(out), str(destination)]
+    if engine == "formualizer":
+        command.append(formualizer_mode)
     environment = os.environ | THREAD_LIMITS | {"PYTHONPATH": str(ROOT / "src")}
     stop = Event()
     observations, errors = [], []
@@ -161,6 +164,8 @@ def reconcile_sample(sample, reference):
     status = sample["status"]
     for detail in partial["details"][len(rows):]:
         detail.update(status=status, mismatches=[], reason=sample["reason"])
+        if "failure_kind" in sample:
+            detail["failure_kind"] = sample["failure_kind"]
     partial["cases"] = {state: sum(detail["status"] == state for detail in partial["details"]) for state in STATUS}
     partial["first_mismatch"] = next((
         {"case_id": detail["case_id"], **detail["mismatches"][0]} for detail in partial["details"] if detail["mismatches"]
@@ -299,7 +304,7 @@ def benchmark(args):
         offset = sample % len(attempted)
         for engine in attempted[offset:] + attempted[:offset]:
             interpreter = sys.executable if engine == "project" else args.engine_python
-            row = run_sample(engine, interpreter, out, sample + 1, args.timeout)
+            row = run_sample(engine, interpreter, out, sample + 1, args.timeout, args.formualizer_mode)
             reconcile_sample(row, reference)
             samples[engine].append(row)
     for engine in PINS:
@@ -331,12 +336,13 @@ def benchmark(args):
                      "ram_bytes": psutil.virtual_memory().total, "psutil": psutil.__version__},
         "measurement": {
             "engine_parallelism": "same host; one child at a time; round order rotates",
+            "formualizer_mode": args.formualizer_mode if args.engine_python else None,
             "worker_count": 1, "native_pool_environment": THREAD_LIMITS, "cases_per_api_call": 1,
             "os_file_cache": "retained; no OS cache flush", "warm_same_request": "only verified Pycel cache probe",
             "call_boundary": "input adaptation/writes, calculation, target extraction and typed projection",
             "cold_start_boundary": "parent launch request to child harness marker before engine setup",
             "end_to_end_boundary": "parent launch request through child JSON write and exit including setup",
-            "compute_boundary": "formulas.calculate and Formualizer.evaluate_all APIs only; excludes input writes and result extraction",
+            "compute_boundary": "formulas.calculate and the selected Formualizer evaluation API only; evaluate_cells includes native result conversion",
             "memory_boundary": "sampled sum of root and current descendants' working sets (Windows) or RSS (other OS)",
             "build_scope": "project includes trace/plan/compile/write; other engines load their evaluator directly",
             "speedup_policy": "requires all cases and repeats verified against Excel, same Python/workload/boundary/execution scope, no fallback",
@@ -366,6 +372,7 @@ def main():
     authority.add_argument("--capture", action="store_true", help="recalculate in an isolated Windows Excel instance")
     authority.add_argument("--replay", type=Path, help="verified native-receipt.json from a previous capture")
     parser.add_argument("--engine-python", type=Path, help="Python interpreter from the pinned reference-engine venv")
+    parser.add_argument("--formualizer-mode", choices=MODES, default="full", help="Formualizer calculation and read path")
     parser.add_argument("--catalog", type=Path, help="Issue #92 catalog with approved aggregate scope")
     parser.add_argument("--repeat", type=int, default=6)
     parser.add_argument("--timeout", type=float, default=60, help="maximum seconds per child")
