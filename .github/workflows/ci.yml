@@ -115,6 +115,12 @@ jobs:
           python -m build
           python tools/build_skill.py --wheel dist/*.whl --out dist
 
+      - name: Check the Python 3.11 distribution for private sample data
+        if: matrix.python-version == '3.11'
+        env:
+          EXCEL_CATALOG_CI_ARTIFACTS: dist
+        run: pytest -q tests/test_issue92_catalog.py::test_public_and_ci_boundaries
+
       - name: Retain the Python 3.11 distribution
         if: matrix.python-version == '3.11'
         uses: actions/upload-artifact@v4
