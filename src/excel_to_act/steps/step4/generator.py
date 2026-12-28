@@ -231,7 +231,7 @@ def _saved_scenario_guard(design: dict[str, Any], trace: dict[str, Any],
                 if title is None or workbook[title][local].data_type == "f":
                     raise ValueError(f"approved scenario input is not a raw source cell: {address}")
                 cell = workbook[title][local]
-                guard[key] = _raw_literal(cell.value, cell.data_type)
+                guard[key] = _raw_literal(cell.value, cell.data_type, workbook.epoch)
                 own_keys.add(key)
                 continue
             if (len(matches) != 1 or matches[0].get("role") != "source_value"
@@ -401,7 +401,7 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
     external_capture_artifact_sha256 = validated["capture_file_sha256"]
 
     before = hash_file(source_path)
-    workbook = load_formula_workbook(source_path)
+    workbook = load_formula_workbook(source_path, date_serials=True)
     try:
         scenario_ids, scenario_guard = _saved_scenario_guard(design, trace, semantic_plan, workbook)
         raw_values: dict[str, Any] = {}
@@ -419,7 +419,7 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
                 cell = workbook[sheet][address.rsplit("!", 1)[1]]
                 if cell.data_type == "f":
                     raise ValueError(f"formula cell was labeled as raw source input: {address}")
-                raw_values[key] = _raw_literal(cell.value, cell.data_type)
+                raw_values[key] = _raw_literal(cell.value, cell.data_type, workbook.epoch)
                 continue
             if role == "external_boundary_input":
                 continue

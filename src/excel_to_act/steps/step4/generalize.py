@@ -19,6 +19,7 @@ from excel_to_act.steps.step3.offset_candidates import (
 )
 from excel_to_act.steps.step3.operators import branch_catalog
 from excel_to_act.steps.step4 import modular_bundle as bundle
+from excel_to_act.steps.step4.modular_runtime import excel_serial
 from excel_to_act.steps.step4.execution_plan import execution_plan, optimize_families
 from excel_to_act.steps.step4.modular_compiler import bind_ontology, compile_mapped_families
 from excel_to_act.steps.step5.workflow import _stage4
@@ -77,17 +78,18 @@ def _extra_literals(source, ranges, names):
         raise ValueError("Each additional lookup extent needs its sheet")
     last_row = max((ref.max_row for extent in ranges
                     if (ref := _parse_reference(extent, "Main")) is not None), default=0)
-    book = load_formula_workbook(source, read_only=True, row_limit=last_row)
+    book = load_formula_workbook(source, read_only=True, row_limit=last_row, date_serials=True)
     try:
         for extent in ranges:
             for ref in bundle._addresses(extent):
                 address = bundle._address_key(ref)
                 sheet, local = ref.rsplit("!", 1)
                 cell = book[sheet][local]
-                if (address not in missing or address in result or cell.data_type != "n"
-                        or type(cell.value) not in (int, float) or not math.isfinite(cell.value)):
+                value = excel_serial(cell.value, book.epoch) if cell.data_type == "d" else cell.value
+                if (address not in missing or address in result or cell.data_type not in {"n", "d"}
+                        or type(value) not in (int, float) or not math.isfinite(value)):
                     raise ValueError(f"Expected an unmapped numeric table literal at {address}")
-                result[address] = cell.value
+                result[address] = value
     finally:
         book.close()
     return result
@@ -218,6 +220,12 @@ def prepare_model(workflow: Path, domain_path: Path, out: Path, ontology: Path |
                                               plan["source"]["source_sha256"], hash_file(source)))
             or trace["formula_cache_used"] or plan["status"] != "pass"):
         raise ValueError("Source or static plan is stale")
+    if "criteria_epoch" not in layout:
+        book = load_formula_workbook(source, read_only=True)
+        try:
+            layout["criteria_epoch"] = book.epoch.isoformat()
+        finally:
+            book.close()
     source_values = read_json(base / "source_values.json")
     domain = read_json(domain_path)
     selector_domains = {}

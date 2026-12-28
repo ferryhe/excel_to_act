@@ -9,6 +9,7 @@ import sys
 import pytest
 from openpyxl import Workbook
 from openpyxl.utils.cell import get_column_letter, range_boundaries
+from openpyxl.utils.datetime import MAC_EPOCH, WINDOWS_EPOCH
 from typer.testing import CliRunner
 
 from excel_to_act.interfaces.cli import app
@@ -57,7 +58,7 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
                        age_axis: str = "Qtable!C5:C110", *,
                        generation_ready: bool = False, with_scope: bool = True,
                        invalid_candidate: str | None = None, use_rates: bool = False,
-                       offset_selector: int | None = None) -> tuple[Path, Path]:
+                       offset_selector: int | None = None, calendar=None) -> tuple[Path, Path]:
     extents = _EXTENTS if extents is None else extents
     saved_only = generation_ready and not extents
     input_sheet = "Inputs" if saved_only else "Main"
@@ -68,6 +69,9 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
     if offset_selector is not None:
         target_formula = "=Inputs!A1+SUM(OFFSET(Rates!B1,0,Inputs!A1))"
     saved_value = 3 if offset_selector is None else offset_selector
+    if calendar is not None:
+        target_formula = "=DAY(Inputs!A1)+YEAR(DATE(2024,1,Rates!B1))"
+        saved_value = 60.75
     source_dir = tmp_path / "source"
     source_dir.mkdir()
     source_path = source_dir / "model.xlsx"
@@ -76,6 +80,9 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
     main.title = input_sheet
     if generation_ready:
         main["A1"] = saved_value
+    if calendar is not None:
+        workbook.epoch = calendar
+        main["A1"].number_format = "yyyy-mm-dd hh:mm"
     sheets = {main.title: main}
     for address in [age_axis, *extents.values()]:
         sheet_name = address.split("!", 1)[0]
@@ -377,18 +384,21 @@ def test_external_capture_uses_catalog_ids_and_declared_vector_length(tmp_path: 
     assert artifact["age_axis"]["values"] == [0, 1, 2]
 
 
-@pytest.mark.parametrize(("external", "with_scope", "rate_file_mode", "offset_selector"), [
-    (True, True, False, None), (True, False, False, None), (False, True, False, None), (False, False, False, None),
-    (True, True, True, None), (False, True, False, 0), (False, True, False, 2),
+@pytest.mark.parametrize(("external", "with_scope", "rate_file_mode", "offset_selector", "calendar"), [
+    (True, True, False, None, None), (True, False, False, None, None),
+    (False, True, False, None, None), (False, False, False, None, None),
+    (True, True, True, None, None), (False, True, False, 0, None), (False, True, False, 2, None),
+    (False, True, False, None, WINDOWS_EPOCH), (False, True, False, None, MAC_EPOCH),
 ])
 def test_step4_generation_runs_only_through_current_modular_preflight(
-    tmp_path: Path, monkeypatch, external: bool, with_scope: bool, rate_file_mode: bool, offset_selector,
+    tmp_path: Path, monkeypatch, external: bool, with_scope: bool, rate_file_mode: bool, offset_selector, calendar,
 ) -> None:
     from excel_to_act.steps.conversion_workflow import load_workflow
 
     workflow, source = _external_workflow(
         tmp_path, {"external.rate": "Rates!B2:B3"} if external else {}, "Rates!A2:A3",
-        generation_ready=True, with_scope=with_scope, use_rates=rate_file_mode, offset_selector=offset_selector)
+        generation_ready=True, with_scope=with_scope, use_rates=rate_file_mode, offset_selector=offset_selector,
+        calendar=calendar)
     capture_artifact_hash = None
     target_name = "GP" if external else "Answer"
     if external:
@@ -517,14 +527,22 @@ def test_step4_generation_runs_only_through_current_modular_preflight(
     bundle_manifest = json.loads((bundle / "model_manifest.json").read_text(encoding="utf-8"))
     raw_values = json.loads((bundle / "source_values.json").read_text(encoding="utf-8"))
     assert bundle_manifest["execution_kind"] == "modular"
-    assert raw_values == ({"main!A1": 3} if external else
-                          {"inputs!A1": 3 if offset_selector is None else offset_selector, "rates!B1": 3})
+    saved_value = 3 if offset_selector is None else offset_selector
+    expected = 6 if offset_selector is None else 3
+    if calendar is not None:
+        saved_value = 60.75
+        expected = 2053 if calendar == WINDOWS_EPOCH else 2025
+        layout = json.loads((bundle / "input_layout.json").read_bytes())
+        assert layout["criteria_epoch"] == calendar.isoformat()
+        trace = json.loads(current_trace_path.read_bytes())
+        assert any(cell["address"] == "Inputs!A1" and cell["value"] == saved_value for cell in trace["cells"])
+    assert raw_values == ({"main!A1": 3} if external else {"inputs!A1": saved_value, "rates!B1": 3})
     assert (bundle_manifest["external_capture_sha256"] is not None) is external
     assert bundle_manifest["formula_cache_inputs"] is False
     assert _sha(source) == bundle_manifest["source_sha256"]
     report = json.loads((workflow / generated["artifact"]["json"]).read_text(encoding="utf-8"))
     assert report["smoke_execution"] == "pass"
-    assert report["smoke"]["targets"][target_name] == (6 if offset_selector is None else 3)
+    assert report["smoke"]["targets"][target_name] == expected
     assert report["formula_cache_inputs"] is False
 
     for reviewer in ("agent", "human"):
@@ -532,7 +550,7 @@ def test_step4_generation_runs_only_through_current_modular_preflight(
         record_decision(workflow, 4, reviewer, "approve", "Synthetic modular generation fixture.")
     validation = validate_generated(workflow)
     assert validation["status"] == "pass", validation
-    assert validation["result_summary"]["targets"][target_name] == (6 if offset_selector is None else 3)
+    assert validation["result_summary"]["targets"][target_name] == expected
     if rate_file_mode:
         assert bundle_manifest["external_source_mode"] == "rate_file"
         assert report["external_capture"]["source_mode"] == "rate_file"

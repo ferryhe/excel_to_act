@@ -191,7 +191,7 @@ class _Parser:
                 if self.tokens[self.position - 2].type == "SEP":
                     spans.append([])
                 self.offset_sites[site] = (args, spans)
-            if name == "INDEX" and self.tokens[self.position - 2].type == "SEP":
+            if name in {"INDEX", "DATE"} and self.tokens[self.position - 2].type == "SEP":
                 args.append(("literal", None))
             left_node = ("call", name, args)
             if separator:
@@ -227,7 +227,7 @@ class FormulaEvaluator:
                  external_overrides: dict[str, dict[str, Any]] | None = None, *, track_branch_sites=False):
         self.workbook_path = workbook_path.resolve()
         try:
-            self.workbook = load_formula_workbook(self.workbook_path)
+            self.workbook = load_formula_workbook(self.workbook_path, date_serials=True)
         except SharedFormulaError as exc:
             raise CalculationBlocked(str(exc)) from exc
         self.sheet_names = {sheet.casefold(): sheet for sheet in self.workbook.sheetnames}
@@ -383,10 +383,13 @@ class FormulaEvaluator:
         finally:
             self.stack.pop()
 
-    @staticmethod
-    def _source_value(value: Any, data_type: str) -> Any:
+    def _source_value(self, value: Any, data_type: str) -> Any:
         if data_type == "e" and isinstance(value, str):
             return ExcelError(value.upper())
+        if data_type == "d":
+            from excel_to_act.steps.step4.modular_runtime import excel_serial
+
+            return excel_serial(value, self.workbook.epoch)
         return value
 
     def evaluate_formula(self, formula: str, sheet: str, owner: str) -> Any:
@@ -727,6 +730,11 @@ class FormulaEvaluator:
                 matrix = [[0 if item is None else item for item in row] for row in matrix]
             result = [list(row) for row in zip(*matrix)]
             return self._aggregate_branch_value(result) if aggregate_operand else result
+        if (name in {"YEAR", "DAY"} and len(args) == 1) or (name == "DATE" and len(args) == 3):
+            from excel_to_act.steps.step4.modular_runtime import date_function_values
+
+            values = [self._scalar(self._evaluate(arg, sheet, owner)) for arg in args]
+            return date_function_values(name, values, self.workbook.epoch, ExcelError)
         if name == "MOD" and len(args) == 2:
             from excel_to_act.steps.step4.modular_runtime import mod_values
 
@@ -938,6 +946,7 @@ class FormulaEvaluator:
 
 
 _AGGREGATE_NUMBER_TEXT = re.compile(r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]*)(?:\.[0-9]*)?(?:[Ee][+-]?[0-9]+)?%?")
+_ISO_DATE_PREFIX = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 def _aggregate_text_number(value: str) -> float:
@@ -1013,7 +1022,14 @@ def _excel_compare(left: Any, right: Any) -> int:
     return (left_value > right_value) - (left_value < right_value)
 
 
-def _binary(operator: str, left: Any, right: Any, *, aggregate_operand: bool = False) -> Any:
+def _binary(operator: str, left: Any, right: Any, *, aggregate_operand: bool = False, epoch=None) -> Any:
+    if epoch is not None and (
+            (isinstance(left, str) and _ISO_DATE_PREFIX.match(left))
+            or (isinstance(right, str) and _ISO_DATE_PREFIX.match(right))):
+        from excel_to_act.steps.step4.modular_runtime import iso_date_serial
+
+        left = iso_date_serial(left, epoch) if isinstance(left, str) else left
+        right = iso_date_serial(right, epoch) if isinstance(right, str) else right
     if aggregate_operand and operator in {"+", "-", "*", "/", "^"}:
         left, right = _numeric_text_value(left), _numeric_text_value(right)
     if isinstance(left, ExcelError):
@@ -1068,14 +1084,15 @@ def _array_binary(operator: str, left: Any, right: Any, evaluator: FormulaEvalua
     right_multi = isinstance(right, CellRange) and not right.single or isinstance(right, list)
     comparison = operator in {"=", "<>", "<", ">", "<=", ">="}
     array_comparison = comparison and (left_multi or right_multi or aggregate_operand == "SUMPRODUCT")
+    epoch = evaluator.workbook.epoch if operator in {"+", "-"} else None
     if not left_multi and not right_multi and not array_comparison:
         return _binary(operator, evaluator._scalar(left), evaluator._scalar(right),
-                       aggregate_operand=bool(aggregate_operand))
+                       aggregate_operand=bool(aggregate_operand), epoch=epoch)
 
     from excel_to_act.steps.step4.modular_runtime import array_binary_values, array_compare
 
     apply = (partial(array_compare, error_type=ExcelError, epoch=evaluator.workbook.epoch) if array_comparison
-             else partial(_binary, aggregate_operand=bool(aggregate_operand)))
+             else partial(_binary, aggregate_operand=bool(aggregate_operand), epoch=epoch))
     if not left_multi and not right_multi:
         return apply(operator, evaluator._scalar(left), evaluator._scalar(right))
     return array_binary_values(operator, evaluator._matrix(left), evaluator._matrix(right), apply, ExcelError)

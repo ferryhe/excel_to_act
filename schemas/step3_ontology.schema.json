@@ -44,7 +44,10 @@
             "transpose",
             "offset",
             "indirect",
-            "pv"
+            "pv",
+            "year",
+            "day",
+            "date"
           ],
           "title": "Op",
           "type": "string"
@@ -63,6 +66,8 @@
                 "concat": "#/$defs/Apply",
                 "countif": "#/$defs/Apply",
                 "countifs": "#/$defs/Apply",
+                "date": "#/$defs/Apply",
+                "day": "#/$defs/Apply",
                 "discount": "#/$defs/Apply",
                 "divide": "#/$defs/Apply",
                 "eq": "#/$defs/Apply",
@@ -100,7 +105,8 @@
                 "sumifs": "#/$defs/Apply",
                 "sumproduct": "#/$defs/Apply",
                 "transpose": "#/$defs/Apply",
-                "unsupported": "#/$defs/Symbol"
+                "unsupported": "#/$defs/Symbol",
+                "year": "#/$defs/Apply"
               },
               "propertyName": "op"
             },
@@ -444,6 +450,8 @@
               "concat": "#/$defs/Apply",
               "countif": "#/$defs/Apply",
               "countifs": "#/$defs/Apply",
+              "date": "#/$defs/Apply",
+              "day": "#/$defs/Apply",
               "discount": "#/$defs/Apply",
               "divide": "#/$defs/Apply",
               "eq": "#/$defs/Apply",
@@ -481,7 +489,8 @@
               "sumifs": "#/$defs/Apply",
               "sumproduct": "#/$defs/Apply",
               "transpose": "#/$defs/Apply",
-              "unsupported": "#/$defs/Symbol"
+              "unsupported": "#/$defs/Symbol",
+              "year": "#/$defs/Apply"
             },
             "propertyName": "op"
           },

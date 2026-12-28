@@ -220,12 +220,15 @@ def _exact_matrix_baseline(context: dict[str, Any], fresh_trace: dict[str, Any],
             if key not in unrepresented or key in request or "value" not in cell or cell["value"] is not None:
                 raise ValueError(f"active source read is outside the accepted boundary: {cell['address']}")
             blanks.add(key)
-    workbook = load_formula_workbook(source_path)
+    from excel_to_act.steps.step4.modular_runtime import excel_serial
+
+    workbook = load_formula_workbook(source_path, date_serials=True)
     try:
         titles = {title.casefold(): title for title in workbook.sheetnames}
         for address, value in request.items():
             cell = _stored_cell(workbook, titles, address)
-            if cell is None or cell.data_type == "f" or _digest(cell.value) != _digest(value):
+            if (cell is None or cell.data_type == "f"
+                    or _digest(excel_serial(cell.value, workbook.epoch)) != _digest(value)):
                 raise ValueError(f"saved exact-case request differs from the stored input: {address}")
         _verify_stored_blanks(workbook, blanks)
     finally:

@@ -510,7 +510,10 @@ def _check_scenario_source_literals(design: dict[str, Any], workbook_path: Path,
     ]
     if hash_file(workbook_path) != expected_source_sha256:
         raise ValueError("source-bound Step 3 workbook changed before scenario literal checks")
-    workbook = load_formula_workbook(workbook_path, keep_vba=workbook_path.suffix.casefold() == ".xlsm")
+    from excel_to_act.steps.step4.modular_runtime import excel_serial
+
+    workbook = load_formula_workbook(workbook_path, keep_vba=workbook_path.suffix.casefold() == ".xlsm",
+                                     date_serials=True)
     checked: list[dict[str, Any]] = []
     try:
         sheet_by_casefold = {name.casefold(): name for name in workbook.sheetnames}
@@ -539,7 +542,7 @@ def _check_scenario_source_literals(design: dict[str, Any], workbook_path: Path,
                     f"scenario {scenario_id} selector {selector} source_cell {source_cell} is a formula, "
                     f"not a source literal (formula {cell.value!r})"
                 )
-            actual = cell.value
+            actual = excel_serial(cell.value, workbook.epoch)
             if not _same_source_literal(expected, actual):
                 raise ValueError(
                     f"scenario {scenario_id} selector {selector} source literal mismatch at {source_cell}: "

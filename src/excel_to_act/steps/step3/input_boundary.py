@@ -536,7 +536,10 @@ def _validate_sample_boundary(sample: Any, variables: list[dict[str, Any]],
                                             "range": vector["age_extent"].rsplit("!", 1)[1]})) != len(keys)):
             raise ValueError("sample external vector does not match the source catalog or age extent")
         vector_names.add(name)
-    workbook = load_formula_workbook(workbook_path, keep_vba=workbook_path.suffix.casefold() == ".xlsm")
+    from excel_to_act.steps.step4.modular_runtime import excel_serial
+
+    workbook = load_formula_workbook(workbook_path, keep_vba=workbook_path.suffix.casefold() == ".xlsm",
+                                     date_serials=True)
     try:
         checked_literals: set[str] = set()
         for vector in vectors:
@@ -560,7 +563,7 @@ def _validate_sample_boundary(sample: Any, variables: list[dict[str, Any]],
             col, row, _, _, sheet_name = bounds
             sheet = next((workbook[name] for name in workbook.sheetnames if name.casefold() == sheet_name.casefold()), None)
             cell = sheet._cells.get((row, col)) if sheet is not None else None
-            actual = cell.value if cell is not None else None
+            actual = excel_serial(cell.value, workbook.epoch) if cell is not None else None
             expected = entry.get("source_literal")
             key = _address_key(address)
             if (key in checked_literals or cell is not None and cell.data_type == "f"
