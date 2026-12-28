@@ -54,6 +54,8 @@ def build_ontology(plan, trace, report):
     domain = interface.get("support_domain", {})
     labels = design.get("object_model", {}).get("objects", {})
     formulas = {cell["address"].casefold(): cell.get("formula") for cell in trace["cells"]}
+    table_columns = {cell["address"].casefold(): cell["table_columns"]
+                     for cell in trace["cells"] if cell.get("table_columns")}
     grouped = defaultdict(list)
     for mapping in plan["source_mappings"]:
         grouped[mapping["variable_id"]].extend(_templates(mapping, formulas))
@@ -91,7 +93,8 @@ def build_ontology(plan, trace, report):
             for template in grouped[key]:
                 try:
                     template["program"] = formula_program(
-                        template["expression"], template["origin"], projection=obj["time_origin"] is not None)
+                        template["expression"], template["origin"], projection=obj["time_origin"] is not None,
+                        table_columns=table_columns.get(template["origin"].casefold()))
                 except CalculationBlocked as exc:
                     issues.append(f"{template['origin']} — {exc}")
                     template["program"] = dict(op="unsupported", value=str(exc))

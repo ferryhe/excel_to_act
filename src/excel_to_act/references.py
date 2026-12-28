@@ -8,7 +8,7 @@ import re
 from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.formula.translate import Translator
-from openpyxl.utils.cell import get_column_letter, range_boundaries
+from openpyxl.utils.cell import get_column_letter, quote_sheetname, range_boundaries
 
 
 _CELL = r"\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6}"
@@ -23,7 +23,15 @@ _COLUMNS = re.compile(
     rf"(?P<end_sheet>{_QUALIFIER})?(?P<end>\$?[A-Z]{{1,3}})",
     re.IGNORECASE | re.ASCII,
 )
-_CONDITIONAL_CALL = re.compile(r"\b(?:COUNTIFS?|SUMIFS|AVERAGEIFS)\(", re.IGNORECASE)
+_ROWS = re.compile(
+    rf"(?P<start_sheet>{_QUALIFIER})?(?P<start>\$?[1-9][0-9]{{0,6}}):"
+    rf"(?P<end_sheet>{_QUALIFIER})?(?P<end>\$?[1-9][0-9]{{0,6}})",
+    re.IGNORECASE | re.ASCII,
+)
+_SPARSE_AGGREGATE = re.compile(r"\b(?:COUNT(?:IFS?)?|SUMIFS|AVERAGEIFS)\(", re.IGNORECASE)
+_TABLE_COLUMN = re.compile(r"(?P<table>[^!\[\]]+)\[(?P<column>[^\[\]]+)\]")
+_ROWS_CALL = re.compile(r"\bROWS\(", re.IGNORECASE)
+EMPTY_TABLE_COLUMN = object()
 
 
 class A1Translator(Translator):
@@ -101,9 +109,89 @@ def a1_columns(text: str, current_sheet: str) -> tuple[CellRange, str] | None:
     return CellRange(sheet, 1, min(first, last), 1_048_576, max(first, last)), local
 
 
+@lru_cache(maxsize=256)
+def a1_rows(text: str, current_sheet: str) -> tuple[CellRange, str] | None:
+    """Return a whole-row extent and anchored A1 endpoints for geometry lowering."""
+    match = _ROWS.fullmatch(text)
+    if match is None:
+        return None
+    start_sheet, start, end_sheet, end = match.groups()
+    sheet = _sheet_name(start_sheet) if start_sheet else current_sheet
+    if (any(character in sheet for character in "[]:")
+            or end_sheet and (not start_sheet or sheet.casefold() != _sheet_name(end_sheet).casefold())):
+        return None
+    first, last = int(start.lstrip("$")), int(end.lstrip("$"))
+    if max(first, last) > 1_048_576:
+        return None
+    return CellRange(sheet, min(first, last), 1, max(first, last), 16_384), f"$A{start}:$XFD{end}"
+
+
 def static_range(text: str, sheet: str) -> CellRange | None:
     parsed = a1_reference(text, sheet) or a1_columns(text, sheet)
     return parsed[0] if parsed else None
+
+
+def approved_reference_geometry(declarations):
+    result = {}
+    for item in declarations:
+        kind = item.get("kind", "range")
+        area = static_range(item.get("source_ref") or "", "")
+        if area and area.sheet and (kind == "range" or area.single and kind in {"scalar", "variable_coordinate"}):
+            result[item.get("scope", "workbook").casefold(), item["name"].casefold()] = area
+    return result
+
+
+def table_column_parts(operand):
+    match = _TABLE_COLUMN.fullmatch(operand)
+    if match and not match["column"].startswith(("@", "#", "'")):
+        return match["table"], match["column"]
+    return None
+
+
+def table_column_range(sheet, address, header, columns, header_rows, totals_rows, totals_shown):
+    """Resolve a direct table column using the data rows and declared field names."""
+    if (type(header_rows) is not int or header_rows not in {0, 1}
+            or type(totals_rows) is not int or totals_rows not in {0, 1}
+            or totals_shown is True and totals_rows == 0):
+        return None
+    try:
+        first_col, top, last_col, bottom = range_boundaries(address)
+    except ValueError:
+        return None
+    if (None in (first_col, top, last_col, bottom) or len(columns) != last_col - first_col + 1
+            or not all(isinstance(name, str) and name for name in columns)
+            or top + header_rows > bottom - totals_rows):
+        return None
+    for offset, name in enumerate(columns):
+        if name.casefold() == header.casefold():
+            column = first_col + offset
+            return CellRange(sheet, top + header_rows, column, bottom - totals_rows, column)
+    return None
+
+
+def workbook_tables(workbook):
+    return {table.displayName.casefold(): (sheet.title, table)
+            for sheet in workbook.worksheets for table in sheet.tables.values()}
+
+
+def workbook_table_column(operand, tables):
+    parts = table_column_parts(operand)
+    if parts is None or (entry := tables.get(parts[0].casefold())) is None:
+        return None
+    sheet, table = entry
+    totals = int(table.totalsRowShown is True) if table.totalsRowCount is None else table.totalsRowCount
+    area = table_column_range(sheet, table.ref, parts[1], [column.name for column in table.tableColumns],
+                              table.headerRowCount, totals, table.totalsRowShown)
+    return EMPTY_TABLE_COLUMN if area and area.single and table.insertRow is True else area
+
+
+def traced_table_column(columns, operand, sheet):
+    address = columns.get(operand.casefold(), "")
+    return EMPTY_TABLE_COLUMN if address is None else static_range(address, sheet)
+
+
+def qualified_range(reference):
+    return f"{quote_sheetname(reference.sheet)}!{reference.address.rsplit('!', 1)[1]}"
 
 
 def populated_columns(worksheet):
@@ -119,13 +207,13 @@ def populated_columns(worksheet):
     return columns
 
 
-def has_conditional_aggregate(formula):
-    return bool(_CONDITIONAL_CALL.search(formula))
+def has_sparse_aggregate(formula):
+    return bool(_SPARSE_AGGREGATE.search(formula))
 
 
-def conditional_range_operands(formula, tokens):
-    """Locate range operands of conditional aggregates, apart from their scalar criteria."""
-    if not has_conditional_aggregate(formula):
+def sparse_range_operands(formula, tokens):
+    """Locate range operands of COUNT and conditional aggregates."""
+    if not has_sparse_aggregate(formula):
         return set()
     from excel_to_act.steps.step4.modular_runtime import CONDITIONAL_AGGREGATES, criteria_range_operand
 
@@ -146,22 +234,71 @@ def conditional_range_operands(formula, tokens):
             for name, argument in reversed(stack):
                 if not name or name == "IF" and argument > 0:
                     continue
-                if name in CONDITIONAL_AGGREGATES and criteria_range_operand(name, argument):
+                if name == "COUNT" or name in CONDITIONAL_AGGREGATES and criteria_range_operand(name, argument):
                     operands.add(index)
                 break
     return operands
 
 
-def conditional_operands(formula):
-    if not has_conditional_aggregate(formula):
+def sparse_operands(formula):
+    if not has_sparse_aggregate(formula):
         return
     try:
         tokens = Tokenizer(formula).items
     except (TokenizerError, IndexError, ValueError):
         return
-    for index in sorted(conditional_range_operands(formula, tokens)):
+    for index in sorted(sparse_range_operands(formula, tokens)):
         yield tokens[index].value
 
+
+def geometry_operands(formula, tokens):
+    """Find static reference operands of ROWS, including reference-valued IF arms."""
+    if formula is not None and not _ROWS_CALL.search(formula):
+        return set()
+    significant = [(index, token) for index, token in enumerate(tokens)
+                   if token.type not in {"WSPACE", "WHITE-SPACE"}]
+    stack, groups = [], {}
+    for position, (_, token) in enumerate(significant):
+        if token.subtype == "OPEN":
+            stack.append((position, []))
+        elif token.subtype == "CLOSE" and stack:
+            start, separators = stack.pop()
+            groups[start] = position, separators
+        elif token.type == "SEP" and token.subtype == "ARG" and stack:
+            stack[-1][1].append(position)
+
+    result = set()
+
+    def visit(start, end):
+        while start < end and significant[start][1].type == "PAREN" and groups.get(start) == (end - 1, []):
+            start += 1
+            end -= 1
+        if start >= end:
+            return
+        index, token = significant[start]
+        if end == start + 1 and token.type == "OPERAND" and token.subtype == "RANGE":
+            result.add(index)
+        elif token.type == "FUNC" and token.value.upper() == "IF(" and start in groups:
+            close, separators = groups[start]
+            if close == end - 1 and len(separators) in {1, 2}:
+                for left, right in zip(separators, (*separators[1:], close), strict=True):
+                    visit(left + 1, right)
+
+    for start, (end, separators) in groups.items():
+        token = significant[start][1]
+        if token.type == "FUNC" and token.value.upper().removeprefix("_XLFN.") == "ROWS(" and not separators:
+            visit(start + 1, end)
+    return result
+
+
+def geometry_operand_texts(formula):
+    if _ROWS_CALL.search(formula):
+        try:
+            tokens = Tokenizer(formula).items
+        except (TokenizerError, IndexError, ValueError):
+            return
+        for index in sorted(geometry_operands(formula, tokens)):
+            yield tokens[index].value
 
 def static_name_definition(workbook, sheet, name):
     key = name.casefold()

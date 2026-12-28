@@ -16,7 +16,7 @@ from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.formula.translate import TranslatorError
 from openpyxl.utils.cell import range_boundaries
 
-from excel_to_act.references import A1Translator
+from excel_to_act.references import A1Translator, a1_reference
 from excel_to_act.graph.builder import RegexFormulaGraphBuilder
 from excel_to_act.schemas import Step2Index, WorkbookInventory
 from excel_to_act.steps.step2.workflow import _validate_saved_index
@@ -756,6 +756,10 @@ def _resolve_node(
             return {"status": "unresolved", "boundary_type": "defined_name_not_a_range", "target_sheet": None, "target_fields": [], "evidence": node.label}
         return _resolve_address(sheet, address, node.label, source_row, cell_maps, row_orders, cell_fields, ignored)
     if node.metadata.get("structured_reference"):
+        if data_range := node.metadata.get("data_range"):
+            if parsed := a1_reference(data_range, ""):
+                area, local = parsed
+                return _resolve_address(area.sheet, local, node.label, source_row, cell_maps, row_orders, cell_fields, ignored)
         table = next((item for sheet in inventory.get("sheets", []) for item in sheet.get("ranges", [])
                       if item.get("kind") == "table" and str(item.get("name", "")).casefold() == str(node.metadata.get("table", "")).casefold()), None)
         if table is None:
@@ -923,6 +927,8 @@ def _build_dependencies(inventory: dict[str, Any], fields_artifact: dict[str, An
         consumer = formula_to_field.get((source_sheet.casefold(), source_address))
         node = nodes.get(edge.target)
         if consumer is None or node is None or source_cell is None:
+            continue
+        if edge.relationship == "reference_geometry":
             continue
         resolved = _resolve_node(node, source_sheet, source_cell[0], inventory, cell_maps, row_orders, cell_fields, ignored)
         target_fields = resolved.pop("target_fields")

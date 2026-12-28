@@ -15,7 +15,8 @@ from openpyxl.utils.cell import get_column_letter, range_boundaries
 
 from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.references import (
-    conditional_operands, has_conditional_aggregate, populated_columns, static_name_definition, static_range,
+    approved_reference_geometry, geometry_operand_texts, has_sparse_aggregate, populated_columns, sparse_operands,
+    static_name_definition, static_range,
 )
 from excel_to_act.steps.conversion_workflow import hash_bytes, hash_file, json_bytes
 from excel_to_act.steps.step3.calculation import (
@@ -1216,17 +1217,37 @@ def _augment_literal_sources(source_path: Path, source_hash: str, plan: dict[str
         if criteria_presence is not None:
             columns = {}
             owners = set()
+            declarations = plan.get("reference_resolution", {}).get("named_references", [])
             approved_names = {(item.get("scope", "workbook").casefold(), item["name"].casefold()): item["source_ref"]
-                              for item in plan.get("reference_resolution", {}).get("named_references", [])
-                              if item.get("kind", "range") == "range"}
+                              for item in declarations if item.get("kind", "range") == "range"}
+            approved_geometry = approved_reference_geometry(declarations)
+            verified_geometry = set()
             for record in trace.get("cells", []):
                 formula = record.get("formula")
-                if not formula or not record.get("sheet") or not has_conditional_aggregate(formula):
+                if not formula or not record.get("sheet"):
                     continue
                 sheet = record["sheet"]
+                if approved_geometry:
+                    sheet_key = sheet.casefold()
+                    for operand in geometry_operand_texts(formula):
+                        key = operand.casefold()
+                        local = sheet_key, key
+                        declared = local if local in approved_geometry else ("workbook", key)
+                        if local in verified_geometry or declared not in approved_geometry:
+                            continue
+                        definition, scope = static_name_definition(workbook, sheet_lookup[sheet_key], operand)
+                        approved = approved_geometry[declared]
+                        actual = static_range((definition.attr_text or "").removeprefix("="), sheet) if definition else None
+                        if (scope.casefold() != declared[0] or not actual
+                                or approved.address.casefold() != actual.address.casefold()):
+                            raise CalculationBlocked(f"{record['address']}: ROWS name differs from current source: {operand}")
+                        verified_geometry.add(local)
+                if not has_sparse_aggregate(formula):
+                    continue
                 owners.add(record["address"].casefold())
-                for operand in conditional_operands(formula):
-                    if area := static_range(operand, sheet):
+                table_columns = record.get("table_columns", {})
+                for operand in sparse_operands(formula):
+                    if area := static_range(table_columns.get(operand.casefold(), operand) or "", sheet):
                         columns.setdefault(area.sheet.casefold(), set()).update(range(area.min_col, area.max_col + 1))
                         continue
                     if not approved_names:

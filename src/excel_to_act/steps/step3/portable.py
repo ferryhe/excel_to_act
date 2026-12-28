@@ -1,11 +1,13 @@
 """Freeze verified source bindings and operator programs for workbook-free compilation."""
 
 import json
+from functools import partial
 from pathlib import Path
 
 from openpyxl.utils import get_column_letter
 
 from excel_to_act.ingest.shared_formulas import load_formula_workbook
+from excel_to_act.references import CellRange, populated_columns, sparse_operands, static_range, workbook_table_column, workbook_tables
 from excel_to_act.schemas.step3_ontology import ModelOntology
 from excel_to_act.steps.conversion_workflow import hash_file, read_json
 from excel_to_act.steps.step3.calculation import _parse_reference
@@ -85,6 +87,8 @@ def _extend(book, spec, definition, plan, layout, raw):
             required=True, allow_blank=False, default_policy=obj["default_policy"], allowed_range=limits,
             bindings=[dict(address=bundle._address_key(ref), indices=[], variable_id=key)])
 
+    table_column = partial(workbook_table_column, tables=workbook_tables(book))
+    sparse_columns = {}
     for key, item in spec.get("ranges", {}).items():
         ref = item["ref"]
         members = _expand_reference(ref)
@@ -115,11 +119,29 @@ def _extend(book, spec, definition, plan, layout, raw):
         plan["equation_families"][family] = {"function_name": "compute_" + key}
         rules = _templates(mapping, formulas)
         for rule in rules:
-            rule["program"] = formula_program(rule["expression"], rule["origin"], projection=False)
+            rule["program"] = formula_program(rule["expression"], rule["origin"], projection=False,
+                                              resolve_table=table_column)
+            for operand in sparse_operands(rule["expression"]):
+                area = static_range(operand, ref.rsplit("!", 1)[0]) or table_column(operand)
+                if isinstance(area, CellRange):
+                    sparse_columns.setdefault(area.sheet.casefold(), set()).update(range(area.min_col, area.max_col + 1))
         definition["calculations"][key] = dict(module=item["module"], coverage=None, inputs=[],
             business_formula=None, formulas=rules, output=output, time_origin=None, index_axis=None,
             initial_condition=None, error_policy="Preserve source errors.",
             execution="table_map" if output["shape"] else "scalar", variation_axes={"combined": "P"}, review=[])
+
+    if sparse_columns:
+        bindings = layout.setdefault("worksheet_bindings", {})
+        sheets = {sheet.title.casefold(): sheet for sheet in book.worksheets}
+        for sheet, selected in sparse_columns.items():
+            if sheet not in sheets:
+                continue
+            binding = bindings.setdefault(sheet, {})
+            columns = binding.setdefault("criteria_columns", {})
+            selected.update(int(column) for column in columns)
+            occupied = populated_columns(sheets[sheet])
+            columns.update({str(col): sorted(occupied.get(col, ())) for col in selected})
+            binding["criteria_complete"] = True
 
     for key, deps in spec.get("dependencies", {}).items():
         args = definition["calculations"][key]["inputs"]
@@ -156,8 +178,11 @@ def export_portable(workflow: Path, domain: Path, ontology: Path, out: Path, ext
             book.close()
     if hash_file(source) != definition["source_sha256"]:
         raise ValueError("Workbook changed during portable export")
+    references = plan.get("reference_resolution")
     plan = {k: plan[k] for k in ("variables", "equation_families", "source_mappings", "array_mappings",
                                  "adapter_metadata_cells")}
+    if references:
+        plan["reference_resolution"] = references
     plan["source"] = {"source_sha256": definition["source_sha256"]}
     plan["variables"] = {k: {f: v[f] for f in ("role", "shape", "axes", "source_extents", "initial_condition")
                               if f in v} for k, v in plan["variables"].items()}

@@ -16,7 +16,7 @@ import tempfile
 from datetime import date, datetime
 from functools import partial
 from importlib.resources import files
-from typing import Any
+from typing import Any, Literal
 
 from openpyxl import load_workbook
 from openpyxl.formula import Tokenizer
@@ -24,7 +24,12 @@ from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.utils.cell import column_index_from_string, get_column_letter, range_boundaries
 
 from excel_to_act.ingest.shared_formulas import SharedFormulaError, load_formula_workbook
-from excel_to_act.references import CellRange, a1_columns, a1_reference, populated_columns, static_name_definition
+from excel_to_act.references import (
+    EMPTY_TABLE_COLUMN, CellRange, a1_columns, a1_reference, a1_rows, geometry_operands, populated_columns,
+    qualified_range,
+    static_name_definition,
+    table_column_parts, workbook_table_column, workbook_tables,
+)
 from excel_to_act.steps.native_policy import has_native_macro_policy, require_xlm_free_workbook
 
 _FORMULA_CACHE_POLICY = "Formula cells are evaluated from formula text; data_only formula caches are never loaded."
@@ -56,7 +61,7 @@ class _Parser:
                    "&": 20, "+": 30, "-": 30, "*": 40, "/": 40, "^": 50}
 
     def __init__(self, formula: str, sheet: str, *, keep_anchors: bool = False, branch_sites=None,
-                 offset_sites=None):
+                 offset_sites=None, resolve_table=None):
         try:
             self.tokens = [token for token in Tokenizer(formula).items if token.type not in {"WSPACE", "WHITE-SPACE"}]
         except (TokenizerError, IndexError) as exc:
@@ -66,6 +71,7 @@ class _Parser:
         self.keep_anchors = keep_anchors
         self.branch_sites = branch_sites
         self.offset_sites = offset_sites
+        self.resolve_table = resolve_table
 
     def _reference_node(self, reference: CellRange, anchors: str) -> tuple:
         if self.keep_anchors:
@@ -121,13 +127,25 @@ class _Parser:
             if left.startswith("#") and left in _ERRORS:
                 left_node = ("literal", ExcelError(left))
             elif "[" in left or "]" in left:
-                left_node = ("unsupported_reference", left)
+                reference = self.resolve_table(left) if self.resolve_table else None
+                if reference is None:
+                    left_node = ("unsupported_reference", left)
+                elif reference is EMPTY_TABLE_COLUMN:
+                    left_node = ("literal", None)
+                else:
+                    col = get_column_letter(reference.min_col)
+                    first = "$%s$%s" % (col, reference.min_row)
+                    last = "$%s$%s" % (col, reference.max_row)
+                    left_node = self._reference_node(reference, first if reference.single else f"{first}:{last}")
             else:
                 reference = a1_reference(left, self.sheet)
                 if reference:
                     left_node = self._reference_node(*reference)
                 elif columns := a1_columns(left, self.sheet):
                     left_node = ("columns", *columns) if self.keep_anchors else ("columns", columns[0])
+                elif (":" in left and (rows := a1_rows(left, self.sheet))
+                      and self.position - 1 in geometry_operands(None, self.tokens)):
+                    left_node = self._reference_node(*rows)
                 elif any(character in left for character in "[]!:"):
                     left_node = ("unsupported_reference", left)
                 else:
@@ -166,7 +184,7 @@ class _Parser:
                     if next_token is None:
                         raise CalculationBlocked(f"unclosed function {raw_name}")
                     if next_token.type == "SEP" and next_token.subtype == "ARG":
-                        args.append(("literal", None))
+                        args.append(("literal", 0 if name == "COUNT" else None))
                         if spans is not None:
                             spans.append([])
                         self._take()
@@ -191,8 +209,8 @@ class _Parser:
                 if self.tokens[self.position - 2].type == "SEP":
                     spans.append([])
                 self.offset_sites[site] = (args, spans)
-            if name in {"INDEX", "DATE"} and self.tokens[self.position - 2].type == "SEP":
-                args.append(("literal", None))
+            if name in {"COUNT", "INDEX", "DATE"} and self.tokens[self.position - 2].type == "SEP":
+                args.append(("literal", 0 if name == "COUNT" else None))
             left_node = ("call", name, args)
             if separator:
                 reference = a1_reference(range_left, self.sheet)
@@ -244,6 +262,7 @@ class FormulaEvaluator:
         self.array_cells: dict[tuple[str, int, int], dict[str, Any]] = {}
         self.array_results: dict[tuple[str, int, int], list[list[Any]]] = {}
         self._conditional_columns: dict[str, dict[int, set[int]]] = {}
+        self._tables = None
         self.external_overrides: dict[tuple[str, int, int], dict[str, Any]] = {}
         for address, record in (external_overrides or {}).items():
             reference = _parse_reference(address, "")
@@ -392,11 +411,23 @@ class FormulaEvaluator:
             return excel_serial(value, self.workbook.epoch)
         return value
 
+    def _resolve_table_column(self, owner: str, operand: str):
+        if table_column_parts(operand) is None:
+            return None
+        if self._tables is None:
+            self._tables = workbook_tables(self.workbook)
+        reference = workbook_table_column(operand, self._tables)
+        if reference is not None and owner in self.cells:
+            self.cells[owner].setdefault("table_columns", {})[operand.casefold()] = (
+                None if reference is EMPTY_TABLE_COLUMN else qualified_range(reference))
+        return reference
+
     def evaluate_formula(self, formula: str, sheet: str, owner: str) -> Any:
         previous = self._branch_sites
         sites = {} if previous is not None else None
+        resolve_table = partial(self._resolve_table_column, owner) if "[" in formula else None
         try:
-            tree = _Parser(formula, sheet, branch_sites=sites).parse()
+            tree = _Parser(formula, sheet, branch_sites=sites, resolve_table=resolve_table).parse()
         except CalculationBlocked as exc:
             raise CalculationBlocked(f"{owner} {formula}: {exc}") from exc
         self._branch_sites = sites
@@ -433,7 +464,7 @@ class FormulaEvaluator:
             return [item for row in value for item in (row if isinstance(row, list) else [row])]
         return [value]
 
-    def _name(self, name: str, current_sheet: str, *, criteria_operand: bool = False) -> Any:
+    def _name(self, name: str, current_sheet: str, *, criteria_operand: bool | Literal["COUNT"] = False) -> Any:
         if criteria_operand:
             sheet = self.sheet_names.get(current_sheet.casefold(), current_sheet)
             definition, scope = static_name_definition(self.workbook, sheet, name)
@@ -468,7 +499,7 @@ class FormulaEvaluator:
             self.name_stack.pop()
 
     def _evaluate(self, node: Any, sheet: str, owner: str, *, aggregate_operand: str | None = None,
-                  criteria_operand: bool = False, match_vector: bool = False) -> Any:
+                  criteria_operand: bool | Literal["COUNT"] = False, match_vector: bool = False) -> Any:
         kind = node[0]
         if kind == "literal":
             return node[1]
@@ -569,7 +600,29 @@ class FormulaEvaluator:
         return CriteriaRange((height, width), read, positions)
 
     def _call(self, name: str, args: list[Any], sheet: str, owner: str, *, aggregate_operand: str | None,
-              criteria_operand: bool = False, match_vector: bool = False) -> Any:
+              criteria_operand: bool | Literal["COUNT"] = False, match_vector: bool = False) -> Any:
+        if name == "ROWS" and len(args) == 1:
+            from excel_to_act.steps.step4.modular_runtime import row_count
+
+            value = self._evaluate(args[0], sheet, owner, criteria_operand=True)
+            if isinstance(value, CellRange):
+                canonical = self.sheet_names.get(value.sheet.casefold())
+                if canonical is None:
+                    raise CalculationBlocked(f"{owner}: worksheet not found in source workbook: {value.sheet}")
+                if owner in self.cells:
+                    self.cells[owner].setdefault("geometry_reads", []).append(value.address)
+                return value.max_row - value.min_row + 1
+            return row_count(value, ExcelError)
+        if name == "COUNT" and 1 <= len(args) <= 255:
+            from excel_to_act.steps.step4.modular_runtime import count_argument
+
+            total = 0
+            for arg in args:
+                value = self._evaluate(arg, sheet, owner, criteria_operand="COUNT")
+                if isinstance(value, CellRange):
+                    value = self._criteria_range(value)
+                total += count_argument(value, epoch=self.workbook.epoch)
+            return total
         if name in {"COUNTIF", "COUNTIFS", "SUMIFS", "AVERAGEIFS"}:
             from excel_to_act.steps.step4.modular_runtime import criteria_range_operand, reduce_criteria
 
@@ -623,12 +676,23 @@ class FormulaEvaluator:
                 raise CalculationBlocked(f"{name} requires two arguments at {owner}")
             value = self._evaluate(args[0], sheet, owner, aggregate_operand=aggregate_operand,
                                    match_vector=match_vector)
+            if (criteria_operand == "COUNT" and args[0][0] == "reference"
+                    and not value.single and (value.min_row, value.max_row) != (1, 1_048_576)):
+                from excel_to_act.steps.step4.modular_runtime import count_error_values
+
+                def fallback():
+                    replacement = self._evaluate(args[1], sheet, owner)
+                    return self._scalar(self._aggregate_branch_value(replacement))
+
+                result, caught = count_error_values(name, self._range_values(value), fallback, ExcelError)
+                self._record_branch(owner, name, args, 2 if caught else 1, caught_error=caught.code if caught else None)
+                return result
             array = False
             if match_vector:
                 from excel_to_act.steps.step4.modular_runtime import is_singleton_matrix
 
                 array = is_singleton_matrix(value)
-            collapse = aggregate_operand and not match_vector
+            collapse = (aggregate_operand or criteria_operand == "COUNT") and not match_vector
             if array:
                 tested = value[0][0]
             elif collapse:
@@ -720,6 +784,8 @@ class FormulaEvaluator:
                             return item
                         product *= item if type(item) in (int, float) else 0.0
                     total += product
+            if shape == (1, 1) and any(array[0][0] is None for array in arrays):
+                return ExcelError("#VALUE!")
             return total
         if name == "TRANSPOSE":
             if len(args) != 1:

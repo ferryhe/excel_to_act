@@ -8,7 +8,10 @@ from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import TokenizerError
 from openpyxl.utils.cell import column_index_from_string, range_boundaries
 
-from excel_to_act.references import a1_columns, a1_reference, conditional_range_operands
+from excel_to_act.references import (
+    a1_columns, a1_reference, a1_rows, geometry_operands, qualified_range, sparse_range_operands,
+    static_range, table_column_parts, table_column_range,
+)
 from excel_to_act.schemas import (
     FormulaGraph,
     GraphEdge,
@@ -23,7 +26,7 @@ from excel_to_act.schemas import (
 _CELL = r"\$?[A-Z]{1,3}\$?[1-9]\d*"
 _CELL_REF_RE = re.compile(rf"^(?P<first>{_CELL})(?::(?P<last>{_CELL}))?$", re.IGNORECASE)
 _CELL_ADDRESS_RE = re.compile(r"^\$?(?P<column>[A-Z]{1,3})\$?(?P<row>[1-9]\d*)$", re.IGNORECASE)
-_TABLE_REF_RE = re.compile(r"^(?P<table>[A-Za-z_][A-Za-z0-9_.]*)\[(?P<selector>.+)\]$")
+_TABLE_REF_RE = re.compile(r"^(?P<table>[^!\[\]]+)\[(?P<selector>.+)\]$")
 # ponytail: static A1, defined-name, and table-column refs only; add operand handlers as coverage needs grow.
 _DYNAMIC_REFERENCE_FUNCTIONS = {"INDIRECT", "OFFSET"}
 
@@ -98,6 +101,8 @@ class RegexFormulaGraphBuilder:
             for item in sheet.ranges
             if item.kind == "table" and item.name
         }
+        tables.update({item.metadata["display_name"].casefold(): item for item in tables.values()
+                       if item.metadata.get("display_name")})
         names = [item for item in inventory.workbook_ranges if item.kind == "defined_name" and item.name]
 
         def diagnostic(cell, description: str) -> None:
@@ -184,6 +189,12 @@ class RegexFormulaGraphBuilder:
                 column = next(str(header) for header in headers if str(header).casefold() == column.casefold())
             label_selector = item_selector or (f"@{column}" if current_row else column or selector)
             label = f"{table.name}[{label_selector}]"
+            parts = table_column_parts(operand)
+            display_name = table.metadata.get("display_name") or table.name
+            area = table_column_range(
+                table.source_location.sheet_name, table.address, column, headers, header_row_count,
+                table.metadata.get("totals_row_count"), table.metadata.get("totals_row_shown"),
+            ) if parts and parts[0].casefold() == display_name.casefold() else None
             return GraphNode(
                 id=_node_id(GraphNodeKind.range.value, label),
                 kind=GraphNodeKind.range,
@@ -200,11 +211,13 @@ class RegexFormulaGraphBuilder:
                     "table_header_row_count": table.metadata.get("header_row_count"),
                     "table_totals_row_count": table.metadata.get("totals_row_count"),
                     "table_totals_row_shown": table.metadata.get("totals_row_shown"),
+                    **({"data_range": qualified_range(area)} if area else {}),
+                    **({"insert_placeholder": True} if area and area.single and table.metadata.get("insert_row") else {}),
                 },
             )
 
         def reference_node(operand: str, current_sheet: str, workbook_path: str | None, *,
-                           conditional: bool = False) -> GraphNode | None:
+                           whole_columns: bool = False, geometry: bool = False) -> GraphNode | None:
             sheet_name, reference = _formula_parts(operand)
             if sheet_name is not None:
                 external_match = re.search(r"\[(?P<workbook>[^\]]+)\](?P<sheet>.*)$", sheet_name)
@@ -228,8 +241,10 @@ class RegexFormulaGraphBuilder:
                         },
                     )
             parsed = a1_reference(operand, current_sheet)
-            if parsed is None and conditional:
+            if parsed is None and (whole_columns or geometry):
                 parsed = a1_columns(operand, current_sheet)
+            if parsed is None and geometry:
+                parsed = a1_rows(operand, current_sheet)
             if parsed is None:
                 if _CELL_REF_RE.fullmatch(reference) or sheet_name is not None and sheet_name.casefold() not in sheets:
                     return None
@@ -304,7 +319,8 @@ class RegexFormulaGraphBuilder:
                     continue
 
                 unresolved = False
-                conditional = conditional_range_operands(cell.formula, tokens)
+                sparse_operands = sparse_range_operands(cell.formula, tokens)
+                shape_operands = geometry_operands(cell.formula, tokens)
                 for index, token in enumerate(tokens):
                     if token.type == "OPERAND" and token.subtype == "ERROR" and token.value.upper() == "#REF!":
                         unresolved = True
@@ -322,7 +338,7 @@ class RegexFormulaGraphBuilder:
                         continue
                     target = table_reference(token.value) or reference_node(
                         token.value, sheet.name, cell.source_location.workbook_path,
-                        conditional=index in conditional,
+                        whole_columns=index in sparse_operands, geometry=index in shape_operands,
                     )
                     if target is None:
                         unresolved = True
@@ -332,10 +348,18 @@ class RegexFormulaGraphBuilder:
                         )
                         continue
                     add_node(target)
+                    geometry = bool(target.metadata.get("insert_placeholder"))
+                    if index in shape_operands:
+                        if target.kind == GraphNodeKind.name:
+                            area = static_range(target.metadata["address"].removeprefix("="), sheet.name)
+                            geometry = area is not None and area.sheet.casefold() in sheets
+                        elif target.kind in {GraphNodeKind.cell, GraphNodeKind.range}:
+                            geometry = not target.metadata.get("structured_reference") or bool(target.metadata.get("data_range"))
                     edges.append(
                         GraphEdge(
                             source=source_id,
                             target=target.id,
+                            relationship="reference_geometry" if geometry else "references",
                             formula=cell.formula,
                             source_location=cell.source_location,
                         )

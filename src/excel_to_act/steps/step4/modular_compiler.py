@@ -9,7 +9,7 @@ from heapq import heappop, heappush
 from itertools import product
 import re
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from openpyxl.utils.cell import (
     column_index_from_string,
@@ -18,6 +18,7 @@ from openpyxl.utils.cell import (
     range_boundaries,
 )
 
+from excel_to_act.references import approved_reference_geometry, traced_table_column
 from excel_to_act.schemas.step3_ontology import ARITY, ModelOntology
 from excel_to_act.steps.step3.calculation import CalculationBlocked, CellRange, ExcelError, _Parser, _parse_reference
 from excel_to_act.steps.step3.operators import CALLS, decision_sites, lower_program
@@ -319,10 +320,10 @@ def _worksheet_operand(name: str, index: int, parent: bool) -> bool:
     return (name in {"OFFSET", "INDEX"} and index == 0) or (parent and name == "IF" and index > 0)
 
 
-def _reference_nodes(node: Any, worksheet: bool = False) -> list[tuple[CellRange, bool]]:
+def _reference_nodes(node: Any, worksheet: bool = False, geometry: bool = False) -> list[tuple[CellRange, bool]]:
     kind = node[0]
     if kind in {"reference", "columns"}:
-        return [(node[1], worksheet)]
+        return [] if geometry else [(node[1], worksheet)]
     if kind == "range":
         return _reference_nodes(node[1], True) + _reference_nodes(node[2], True)
     if kind == "unary":
@@ -333,7 +334,8 @@ def _reference_nodes(node: Any, worksheet: bool = False) -> list[tuple[CellRange
         name = str(node[1]).upper().removeprefix("_XLFN.")
         return [reference for index, argument in enumerate(node[2])
                 for reference in _reference_nodes(argument, _worksheet_operand(name, index, worksheet)
-                    or name in CONDITIONAL_AGGREGATES and criteria_range_operand(name, index))]
+                    or name == "COUNT" or name in CONDITIONAL_AGGREGATES and criteria_range_operand(name, index),
+                    geometry=name == "ROWS" or geometry and name == "IF" and index > 0)]
     return []
 
 
@@ -815,7 +817,7 @@ def compile_mapped_families(
     if not isinstance(trace_cells, list):
         raise CalculationBlocked("active trace has no formula records")
     source_formulas = {
-        _address_key(item.get("address")): item.get("formula")
+        _address_key(item.get("address")): item
         for item in trace_cells
         if isinstance(item, dict) and item.get("role") == "calculated_formula"
         and isinstance(item.get("formula"), str)
@@ -827,7 +829,14 @@ def compile_mapped_families(
             if not portable and key not in source_formulas:
                 raise CalculationBlocked(f"active trace formula is missing for semantic member: {address}")
             if programs is None:
-                formula_by_address[key] = _Parser(source_formulas[key], address.rsplit("!", 1)[0]).parse()
+                member = source_formulas[key]
+                sheet = address.rsplit("!", 1)[0]
+                tables = member.get("table_columns", {})
+
+                def resolve_table(operand):
+                    return traced_table_column(tables, operand, sheet)
+
+                formula_by_address[key] = _Parser(member["formula"], sheet, resolve_table=resolve_table).parse()
             elif key in programs:
                 formula_by_address[key] = programs[key]
             else:
@@ -849,6 +858,12 @@ def compile_mapped_families(
     unsupported_names: list[dict[str, str]] = []
     worksheet_owners: dict[str, set[str]] = {}
     criteria_columns: dict[str, set[int]] = {}
+    geometry_names = approved_reference_geometry(
+        semantic_plan.get("reference_resolution", {}).get("named_references", []))
+
+    def geometry_name_resolver(name, sheet):
+        key = name.casefold()
+        return geometry_names.get((sheet.casefold(), key)) or geometry_names.get(("workbook", key))
 
     for mapping in semantic_plan.get("source_mappings", []):
         family_id = mapping.get("source_family_id")
@@ -919,12 +934,12 @@ def compile_mapped_families(
 
             def worksheet_resolver(reference: CellRange, sheet: str, owner: str,
                                    offset: tuple[int, ...] = (), *, reference_only: bool = False,
-                                   criteria: bool = False, named: bool = False, indexed: bool = False) -> str:
+                                   criteria: bool = False, absolute: bool = False, indexed: bool = False) -> str:
                 # Keep the active-trace check and reference-occurrence bookkeeping.
                 nonlocal reference_counter
                 dimensions = [worksheet_alignments.get((key, reference_counter, axis)) for axis in (0, 1)]
                 ranks: list[int] = []
-                if named:
+                if absolute:
                     dimensions = [None, None]
                 elif criteria or indexed:
                     reference_counter += 1
@@ -964,7 +979,7 @@ def compile_mapped_families(
                 binding = (named_bindings or {}).get(name.casefold(), {})
                 if binding.get("kind") == "criteria_columns":
                     reference = CellRange(binding["sheet"], 1, binding["start"], 1_048_576, binding["stop"])
-                    return worksheet_resolver(reference, sheet, owner, criteria=True, named=True)
+                    return worksheet_resolver(reference, sheet, owner, criteria=True, absolute=True)
                 if binding.get("criteria_verified"):
                     expression = f"runtime.lookup_name(values, {name.casefold()!r}, criteria=True)"
                 return f"runtime.reference_argument({expression})"
@@ -976,6 +991,7 @@ def compile_mapped_families(
                 resolve_worksheet_reference=worksheet_resolver,
                 resolve_aggregate_reference=partial(reference_resolver, aggregate_operand=True),
                 resolve_criteria_name=criteria_name_resolver,
+                resolve_geometry_name=geometry_name_resolver,
                 array_formula=key in array_anchors,
             )
             header, original_body = source.split("\n", 1)
@@ -2342,21 +2358,31 @@ def _emit_node(
     resolve_aggregate_reference: Callable[..., str],
     resolve_metadata_column: Callable[[CellRange], str | None] | None = None,
     resolve_criteria_name: Callable[[str, str, str], str] | None = None,
+    resolve_geometry_name: Callable[[str, str], CellRange | None] | None = None,
     aggregate_operand: str | None = None,
     logical_operand: bool = False,
     worksheet_operand: bool = False,
-    criteria_operand: bool = False,
+    criteria_operand: bool | Literal["COUNT"] = False,
+    geometry_operand: bool = False,
     index_operand: bool = False,
     match_vector: bool = False,
 ) -> str:
     emit = partial(_emit_node, sheet=sheet, owner=owner, resolve_reference=resolve_reference,
                    resolve_name=resolve_name, resolve_worksheet_reference=resolve_worksheet_reference,
                    resolve_aggregate_reference=resolve_aggregate_reference, resolve_metadata_column=resolve_metadata_column,
-                   resolve_criteria_name=resolve_criteria_name)
+                   resolve_criteria_name=resolve_criteria_name, resolve_geometry_name=resolve_geometry_name)
     kind = node[0]
     if logical_operand and (kind in {"name", "reference"} or node[:2] == ("call", "INDIRECT")):
         expression = emit(node, worksheet_operand=worksheet_operand)
         return f"runtime.logical_reference_operand({expression})"
+    if geometry_operand:
+        reference = None
+        if kind in {"reference", "columns"}:
+            reference = node[1]
+        elif kind == "name" and resolve_geometry_name is not None:
+            reference = resolve_geometry_name(node[1], sheet)
+        if reference is not None:
+            return f"runtime.logical_reference(None, (), (), {_source_shape(reference)!r})"
     if kind == "literal":
         return f"runtime.literal({_literal(node[1])!r})"
     if kind == "array":
@@ -2440,9 +2466,17 @@ def _emit_node(
             return f"runtime.conditional_aggregate({name!r}, {call_args}, epoch=values.get('__criteria_epoch__'))"
         if not minimum <= len(args) <= maximum:
             raise CalculationBlocked(f"invalid active {name} argument count at {owner}")
-        if (aggregate_operand and name == "INDIRECT" and args[0][0] == "literal" and isinstance(args[0][1], str)
-                and (reference := _parse_reference(args[0][1], sheet)) is not None):
+        if name == "COUNT":
+            operands = ", ".join(f"lambda: {emit(arg, criteria_operand='COUNT')}" for arg in args)
+            return f"runtime.count({operands}, epoch=values.get('__criteria_epoch__'))"
+        if ((geometry_operand or aggregate_operand or criteria_operand == "COUNT")
+                and name == "INDIRECT" and args[0][0] == "literal"
+                and isinstance(args[0][1], str) and (reference := _parse_reference(args[0][1], sheet)) is not None):
+            if geometry_operand:
+                return emit(("reference", reference), geometry_operand=True)
             # The literal coordinate does not shift with the owning formula.
+            if criteria_operand == "COUNT":
+                return resolve_worksheet_reference(reference, sheet, owner, criteria=True, absolute=True)
             return resolve_aggregate_reference(reference, sheet, owner, absolute=True)
         if (name == "OFFSET" and args[0][0] == "reference"
                 and all(arg[0] == "literal"
@@ -2456,8 +2490,9 @@ def _emit_node(
         error_handler = name in {"IFERROR", "IFNA"}
         emitted = [
             emit(arg, logical_operand=name in {"AND", "OR"} or (logical_operand and name == "IF" and i > 0),
-                 worksheet_operand=_worksheet_operand(name, i, worksheet_operand or criteria_operand),
-                 criteria_operand=criteria_operand and name == "IF" and i > 0,
+                 worksheet_operand=name == "ROWS" or _worksheet_operand(name, i, worksheet_operand or criteria_operand),
+                 criteria_operand=criteria_operand if name == "IF" and i > 0 else False,
+                 geometry_operand=name == "ROWS" or geometry_operand and name == "IF" and i > 0,
                  index_operand=(name == "INDEX" and i == 0) or (index_operand and name == "IF" and i > 0),
                  match_vector=name == "MATCH" and i == 1 or match_vector and (
                      error_handler or name == "IF" and i > 0),
@@ -2491,9 +2526,13 @@ def _emit_node(
             return f"runtime.date_function({name!r}, {call_args}, epoch=values.get('__criteria_epoch__'))"
         if name == "MATCH":
             call_args += ", epoch=values.get('__criteria_epoch__')"
+        if (error_handler and criteria_operand == "COUNT" and args[0][0] == "reference"
+                and not args[0][1].single and _source_shape(args[0][1])[0] != 1_048_576):
+            return f"runtime.count_error_range({name!r}, {call_args})"
         if error_handler and match_vector:
             call_args += ", match_vector=True"
-        elif aggregate_operand and (error_handler or name == "TRANSPOSE"):
+        elif (error_handler and (aggregate_operand or criteria_operand == "COUNT")
+              or aggregate_operand and name == "TRANSPOSE"):
             call_args += ", aggregate_operand=True"
         return f"runtime.{helper}({call_args})"
     raise CalculationBlocked(f"formula node is not supported at {owner}: {kind}")
@@ -2523,6 +2562,7 @@ def compile_formula_function(
     resolve_worksheet_reference: Callable[..., str] | None = None,
     resolve_aggregate_reference: Callable[..., str] | None = None,
     resolve_criteria_name: Callable[[str, str, str], str] | None = None,
+    resolve_geometry_name: Callable[[str, str], CellRange | None] | None = None,
     array_formula: bool = False,
 ) -> str:
     """Return Python source for a direct formula expression over named variables.
@@ -2536,7 +2576,7 @@ def compile_formula_function(
         raise ValueError("generated index parameter is not a Python identifier")
 
     def direct_worksheet_reference(reference, sheet, owner, offset=(), *,
-                                   reference_only=False, criteria=False, indexed=False):
+                                   reference_only=False, criteria=False, indexed=False, absolute=False):
         base = resolve_reference(reference, sheet, owner)
         start = (reference.min_row, reference.min_col)
         bound = (f"runtime.worksheet_reference(lambda: {base}, {reference.sheet.casefold()!r}, "
@@ -2559,6 +2599,7 @@ def compile_formula_function(
                             resolve_worksheet_reference=resolve_worksheet_reference or direct_worksheet_reference,
                             resolve_aggregate_reference=resolve_aggregate_reference or direct_aggregate_reference,
                             resolve_metadata_column=resolve_metadata_column, resolve_criteria_name=resolve_criteria_name,
+                            resolve_geometry_name=resolve_geometry_name,
                             aggregate_operand="array_formula" if array_formula else None)
     parameters = ", ".join(("values", *index_parameters))
     # A worksheet formula returns values, even when its selected branch is a

@@ -13,7 +13,7 @@ from openpyxl.formula.tokenizer import Tokenizer, TokenizerError
 from openpyxl.formula.translate import TranslatorError
 from openpyxl.utils.cell import get_column_letter, range_boundaries
 
-from excel_to_act.references import A1Translator, conditional_operands, static_range
+from excel_to_act.references import A1Translator, geometry_operands, sparse_operands, static_range
 from excel_to_act.steps.step3 import workflow
 from excel_to_act.steps.step3.offset_candidates import check_selector_evidence, offset_calls, verify_offset_geometry
 
@@ -351,11 +351,11 @@ def _build_source_candidate_trace(
 
         graph = RegexFormulaGraphBuilder().build(WorkbookInventory.model_validate(graph_payload))
         nodes = {node.id: node for node in graph.nodes}
-        edges_by_formula: dict[str, list[Any]] = defaultdict(list)
+        edges_by_formula: dict[str, list[tuple[Any, str]]] = defaultdict(list)
         for edge in graph.edges:
             location = edge.source_location
             if location and location.sheet_name and location.address:
-                edges_by_formula[_address_key(location.sheet_name, location.address)].append(nodes[edge.target])
+                edges_by_formula[_address_key(location.sheet_name, location.address)].append((nodes[edge.target], edge.relationship))
         unsupported_by_formula: dict[str, list[str]] = defaultdict(list)
         for item in graph.unsupported_features:
             location = item.source_location
@@ -636,7 +636,7 @@ def _build_source_candidate_trace(
             calls = offset_calls(formula, sheet, sheet_names, selector_domains) if track_dynamic_sites else {}
             _record_formula_semantic_unknowns(formula, address, unknown, calls, track_dynamic_sites)
             conditional, conditional_names = {}, set()
-            for operand in conditional_operands(formula):
+            for operand in sparse_operands(formula):
                 if area := static_range(operand, sheet):
                     conditional[area.address.casefold()] = (area, operand)
                 else:
@@ -655,7 +655,16 @@ def _build_source_candidate_trace(
                     unknown(f"{sheet}!{local}", "array_geometry_unresolved", "No finite canonical array extent")
                 elif array["missing_extent_coordinates"]:
                     unknown(f"{sheet}!{local}", "array_geometry_incomplete", array["array_ref"])
-            for node in edges_by_formula.get(address_key, []):
+            for node, relationship in edges_by_formula.get(address_key, []):
+                if table_range := node.metadata.get("data_range"):
+                    operand = node.metadata["structured_reference"]
+                    formula_records[address_key].setdefault("table_columns", {})[operand.casefold()] = (
+                        None if node.metadata.get("insert_placeholder") else table_range)
+                    if relationship != "reference_geometry" and (area := static_range(table_range, sheet)):
+                        visit_conditional_extent(area, address, operand)
+                    continue
+                if relationship == "reference_geometry":
+                    continue
                 if node.kind == "name" and node.metadata.get("name", "").casefold() in conditional_names:
                     location = node.source_location
                     local = node.metadata.get("address")
@@ -1527,8 +1536,9 @@ def _unbounded_a1_range_operands(formula: str) -> list[str]:
     except (TokenizerError, IndexError, ValueError):
         return []
     found: list[str] = []
-    for token in tokens:
-        if token.type != "OPERAND" or token.subtype != "RANGE":
+    geometry = geometry_operands(formula, tokens)
+    for index, token in enumerate(tokens):
+        if index in geometry or token.type != "OPERAND" or token.subtype != "RANGE":
             continue
         reference = token.value.rsplit("!", 1)[-1].replace("$", "")
         if re.fullmatch(r"[A-Z]{1,3}:[A-Z]{1,3}|[1-9][0-9]*:[1-9][0-9]*", reference, re.IGNORECASE):

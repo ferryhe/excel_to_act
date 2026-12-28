@@ -155,6 +155,8 @@ def trace(
     outgoing: dict[str, list[dict[str, Any]]] = defaultdict(list)
     incoming: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for i, edge in enumerate(graph.edges):
+        if edge.relationship == "reference_geometry":
+            continue
         loc = nodes[edge.source].source_location
         if _is_excluded(source, loc.sheet_name if loc else None):
             continue

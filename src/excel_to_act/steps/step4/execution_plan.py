@@ -45,9 +45,11 @@ def execution_plan(programs, calls, names, targets):
     def read(owner, guards):
         readers[owner].add((consumer, guards))
 
-    def visit(node, guards=(), eager=True, flatten=False):
+    def visit(node, guards=(), eager=True, flatten=False, geometry=False):
         kind = node[0]
         if kind in {"reference", "columns"}:
+            if geometry:
+                return
             ref = node[1]
             for col in range(ref.min_col, ref.max_col + 1):
                 prefix = f"{ref.sheet.casefold()}!{get_column_letter(col)}"
@@ -62,7 +64,10 @@ def execution_plan(programs, calls, names, targets):
                             if eager and (flatten or ref.single):
                                 required[slot].append(dep)
         elif kind == "name":
-            for owner in named.get(node[1].casefold(), ()):
+            key = node[1].casefold()
+            if geometry and names.get(key, {}).get("kind") in {"table", "vector", "criteria_columns"}:
+                return
+            for owner in named.get(key, ()):
                 read(owner, guards)
         elif kind in ("binary", "unary"):
             for arg in node[2:]:
@@ -83,7 +88,7 @@ def execution_plan(programs, calls, names, targets):
                     predicates[node[3]] = (consumer, test)
                 visit(args[0], guards, eager)
                 for i, arg in enumerate(args[1:]):
-                    visit(arg, guards + ((test, i == 0),) if test else guards, False)
+                    visit(arg, guards + ((test, i == 0),) if test else guards, False, geometry=geometry)
                 return
             if op == "INDIRECT":
                 text = args[0]
@@ -103,7 +108,10 @@ def execution_plan(programs, calls, names, targets):
                     for owner in candidates:
                         read(owner, ())
             for i, arg in enumerate(args):
-                if op in CONDITIONAL_AGGREGATES and criteria_range_operand(op, i):
+                if op == "ROWS":
+                    visit(arg, guards, False, geometry=True)
+                    continue
+                if op == "COUNT" or op in CONDITIONAL_AGGREGATES and criteria_range_operand(op, i):
                     visit(arg, guards, False)
                     continue
                 aggregate = op in ("SUM", "SUMPRODUCT", "MIN", "MAX")

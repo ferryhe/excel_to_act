@@ -88,7 +88,8 @@ def source_programs(trace):
         if member["role"] == "calculated_formula":
             address, formula = member["address"], member["formula"]
             operator = Formula(family_id="parity", origin=address, fill=address, expression=formula,
-                               program=formula_program(formula, address, projection=False)).program
+                               program=formula_program(formula, address, projection=False,
+                                                       table_columns=member.get("table_columns"))).program
             sheet, coordinate = address.split("!")
             row, _ = coordinate_to_tuple(coordinate)
             programs[f"{sheet.casefold()}!{coordinate}"] = lower_program(operator, row)

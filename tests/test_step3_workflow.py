@@ -1234,6 +1234,31 @@ def test_offset_geometry_keeps_unobserved_fallback_selection(tmp_path, monkeypat
     ]
 
 
+@pytest.mark.parametrize(("formula", "reached", "unknowns"), [
+    ("=ROWS(SelfDimensions)", set(), set()),
+    ("=ROWS(IF(C3>0,(G1:G4),F1:F3))", {"main!C3"}, {("conditional_branch_selection", "IF")}),
+    ("=ROWS(5:7)+ROWS($5:$7)", set(), set()),
+    ("=ROWS(Rates[[#Headers],[Rate]])", set(), {("structured_reference_selection", "Rates[[#Headers],[Rate]]")}),
+])
+def test_candidate_rows_keeps_only_value_dependencies(tmp_path, monkeypatch, formula, reached, unknowns):
+    inventory = _candidate_source_inventory()
+    main = inventory["sheets"][0]
+    next(cell for cell in main["cells"] if cell["address"] == "G1")["formula"] = formula
+    inventory["workbook_ranges"].append({
+        "source_location": _location("Main", "$G$1:$G$4", "defined_name", "SelfDimensions"),
+        "name": "SelfDimensions", "address": "$G$1:$G$4", "kind": "defined_name",
+        "metadata": {"scope": "workbook"},
+    })
+    root, _, analysis, _, _ = _confirmed_candidate_fixture(tmp_path, monkeypatch, inventory)
+    result = profiling.build_source_candidate_trace(analysis, root, tmp_path / "trace")
+    assert result["status"] == "pass", result
+    trace = json.loads(Path(result["trace"]).read_bytes())
+    assert [cell["address"] for cell in trace["cells"]] == ["Main!G1"]
+    assert {address for item in trace["raw_candidate_reachability"]["objects"]
+            for address in item["reached_examples"]} == reached
+    assert {(item["category"], item["evidence"]) for item in trace["unknowns"]} == unknowns
+
+
 def test_source_candidate_trace_and_profile_need_no_step4_history(tmp_path: Path, monkeypatch) -> None:
     workflow_root, original_analysis, continuation, _step1_root, original_analysis_bytes = _confirmed_candidate_fixture(
         tmp_path, monkeypatch, _candidate_source_inventory())
