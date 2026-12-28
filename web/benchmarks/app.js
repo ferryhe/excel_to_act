@@ -3,6 +3,9 @@
 const archiveConfig = document.querySelector('meta[name="dataset-archives"]');
 const releases = archiveConfig.content.split(",");
 const metrics = {
+  reload: ["再次加载与求值合计", "ms"],
+  first_load: ["首次加载与求值合计", "ms"],
+  file_peak: ["各文件内存峰值中位数", "MiB"],
   caller: ["调用方耗时", "ms"],
   end_to_end: ["全过程耗时", "ms"],
   case_rate: ["调用方吞吐", "案例/秒", true],
@@ -151,6 +154,25 @@ function renderRankings(group, rows) {
 }
 
 function renderAccuracy(group, rows) {
+  $("file-results").hidden = !rows.length || !group.details;
+  if (group.details) {
+    $("accuracy-context").textContent = "23 份含公式，其中 2 份缺外链参考值，不能算整份通过。另测 1 份无效文件。最大样本占 14,501 格，formulas 在此超过 180 秒，计入无有效值。表格按整份通过数排列。";
+    const sorted = [...rows].sort((a, b) => b.accuracy.pass - a.accuracy.pass
+      || b.accuracy.formula_pass - a.accuracy.formula_pass);
+    table($("accuracy"), ["工具 · 版本", "整份通过", "逐格通过", "通过率", "返回不符", "无有效值", "拒绝无效文件"],
+      sorted.map((row) => {
+        const a = row.accuracy;
+        return [tool(row), number(a.pass) + " / " + a.total, number(a.formula_pass) + " / " + number(a.formula_total),
+          number(100 * a.formula_pass / a.formula_total) + "%", number(a.wrong), number(a.missing), a.rejected ? "是" : "否"];
+      }), "合成样本正确性");
+    table($("files"), ["文件", "核对 / 目标", ...rows.map((r) => r.name)],
+      group.details.map((file) => [file.name + (file.common ? " ★" : ""), file.checked + " / " + file.targets,
+        ...rows.map((r) => {
+          const v = file.engines[r.name];
+          return v.status ?? [number(v.correct), number(v.ms), number(v.mib)].join(" · ");
+        })]), "逐份测试结果");
+    return;
+  }
   const isClaims = group.id === "claims";
   $("accuracy-context").textContent = isClaims
     ? "逐项对照原生 Excel。公式覆盖率的分母是本样本的 6 个目标。5 个案例中，每轮都吻合才计为通过。"
@@ -184,9 +206,11 @@ function renderEvidence(group) {
   $("metadata").replaceChildren(...list.flatMap(([label, value]) => [el("dt", label), el("dd", value)]));
   const links = [
     ["复跑步骤与方法", group.method], ["实测汇总报告", archive + group.report],
-    ["基准 Issue", group.issue], ["下载此版汇总数据（JSON）", archive + "benchmarks.json", true],
+    ["下载此版汇总数据（JSON）", archive + "benchmarks.json", true],
     ["下载 #92 公开来源清单（JSON）", archive + "catalog-export.json", true],
   ];
+  if (group.issue) links.splice(2, 0, ["基准 Issue", group.issue]);
+  if (group.details) links.push(["下载逐轮测量（JSON）", archive + "samples24-measurements.json", true]);
   if (group.run) links.splice(3, 0, ["原生测量及复跑验证", group.run]);
   if (group.id === "lifelib") links.push(["lifelib 署名与许可证", archive + "NOTICE.txt"]);
   const items = links.map(([label, url, download]) => {
@@ -214,8 +238,12 @@ function render() {
   $("accuracy").hidden = !rows.length;
   renderAccuracy(group, rows);
   $("code-method").textContent = group.code_method;
-  $("code").hidden = !rows.length || group.id !== "claims";
-  if (!$("code").hidden) {
+  $("code").hidden = !rows.length || group.id === "lifelib";
+  if (group.details) {
+    table($("code"), ["工具 · 版本", "改值与恢复全对", "独立 Python 包全对"],
+      rows.map((row) => [tool(row), row.code.edit + " / 10",
+        row.code.standalone == null ? "未测" : row.code.standalone + " / 23"]), "维护与独立运行");
+  } else if (!$("code").hidden) {
     table($("code"), ["工具 · 版本", "生成成功 / 本组工作簿", "维护试验结果"],
       rows.map((row) => [tool(row), row.code ? `${row.code.converted} / ${row.code.total}` : "不适用",
         row.code ? "公开汇总未列" : "不适用"]), "代码生成覆盖");

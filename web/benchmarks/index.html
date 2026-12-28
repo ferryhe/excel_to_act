@@ -63,6 +63,11 @@
         <h2 id="accuracy-title">求值与对账</h2>
         <p id="accuracy-context"></p>
         <div id="accuracy"></div>
+        <details id="file-results" hidden>
+          <summary>查看 24 份文件的正确性、耗时和内存</summary>
+          <p>每格依次显示通过格数、后 5 次耗时中位数（ms）、峰值工作集（MiB）。★ 表示进入速度榜。异常类型表示未完成计算。</p>
+          <div id="files"></div>
+        </details>
       </section>
 
       <section class="panel" aria-labelledby="code-title">

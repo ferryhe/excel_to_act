@@ -35,7 +35,7 @@ h1 { font-size: clamp(2rem, 5.2vw, 3.5rem); line-height: 1.12; letter-spacing: -
 h2 { font-size: 1.43rem; line-height: 1.25; }
 h3 { font-size: 1rem; margin-bottom: 8px; }
 h2 + p, .panel-heading p { margin-top: 7px; color: var(--muted); font-size: .91rem; }
-.group-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+.group-buttons { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr)); gap: 10px; margin-bottom: 10px; }
 button, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 .group-buttons button {
@@ -93,6 +93,9 @@ dd { margin: 0; color: var(--muted); }
 .evidence-links > ul { list-style: none; padding: 0; margin: 0; }
 .evidence-links li { margin-bottom: 4px; font-size: .89rem; }
 footer { padding-bottom: 30px; color: var(--muted); font-size: .82rem; }
+#file-results { margin-top: 16px; }
+#file-results summary { cursor: pointer; font-weight: 700; color: var(--accent); }
+#files td { white-space: nowrap; }
 @media (max-width: 710px) {
   .wrap { width: calc(100% - 28px); }
   .header-inner, nav { gap: 10px; }

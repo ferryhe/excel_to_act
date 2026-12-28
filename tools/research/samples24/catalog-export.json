@@ -1,0 +1,389 @@
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "sample_id": "workbook:b42753d0651e30aea6b0b9e51dec55addfdfa6a8e3f09941ddc649eacb52b5fe",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "Other.xlsx",
+        "source_url": "https://github.com/asharma327/sheetgraph/blob/c137e61727dbfd7057ce2718d332c4b1e364d30b/tests/fixtures/Other.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2026 The sheetgraph authors",
+        "notice": "https://github.com/asharma327/sheetgraph/blob/c137e61727dbfd7057ce2718d332c4b1e364d30b/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:663bcc42b374588eb540c81c370c107000fbb117e3f80a012db1b92766ee7228",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "audit.xlsx",
+        "source_url": "https://github.com/asharma327/sheetgraph/blob/c137e61727dbfd7057ce2718d332c4b1e364d30b/tests/fixtures/audit.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2026 The sheetgraph authors",
+        "notice": "https://github.com/asharma327/sheetgraph/blob/c137e61727dbfd7057ce2718d332c4b1e364d30b/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:e221b200c5308d90baa2ba88d4c451b9882e7919ebec8b953187eee1c85a1b94",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "features.xlsx",
+        "source_url": "https://github.com/asharma327/sheetgraph/blob/c137e61727dbfd7057ce2718d332c4b1e364d30b/tests/fixtures/features.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2026 The sheetgraph authors",
+        "notice": "https://github.com/asharma327/sheetgraph/blob/c137e61727dbfd7057ce2718d332c4b1e364d30b/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:f97cf472d32b4539e33bcee32809faaf244f3dc9d729f5b38ffa399033c2ef58",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "macros.xlsm",
+        "source_url": "https://github.com/asharma327/sheetgraph/blob/c137e61727dbfd7057ce2718d332c4b1e364d30b/tests/fixtures/macros.xlsm",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2026 The sheetgraph authors",
+        "notice": "https://github.com/asharma327/sheetgraph/blob/c137e61727dbfd7057ce2718d332c4b1e364d30b/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:04f53bb86b21c268bcb5a8cd6d091677186ce1ea378e36e0e44899362d14c60c",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "controls.xlsx",
+        "source_url": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/crates/formualizer-workbook/tests/fixtures/excel_extensions/controls.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2025-2026 Frank Colson and Formualizer contributors",
+        "notice": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:af8be8e3cd31b4d098912ca3764e5edb8d3f7ff28beed136a1a6d34f9b39c449",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "controls_plain.xlsx",
+        "source_url": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/crates/formualizer-workbook/tests/fixtures/excel_extensions/controls_plain.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2025-2026 Frank Colson and Formualizer contributors",
+        "notice": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:22f6752cfd1787205c1ea0085471665b47a964a5a3f86213feaba9276228262b",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "date1900_x15.xlsx",
+        "source_url": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/crates/formualizer-workbook/tests/fixtures/excel_extensions/date1900_x15.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2025-2026 Frank Colson and Formualizer contributors",
+        "notice": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:da7083354be5e46a719928720e6808f40e0b0fb384fe9fa070b8f2e344f0232e",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "date1904_x15.xlsx",
+        "source_url": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/crates/formualizer-workbook/tests/fixtures/excel_extensions/date1904_x15.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2025-2026 Frank Colson and Formualizer contributors",
+        "notice": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:7d0c268201e07fc7f2fdd6a6358f79df249f6a22b58bc6cadf7c237b0a5ed8ba",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "tables_xr.xlsx",
+        "source_url": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/crates/formualizer-workbook/tests/fixtures/excel_extensions/tables_xr.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2025-2026 Frank Colson and Formualizer contributors",
+        "notice": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:056935eec1dfc8faccf5640731dd1866b013c9dd0ccd0904832f1f2fa0d09f63",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "excel_text_comparison.xlsx",
+        "source_url": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/crates/formualizer-workbook/tests/fixtures/golden/excel_text_comparison.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2025-2026 Frank Colson and Formualizer contributors",
+        "notice": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:35cccc5d931f1c0051503a76142ca85a49437b05ecbbd35727cdb785586b93f4",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "repeated_formula_families.xlsx",
+        "source_url": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/crates/formualizer-workbook/tests/fixtures/golden/repeated_formula_families.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2025-2026 Frank Colson and Formualizer contributors",
+        "notice": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:ba6524cc9d3b220281042c44314ab5a169892e2a494e6eeeed7b592ca929bb5d",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "shared_formula_loading.xlsx",
+        "source_url": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/crates/formualizer-workbook/tests/fixtures/golden/shared_formula_loading.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2025-2026 Frank Colson and Formualizer contributors",
+        "notice": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:4d2cb83428842bb496e1aded26f21b6544b11c1bba2f450a9757159bc35555ce",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "descriptor_unsigned.xlsx",
+        "source_url": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/crates/formualizer-workbook/tests/fixtures/zip_containers/descriptor_unsigned.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2025-2026 Frank Colson and Formualizer contributors",
+        "notice": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:2753d370005c977694287fa41a7c018c1b21d42356c2871b4aaf51e9e56f52fe",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "excel_growth_hint.xlsx",
+        "source_url": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/crates/formualizer-workbook/tests/fixtures/zip_containers/excel_growth_hint.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2025-2026 Frank Colson and Formualizer contributors",
+        "notice": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:1d607a91f1607e2697224bd858edeb1a39d1b7bb92e30bac412948672f0bae44",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "info_zip.xlsx",
+        "source_url": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/crates/formualizer-workbook/tests/fixtures/zip_containers/info_zip.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2025-2026 Frank Colson and Formualizer contributors",
+        "notice": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:3d3ffe2a8d87529464519f6b79ceffda3e6213f4fd86a013aed1bd21fe8d9f6a",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "libreoffice.xlsx",
+        "source_url": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/crates/formualizer-workbook/tests/fixtures/zip_containers/libreoffice.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2025-2026 Frank Colson and Formualizer contributors",
+        "notice": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:e1fd96073c473c54f3f9ad3e07988bdb99605088c7f9893b9c6238d8f0631f65",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "ntfs_times.xlsx",
+        "source_url": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/crates/formualizer-workbook/tests/fixtures/zip_containers/ntfs_times.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2025-2026 Frank Colson and Formualizer contributors",
+        "notice": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:9c511b6175a5ea96c09642626cc60f61703eff7702f8c687e2053693574ce804",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "openpyxl.xlsx",
+        "source_url": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/crates/formualizer-workbook/tests/fixtures/zip_containers/openpyxl.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2025-2026 Frank Colson and Formualizer contributors",
+        "notice": "https://github.com/PSU3D0/formualizer/blob/8acc18ce5fe973333daad9ff05ecac34b98c2b56/LICENSE-MIT",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:7a39184fe12d67c086f91e197d7edadbcfd41bc8f71b324e9417c62208b8d550",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "mistakes.xlsx",
+        "source_url": "https://github.com/D0M3N1C0X/excel-twin/blob/e26e46f5563dd54a15d325dfb499aaf9e39a4bf9/tests/fixtures/lint/mistakes.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2026 Domenico Perroni",
+        "notice": "https://github.com/D0M3N1C0X/excel-twin/blob/e26e46f5563dd54a15d325dfb499aaf9e39a4bf9/LICENSE",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:8c9f18ce5fa2f0b5273293dd3def5af38bc41236adc9931c0712d2bce1a5781f",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "backslash.xlsx",
+        "source_url": "https://github.com/D0M3N1C0X/excel-twin/blob/e26e46f5563dd54a15d325dfb499aaf9e39a4bf9/tests/fixtures/odd/backslash.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2026 Domenico Perroni",
+        "notice": "https://github.com/D0M3N1C0X/excel-twin/blob/e26e46f5563dd54a15d325dfb499aaf9e39a4bf9/LICENSE",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:a899fb4496afa7230c378d5be03cf3461990994993110fd2dad3257111081275",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "encrypted.xlsx",
+        "source_url": "https://github.com/D0M3N1C0X/excel-twin/blob/e26e46f5563dd54a15d325dfb499aaf9e39a4bf9/tests/fixtures/odd/encrypted.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2026 Domenico Perroni",
+        "notice": "https://github.com/D0M3N1C0X/excel-twin/blob/e26e46f5563dd54a15d325dfb499aaf9e39a4bf9/LICENSE",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:fb6b379a388963c43c37b66792f03bd22bbcb57c971bf0ead72cdaeab3427d67",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "prefixed.xlsx",
+        "source_url": "https://github.com/D0M3N1C0X/excel-twin/blob/e26e46f5563dd54a15d325dfb499aaf9e39a4bf9/tests/fixtures/odd/prefixed.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2026 Domenico Perroni",
+        "notice": "https://github.com/D0M3N1C0X/excel-twin/blob/e26e46f5563dd54a15d325dfb499aaf9e39a4bf9/LICENSE",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:399be98599ee09c8bc1d7f33585f960882646b5c990c9c46dcf26d2bc4ea0d26",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "strict.xlsx",
+        "source_url": "https://github.com/D0M3N1C0X/excel-twin/blob/e26e46f5563dd54a15d325dfb499aaf9e39a4bf9/tests/fixtures/odd/strict.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2026 Domenico Perroni",
+        "notice": "https://github.com/D0M3N1C0X/excel-twin/blob/e26e46f5563dd54a15d325dfb499aaf9e39a4bf9/LICENSE",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    },
+    {
+      "sample_id": "workbook:b0673363bcfb54e2c91681f0239dc2e0d6632a39169123e4182fd1ba75c638b0",
+      "kind": "workbook",
+      "permissions": [
+        "aggregates",
+        "redistribution"
+      ],
+      "publication": {
+        "title": "text_equals.xlsx",
+        "source_url": "https://github.com/D0M3N1C0X/excel-twin/blob/e26e46f5563dd54a15d325dfb499aaf9e39a4bf9/tests/fixtures/odd/text_equals.xlsx",
+        "license": "MIT",
+        "attribution": "Copyright (c) 2026 Domenico Perroni",
+        "notice": "https://github.com/D0M3N1C0X/excel-twin/blob/e26e46f5563dd54a15d325dfb499aaf9e39a4bf9/LICENSE",
+        "modifications": "Unmodified bytes. Inert .fixture suffix in this repository."
+      }
+    }
+  ]
+}
