@@ -230,6 +230,17 @@ The plan counts formula structures separately from policy (P), scenario (S) and 
 
 After approval of the generated exact-case model, run `excel-to-act workflow batch --workflow DIR --workers 2` or use the Step 5 CPU trial in Studio. Choose 1–4 processes. The trial compares all approved cases, including their active cells and branch hits, against independent serial calls. The optional local summary is tied to the model and plan. It leaves approvals unchanged. Step 6 still validates each case separately against native Excel.
 
+Run an optional Formualizer numerical batch over the same approved exact-case matrix.
+
+```powershell
+python -m pip install --only-binary=:all: formualizer==0.18.0
+excel-to-act workflow batch --workflow DIR --engine formualizer
+```
+
+The Python API is `excel_to_act.steps.formualizer_batch.run_formualizer_batch(Path("DIR"))`. It needs the bound workbook, the approved Step 4 generation and its exact-case evidence. The wheel calculates the approved output cells after applying each case's inputs and captured values. It reuses the loaded workbook when the edits can be applied without carrying values from a previous case. Each native result must agree in type and value with the approved Python trace for that case. A missing wheel, unsupported result or difference returns the approved Python value and lists the fallback by source cell. The CLI exits with code 1 when it reports a fallback or blocks on stale evidence. Timings include total workflow time and time spent probing, loading, editing and reading the native workbook.
+
+The Rust batch is read-only. Python discovery supplies the active formula and branch evidence used by standalone generation. The normal execution and native Excel reconciliation gates still apply.
+
 Generated modular bundles with a variable contract expose `model.run_batch(requests, include_cells=True, workers=1, stats=None)`. Supply an ordered list of objects with unique `case_id`, `inputs` and `external_data`. Pass an empty dictionary for `stats` to inspect workers used, whole-request hits and formula hits by axis. Reuse is local to a batch and checked against the actual formula and its inputs. Processes handle independent requests and return results in order. Preserve the main guard (`if __name__ == "__main__":`) for multiprocessing. Benchmark the first call and subsequent calls separately because starting workers and returning detailed cells can outweigh the savings.
 
 ## 4. Generate standalone Python

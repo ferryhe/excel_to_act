@@ -1,5 +1,6 @@
 """Test-only adapters for normal Step 3 and Step 4 replay entry points."""
 
+from collections import defaultdict
 from contextlib import closing
 import json
 from pathlib import Path
@@ -7,15 +8,17 @@ import shutil
 import subprocess
 import sys
 
+from openpyxl.formula.translate import TranslatorError
 from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter, range_boundaries
 
+from excel_to_act.references import A1Translator, static_range
 from excel_to_act.schemas.step3_ontology import Formula
 from excel_to_act.steps.conversion_workflow import hash_file
 from excel_to_act.steps.step3.calculation import CalculationBlocked, FormulaEvaluator
 from excel_to_act.steps.step3.operators import formula_program, lower_program
 from excel_to_act.steps.step4 import modular_runtime as runtime
 from excel_to_act.steps.step4.modular_bundle import build_modular_bundle_files
-from excel_to_act.steps.step4.modular_compiler import compile_mapped_families, render_grouped_driver
+from excel_to_act.steps.step4.modular_compiler import build_source_cell_index, compile_mapped_families, render_grouped_driver
 
 
 def cell(book, address):
@@ -23,15 +26,30 @@ def cell(book, address):
     return book[sheet][coordinate]
 
 
-def read_source(path, formula_addresses):
+def read_source(path, formula_addresses, *, complete_arrays=False):
     with closing(FormulaEvaluator(path)) as evaluator:
         results = {}
         for address in formula_addresses:
-            sheet, coordinate = address.split("!")
+            sheet, coordinate = address.rsplit("!", 1)
             results[address] = evaluator.evaluate_cell(sheet, *coordinate_to_tuple(coordinate))
+        arrays = {}
+        if complete_arrays:
+            for (sheet, row, col), descriptor in evaluator.array_cells.items():
+                _, anchor_row, anchor_col = descriptor["anchor"]
+                if (row, col) == (anchor_row, anchor_col):
+                    continue
+                sheet = evaluator.sheet_names[sheet]
+                anchor = f"{sheet}!{get_column_letter(anchor_col)}{anchor_row}"
+                if anchor not in evaluator.cells:
+                    continue
+                array = arrays.setdefault(anchor, {"ref": descriptor["ref"], "formula": descriptor["text"], "followers": []})
+                evaluator.evaluate_cell(sheet, row, col)
+                array["followers"].append(f"{sheet}!{get_column_letter(col)}{row}")
         trace = {"source_sha256": hash_file(path), "cells": list(evaluator.cells.values()),
                  "edges": list(evaluator.edges.values()), "lookups": evaluator.lookups,
                  "dynamic_ranges": evaluator.dynamic_ranges}
+        if complete_arrays:
+            trace.update(arrays=arrays, names=list(evaluator.names.values()), branches=evaluator.branches)
     return results, trace
 
 
@@ -39,29 +57,44 @@ def build_plan(trace, raw_extents, output_extents):
     variables = []
     families = []
     mappings = []
+    array_mappings = []
+    array_followers = 0
+    arrays = trace.get("arrays", {})
     bindings = {}
     for role, extents in (("raw", raw_extents), ("derived", output_extents)):
         for name, extent in extents.items():
-            sheet, coordinates = extent.split("!")
+            sheet, coordinates = extent.rsplit("!", 1)
+            array = arrays.get(extent) if role == "derived" else None
+            source_extent = f"{sheet}!{array['ref']}" if array else extent
+            coordinates = array["ref"] if array else coordinates
             left, top, right, bottom = range_boundaries(coordinates)
             members = [f"{sheet}!{get_column_letter(col)}{row}"
                        for row in range(top, bottom + 1) for col in range(left, right + 1)]
             shape = []
             axes = []
             for axis, start, stop in (("row", top, bottom), ("column", left, right)):
-                if start != stop:
+                if array or start != stop:
                     axes.append({"axis": axis, "dimension": len(shape), "source_coordinate": axis,
                                  "origin": start, "index_origin": 0})
                     shape.append(stop - start + 1)
             coordinate_mapping = {"kind": "row_ordinal" if axes else "scalar", "axes": axes}
             variable = {"variable_id": name, "role": role, "shape": shape, "dependencies": [],
                         "axes": [{"name": axis["axis"]} for axis in axes], "source_extents": [{
-                            "ref": extent, "role": "raw_input" if role == "raw" else "formula_output",
+                            "ref": source_extent, "role": "raw_input" if role == "raw" else "formula_output",
                             "coordinate_mapping": coordinate_mapping,
                         }]}
             variables.append(variable)
             bindings[name] = members
             if role == "derived":
+                if array:
+                    followers = array["followers"]
+                    array_mappings.append({"array_family_id": f"{name}_array", "instances": [{
+                        "anchor": extent, "anchor_source_family_id": name, "array_ref": array["ref"],
+                        "variable_id": name, "source_formula": array["formula"], "source_members": followers,
+                        "member_count": len(followers), "shape": shape,
+                    }]})
+                    array_followers += len(followers)
+                    members, axes = [extent], []
                 families.append({"family_id": name, "function_name": f"calculate_{name}"})
                 mappings.append({"source_family_id": name, "equation_family_id": name,
                                  "variable_id": name, "source_members": members,
@@ -72,14 +105,64 @@ def build_plan(trace, raw_extents, output_extents):
                     "index_start": 0, "index_stop_exclusive": len(members),
                 }]
     formula_count = sum(item["member_count"] for item in mappings)
-    coverage = {"ordinary_formula_members_mapped": formula_count, "active_formula_members_mapped": formula_count,
-                "array_formula_followers_mapped": 0, "array_instance_count": 0,
+    coverage = {"ordinary_formula_members_mapped": formula_count,
+                "active_formula_members_mapped": formula_count + array_followers,
+                "array_formula_followers_mapped": array_followers, "array_instance_count": len(array_mappings),
                 "source_family_count": len(mappings), "semantic_family_count": len(families)}
     plan = {"source": {"source_sha256": trace["source_sha256"]}, "variables": variables, "coverage": coverage,
-            "equation_families": families, "source_mappings": mappings, "array_mappings": [],
+            "equation_families": families, "source_mappings": mappings, "array_mappings": array_mappings,
             "execution_plan": {"passes": [{"pass_id": "projection", "order": 0,
                                           "source_family_ids": list(output_extents)}]}}
     return plan, bindings
+
+
+def standalone_plan(trace, raw):
+    """Map the active trace into copy-down families, array instances and defined names."""
+    columns = defaultdict(list)
+    arrays = trace["arrays"]
+    for cell in trace["cells"]:
+        address = cell["address"]
+        if cell["role"] == "calculated_formula" and address not in arrays:
+            sheet, coordinate = address.rsplit("!", 1)
+            row, col = coordinate_to_tuple(coordinate)
+            columns[sheet, get_column_letter(col)].append((row, cell["formula"]))
+    outputs = list(arrays)
+    for (sheet, col), rows in sorted(columns.items()):
+        first = last = 0
+        previous = ""
+        for row, formula in sorted(rows):
+            copy_down = False
+            if first and row == last + 1:
+                try:
+                    copy_down = A1Translator(previous, origin=f"{col}{last}").translate_formula(f"{col}{row}") == formula
+                except TranslatorError:
+                    pass
+            if not copy_down:
+                if first:
+                    end = f":{col}{last}" if first != last else ""
+                    outputs.append(f"{sheet}!{col}{first}{end}")
+                first = row
+            last, previous = row, formula
+        end = f":{col}{last}" if first != last else ""
+        outputs.append(f"{sheet}!{col}{first}{end}")
+    plan, _ = build_plan(trace, {f"x{i}": k for i, k in enumerate(raw)},
+                         {f"y{i}": extent for i, extent in enumerate(outputs)})
+    if trace["names"]:
+        index = build_source_cell_index(plan)
+        names = []
+        for item in trace["names"]:
+            area = static_range(item["destination"], "") if item["destination"] else None
+            if area is None:
+                continue
+            declaration = {"name": item["name"], "scope": item["scope"], "source_ref": area.address, "kind": "range"}
+            cells = index.get((area.sheet.casefold(), area.min_row, area.min_col), ())
+            if area.single and len(cells) == 1:
+                cell = cells[0]
+                kind = "variable_coordinate" if cell.indices else "scalar"
+                declaration.update(kind=kind, variable_id=cell.variable_id, indices=list(cell.indices))
+            names.append(declaration)
+        plan["reference_resolution"] = {"named_references": names}
+    return plan
 
 
 def source_programs(trace):

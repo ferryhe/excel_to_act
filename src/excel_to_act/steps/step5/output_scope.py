@@ -32,6 +32,11 @@ def _replay(plan, events, masks, *, cell_error=False):
             continue
         if arm is None and op == "if" and len(choices) == 1:
             arm = 2
+        if op == "if" and event.get("array_condition") is True and type(arm) is int and arm == 3:
+            masks[label] |= arm
+            for choice in choices:
+                _replay(choice, events, masks)
+            continue
         if type(arm) is not int or arm not in (1, 2):
             raise ValueError(f"Invalid branch at {label}")
         masks[label] |= arm

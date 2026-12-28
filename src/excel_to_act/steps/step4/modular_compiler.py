@@ -18,7 +18,7 @@ from openpyxl.utils.cell import (
     range_boundaries,
 )
 
-from excel_to_act.references import approved_reference_geometry, traced_table_column
+from excel_to_act.references import approved_reference_geometry, if_arm_shape, traced_table_column
 from excel_to_act.schemas.step3_ontology import ARITY, TEXT_ARITY, ModelOntology
 from excel_to_act.steps.step3.calculation import CalculationBlocked, CellRange, ExcelError, _Parser, _parse_reference
 from excel_to_act.steps.step3.operators import CALLS, decision_sites, lower_program
@@ -27,9 +27,9 @@ from excel_to_act.steps.step4.modular_runtime import CONDITIONAL_AGGREGATES, cri
 
 _HELPERS = {"if": "excel_if", "iferror": "excel_iferror", "ifna": "excel_ifna",
             "and": "excel_and", "or": "excel_or", "sum": "excel_sum",
-            "min": "minimum", "max": "maximum", "lookup": "vlookup"}
+            "min": "minimum", "max": "maximum", "lookup": "vlookup", "round": "excel_round"}
 _CALLS = {name: (_HELPERS.get(op, op), *ARITY[op]) for op, name in CALLS.items()}
-_AGGREGATES = {"SUM", "MIN", "MAX", "SUMPRODUCT"}
+_AGGREGATES = {"SUM", "MIN", "MAX", "SUMPRODUCT", "AVERAGE"}
 _FUNCTION_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -331,6 +331,10 @@ def _worksheet_operand(name: str, index: int, parent: bool) -> bool:
     return (name in {"OFFSET", "INDEX"} and index == 0) or (parent and name == "IF" and index > 0)
 
 
+def _if_range_arm(name, index, argument):
+    return name == "IF" and index > 0 and argument[0] == "reference" and not argument[1].single
+
+
 def _reference_nodes(node: Any, worksheet: bool = False, geometry: bool = False) -> list[tuple[CellRange, bool]]:
     kind = node[0]
     if kind in {"reference", "columns"}:
@@ -345,8 +349,9 @@ def _reference_nodes(node: Any, worksheet: bool = False, geometry: bool = False)
         name = str(node[1]).upper().removeprefix("_XLFN.")
         return [reference for index, argument in enumerate(node[2])
                 for reference in _reference_nodes(argument, _worksheet_operand(name, index, worksheet)
+                    or _if_range_arm(name, index, argument)
                     or name == "COUNT" or name in CONDITIONAL_AGGREGATES and criteria_range_operand(name, index),
-                    geometry=name == "ROWS" or geometry and name == "IF" and index > 0)]
+                    geometry=name in {"ROW", "ROWS"} or geometry and name == "IF" and index > 0)]
     return []
 
 
@@ -2392,8 +2397,9 @@ def _emit_node(
     logical_operand: bool = False,
     worksheet_operand: bool = False,
     criteria_operand: bool | Literal["COUNT"] = False,
-    geometry_operand: bool = False,
+    geometry_operand: str | None = None,
     index_operand: bool = False,
+    defer_reference: bool = False,
     match_vector: bool = False,
     text_owner: Callable[[], str] | None = None,
     singleton_lookup_name: Callable[[str, str], bool] | None = None,
@@ -2414,7 +2420,8 @@ def _emit_node(
         elif kind == "name" and resolve_geometry_name is not None:
             reference = resolve_geometry_name(node[1], sheet)
         if reference is not None:
-            return f"runtime.logical_reference(None, (), (), {_source_shape(reference)!r})"
+            start = (reference.min_row,) if geometry_operand == "ROW" else ()
+            return f"runtime.logical_reference(None, {start!r}, (), {_source_shape(reference)!r})"
     if kind == "literal":
         return f"runtime.literal({_literal(node[1])!r})"
     if kind == "array":
@@ -2428,7 +2435,7 @@ def _emit_node(
             return resolve_worksheet_reference(reference, sheet, owner, criteria=True)
         if kind == "columns":
             return f"runtime.unsupported_reference({reference.address!r})"
-        if index_operand:
+        if index_operand or defer_reference and worksheet_operand:
             return resolve_worksheet_reference(reference, sheet, owner, indexed=True)
         if worksheet_operand:
             return resolve_worksheet_reference(reference, sheet, owner)
@@ -2437,6 +2444,11 @@ def _emit_node(
         return resolve_reference(reference, sheet, owner)
     if kind == "name":
         try:
+            if defer_reference and resolve_geometry_name is not None:
+                reference = resolve_geometry_name(node[1], sheet)
+                if reference is not None:
+                    return resolve_worksheet_reference(reference, sheet, owner, absolute=True,
+                                                       criteria=bool(criteria_operand))
             if criteria_operand and resolve_criteria_name is not None:
                 return resolve_criteria_name(str(node[1]), sheet, owner)
             expression = resolve_name(str(node[1]), sheet, owner)
@@ -2490,14 +2502,20 @@ def _emit_node(
         args = node[2]
         if name in CONDITIONAL_AGGREGATES:
             first = 1 if name in {"SUMIFS", "AVERAGEIFS"} else 0
-            if not minimum <= len(args) <= maximum or (len(args) - first) % 2:
+            if not minimum <= len(args) <= maximum or name != "SUMIF" and (len(args) - first) % 2:
                 return "runtime.literal({'excel_error': '#VALUE!'})"
-            operands = [emit(arg, criteria_operand=criteria_range_operand(name, i))
+            operands = [emit(arg, criteria_operand=criteria_range_operand(name, i),
+                             defer_reference=name == "SUMIF" and i == 2)
                         for i, arg in enumerate(args)]
             call_args = ", ".join(f"lambda: {arg}" for arg in operands)
             return f"runtime.conditional_aggregate({name!r}, {call_args}, epoch=values.get('__criteria_epoch__'))"
         if not minimum <= len(args) <= maximum:
             raise CalculationBlocked(f"invalid active {name} argument count at {owner}")
+        if name == "ROW" and not args:
+            anchor = _parse_reference(owner, sheet)
+            if not anchor:
+                raise CalculationBlocked(f"ROW needs an owner coordinate at {owner}")
+            return f"runtime.literal({anchor.min_row})"
         if name == "COUNT":
             operands = ", ".join(f"lambda: {emit(arg, criteria_operand='COUNT')}" for arg in args)
             return f"runtime.count({operands}, epoch=values.get('__criteria_epoch__'))"
@@ -2505,7 +2523,7 @@ def _emit_node(
                 and name == "INDIRECT" and args[0][0] == "literal"
                 and isinstance(args[0][1], str) and (reference := _parse_reference(args[0][1], sheet)) is not None):
             if geometry_operand:
-                return emit(("reference", reference), geometry_operand=True)
+                return emit(("reference", reference), geometry_operand=geometry_operand)
             # The literal coordinate does not shift with the owning formula.
             if criteria_operand == "COUNT":
                 return resolve_worksheet_reference(reference, sheet, owner, criteria=True, absolute=True)
@@ -2518,19 +2536,25 @@ def _emit_node(
             # A literal displacement identifies one worksheet rectangle before any values are read.
             return resolve_worksheet_reference(
                 args[0][1], sheet, owner, tuple(int(arg[1]) for arg in args[1:]),
-                reference_only=worksheet_operand, **({"criteria": True} if criteria_operand else {}))
+                reference_only=worksheet_operand or defer_reference, indexed=defer_reference,
+                **({"criteria": True} if criteria_operand else {}))
         error_handler = name in {"IFERROR", "IFNA"}
         emitted = [
             emit(arg, logical_operand=name in {"AND", "OR"} or (logical_operand and name == "IF" and i > 0),
-                 worksheet_operand=name == "ROWS" or _worksheet_operand(name, i, worksheet_operand or criteria_operand),
+                 worksheet_operand=name in {"ROW", "ROWS"} or _worksheet_operand(name, i, worksheet_operand or criteria_operand),
                  criteria_operand=criteria_operand if name == "IF" and i > 0 else False,
-                 geometry_operand=name == "ROWS" or geometry_operand and name == "IF" and i > 0,
-                 index_operand=(name == "INDEX" and i == 0) or (index_operand and name == "IF" and i > 0),
+                 geometry_operand=(name if name in {"ROW", "ROWS"} else geometry_operand if name == "IF" and i > 0 else None),
+                 index_operand=(name == "INDEX" and i == 0) or (index_operand and name == "IF" and i > 0)
+                               or _if_range_arm(name, i, arg),
+                 defer_reference=(name == "IF" and i > 0 and bool(aggregate_operand))
+                                  or (name == "OFFSET" and i == 0 and defer_reference),
                  match_vector=name == "MATCH" and i == 1 or match_vector and (
                      error_handler or name == "IF" and i > 0),
                  aggregate_operand=(name if name in _AGGREGATES or (name, i) in {("INDEX", 0), ("MATCH", 1)}
+                                    or name in {"SMALL", "LARGE", "IRR", "XIRR"} and i == 0
+                                    or name == "XIRR" and i == 1
                                     else aggregate_operand if error_handler or name in {"TRANSPOSE", "ISNUMBER"}
-                                    or name == "MATCH" and i == 0 or name == "IF" and i > 0 else None))
+                                    or name == "MATCH" and i == 0 or name == "IF" else None))
             for i, arg in enumerate(args)
         ]
         if name == "IF" and len(emitted) == 2:
@@ -2549,12 +2573,24 @@ def _emit_node(
             return f"runtime.indirect(lambda: {emitted[0]}, lambda target: {lookup})"
         if name == "OFFSET":
             call_args = ", ".join(f"lambda: {arg}" for arg in emitted)
-            if worksheet_operand or criteria_operand:
+            if worksheet_operand or criteria_operand or defer_reference:
                 call_args += ", materialize=False"
             if criteria_operand:
                 call_args += ", criteria=True"
             return f"runtime.offset({call_args})"
         call_args = ", ".join(f"lambda: {arg}" for arg in emitted)
+        if name in {"SMALL", "LARGE"}:
+            return f"runtime.rank({name!r}, {call_args})"
+        if name in {"IRR", "XIRR"}:
+            if name == "IRR" and len(emitted) == 2:
+                return f"runtime.return_rate(lambda: {emitted[0]}, guess=lambda: {emitted[1]})"
+            return f"runtime.return_rate({call_args})"
+        if name == "ROW" and aggregate_operand:
+            call_args += ", array=True"
+        if name == "IF":
+            shape = if_arm_shape(args[1:], sheet, resolve_geometry_name)
+            if shape != (1, 1):
+                call_args += f", arm_shape={shape!r}"
         if len(node) == 4:
             call_args += f", hits=values.get('__branches__'), site={node[3]!r}"
         if name == "INDEX" and match_vector:
@@ -2579,15 +2615,15 @@ def _emit_node(
     raise CalculationBlocked(f"formula node is not supported at {owner}: {kind}")
 
 
-def _returns_index(node):
+def _returns_index_or_offset(node):
     if node[0] != "call":
         return False
     name = node[1].removeprefix("_XLFN.")
-    if name == "INDEX":
+    if name in {"INDEX", "OFFSET"}:
         return True
     if name == "IF":
-        return any(_returns_index(arm) for arm in node[2][1:])
-    return name in {"IFERROR", "IFNA"} and any(_returns_index(arm) for arm in node[2])
+        return any(_returns_index_or_offset(arm) for arm in node[2][1:])
+    return name in {"IFERROR", "IFNA"} and any(_returns_index_or_offset(arm) for arm in node[2])
 
 
 def compile_formula_function(
@@ -2645,9 +2681,15 @@ def compile_formula_function(
                             resolve_geometry_name=resolve_geometry_name,
                             singleton_lookup_name=singleton_lookup_name,
                             aggregate_operand="array_formula" if array_formula else None, text_owner=text_owner)
+    if node[:2] == ("call", "IF"):
+        expression = f"runtime.if_result({expression})"
     parameters = ", ".join(("values", *index_parameters))
     # A worksheet formula returns values, even when its selected branch is a
     # single-cell reference. Keep range references intact as lists for the
     # small array operations this runtime supports.
-    helper = "formula_result" if _returns_index(node) else "reference_value"
-    return f"def {function_name}({parameters}):\n    return runtime.{helper}({expression})\n"
+    if _returns_index_or_offset(node):
+        options = ", array_formula=True" if array_formula else ""
+        result = f"runtime.formula_result({expression}{options})"
+    else:
+        result = f"runtime.reference_value({expression})"
+    return f"def {function_name}({parameters}):\n    return {result}\n"

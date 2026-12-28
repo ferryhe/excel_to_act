@@ -108,13 +108,13 @@ def execution_plan(programs, calls, names, targets):
                     for owner in candidates:
                         read(owner, ())
             for i, arg in enumerate(args):
-                if op == "ROWS":
+                if op in {"ROW", "ROWS"}:
                     visit(arg, guards, False, geometry=True)
                     continue
                 if op == "COUNT" or op in CONDITIONAL_AGGREGATES and criteria_range_operand(op, i):
                     visit(arg, guards, False)
                     continue
-                aggregate = op in ("SUM", "SUMPRODUCT", "MIN", "MAX")
+                aggregate = op in ("SUM", "SUMPRODUCT", "MIN", "MAX", "AVERAGE")
                 always = aggregate or (
                     i == 0 and op in ("IFERROR", "IFNA", "AND", "OR", "VLOOKUP", "MATCH"))
                 visit(arg, guards, eager and always, aggregate)

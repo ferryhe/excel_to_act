@@ -275,8 +275,9 @@ def _evaluate(source, request, *, historical=None):
             if (readback != _branch_readback(old_events) or cells != _formula_cells(historical["cells"])
                     or ranges != _ranges(historical["dynamic_ranges"])):
                 raise ValueError(f"Historical supplement trace differs from source replay at {request['case_id']}")
-        branches = {(row["formula_cell"], row["site"], str(row["selected_argument"] or 2))
-                    for row in evaluator.branches if "condition_error" not in row}
+        branches = {(row["formula_cell"], row["site"], str(arm))
+                    for row in evaluator.branches if "condition_error" not in row
+                    for arm in (1, 2) if (row["selected_argument"] or 2) & arm}
         return model, branches, ranges
 
 

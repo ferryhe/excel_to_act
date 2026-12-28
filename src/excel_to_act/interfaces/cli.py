@@ -323,12 +323,25 @@ def workflow_calculate(
 def workflow_batch(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
     workers: int = typer.Option(1, "--workers", min=1, max=4),
+    engine: str = typer.Option("python", "--engine", help="python or formualizer (opt-in numeric results)"),
 ) -> None:
-    """Compare the approved Python model's CPU batch with independent serial calls."""
-    from excel_to_act.steps.calculation_batch import run_batch_trial
-
+    """Run an approved Python CPU trial or a verified Formualizer numerical batch."""
     try:
-        _emit_json(run_batch_trial(workflow, workers))
+        if engine == "formualizer":
+            from excel_to_act.steps.formualizer_batch import run_formualizer_batch
+
+            if workers != 1:
+                raise ValueError("--workers applies only to the Python CPU trial")
+            result = run_formualizer_batch(workflow)
+        elif engine == "python":
+            from excel_to_act.steps.calculation_batch import run_batch_trial
+
+            result = run_batch_trial(workflow, workers)
+        else:
+            raise ValueError("Choose --engine python or --engine formualizer")
+        _emit_json(result)
+        if result["status"] != "pass":
+            raise typer.Exit(code=1)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         _emit_json({"status": "blocked", "reason": str(exc)})
         raise typer.Exit(code=1) from exc
