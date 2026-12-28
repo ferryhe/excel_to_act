@@ -7,11 +7,13 @@ from zipfile import ZipFile
 
 import pytest
 
-from tools.research.issue93.benchmark import ratios
-from tools.research.issue93.fixture import (
-    CASES, TARGETS, check_workbook, create_workbook, make_workload,
-)
-from tools.research.issue93.reconcile import compare, expected_rows, result_row
+with pytest.MonkeyPatch.context() as imports:
+    imports.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from tools.research.issue93.benchmark import ratios
+    from tools.research.issue93.fixture import (
+        CASES, TARGETS, check_workbook, create_workbook, make_workload,
+    )
+    from tools.research.issue93.reconcile import compare, expected_rows, result_row
 
 
 def test_changed_inputs_cannot_pass_with_baseline_results():
