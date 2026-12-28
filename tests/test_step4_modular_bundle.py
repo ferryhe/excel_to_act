@@ -720,6 +720,61 @@ def test_fixed_trace_guard_verifies_finite_match_selected_vlookup_column() -> No
         _variable_contract_layout(definition, bindings, [], "t" * 64, trace, saved)
 
 
+@pytest.mark.parametrize("horizontal", [False, True])
+def test_fixed_trace_index_requires_complete_raw_candidates_and_retains_control_guard(tmp_path, horizontal):
+    from copy import deepcopy
+
+    from excel_parity_support import read_source, source_programs
+
+    columns = ("A1", "B1", "C1") if horizontal else ("A1", "A2", "A3")
+    amounts = ("A3", "B3", "C3") if horizontal else ("B1", "B2", "B3")
+    keys, returns = (f"{cells[0]}:{cells[-1]}" for cells in (columns, amounts))
+    match = f"MATCH(F1,{keys},0)"
+    positions = f"1,{match}" if horizontal else match
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Main"
+    for key, value, label, cost in zip(columns, amounts, (1, 2, 3), (11, 12, 13), strict=True):
+        sheet[key], sheet[value] = label, cost
+    sheet["F1"] = 2
+    sheet["D1"] = f"=INDEX({returns},{positions})"
+    sheet["E1"] = "=IF(D1>11,1,0)"
+    path = tmp_path / "lease.xlsx"
+    workbook.save(path)
+    workbook.close()
+    result, trace = read_source(path, ["Main!D1"])
+    assert result == {"Main!D1": 12}
+    assert {edge["prerequisite"] for edge in trace["edges"]} == {
+        f"Main!{keys}", "Main!F1", f"Main!{amounts[1]}",
+    }
+    inputs = {"raw.key": columns, "raw.value": amounts, "raw.config": ("F1",)}
+    bindings = [{"address": f"main!{cell}", "variable_id": variable, "indices": [index] if len(cells) > 1 else []}
+                for variable, cells in inputs.items() for index, cell in enumerate(cells)]
+    saved = {f"main!{cell}": value for cell, value in zip((*columns, *amounts, "F1"), (1, 2, 3, 11, 12, 13, 2))}
+    interface = _variable_interface(trace["source_sha256"])
+
+    def layout(trace, bindings, saved):
+        return _variable_contract_layout(interface, bindings, [], "t" * 64, trace, saved,
+                                         programs=source_programs(trace))
+
+    assert layout(trace, bindings, saved)["fixed_trace_source_values"] == {}
+    unmapped = f"main!{amounts[-1]}"
+    partial = deepcopy(interface)
+    partial["objects"][1]["mutable_cells"] = [{"indices": [0]}, {"indices": [1]}]
+    with pytest.raises(CalculationBlocked, match="selection has an unsupported dependency"):
+        _variable_contract_layout(
+            partial, [item for item in bindings if item["address"] != unmapped], [], "t" * 64, trace, saved,
+            programs=source_programs(trace),
+        )
+    with pytest.raises(CalculationBlocked, match="selection has an unsupported dependency"):
+        layout(trace, bindings, {address: value for address, value in saved.items() if address != unmapped})
+
+    _, guarded = read_source(path, ["Main!E1"])
+    guarded["branches"] = [{"formula_cell": "Main!E1", "function": "IF", "selected_argument": 1}]
+    with pytest.raises(CalculationBlocked, match="MATCH selection is unverified"):
+        layout(guarded, bindings, saved)
+
+
 def test_partial_raw_table_contract_selects_only_declared_cells() -> None:
     definition = _variable_interface("a" * 64)
     value = next(item for item in definition["objects"] if item["variable_id"] == "raw.value")

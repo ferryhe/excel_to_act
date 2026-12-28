@@ -42,6 +42,21 @@ class Symbol(Record):
     value: str = Field(min_length=1)
 
 
+class ArrayConstant(Record):
+    op: Literal["array"]
+    rows: list[list[Constant | Symbol]] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def check_rows(self) -> "ArrayConstant":
+        width = len(self.rows[0])
+        if not width or any(len(row) != width for row in self.rows):
+            raise ValueError("array constants require equally sized nonempty rows")
+        if any((isinstance(item, Symbol) and item.op != "error") or item.value is None
+               for row in self.rows for item in row):
+            raise ValueError("array constants require scalar literals")
+        return self
+
+
 class Previous(Record):
     op: Literal["previous"]
     sheet: str = Field(min_length=1)
@@ -70,6 +85,7 @@ ARITY = {
     "if": (2, 3), "iferror": (2, 2), "ifna": (2, 2), "and": (1, 255), "or": (1, 255),
     "min": (1, 255), "max": (1, 255), "sum": (1, 255), "sumproduct": (1, 255),
     "countif": (2, 2), "countifs": (2, 254), "sumifs": (3, 255), "averageifs": (3, 255),
+    "isnumber": (1, 1), "index": (2, 3), "mod": (2, 2),
     "match": (2, 3), "lookup": (3, 4), "transpose": (1, 1), "offset": (3, 5),
     "indirect": (1, 1), "discount": (3, 3), "range": (2, 2), "area": (2, 2), "pv": (3, 3),
 }
@@ -81,7 +97,7 @@ class Apply(Record):
         "concat", "eq", "ne", "lt", "le", "gt", "ge", "area", "range", "discount",
         "if", "iferror", "ifna", "and", "or", "min", "max", "sum", "sumproduct",
         "countif", "countifs", "sumifs", "averageifs",
-        "match", "lookup", "transpose", "offset", "indirect", "pv",
+        "isnumber", "index", "mod", "match", "lookup", "transpose", "offset", "indirect", "pv",
     ]
     args: list["Operation"]
 
@@ -99,7 +115,9 @@ class Apply(Record):
         return self
 
 
-Operation = Annotated[Constant | Symbol | Cell | Previous | Columns | Apply, Field(discriminator="op")]
+Operation = Annotated[
+    Constant | Symbol | ArrayConstant | Cell | Previous | Columns | Apply, Field(discriminator="op"),
+]
 
 
 class Formula(Record):

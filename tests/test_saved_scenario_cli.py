@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 
+import pytest
 from openpyxl import Workbook
 from openpyxl.workbook.defined_name import DefinedName
 from typer.testing import CliRunner
@@ -28,7 +29,12 @@ def cli(*args: str | Path) -> dict:
     return json.loads(result.stdout)
 
 
-def test_named_saved_scenario_from_workbook_to_python(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("formula", [
+    '=Amounts!B2*(1+IF("Annually"="annually",费率!A1,0))',
+    '=Amounts!B2*(1+IF("Annually"="annually",费率!A1*INDEX({1,2,3},MOD(Amounts!B2,5)+1)'
+    '*SUMPRODUCT(--ISNUMBER(MATCH({1;2},{1},0)),--({4;1}>1)),0))',
+], ids=["scalar", "array-operators"])
+def test_named_saved_scenario_from_workbook_to_python(tmp_path: Path, monkeypatch, formula) -> None:
     source_dir = tmp_path / "source"
     source_dir.mkdir()
     path = source_dir / "sample.xlsx"
@@ -38,7 +44,6 @@ def test_named_saved_scenario_from_workbook_to_python(tmp_path: Path, monkeypatc
     inputs = {"amount": ("Amounts", "B2", 125), "rate": ("费率", "A1", 0.08)}
     for sheet, cell, value in inputs.values():
         book[sheet][cell] = value
-    formula = '=Amounts!B2*(1+IF("Annually"="annually",费率!A1,0))'
     book.create_sheet("Summary")["D4"] = formula
     book.defined_names.add(DefinedName("TotalCost", attr_text="'Summary'!$D$4"))
     book.save(path)

@@ -16,7 +16,7 @@ from excel_to_act.steps.step4.modular_compiler import (
 )
 
 
-_UNPROVEN_READS = {"name", "unsupported", "range", "offset", "indirect", "lookup", "match"}
+_UNPROVEN_READS = {"name", "unsupported", "range", "offset", "indirect", "lookup", "match", "index"}
 
 
 def _ordered(dependencies, label):

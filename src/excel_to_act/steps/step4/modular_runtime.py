@@ -170,6 +170,10 @@ class LogicalReference:
     criteria_range: Callable[[tuple[int, int], tuple[int, int]], CriteriaRange | ExcelError] | None = None
 
 
+class IndexedReference(LogicalReference):
+    """A return from INDEX that still has worksheet reference semantics."""
+
+
 def force(value: Any) -> Any:
     return value() if callable(value) else value
 
@@ -254,12 +258,13 @@ def _worksheet_values(start, shape, read_cell, read_column):
 
 
 def _worksheet_reference(sheet, start, shape, read_cell, *, scalar=False, logical_rank=None,
-                         read_column=None, materialize=False, criteria_range=None):
+                         read_column=None, materialize=False, criteria_range=None, indexed=False):
     if not _valid_worksheet_range(*start, *shape):
         return ExcelError("#REF!")
     data = _worksheet_values(start, shape, read_cell, read_column) if materialize else None
-    return LogicalReference(data, start, () if scalar else shape, shape, sheet, read_cell, logical_rank,
-                            read_column, criteria_range)
+    reference = IndexedReference if indexed else LogicalReference
+    return reference(data, start, () if scalar else shape, shape, sheet, read_cell, logical_rank,
+                     read_column, criteria_range)
 
 
 def _literal_slice(data, start, length):
@@ -959,7 +964,8 @@ def conditional_aggregate(name, *operands, epoch=None):
     return reduce_criteria(name, ranges, criteria, epoch=datetime.fromisoformat(epoch) if epoch else None)
 
 
-def reference_argument(value: Any, source_shape: tuple[int, int] | None = None) -> Any:
+def reference_argument(value: Any, source_shape: tuple[int, int] | None = None, *,
+                       preserve_vector: bool = False) -> Any:
     if isinstance(value, LogicalReference):
         if value.source_shape is None and source_shape is not None:
             return replace(value, source_shape=source_shape)
@@ -967,15 +973,80 @@ def reference_argument(value: Any, source_shape: tuple[int, int] | None = None) 
     if isinstance(value, (TableView, ColumnOverlayTable, CriteriaRange)):
         return value
     if isinstance(value, (tuple, list)):
-        # Bare named vectors are header rows in the approved binding format.
-        return TableView((tuple(value),))
+        # MATCH keeps the original keyed vector for indexed lookup.
+        return value if preserve_vector and isinstance(value, _IndexedKeys) else TableView((tuple(value),))
     return logical_reference(value, (), ())
 
 
-def _aggregate_arithmetic_operand(value: Any, *, numeric: bool, product: bool) -> Any:
-    value = _error_handler_value(value)
-    if product and isinstance(value, (list, tuple, TableView, ColumnOverlayTable)):
-        raise CalculationBlocked("generated SUMPRODUCT arithmetic requires scalar operands")
+def _array_matrix(value):
+    if isinstance(value, LogicalReference):
+        if not value.shape:
+            return None
+        flat = _reference_values(value)
+        rows, cols = _aggregate_shape(value, len(flat))
+        return [flat[row * cols:(row + 1) * cols] for row in range(rows)]
+    if isinstance(value, TableView):
+        return value.rows
+    if isinstance(value, ColumnOverlayTable):
+        return list(_overlay_rows(value))
+    if isinstance(value, _IndexedKeys):
+        return [value]
+    if isinstance(value, (list, tuple)):
+        return [row if isinstance(row, (list, tuple)) else [row] for row in value]
+    return None
+
+
+def array_binary_values(operator, left, right, apply, error_type=ExcelError):
+    """Broadcast singleton axes and fill uncovered array positions with #N/A."""
+    def at(matrix, row, col):
+        return matrix[0 if len(matrix) == 1 else row][0 if len(matrix[0]) == 1 else col]
+
+    if not left or not right or not left[0] or not right[0]:
+        return error_type("#VALUE!")
+    result = []
+    for row in range(max(len(left), len(right))):
+        items = []
+        for col in range(max(len(left[0]), len(right[0]))):
+            try:
+                a, b = at(left, row, col), at(right, row, col)
+            except IndexError:
+                items.append(error_type("#N/A"))
+            else:
+                items.append(apply(operator, a, b))
+        result.append(items)
+    return result
+
+
+def array_compare(operator, a, b, error_type=ExcelError, *, epoch=None):
+    if isinstance(a, error_type):
+        return a
+    if isinstance(b, error_type):
+        return b
+    if epoch is not None and (isinstance(a, (date, time, dict)) or isinstance(b, (date, time, dict))):
+        calendar = datetime.fromisoformat(epoch) if isinstance(epoch, str) else epoch
+        a, b = _criteria_serial(a, calendar), _criteria_serial(b, calendar)
+    if a is None:
+        a = "" if isinstance(b, str) else False if isinstance(b, bool) else 0
+    if b is None:
+        b = "" if isinstance(a, str) else False if isinstance(a, bool) else 0
+
+    def key(value):
+        if isinstance(value, bool):
+            return 2, value
+        if isinstance(value, str):
+            return 1, value.casefold()
+        if isinstance(value, (int, float)):
+            return 0, value
+        if isinstance(value, date):
+            return 3, value.isoformat()
+        if isinstance(value, dict) and "excel_datetime" in value:
+            return 3, value["excel_datetime"]
+        return 4, str(value)
+
+    return _COMPARISONS[operator](key(a), key(b))
+
+
+def _aggregate_arithmetic_operand(value: Any, *, numeric: bool) -> Any:
     if numeric and isinstance(value, str):
         return _numeric_text_value(value)
     return value
@@ -996,10 +1067,25 @@ def binary(operator: str, left: Callable[[], Any], right: Callable[[], Any]) -> 
     return binary_values(operator, reference_value(force(left)), reference_value(force(right)))
 
 
-def aggregate_binary(operator: str, left: Callable[[], Any], right: Callable[[], Any], *, product=False) -> Any:
+def aggregate_binary(operator: str, left: Callable[[], Any], right: Callable[[], Any], *,
+                     epoch=None, compare_singletons=False) -> Any:
     numeric = operator != "&" and operator not in _COMPARISONS
-    return binary_values(operator, _aggregate_arithmetic_operand(force(left), numeric=numeric, product=product),
-                         _aggregate_arithmetic_operand(force(right), numeric=numeric, product=product))
+    a, b = force(left), force(right)
+
+    def apply(operator, first, second):
+        return binary_values(operator, _aggregate_arithmetic_operand(first, numeric=numeric),
+                             _aggregate_arithmetic_operand(second, numeric=numeric))
+
+    first, second = _array_matrix(a), _array_matrix(b)
+    if first is not None or second is not None:
+        return array_binary_values(
+            operator, [[reference_value(a)]] if first is None else first,
+            [[reference_value(b)]] if second is None else second,
+            partial(array_compare, epoch=epoch) if operator in _COMPARISONS else apply,
+        )
+    if compare_singletons:
+        return array_compare(operator, _error_handler_value(a), _error_handler_value(b), epoch=epoch)
+    return apply(operator, _error_handler_value(a), _error_handler_value(b))
 
 
 def binary_values(operator: str, a: Any, b: Any) -> Any:
@@ -1069,11 +1155,128 @@ def unary(operator: str, value: Callable[[], Any]) -> Any:
     return ExcelError("#VALUE!")
 
 
-def aggregate_unary(operator: str, value: Callable[[], Any], *, product=False) -> Any:
-    item = _aggregate_arithmetic_operand(force(value), numeric=operator != "+", product=product)
-    if operator == "+" and not isinstance(item, (list, tuple, TableView, ColumnOverlayTable)):
-        return 0 if item is None else item
-    return unary(operator, lambda: item)
+def aggregate_unary(operator: str, value: Callable[[], Any]) -> Any:
+    item = force(value)
+
+    def apply(value):
+        if operator == "+" and not isinstance(value, (list, tuple, TableView, ColumnOverlayTable)):
+            return 0 if value is None else value
+        coerced = _aggregate_arithmetic_operand(value, numeric=operator != "+")
+        return unary(operator, lambda: coerced)
+
+    if (matrix := _array_matrix(item)) is not None:
+        return [[apply(value) for value in row] for row in matrix]
+    return apply(_error_handler_value(item))
+
+
+def _numeric_arguments(values, error_type):
+    numbers = []
+    for value in values:
+        if isinstance(value, error_type):
+            return value
+        try:
+            number = _aggregate_text_number(value) if isinstance(value, str) else float(0 if value is None else value)
+        except (OverflowError, TypeError, ValueError):
+            return error_type("#VALUE!")
+        if not math.isfinite(number):
+            return error_type("#NUM!")
+        numbers.append(number)
+    return numbers
+
+
+def mod_values(dividend, divisor, error_type=ExcelError):
+    numbers = _numeric_arguments((dividend, divisor), error_type)
+    if isinstance(numbers, error_type):
+        return numbers
+    a, b = numbers
+    return a % b if b else error_type("#DIV/0!")
+
+
+def mod(dividend, divisor):
+    return mod_values(reference_value(force(dividend)), reference_value(force(divisor)))
+
+
+def is_number(value):
+    return (type(value) in (int, float) or isinstance(value, (date, time))
+            or isinstance(value, dict) and "excel_datetime" in value)
+
+
+def isnumber(argument):
+    value = force(argument)
+    rows = _array_matrix(value)
+    if rows is None:
+        return is_number(reference_value(value))
+    return [[is_number(item) for item in row] for row in rows]
+
+
+def index_window(shape, row, column=(), *, error_type=ExcelError):
+    height, width = shape
+    numbers = _numeric_arguments((row, *column), error_type)
+    if isinstance(numbers, error_type):
+        return numbers
+    # Excel INDEX selectors use absolute tolerances near zero and the next positive integer.
+    if any(number < -2 ** -23 for number in numbers):
+        return error_type("#VALUE!")
+    r, *cols = (int(number + 2.3853e-7) for number in numbers)
+    if not cols and height == 1 and width > 1:
+        r, c = 1, r
+    else:
+        c = cols[0] if cols else 0
+    if r > height or c > width:
+        return error_type("#REF!")
+    # An implicit column on a singleton source produces a scalar unless row zero was requested.
+    whole_axis = (not r or not c) and (shape != (1, 1) or bool(cols) or not r)
+    return (max(0, r - 1), max(0, c - 1)), (1 if r else height, 1 if c else width), whole_axis
+
+
+def index_selected(matrix, start, shape, *, keep_vector=False):
+    row, col = start
+    height, width = shape
+    if shape == (1, 1) and not keep_vector:
+        return matrix[row][col]
+    return [list(items[col:col + width]) for items in matrix[row:row + height]]
+
+
+def index(array, row, column=None, *, keep_vector=False):
+    value = force(array)
+    row_number = reference_value(force(row))
+    column_number = () if column is None else (reference_value(force(column)),)
+    if isinstance(value, ExcelError):
+        return value
+    worksheet = isinstance(value, LogicalReference) and value.read_cell is not None
+    if worksheet:
+        shape = value.source_shape
+    elif isinstance(value, ColumnOverlayTable):
+        shape = (value.row_count, value.column_count)
+    else:
+        matrix = _array_matrix(value)
+        if matrix is None:
+            matrix = [[reference_value(value)]]
+        shape = (len(matrix), len(matrix[0]) if matrix else 0)
+    selection = index_window(shape, row_number, column_number)
+    if isinstance(selection, ExcelError):
+        return selection
+    start, size, whole_axis = selection
+    if worksheet:
+        anchor = (value.start[0] + start[0], value.start[1] + start[1])
+        return _worksheet_reference(value.sheet, anchor, size, value.read_cell, scalar=size == (1, 1),
+                                    read_column=value.read_column, criteria_range=value.criteria_range, indexed=True)
+    if isinstance(value, ColumnOverlayTable):
+        return _worksheet_reference(None, (start[0] + 1, start[1] + 1), size,
+                                    lambda r, c: value.cell(c, r - 1), scalar=size == (1, 1), indexed=True)
+    if isinstance(value, (LogicalReference, TableView)):
+        return _worksheet_reference(None, (start[0] + 1, start[1] + 1), size,
+                                    lambda r, c: matrix[r - 1][c - 1], scalar=size == (1, 1), indexed=True)
+    return index_selected(matrix, start, size, keep_vector=keep_vector and whole_axis)
+
+
+def formula_result(value):
+    if isinstance(value, IndexedReference):
+        if value.shape:
+            return [[0 if item is None else item for item in row] for row in _array_matrix(value)]
+        scalar = reference_value(value)
+        return 0 if scalar is None else scalar
+    return reference_value(value)
 
 
 def pv(rate, periods, payment):
@@ -1106,7 +1309,11 @@ def pv(rate, periods, payment):
 def excel_if(test: Callable[[], Any], yes: Callable[[], Any], no: Callable[[], Any],
              *, hits=None, site=None) -> Any:
     try:
-        selected = _truth(force(test))
+        condition = force(test)
+        if isinstance(condition, (list, tuple, TableView, ColumnOverlayTable)) or (
+                isinstance(condition, LogicalReference) and condition.shape):
+            raise CalculationBlocked("array-valued IF condition is unsupported")
+        selected = _truth(condition)
         if hits is not None:
             hits[site] = hits.get(site, 0) | (1 if selected else 2)
         return force(yes) if selected else force(no)
@@ -1120,11 +1327,27 @@ def _error_handler_value(value: Any) -> Any:
     return reference_value(value)
 
 
+def is_singleton_matrix(value):
+    return (isinstance(value, (tuple, list)) and len(value) == 1
+            and isinstance(value[0], (tuple, list)) and len(value[0]) == 1)
+
+
+def _match_branch_value(value, array):
+    if isinstance(value, LogicalReference) and math.prod(value.shape) == 1:
+        value = _error_handler_value(value)
+    if array and not isinstance(value, (LogicalReference, TableView, ColumnOverlayTable, list, tuple)):
+        return [[value]]
+    return value
+
+
 def excel_iferror(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=None, site=None,
-                  aggregate_operand=False) -> Any:
+                  aggregate_operand=False, match_vector=False) -> Any:
+    array = False
     try:
         result = force(value)
-        tested = _aggregate_branch_value(result) if aggregate_operand else _error_handler_value(result)
+        array = match_vector and is_singleton_matrix(result)
+        tested = (result[0][0] if array else _aggregate_branch_value(result) if aggregate_operand
+                  else _error_handler_value(result))
         failed = isinstance(tested, ExcelError)
     except ExcelError:
         failed = True
@@ -1132,15 +1355,21 @@ def excel_iferror(value: Callable[[], Any], fallback: Callable[[], Any], *, hits
         hits[site] = hits.get(site, 0) | (2 if failed else 1)
     if failed:
         result = force(fallback)
-        return _aggregate_branch_value(result) if aggregate_operand else result
-    return tested if aggregate_operand else result
+        if aggregate_operand:
+            return _aggregate_branch_value(result)
+    elif aggregate_operand:
+        return tested
+    return _match_branch_value(result, array) if match_vector else result
 
 
 def excel_ifna(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=None, site=None,
-               aggregate_operand=False) -> Any:
+               aggregate_operand=False, match_vector=False) -> Any:
+    array = False
     try:
         result = force(value)
-        tested = _aggregate_branch_value(result) if aggregate_operand else _error_handler_value(result)
+        array = match_vector and is_singleton_matrix(result)
+        tested = (result[0][0] if array else _aggregate_branch_value(result) if aggregate_operand
+                  else _error_handler_value(result))
     except ExcelError as exc:
         result = tested = exc
     failed = isinstance(tested, ExcelError) and tested.code == "#N/A"
@@ -1148,8 +1377,11 @@ def excel_ifna(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=No
         hits[site] = hits.get(site, 0) | (2 if failed else 1)
     if failed:
         result = force(fallback)
-        return _aggregate_branch_value(result) if aggregate_operand else result
-    return tested if aggregate_operand else result
+        if aggregate_operand:
+            return _aggregate_branch_value(result)
+    elif aggregate_operand:
+        return tested
+    return _match_branch_value(result, array) if match_vector else result
 
 
 def _aggregate_branch_value(value: Any) -> Any:
@@ -1313,24 +1545,89 @@ def _equal(left: Any, right: Any) -> bool:
     return left == right
 
 
-def match(lookup: Callable[[], Any], values: Callable[[], Any], mode: Callable[[], Any] | None = None) -> Any:
-    key = reference_value(force(lookup))
-    source = _vector(force(values))
-    try:
-        match_mode = int(_number(force(mode))) if mode is not None else 1
-    except ExcelError as exc:
-        return exc
-    if match_mode == 0 and isinstance(source, _IndexedKeys) and type(key) in (int, float, str, type(None)):
+def _utf16_units(text):
+    code = text.encode("utf-16-le", "surrogatepass")
+    return "".join(chr(a | b << 8) for a, b in zip(code[::2], code[1::2]))
+
+
+def exact_match(key, source, error_type=ExcelError, *, epoch=None):
+    if isinstance(key, (list, tuple)):
+        calendar = datetime.fromisoformat(epoch) if isinstance(epoch, str) else epoch
+        if calendar is not None and not isinstance(source, _IndexedKeys):
+            source = [_criteria_serial(item, calendar) for item in source]
+        return [[exact_match(_criteria_serial(item, calendar), source, error_type) for item in row]
+                for row in key]
+    if isinstance(key, error_type):
+        return key
+    if key is None:
+        key = 0
+    wildcard = isinstance(key, str) and any(mark in key for mark in "*?~")
+    if isinstance(source, _IndexedKeys) and not wildcard and type(key) in (int, float, str):
         index = source.first.get(source.normalize(key))
-        return index + 1 if index is not None else ExcelError("#N/A")
+        return index + 1 if index is not None else error_type("#N/A")
+    if isinstance(key, str):
+        folded = key.casefold()
+        pattern = _criterion_pattern(_utf16_units(folded)) if wildcard else None
+
+        def matches(value):
+            return isinstance(value, str) and (bool(pattern.fullmatch(_utf16_units(value.casefold()))) if pattern
+                                               else value.casefold() == folded)
+    elif type(key) in (int, float):
+        def matches(value):
+            return type(value) in (int, float) and value == key
+    else:
+        def matches(value):
+            return type(value) is type(key) and value == key
+
+    return next((i for i, value in enumerate(source, 1) if matches(value)), error_type("#N/A"))
+
+
+def match_error_result(keys, error, error_type=ExcelError):
+    if keys is None:
+        return error
+    return [[item if isinstance(item, error_type) else error for item in row] for row in keys]
+
+
+def match(lookup: Callable[[], Any], values: Callable[[], Any], mode: Callable[[], Any] | None = None,
+          *, epoch=None) -> Any:
+    lookup_value, candidates = force(lookup), force(values)
+    keys = _array_matrix(lookup_value)
+    key = reference_value(lookup_value) if keys is None else None
+    if isinstance(key, ExcelError):
+        return key
+    if isinstance(candidates, ExcelError):
+        return match_error_result(keys, candidates)
+    try:
+        mode_value = reference_value(force(mode)) if mode is not None else 1
+        if isinstance(mode_value, str) and mode_value:
+            mode_value = float(mode_value)
+        match_mode = int(_number(mode_value))
+    except ExcelError as exc:
+        return match_error_result(keys, exc)
+    except (ValueError, OverflowError):
+        return match_error_result(keys, ExcelError("#VALUE!"))
+    if match_mode not in (-1, 0, 1):
+        return match_error_result(keys, ExcelError("#N/A"))
+    if isinstance(candidates, ColumnOverlayTable):
+        if candidates.row_count != 1 and candidates.column_count != 1:
+            return match_error_result(keys, ExcelError("#N/A"))
+        source = (candidates.column(1) if candidates.column_count == 1 else
+                  [candidates.cell(col, 0) for col in range(1, candidates.column_count + 1)])
+    elif isinstance(candidates, (LogicalReference, TableView, list, tuple)):
+        source = _vector(candidates)
+        if 1 not in _aggregate_shape(candidates, len(source)):
+            return match_error_result(keys, ExcelError("#N/A"))
+    else:
+        return match_error_result(keys, ExcelError("#N/A"))
+    if match_mode == 0 and keys is not None:
+        return exact_match(keys, source, epoch=epoch)
+    if keys is not None:
+        raise CalculationBlocked("array MATCH requires exact mode")
+    if match_mode == 0:
+        return exact_match(key, source)
     error = _first_error([key, *source])
     if error:
         return error
-    if match_mode == 0:
-        for index, value in enumerate(source, 1):
-            if _equal(value, key):
-                return index
-        return ExcelError("#N/A")
     candidates = [(index, value) for index, value in enumerate(source, 1)
                   if isinstance(value, (int, float)) and not isinstance(value, bool)]
     if isinstance(key, (int, float)) and not isinstance(key, bool):

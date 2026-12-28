@@ -34,6 +34,8 @@ def formula_program(expression: str, origin: str, *, projection: bool) -> dict:
             if isinstance(value, ExcelError):
                 return dict(op="error", value=value.code)
             return dict(op="literal", value=value)
+        if kind == "array":
+            return dict(op="array", rows=[[encode(item) for item in row] for row in value])
         if kind == "name":
             return dict(op="name", value=value)
         if kind == "columns":
@@ -132,6 +134,8 @@ def lower_program(program: Operation, row: int, sites=None) -> tuple:
         raise CalculationBlocked(program.value)
     if op in ("literal", "name"):
         return (op, program.value)
+    if op == "array":
+        return ("array", tuple(tuple(lower_program(item, row) for item in items) for items in program.rows))
     if op == "error":
         return ("literal", ExcelError(program.value))
     if op == "columns":
