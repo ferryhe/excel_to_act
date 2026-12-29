@@ -333,6 +333,36 @@ def check_page(context, origin, layout, temp, screenshots):
     expect(page.get_by_role("link", name="下载此版汇总数据（JSON）")).to_have_attribute(
         "href", f"datasets/{build.RELEASE}/benchmarks.json"
     )
+    page.goto(origin + "excel_to_act/?lang=zh", wait_until="networkidle")
+    expect(page.locator("#loop-report")).to_contain_text("1,060 格共用一个循环")
+    page.locator("#loop-report").click()
+    expect(page.get_by_role("heading", name="Rust 公式分组前后对照")).to_be_visible()
+    comparison = page.locator("#loops")
+    expect(comparison).to_contain_text("14,501")
+    expect(comparison.get_by_role("table")).to_have_count(3)
+    loaded = transfer(page)
+    page.get_by_role("button", name="English").click()
+    expect(comparison).to_contain_text("Computation bodies")
+    expect(comparison.get_by_role("link", name="Method and reproduction steps")).to_be_visible()
+    expect(comparison).to_contain_text("Median ratios (conversion / repeat / RSS)")
+    expect(comparison).to_contain_text("1.023 / 1.002")
+    expect(comparison).to_contain_text("separate Windows test")
+    expect(comparison).to_contain_text("16,416 → 16,416")
+    expect(comparison).to_contain_text("1,060 → 1")
+    expect(comparison).to_contain_text("750,000")
+    assert not re.search(r"[一-鿿]", comparison.inner_text())
+    assert page.locator("body").evaluate("(body) => body.scrollWidth === innerWidth")
+    assert transfer(page)["bytes"] == loaded["bytes"]
+    with page.expect_download() as download:
+        page.get_by_role("link", name="Download all runs and failure reasons (JSON)").click()
+    download.value.save_as(saved)
+    runs = json.loads(saved.read_bytes())
+    assert runs["schema_version"] == "issue121.v1" and len(runs["samples"]["after"]) == 23
+    assert saved.read_bytes() == build.read_approved(build.ROOT)[build.LOOPS]
+    if screenshots:
+        page.screenshot(path=screenshots / f"{layout}-rust-loops.png", full_page=True)
+    page.locator("#home").click()
+    expect(page.get_by_role("heading", name="Excel conversion and calculation leaderboard")).to_be_visible()
     assert not exceptions and not foreign
 
 

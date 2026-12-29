@@ -216,6 +216,100 @@ function table(container, headings, rows, label) {
   container.replaceChildren(el("p", english ? "Scroll right for more columns." : "向右滑动表格可查看更多列。", "scroll-hint"), scroller);
 }
 
+let loopRuns;
+
+export async function showLoops() {
+  if (!loopRuns) {
+    const response = await fetch("rust-loops.json");
+    if (!response.ok) throw new Error("Unavailable");
+    loopRuns = await response.json();
+  }
+  const { date, baseline, candidate, synthetic, samples, selector, environment } = loopRuns;
+  const text = (zh, en) => english ? en : zh;
+  const title = text("Rust 公式分组前后对照", "Rust formula grouping · before and after");
+  const panel = $("loops");
+  const download = el("a", text("下载逐轮测量及失败原因（JSON）", "Download all runs and failure reasons (JSON)"));
+  download.href = "rust-loops.json";
+  download.download = "";
+  const method = el("a", "复跑步骤与方法");
+  method.href = "https://github.com/ferryhe/excel_to_act/tree/main/tools/research/samples24/loops";
+  const intro = el("p");
+  intro.append(download, " · ", method);
+  panel.replaceChildren(el("h1", title, "intro"),
+    el("p", [date, baseline.slice(0, 7) + " → " + candidate.slice(0, 7), environment.cpu, environment.os,
+      "Rust " + environment.rust, "Python " + environment.python].join(" · "), "summary"),
+    el("p", text("仅复测 excel_to_act，原榜单不变。工作簿和万单表展示首组测量值。另列三组配对的比值中位数（新版 ÷ 基线）。超过 1.10 表示该项增加超过 10%。",
+      "Only excel_to_act was retested. Rankings are unchanged. Workbook and policy tables show the first pair and the median ratio across three pairs (new ÷ baseline). A ratio over 1.10 means an increase above 10%."), "summary"), intro);
+
+  const pair = (source, metric) => ["before", "after"].map(side => number(metric(source[side]))).join(" → ");
+  function median(values) {
+    values.sort((a, b) => a - b);
+    const mid = Math.floor(values.length / 2);
+    return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+  }
+  const warm = run => median(run.samples_ms.slice(1));
+  const ratio = (scope, key, metric) => median([...loopRuns.paired_ratios[scope][key][metric]]).toFixed(3);
+  function section(heading, note, columns, rows) {
+    const block = el("section", null, "panel");
+    const result = el("div");
+    table(result, columns, rows, heading);
+    block.append(el("h2", heading), el("p", note), result);
+    panel.append(block);
+  }
+  section(text("固定输入 · 复制公式", "Fixed inputs · copied formulas"), text(
+    "每行计算行号加 10。移走原表后，每个版本独立启动 6 次，逐格核对全部通过。转换和锁定依赖的 release 编译分别计时。运行含启动和输出，复测取后 5 次中位数。",
+    "Each row adds 10 to its row number. Every cell matched in six standalone launches per version without the workbook. Conversion and locked release compilation are timed separately. Runs include startup and output. Repeat time is the median of the last five."),
+  [text("指标", "Metric"), text("106 行", "106 rows"), text("1,060 行", "1,060 rows")], [
+    [text("计算体", "Computation bodies"), run => run.bodies],
+    [text("循环", "Loops"), run => run.loops],
+    [text("全部模型源码（字节）", "All model source (bytes)"), run => run.source_bytes],
+    [text("静态数据（字节）", "Static data (bytes)"), run => run.static_bytes],
+    [text("源码包（字节）", "Source package (bytes)"), run => run.package_bytes],
+    [text("可执行文件（字节）", "Executable (bytes)"), run => run.executable_bytes],
+    [text("转换（ms）", "Conversion (ms)"), run => run.convert.ms],
+    [text("编译（ms）", "Compilation (ms)"), run => run.compile.ms],
+    [text("首次运行（ms）", "First run (ms)"), run => run.samples_ms[0]],
+    [text("复测（ms）", "Repeat (ms)"), warm],
+    [text("运行峰值（MiB）", "Peak RSS (MiB)"), run => Math.max(...run.peaks_mib)],
+  ].map(([label, metric]) => [label, ...[0, 1].map(i => pair(synthetic, runs => metric(runs[i])))]));
+
+  const engines = ["project", "rust"];
+  const passed = (file, key) => file[key].correct === file.targets;
+  const common = (files, key) => files.filter((file, i) =>
+    passed(samples.before[i], key) && passed(samples.after[i], key)).map(file => file[key]);
+  section(text("23 份工作簿 · 独立运行", "23 workbooks · standalone results"), text(
+    "每个目标核对 6 次。耗时取两版都全对的文件中位数，复算计进程内后 5 次调用，固定输入可能被编译器优化。共享公式样本的 14,501 个目标都已映射，Python 全对。Rust 仍缺部分范围引用及 SUM 内的数组乘法，整本未通过。",
+    "Each target was checked six times. Times are medians across files passed by both versions. Repeat calls use the last five in-process runs. Compilers can optimize fixed inputs. All 14,501 shared-formula targets were mapped and matched in Python. Rust still lacks some range references and array products inside SUM, so this workbook fails."),
+  [text("指标", "Metric"), "Python", "Rust"], [
+    [text("整本全对（共 23 份）", "Files passed (of 23)"), (files, key) => files.filter(file => passed(file, key)).length],
+    [text("正确目标（可核对 16,475 个）", "Matched targets (of 16,475 checkable)"),
+      (files, key) => files.reduce((n, file) => n + (file[key].correct ?? 0), 0)],
+    [text("转换（ms）", "Conversion (ms)"), (files, key) => median(common(files, key).map(run => run.convert.ms))],
+    [text("首次调用（ns）", "First call (ns)"), (files, key) => median(common(files, key).map(run => run.first_ns))],
+    [text("复算（ns）", "Repeat call (ns)"), (files, key) => median(common(files, key).map(run => run.warm_ns))],
+    [text("运行峰值（MiB）", "Peak RSS (MiB)"), (files, key) => Math.max(...common(files, key).map(run => run.run.peak_mib))],
+  ].map(([label, metric]) => [label, ...engines.map(key => pair(samples, files => metric(files, key)))])
+    .concat([[text("三组比值中位数（转换 / 复算 / 内存）", "Median ratios (conversion / repeat / RSS)"),
+      ...engines.map(key => ["convert", "warm", "peak"].map(metric => ratio("fixed", key, metric)).join(" / "))]]));
+
+  const formal = loopRuns.formal_python.compared_to_baseline.paired_ratios;
+  const results = [formal.saved, formal.increased].map(value => value.toFixed(3)).join(" / ");
+  panel.append(el("p", text(
+    `Windows 正式 Python 包另测两条已批准的合成请求。分开存储 Rust 调度后，复算耗时与基线的比值分别为 ${results}。每条核对 75 次，取后 64 次中位数。`,
+    `A separate Windows test used two approved synthetic requests in the generated Python package. With Rust schedules stored separately, repeat time ratios were ${results}. Each request ran 75 times using the median of the last 64 calls.`),
+  "summary"));
+
+  section(text("万单 · 可切换序号", "10,000 policies · variable selector"), text(
+    "12 个进程运行 6 轮。每轮切换 30,000 个保单情景，核对顺序和 750,000 个数值，最大绝对误差不超过 0.000001。计时含启动到写完结果，取后 5 轮中位数。修改静态表后须重新生成。",
+    "Twelve processes ran six batches. Each batch checked the order of 30,000 policy scenarios and all 750,000 values within 0.000001. Times cover startup through output, using the median of the last five. Static table edits require regeneration."),
+  [text("语言", "Language"), text("整批耗时（ms）", "Batch time (ms)"), text("运行峰值（MiB）", "Peak RSS (MiB)"),
+    text("三组比值中位数（耗时 / 内存）", "Median ratios (time / RSS)")],
+  engines.map(key => [key === "project" ? "Python" : "Rust", pair(selector, runs => warm(runs[key])),
+    pair(selector, runs => runs[key].peak_mib), ratio("selector", key, "warm_ms") + " / " + ratio("selector", key, "peak_mib")]));
+  document.title = title;
+  panel.hidden = false;
+}
+
 function chartRow(row, measure, unit, maximum) {
   const item = el("div", null, "rank-item");
   const name = el("div", null, "rank-name");

@@ -24,14 +24,10 @@ def commands(engine, i, path, env):
     return [sys.executable, str(Path(__file__).resolve()), engine, str(i), path.name, root], ["./bench"]
 
 
-def build(engine, index, source, root):
-    if engine == "rust":
-        from worker import convert
-        convert(engine, index, source, json.loads(Path("targets.json").read_bytes()))
-        crate, exe = Path("rust"), "excel-to-act-model"
-        main = crate / "src/main.rs"
-        code = main.read_text().replace("fn main()", "fn cli_main()")
-        code += r'''
+def timed_rust_source(code):
+    """Time only parsing and executing a frozen request, retaining every typed target."""
+    assert code.count("fn main()") == 1
+    return code.replace("fn main()", "fn cli_main()") + r'''
 fn main() {
     let bytes = std::fs::read("rust/requests/0.json").unwrap();
     for _ in 0..6 {
@@ -43,6 +39,15 @@ fn main() {
     }
 }
 '''
+
+
+def build(engine, index, source, root):
+    if engine == "rust":
+        from worker import convert
+        convert(engine, index, source, json.loads(Path("targets.json").read_bytes()))
+        crate, exe = Path("rust"), "excel-to-act-model"
+        main = crate / "src/main.rs"
+        code = timed_rust_source(main.read_text())
     else:
         name = "sample" + chr(96 + index)
         subprocess.run([root/"codcel", "generate", source, "-p", name, "-o", "out", "--color", "never",
