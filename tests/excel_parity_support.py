@@ -50,7 +50,8 @@ def read_source(path, formula_addresses, *, complete_arrays=False):
                  "dynamic_ranges": evaluator.dynamic_ranges}
         if complete_arrays:
             trace.update(arrays=arrays, names=list(evaluator.names.values()), branches=evaluator.branches,
-                         criteria_epoch=evaluator.workbook.epoch.isoformat())
+                         criteria_epoch=evaluator.workbook.epoch.isoformat(),
+                         text_compatibility_version=evaluator.workbook.text_compatibility_version)
     return results, trace
 
 

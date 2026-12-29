@@ -21,6 +21,8 @@ LAZY_CALLS = ERROR_HANDLERS | {"IF"}
 FINITE_UNARY = frozenset({"+", "-", "%"})
 FINITE_BINARY = frozenset({"+", "-", "*", "/", "&", "=", "<>", "<", "<=", ">", ">="})
 DATE_FUNCTIONS = frozenset({"YEAR", "DAY", "DATE"})
+RUST_TEXT_FUNCTIONS = frozenset({"EXACT", "LEN", "LENB", "SEARCH", "SEARCHB", "UPPER", "LOWER"})
+VERSIONED_TEXT_FUNCTIONS = frozenset({"LEN", "SEARCH", "FIND"})
 
 
 def array_offset_error_handler(name, args):
@@ -57,6 +59,10 @@ def reference_sumproduct(name, args):
 
 
 def finite_scalar_call(name, args):
+    if name in RUST_TEXT_FUNCTIONS:
+        return (valid_call_arguments(name, len(args))
+                and all(arg[0] not in {"array", "columns"}
+                        and (arg[0] != "reference" or arg[1].single) for arg in args))
     if name in DATE_FUNCTIONS or name == "COUNT":
         return valid_call_arguments(name, len(args))
     if name == "ROWS":
@@ -83,6 +89,15 @@ def rust_range_call(name, args):
         return rust_geometry_form(("call", name, args))
     if name == "COUNTIF":
         return len(args) == 2 and args[0][0] in {"reference", "columns"}
+    if name == "VLOOKUP":
+        if len(args) not in (3, 4):
+            return False
+        table = args[1]
+        if table[0] == "unary":
+            while table[0] == "unary" and table[1] in FINITE_UNARY:
+                table = table[2]
+            return table[0] == "literal" and type(table[1]) in (int, float)
+        return table[0] in {"array", "name", "literal"} or table[0] == "reference" and rust_geometry_form(table)
     if name == "INDEX":
         return len(args) in (2, 3) and args[0][0] == "array"
     if len(args) != 1:

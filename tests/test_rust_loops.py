@@ -13,7 +13,10 @@ from openpyxl.worksheet.formula import ArrayFormula
 import pytest
 
 from excel_parity_support import build_plan, read_source, run_standalone, source_programs, standalone_plan
+from excel_to_act.report.capabilities import capability_report
+from excel_to_act.steps.step3.operators import formula_program
 from excel_to_act.steps.step4 import rust_project
+from test_excel_text_semantics import observed, with_compatibility_version
 from test_step4_modular_compiler import _markov_recurrence_fixture
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -137,22 +140,450 @@ def test_exact_match_preserves_positions_and_value_types(tmp_path):
     execute(tmp_path, expected)
 
 
-@pytest.mark.parametrize(('needle', 'first', 'message'), [
-    ('al*', 'alpha', 'ASCII lookup text'),
-    ('ＡLPHA', 'alpha', 'ASCII lookup text'),
-    ('ALPHA', 'Ａlpha', 'ASCII text in the lookup range'),
+@pytest.mark.parametrize('version', [1, 2])
+def test_excel_text_in_standalone_rust(tmp_path, version):
+    book = Workbook()
+    sheet = book.active
+    sheet['A1'], sheet['A2'], sheet['A3'], sheet['A4'] = 'ſ', 's', 'S', '＊'
+    sheet['B1'], sheet['B2'], sheet['B3'], sheet['B4'] = 'first', '#N/A', 'later', '=1/0'
+    sheet['B2'].data_type = 's'
+    na = {'excel_error': '#N/A'}
+    invalid = {'excel_error': '#VALUE!'}
+    formulas = [
+        ('="㎏"="kg"', True),
+        ('="á̧"="á̧"', True),
+        ('="é"<"è"', True),
+        ('="a-a"<"aa"', False),
+        ('=A5="\u00ad"', True),
+        ('=A5=FALSE', True),
+        ('=A5=0', True),
+        ('=TRUE=1', False),
+        ('=EXACT("ﬁle","file")', False),
+        ('=EXACT("#N/A",#N/A)', na),
+        ('=EXACT(0.00001,"0.00001")', True),
+        ('=MATCH("s",A1:A4,0)', 2),
+        ('=MATCH("~*",A1:A4,0)', na),
+        ('=VLOOKUP("S",A1:B4,"200 %",)', '#N/A'),
+        ('=VLOOKUP("＊",A1:B4,2,"false")', {'excel_error': '#DIV/0!'}),
+        ('=VLOOKUP("s",A1:B4,2,"")', invalid),
+        ('=VLOOKUP("s",A1:B4,2,A5)', '#N/A'),
+        ('=VLOOKUP("kg",{"㎏",1;"kg",2},2,FALSE)', 2),
+        ('=VLOOKUP("x",{"x",1},2.9,FALSE)', 1),
+        ('=VLOOKUP("missing",A1:B4,3,FALSE)', na),
+        ('=COUNTIF(A1:A4,"S")', 2),
+        ('=COUNTIF(A1:A4,"~*")', 0),
+        ('=COUNTIF(A1:A4,">s")', 2),
+        ('=COUNTIF(B1:B4,"#N/A")', 0),
+        ('=SEARCH("x","😀X")', 3 if version == 1 else 2),
+        ('=SEARCH("?x","😀X")', 2 if version == 1 else invalid),
+        ('=SEARCH("?x","😀Xax")', 2 if version == 1 else 3),
+        ('=SEARCH("??x","😀X")', 1),
+        ('=SEARCH("á̧","á̧")', 1),
+        ('=SEARCH("x","ax","$2")', 2),
+        ('=SEARCH("x","ax",)', invalid),
+        ('=SEARCHB("x","😀X")', 3),
+        ('=LEN("😀❤️")', 4 if version == 1 else 3),
+        ('=LENB("😀")', 2),
+        ('=UPPER("éßŁſµｚⅰ𐐨")', 'ÉßŁſµＺⅰ𐐨'),
+        ('=LOWER("İẞÉＡⅩ𐐀")', 'iẞéａⅩ𐐀'),
+    ]
+    expected = {f'Sheet!C{row}': value for row, (_, value) in enumerate(formulas, 1)}
+    for row, (formula, _) in enumerate(formulas, 1):
+        sheet.cell(row, 3, formula)
+    path = tmp_path / 'source.xlsx'
+    book.save(path)
+    book.close()
+    if version == 2:
+        versioned = tmp_path / 'versioned.xlsx'
+        with_compatibility_version(path, versioned, version)
+        path.unlink()
+        path = versioned
+    actual, trace = read_source(path, list(expected), complete_arrays=True)
+    assert {address: observed(value) for address, value in actual.items()} == expected
+    path.unlink()
+    rust_probe(trace, source_programs(trace), list(expected), tmp_path / 'rust')
+    execute(tmp_path, expected)
+
+
+@pytest.mark.parametrize(('needle', 'first', 'expected'), [
+    ('al*', 'alpha', 1),
+    ('ＡLPHA', 'alpha', {'excel_error': '#N/A'}),
+    ('ALPHA', 'Ａlpha', 2),
 ])
-def test_exact_match_rejects_unsupported_text_modes(tmp_path, needle, first, message):
-    if not shutil.which('cargo'):
-        pytest.skip('Requires Cargo to build the generated standalone model')
+def test_exact_match_uses_narrow_text_and_returns_first_match(tmp_path, needle, first, expected):
     book = Workbook()
     sheet = book.active
     sheet['A1'], sheet['B1'], sheet['B2'] = needle, first, 'alpha'
     sheet['C1'] = '=MATCH(A1,B1:B2,0)'
     generate(tmp_path, book, ['Sheet!C1'])
+    execute(tmp_path, {'Sheet!C1': expected})
+
+
+def test_array_comparison_keeps_the_same_text_and_value_types(tmp_path):
+    book = Workbook()
+    sheet = book.active
+    sheet['A1'], sheet['A2'], sheet['A3'], sheet['A4'] = 'é', 'É', '#N/A', True
+    sheet['B1'], sheet['B2'], sheet['B3'], sheet['B4'] = 'è', 'é', '#N/A', 1
+    sheet['A3'].data_type = 's'
+    sheet['C1'] = ArrayFormula('C1:C4', '=A1:A4=B1:B4')
+    sheet['D1'] = ArrayFormula('D1:D4', '=A1:A4<B1:B4')
+    expected = {f'Sheet!{col}{row}': value for col, values in (
+        ('C', [False, True, {'excel_error': '#N/A'}, False]),
+        ('D', [True, False, {'excel_error': '#N/A'}, False]),
+    ) for row, value in enumerate(values, 1)}
+    generate(tmp_path, book, list(expected))
+    execute(tmp_path, expected)
+
+
+def test_exact_vlookup_does_not_read_unselected_results(tmp_path):
+    book = Workbook()
+    sheet = book.active
+    sheet['A1'], sheet['A2'], sheet['B1'], sheet['B2'] = 's', 'ſ', 4, '=D1+1'
+    sheet['D1'] = '=VLOOKUP("S",A1:B2,2,FALSE)'
+    expected = {'Sheet!D1': 4, 'Sheet!B2': 5}
+    generate(tmp_path, book, list(expected))
+    execute(tmp_path, expected)
+
+
+@pytest.mark.parametrize('missing_result', [False, True])
+def test_exact_vlookup_named_table_only_reads_selected_result(tmp_path, missing_result):
+    if not shutil.which('cargo'):
+        pytest.skip('Requires Cargo to build the generated standalone model')
+    book = Workbook()
+    sheet = book.active
+    sheet['E1'], sheet['F1'], sheet['E2'], sheet['F2'] = 's', 4, 'other', '=100+3'
+    book.defined_names.add(DefinedName('Catalog', attr_text='Sheet!$E$1:$F$2'))
+    sheet['A1'] = '=IFERROR(VLOOKUP("s",Catalog,2,FALSE),99)'
+    sheet['A2'] = '=VLOOKUP("missing",Catalog,2,FALSE)'
+    expected = {'Sheet!A1': 4, 'Sheet!A2': {'excel_error': '#N/A'}}
+    source = tmp_path / 'named-lookup.xlsx'
+    book.save(source)
+    book.close()
+    actual, trace = read_source(source, list(expected), complete_arrays=True)
+    assert {address: observed(value) for address, value in actual.items()} == expected
+    assert capability_report(source, targets=list(expected))['backends']['rust_generic']['selected_targets']['supported'] == 2
+    assert all(cell['address'] != 'Sheet!F2' for cell in trace['cells'])
+    if missing_result:
+        trace['cells'] = [cell for cell in trace['cells'] if cell['address'] != 'Sheet!F1']
+    raw = {cell['address']: cell['value'] for cell in trace['cells'] if cell['role'] == 'source_value'}
+    plan = standalone_plan(trace, raw)
+    programs = source_programs(trace)
+    rust_probe(trace, programs, list(expected), tmp_path / 'rust', semantic_plan=plan)
+    if not missing_result:
+        python = run_standalone(source, plan, trace, programs, raw, expected, 'base', tmp_path)
+        assert python['targets'] == expected
+        execute(tmp_path, expected)
+    else:
+        source.unlink()
+        result = subprocess.run(['cargo', 'run', '--locked', '--quiet', '--', 'requests/0.json'],
+                                cwd=tmp_path / 'rust', capture_output=True, text=True, check=False)
+        assert result.returncode == 1 and 'tried to read sheet!F1' in result.stderr
+
+
+@pytest.mark.parametrize('engine', ['python', 'rust'])
+def test_exact_vlookup_scalar_table_uses_native_error_types(tmp_path, engine):
+    book = Workbook()
+    sheet = book.active
+    sheet['E1'] = 7
+    formulas = [
+        ('=VLOOKUP(7,7,1,FALSE)', '#N/A'),
+        ('=VLOOKUP("x",-7,1,FALSE)', '#N/A'),
+        ('=VLOOKUP("x",+7,1,FALSE)', '#N/A'),
+        ('=VLOOKUP("x",50%,1,FALSE)', '#N/A'),
+        ('=VLOOKUP("x",-50%,1,FALSE)', '#N/A'),
+        ('=VLOOKUP("x",7,99,FALSE)', '#N/A'),
+        ('=VLOOKUP("x","7",1,FALSE)', '#N/A'),
+        ('=VLOOKUP("x"," $2 ",1,FALSE)', '#N/A'),
+        ('=VLOOKUP("x","2,000",1,FALSE)', '#N/A'),
+        ('=VLOOKUP("x",TRUE,1,FALSE)', '#N/A'),
+        ('=VLOOKUP("x",,1,FALSE)', '#N/A'),
+        ('=VLOOKUP("x","y",1,FALSE)', '#VALUE!'),
+        ('=VLOOKUP("x","1,00",1,FALSE)', '#VALUE!'),
+        ('=VLOOKUP("x","",1,FALSE)', '#VALUE!'),
+        ('=VLOOKUP("x","７",1,FALSE)', '#VALUE!'),
+        ('=VLOOKUP("x",#DIV/0!,99,FALSE)', '#DIV/0!'),
+        ('=VLOOKUP("x",7,#DIV/0!,FALSE)', '#DIV/0!'),
+        ('=VLOOKUP("x",7,"x",FALSE)', '#VALUE!'),
+        ('=VLOOKUP("x",7,1,"x")', '#VALUE!'),
+        ('=VLOOKUP(7,E1,1,FALSE)', 7),
+        ('=VLOOKUP(7,{7},1,FALSE)', 7),
+        ('=VLOOKUP(-7,{-7,5},2,FALSE)', 5),
+    ]
+    for row, (formula, _) in enumerate(formulas, 1):
+        sheet.cell(row, 1, formula)
+    sheet['B1'], sheet['B2'] = '=VLOOKUP("x",1+6,1,FALSE)', '=VLOOKUP("x",+E1,1,FALSE)'
+    expected = {f'Sheet!A{row}': {'excel_error': value} if isinstance(value, str) else value
+                for row, (_, value) in enumerate(formulas, 1)}
+    if engine == 'rust':
+        generate(tmp_path, book, list(expected))
+        execute(tmp_path, expected)
+    else:
+        source = tmp_path / 'scalar-table.xlsx'
+        book.save(source)
+        book.close()
+        assert capability_report(source, targets=list(expected))['backends']['rust_generic']['selected_targets']['supported'] == len(expected)
+        assert capability_report(source, targets=['Sheet!B1', 'Sheet!B2'])['backends']['rust_generic']['selected_targets']['unsupported'] == 2
+        actual, trace = read_source(source, list(expected), complete_arrays=True)
+        raw = {cell['address']: cell['value'] for cell in trace['cells'] if cell['role'] == 'source_value'}
+        plan = standalone_plan(trace, raw)
+        python = run_standalone(source, plan, trace, source_programs(trace), raw, expected, 'base', tmp_path)
+        assert ({address: observed(value) for address, value in actual.items()}, python['targets']) == (expected, expected)
+
+
+def test_countif_keeps_explicit_empty_condition(tmp_path):
+    book = Workbook()
+    sheet = book.active
+    for row, value in enumerate((0, None, '=""', '#N/A', '#N/A', False, '0x', 9), 1):
+        sheet.cell(row, 1, value)
+    sheet['A5'].data_type = 's'
+    cases = [('', 1), ('0', 1), ('B1', 1), ('""', 2), ('"="', 1), ('"#N/A"', 1), ('#N/A', 1)]
+    expected = {}
+    for row, (criterion, value) in enumerate(cases, 1):
+        sheet.cell(row, 3, f'=COUNTIF(A1:A8,{criterion})')
+        expected[f'Sheet!C{row}'] = value
+    for row, formula, count in ((1, '=COUNTIF(A1:A8)', 1), (2, '=COUNTIF(A1:A8,0,)', 3)):
+        address = f'Sheet!D{row}'
+        sheet[address.split('!')[1]] = formula
+        with pytest.raises(ValueError, match=f'unsupported function or arity: COUNTIF/{count}'):
+            formula_program(formula, address, projection=False)
+    source = tmp_path / 'criteria.xlsx'
+    book.save(source)
+    book.close()
+    actual, trace = read_source(source, expected, complete_arrays=True)
+    assert actual == expected
+    rust = capability_report(source, targets=list(expected))['backends']['rust_generic']['selected_targets']
+    assert rust['supported'] == len(expected)
+    invalid, _ = read_source(source, ['Sheet!D1', 'Sheet!D2'])
+    assert all(observed(value) == {'excel_error': '#VALUE!'} for value in invalid.values())
+    raw = {cell['address']: cell['value'] for cell in trace['cells'] if cell['role'] == 'source_value'}
+    plan, programs = standalone_plan(trace, raw), source_programs(trace)
+    rust_probe(trace, programs, list(expected), tmp_path / 'rust', semantic_plan=plan)
+    python = run_standalone(source, plan, trace, programs, raw, expected, 'base', tmp_path)
+    assert python['targets'] == expected
+    execute(tmp_path, expected)
+
+
+@pytest.mark.parametrize('missing_result', [False, True])
+def test_exact_vlookup_direct_table_keeps_only_active_bindings(tmp_path, missing_result):
+    book = Workbook()
+    sheet = book.active
+    for row, key in enumerate(('#DIV/0!', None, 'b', False, 0, '=""'), 1):
+        sheet.cell(row, 1, key)
+        sheet.cell(row, 2, row * 10 if row == 3 else '=100+3')
+    sheet['D1'] = '=IFERROR(VLOOKUP("b",A1:B6,2,FALSE),99)'
+    sheet['D2'] = '=IFERROR(_xlfn.IFNA(VLOOKUP("b",A1:B6,99,FALSE),222),111)'
+    sheet['D3'] = '=IFERROR(_xlfn.IFNA(VLOOKUP("missing",A1:B6,99,FALSE),222),111)'
+    sheet['C8'] = 0
+    sheet['D4'] = '=VLOOKUP("b",A1:B6,2,C8)'
+    sheet['D5'] = '=VLOOKUP("b",A1:B6,2,C9)'
+    sheet['E1'] = '=100+3'
+    sheet['F1'] = '=_xlfn.IFNA(VLOOKUP(#N/A,E1,1,FALSE),88)'
+    sheet['J4'], sheet['J5'], sheet['J6'] = 'x', 'X', 'missing'
+    sheet['K4'], sheet['K5'], sheet['M4'], sheet['M5'] = 40, 50, 100, 200
+    sheet['M3'] = False
+    sheet['Q4'] = '=VLOOKUP("x",J4:L5,2,$M$3)+M4'
+    sheet['Q5'] = '=VLOOKUP("x",J5:L6,2,$M$3)+M5'
+    expected = {'Sheet!D1': 30, 'Sheet!D2': 111, 'Sheet!D3': 222, 'Sheet!D4': 30, 'Sheet!D5': 30,
+                'Sheet!F1': 88, 'Sheet!Q4': 140, 'Sheet!Q5': 250}
+    source = tmp_path / 'direct-lookup.xlsx'
+    book.save(source)
+    book.close()
+    actual, trace = read_source(source, expected, complete_arrays=True)
+    assert actual == expected
+    assert all(cell['address'] not in {'Sheet!B6', 'Sheet!E1'} for cell in trace['cells'])
+    if missing_result:
+        trace['cells'] = [cell for cell in trace['cells'] if cell['address'] != 'Sheet!B3']
+    raw = {cell['address']: cell['value'] for cell in trace['cells'] if cell['role'] == 'source_value'}
+    plan, programs = standalone_plan(trace, raw), source_programs(trace)
+    if missing_result:
+        with pytest.raises(AssertionError, match='worksheet coordinate is missing or ambiguous: sheet, row 3, column 2'):
+            run_standalone(source, plan, trace, programs, raw, expected, 'base', tmp_path)
+    else:
+        rust_probe(trace, programs, list(expected), tmp_path / 'rust', semantic_plan=plan)
+        python = run_standalone(source, plan, trace, programs, raw, expected, 'base', tmp_path)
+        assert python['targets'] == expected
+        execute(tmp_path, expected)
+
+
+def test_partial_direct_table_does_not_allow_approximate_vlookup(tmp_path):
+    book = Workbook()
+    sheet = book.active
+    sheet['A1'], sheet['A2'], sheet['A3'] = 1, 2, 3
+    sheet['B1'], sheet['B2'], sheet['B3'], sheet['C1'] = 10, 20, 30, True
+    sheet['D1'] = '=IFERROR(VLOOKUP(2,A1:B3,2,C1),99)'
+    source = tmp_path / 'approximate-lookup.xlsx'
+    book.save(source)
+    book.close()
+    targets = ['Sheet!D1']
+    actual, trace = read_source(source, targets, complete_arrays=True)
+    assert actual == {'Sheet!D1': 20}
+    raw = {cell['address']: cell['value'] for cell in trace['cells'] if cell['role'] == 'source_value'}
+    plan, programs = standalone_plan(trace, raw), source_programs(trace)
+    with pytest.raises(AssertionError, match='partially bound worksheet lookup table requires exact VLOOKUP mode'):
+        run_standalone(source, plan, trace, programs, raw, targets, 'base', tmp_path)
+
+
+def test_exact_vlookup_checks_numeric_column_bounds_after_matching(tmp_path):
+    book = Workbook()
+    sheet = book.active
+    sheet['A1'], sheet['B1'] = 's', '=1/0'
+    formulas = (
+        ('=VLOOKUP("missing",A1:B1,3,FALSE)', '#N/A'),
+        ('=VLOOKUP("s",A1:B1,3,FALSE)', '#REF!'),
+        ('=VLOOKUP("missing",{"s",1},3,FALSE)', '#N/A'),
+        ('=VLOOKUP("s",{"s",1},3,FALSE)', '#REF!'),
+        ('=VLOOKUP("missing",A1:B1,0,FALSE)', '#N/A'),
+        ('=VLOOKUP("s",A1:B1,-1,FALSE)', '#VALUE!'),
+        ('=VLOOKUP("missing",{"s",1},0.9,FALSE)', '#N/A'),
+        ('=VLOOKUP("s",{"s",1},0.9,FALSE)', '#VALUE!'),
+        ('=VLOOKUP("missing",A1:B1,"x",FALSE)', '#VALUE!'),
+        ('=VLOOKUP("missing",A1:B1,#DIV/0!,FALSE)', '#DIV/0!'),
+        ('=VLOOKUP(#DIV/0!,A1:B1,3,FALSE)', '#DIV/0!'),
+    )
+    for row, (formula, _) in enumerate(formulas, 1):
+        sheet.cell(row, 3, formula)
+    expected = {f'Sheet!C{row}': {'excel_error': error} for row, (_, error) in enumerate(formulas, 1)}
+    generate(tmp_path, book, list(expected))
+    execute(tmp_path, expected)
+
+
+@pytest.mark.parametrize('engine', ['python', 'rust'])
+def test_exact_vlookup_preserves_blank_column_operand_origin(tmp_path, engine):
+    book = Workbook()
+    sheet = book.active
+    sheet['A1'], sheet['A2'], sheet['B1'], sheet['B2'] = 's', 'other', 4, 7
+    sheet['H2'] = '=""'
+    book.defined_names.add(DefinedName('Catalog', attr_text='Sheet!$A$1:$B$2'))
+    expected = {}
+    for table in ('$A$1:$B$2', 'Catalog', '{"s",4;"other",7}'):
+        for column, hit, miss in (('', '#VALUE!', '#N/A'), ('H1', '#VALUE!', '#N/A'), ('H2', '#REF!', '#N/A'),
+                                  ('""', '#VALUE!', '#VALUE!'), ('0', '#VALUE!', '#N/A'),
+                                  ('#DIV/0!', '#DIV/0!', '#DIV/0!')):
+            for key, error in (('s', hit), ('missing', miss)):
+                row = len(expected) + 1
+                sheet.cell(row, 4, f'=VLOOKUP("{key}",{table},{column},FALSE)')
+                expected[f'Sheet!D{row}'] = {'excel_error': error}
+    if engine == 'rust':
+        generate(tmp_path, book, list(expected))
+        execute(tmp_path, expected)
+    else:
+        source = tmp_path / 'column-origin.xlsx'
+        book.save(source)
+        book.close()
+        actual, trace = read_source(source, expected, complete_arrays=True)
+        raw = {cell['address']: cell['value'] for cell in trace['cells'] if cell['role'] == 'source_value'}
+        plan, programs = standalone_plan(trace, raw), source_programs(trace)
+        python = run_standalone(source, plan, trace, programs, raw, expected, 'base', tmp_path)
+        assert ({address: observed(value) for address, value in actual.items()}, python['targets']) == (expected, expected)
+
+
+@pytest.mark.parametrize('engine', ['python', 'rust'])
+@pytest.mark.parametrize(('flag', 'column_value'), [(True, '=""'), (False, '=""'), (True, 2)])
+def test_exact_vlookup_column_follows_the_selected_if_branch(tmp_path, engine, flag, column_value):
+    book = Workbook()
+    sheet = book.active
+    sheet['A1'], sheet['A2'], sheet['B1'], sheet['B2'] = 's', 'other', 4, 7
+    sheet['H1'], sheet['H3'], sheet['H4'] = column_value, flag, '=1/0'
+    na, invalid, bad_column = '#N/A', '#VALUE!', '#REF!'
+    hit = 4 if column_value == 2 else bad_column
+    cases = [
+        ('IF(H3,H1,"")', (hit, na) if flag else (invalid, invalid)),
+        ('IF(H3,"",H1)', (invalid, invalid) if flag else (hit, na)),
+        ('IF(TRUE,IF(H3,IF(FALSE,2,H1),""),H4)', (hit, na) if flag else (invalid, invalid)),
+        ('IF(H3,H5,2)', (invalid, na) if flag else (4, na)),
+        ('IF(H3,H1&"",2)', (4, na) if column_value == 2 or not flag else (invalid, invalid)),
+        ('IF(TRUE,IFERROR(H1,2),H4)', (4, na) if column_value == 2 else (invalid, invalid)),
+        ('IFERROR(#DIV/0!,H1)', (4, na) if column_value == 2 else (invalid, invalid)),
+        ('IF(TRUE,_xlfn.IFNA(#N/A,H1),H4)', (4, na) if column_value == 2 else (invalid, invalid)),
+        ('IF(H3,INDEX({"","x"},1,1),2)', (invalid, invalid) if flag else (4, na)),
+        ('IF(#DIV/0!,H4,2)', ('#DIV/0!', '#DIV/0!')),
+    ]
+    expected = {}
+    for column, pair in cases:
+        for key, value in zip(('s', 'missing'), pair, strict=True):
+            row = len(expected) + 1
+            sheet.cell(row, 4, f'=VLOOKUP("{key}",$A$1:$B$2,{column},FALSE)')
+            expected[f'Sheet!D{row}'] = {'excel_error': value} if isinstance(value, str) else value
+    if engine == 'rust':
+        generate(tmp_path, book, list(expected))
+        execute(tmp_path, expected)
+    else:
+        path = tmp_path / 'composed-column.xlsx'
+        book.save(path)
+        book.close()
+        actual, trace = read_source(path, expected, complete_arrays=True)
+        assert all(cell['address'] != 'Sheet!H4' for cell in trace['cells'])
+        raw = {cell['address']: cell['value'] for cell in trace['cells'] if cell['role'] == 'source_value'}
+        plan, programs = standalone_plan(trace, raw), source_programs(trace)
+        python = run_standalone(path, plan, trace, programs, raw, expected, 'base', tmp_path)
+        assert ({address: observed(value) for address, value in actual.items()}, python['targets']) == (expected, expected)
+
+
+@pytest.mark.parametrize('table', ['A1:B2', 'Catalog'])
+@pytest.mark.parametrize(('feedback', 'key'), [('A2', 's'), ('B2', 's'), ('A2', 'missing')])
+def test_exact_vlookup_reads_only_the_active_key_prefix_and_return(tmp_path, table, feedback, key):
+    book = Workbook()
+    sheet = book.active
+    sheet['A1'], sheet['A2'], sheet['B1'], sheet['B2'] = 's', 'other', 4, 7
+    sheet[feedback] = '=D1+1'
+    sheet['D1'] = f'=VLOOKUP("{key}",{table},2,FALSE)'
+    book.defined_names.add(DefinedName('Catalog', attr_text='Sheet!$A$1:$B$2'))
+    expected = {'Sheet!D1': 4, f'Sheet!{feedback}': 5}
+    source = tmp_path / 'lookup-feedback.xlsx'
+    book.save(source)
+    book.close()
+    if key == 'missing':
+        with pytest.raises(ValueError, match='active formula cycle'):
+            read_source(source, expected, complete_arrays=True)
+        return
+    actual, trace = read_source(source, expected, complete_arrays=True)
+    assert actual == expected
+    raw = {cell['address']: cell['value'] for cell in trace['cells'] if cell['role'] == 'source_value'}
+    plan, programs = standalone_plan(trace, raw), source_programs(trace)
+    rust_probe(trace, programs, list(expected), tmp_path / 'rust', semantic_plan=plan)
+    python = run_standalone(source, plan, trace, programs, raw, expected, 'base', tmp_path)
+    assert python['targets'] == expected
+    execute(tmp_path, expected)
+
+
+def test_long_exact_match_and_countif_ranges_share_the_rust_load(tmp_path):
+    book = Workbook()
+    sheet = book.active
+    for row in range(1, 71):
+        sheet.cell(row, 1, '㎏' if row < 70 else 'kg')
+    sheet['B1'] = '=MATCH("kg",A1:A70,0)'
+    sheet['B2'] = '=COUNTIF(A1:A70,"kg")'
+    expected = {'Sheet!B1': 70, 'Sheet!B2': 70}
+    code = generate(tmp_path, book, list(expected))
+    assert code.count('&load_range(') == 2
+    execute(tmp_path, expected)
+
+
+@pytest.mark.parametrize(('formula', 'version', 'diagnostic'), [
+    ('=LEN("😀")', 3, 'LEN does not support workbook compatibility version 3 at sheet!B1'),
+    ('=SEARCH("x","😀x")', None, 'SEARCH does not support workbook compatibility version None at sheet!B1'),
+    ('=UPPER(A1)', 1, 'UPPER has no verified portable casing for U+03B1 at sheet!B1'),
+    ('=VLOOKUP("x",{"x",1},2)', 1, 'Rust VLOOKUP requires exact mode at sheet!B1'),
+])
+def test_text_blockers_cannot_be_swallowed_by_iferror(tmp_path, formula, version, diagnostic):
+    if not shutil.which('cargo'):
+        pytest.skip('Requires Cargo to build the generated standalone model')
+    book = Workbook()
+    sheet = book.active
+    sheet['A1'], sheet['B1'] = 'a', f'=IFERROR({formula[1:]},99)'
+    path = tmp_path / 'source.xlsx'
+    book.save(path)
+    book.close()
+    targets = ['Sheet!B1']
+    _, trace = read_source(path, targets, complete_arrays=True)
+    path.unlink()
+    if formula == '=UPPER(A1)':
+        next(cell for cell in trace['cells'] if cell['address'] == 'Sheet!A1')['value'] = 'α'
+    trace['text_compatibility_version'] = version
+    rust_probe(trace, source_programs(trace), targets, tmp_path / 'rust')
     result = subprocess.run(['cargo', 'run', '--locked', '--quiet', '--', 'requests/0.json'],
                             cwd=tmp_path / 'rust', capture_output=True, text=True, check=False)
-    assert result.returncode == 1 and message in result.stderr
+    assert result.returncode == 1 and diagnostic in result.stderr
 
 
 def test_sparse_whole_column_count_and_rows_geometry(tmp_path):
@@ -426,18 +857,13 @@ def test_array_members_and_dynamic_ranges_use_bound_values(tmp_path, changed):
     execute(tmp_path, expected)
 
 
-def test_countif_rejects_unavailable_text_ordering(tmp_path):
-    if not shutil.which("cargo"):
-        pytest.skip("Requires Cargo to build the generated standalone model")
+def test_countif_uses_excel_text_ordering(tmp_path):
     book = Workbook()
     sheet = book.active
     sheet["A1"], sheet["A2"] = "Apple", "Cranberry"
     sheet["B1"] = '=COUNTIF(A1:A2,">Banana")'
     generate(tmp_path, book, ["Sheet!B1"])
-    result = subprocess.run(["cargo", "run", "--locked", "--quiet", "--", "requests/0.json"],
-                            cwd=tmp_path / "rust", capture_output=True, text=True, check=False)
-    assert result.returncode == 1
-    assert "requires a plain ASCII equality criterion" in result.stderr
+    execute(tmp_path, {'Sheet!B1': 1})
 
 
 @pytest.mark.parametrize(("formula", "unbound", "diagnostic"), [

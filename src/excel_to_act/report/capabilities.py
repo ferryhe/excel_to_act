@@ -17,10 +17,10 @@ from excel_to_act.references import (
     a1_columns, a1_reference, a1_rows, geometry_operands, static_name_definition,
     workbook_table_column, workbook_tables,
 )
-from excel_to_act.schemas.step3_ontology import TEXT_ARITY
 from excel_to_act.steps.step3.calculation import CalculationBlocked, ExcelError, _Parser
 from excel_to_act.steps.step3.operators import (
-    DATE_FUNCTIONS, ERROR_HANDLERS, FINITE_BINARY, FINITE_UNARY, finite_scalar_call, materializes_scalar_formula,
+    DATE_FUNCTIONS, ERROR_HANDLERS, FINITE_BINARY, FINITE_UNARY, VERSIONED_TEXT_FUNCTIONS,
+    finite_scalar_call, materializes_scalar_formula,
     reference_sum, reference_sumproduct, rust_geometry_form, rust_range_call, valid_call_arguments,
 )
 from excel_to_act.steps.step3.workflow import _scc
@@ -28,7 +28,8 @@ from excel_to_act.steps.step4.exact_case_schedule import is_vector
 from excel_to_act.steps.step4.gpu_program import _CUDA_ARITHMETIC, _CUDA_UNARY
 from excel_to_act.steps.step4.modular_compiler import _CALLS, CONDITIONAL_AGGREGATES, criteria_range_operand
 from excel_to_act.steps.step4.modular_runtime import (
-    _CRITERION_ERRORS, _aggregate_text_number, _criterion_number, _excel_text, count_argument, if_condition, iso_date_serial,
+    CalculationBlocked as RuntimeCalculationBlocked,
+    _aggregate_text_number, _excel_case, _excel_text, count_argument, if_condition, iso_date_serial, vlookup_mode,
 )
 
 
@@ -41,9 +42,11 @@ _LIMITS = {
         "MAX of a bounded range, SUMPRODUCT of two direct rectangles, scalar INDEX of an array constant, "
         "numeric YEAR/DAY/DATE in the workbook's date system, and ROWS of direct ranges. "
         "COUNT and COUNTIF can read sparse worksheet columns. COUNT can also read a bound OFFSET window. "
-        "COUNTIF supports typed criteria, numeric "
-        "comparisons and plain ASCII text equality. OFFSET and dynamic range endpoints require bound worksheet coordinates. "
-        "MATCH requires explicit mode 0 and a bounded row or column, with plain ASCII for text lookups. "
+        "Ordinary comparison, COUNTIF, exact text lookups, and EXACT use the measured English Excel rules. "
+        "MATCH requires literal mode 0 and a bounded row or column. VLOOKUP requires exact mode and a bounded table. "
+        "In exact VLOOKUP, scalar literals return the measured Excel errors and named tables read only the active cells. "
+        "LEN, LENB, SEARCH, SEARCHB, UPPER and LOWER cover the measured English behavior, with compatibility versions 1 and 2 for LEN and SEARCH. "
+        "OFFSET and dynamic range endpoints require bound worksheet coordinates. "
         "Date text, formatted computed text in COUNT, and text-to-number coercion in scalar arithmetic are outside this subset."
     ),
     "python_selector": "Requires a bounded integer selector used by the selected outputs, static numeric tables and finite numeric results.",
@@ -67,16 +70,6 @@ _SPILL_SUFFIX = "[__excel_to_act_spill__]"
 _SPILL = re.compile(r'''"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\]|(?P<cell>(?<![\w.$])\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6})\#(?![\w.])''', re.IGNORECASE)
 _NEGATE_COMPARE = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "=": "<>", "<>": "="}
 _SWAP_COMPARE = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "=": "=", "<>": "<>"}
-
-
-def _rust_countif_criterion(criterion):
-    prefix = next((op for op in ("<=", ">=", "<>", "<", ">", "=") if criterion.startswith(op)), "")
-    operand = criterion[len(prefix):]
-    if not operand or _criterion_number(operand) is not None or operand.upper() in ("TRUE", "FALSE", *_CRITERION_ERRORS):
-        return "typed"
-    if prefix in ("", "=", "<>") and operand.isascii() and not any(c in operand for c in "*?~"):
-        return "text"
-    return "unsupported"
 
 
 def _key(ref):
@@ -381,15 +374,6 @@ class _Scan:
                 for row in rows[bisect_left(rows, area.min_row):bisect_right(rows, area.max_row)]:
                     yield sheet, row, col
 
-    def ascii_text_range_status(self, area):
-        unknown = False
-        for key in self.populated(area):
-            item = self.static_cell_operand(key)
-            if isinstance(item, str) and not item.isascii():
-                return 2
-            unknown |= item is _UNKNOWN_VALUE
-        return int(unknown)
-
     def range_types(self, area):
         if area not in self.range_facts:
             cells = list(self.populated(area))
@@ -576,8 +560,9 @@ class _Scan:
                     gap((_PY,), "unsupported_operation", op, "No modular Python implementation.")
                 elif not valid_call_arguments(op, len(args)):
                     gap((_PY,), "unsupported_arguments", op, "Argument count is outside the modular Python contract.")
-                if op.lower() in TEXT_ARITY and not op.endswith("B") and self.book.text_compatibility_version not in (1, 2):
-                    gap((_PY,), "unknown_text_version", op, "Workbook text compatibility version is unsupported.", 1)
+                if op in VERSIONED_TEXT_FUNCTIONS and self.book.text_compatibility_version not in (1, 2):
+                    backends = (_PY, _RUST) if op != "FIND" else (_PY,)
+                    gap(backends, "unknown_text_version", op, "Workbook text compatibility version is unsupported.", 1)
                 if op in {"INDIRECT", "OFFSET"}:
                     gap((_PY,), "dynamic_reference", op, "Reference selection requires bound inputs, coordinates and case evidence.", 1)
                 product = reference_sumproduct(op, args)
@@ -595,41 +580,26 @@ class _Scan:
                     reason = {
                         "MATCH": "Rust MATCH requires literal mode 0 and a direct bounded row or column.",
                         "ROWS": "Rust ROWS requires a direct worksheet range.",
+                        "VLOOKUP": "Rust VLOOKUP requires a bounded worksheet table or rectangular array constant.",
                     }.get(op, "This function or argument form is outside the generic Rust subset.")
                     gap((_RUST,), "unsupported_operation", op, reason)
                 if op == "OFFSET" and rust_range:
                     gap((_RUST,), "dynamic_reference", op, "Verify the selected coordinates in the frozen case.", 1)
-                if op == "COUNTIF" and rust_range:
-                    criterion = self.static_operand(args[1])
-                    if criterion is _UNKNOWN_VALUE:
-                        gap((_RUST,), "criteria_unverified", op, "Verify the computed COUNTIF criterion in the frozen case.", 1)
-                    elif isinstance(criterion, str):
-                        mode = _rust_countif_criterion(criterion)
-                        if mode == "unsupported":
-                            gap((_RUST,), "unsupported_context", op,
-                                "Rust COUNTIF requires plain ASCII text equality or a supported typed comparison.")
-                        elif mode == "text":
-                            text_status = self.ascii_text_range_status(args[0][1])
-                            if text_status == 2:
-                                gap((_RUST,), "unsupported_context", op,
-                                    "Rust COUNTIF text criteria require plain ASCII text in the worksheet range.")
-                            elif text_status == 1:
-                                gap((_RUST,), "text_operand_unverified", op,
-                                    "Verify that computed values in the COUNTIF range fit Rust's plain ASCII text rules.", 1)
-                if op == "MATCH" and finite:
-                    needle = self.static_operand(args[0])
-                    text_status = int(needle is _UNKNOWN_VALUE)
-                    if isinstance(needle, str):
-                        if not needle.isascii() or any(mark in needle for mark in "*?~"):
-                            text_status = 2
-                        else:
-                            text_status = self.ascii_text_range_status(args[1][1])
-                    if text_status == 2:
-                        gap((_RUST,), "unsupported_context", op,
-                            "Rust exact MATCH supports plain ASCII text. Unicode and wildcard matching are limited to Python.")
-                    elif text_status == 1:
-                        gap((_RUST,), "text_operand_unverified", op,
-                            "Verify the computed lookup value and range fit Rust's plain ASCII text rules.", 1)
+                if op == "VLOOKUP" and rust_range:
+                    mode = self.static_operand(args[3]) if len(args) == 4 else True
+                    if mode in (_UNKNOWN_VALUE, _NON_TEXT):
+                        gap((_RUST,), "lookup_mode_unverified", op, "Verify exact mode in the frozen case.", 1)
+                    elif vlookup_mode(None, None, None, mode) is True:
+                        gap((_RUST,), "unsupported_context", op, "Rust VLOOKUP requires exact mode.")
+                if op in {"UPPER", "LOWER"} and finite:
+                    operand = self.static_operand(args[0])
+                    if operand is _UNKNOWN_VALUE:
+                        gap((_PY, _RUST), "text_operand_unverified", op, "Verify the computed text fits the measured casing rules.", 1)
+                    elif isinstance(operand, str):
+                        try:
+                            _excel_case(op, operand)
+                        except RuntimeCalculationBlocked as exc:
+                            gap((_PY, _RUST), "unsupported_context", op, str(exc))
                 if op in DATE_FUNCTIONS and finite:
                     operands = tuple(map(self.static_operand, args))
                     if any(isinstance(item, str) and ("," in item or iso_date_serial(item, self.book.epoch) != item)
@@ -650,6 +620,7 @@ class _Scan:
                     if op == "COUNT":
                         limited = self.arithmetic_text_limits(range_arguments=args)
                     elif op == "MATCH":
+                        needle = self.static_operand(args[0])
                         lookup = () if isinstance(needle, ExcelError) else args[1:2]
                         limited = self.arithmetic_text_limits(args[:1], lookup)
                     else:
@@ -701,7 +672,7 @@ class _Scan:
                     elif product or finite and (op in {"ROWS", "COUNT"} or op == "MATCH" and i == 1
                                                 or op == "IF" and i > 0 and _RUST in accepts_range):
                         allow = (_RUST,)
-                    elif rust_range and i == 0:
+                    elif rust_range and i == (1 if op == "VLOOKUP" else 0):
                         allow = (_RUST,)
                     if finite and (op == "COUNT" or op == "IF" and i > 0 and _PY in accepts_range):
                         allow += (_PY,)
@@ -772,7 +743,8 @@ class _Scan:
                         precedents[area[0]] = precedents.get(area[0], False) or not guarded
                     if area[0].single:
                         self.check_type(self.cell_type(_key(area[0])), "name", gap, (_RUST,))
-                    else:
+                    elif not (parent == "VLOOKUP" and index == 1 and _RUST in accepts_range
+                              and rust_geometry_form(("reference", area[0]))):
                         gap((_RUST,), "unsupported_shape", "name", "Generic Rust requires a scalar name binding.")
                 elif not definition:
                     gap(("all",), "missing_input", "name", "The defined name is unavailable in this workbook.", 1)

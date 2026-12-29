@@ -64,6 +64,62 @@ def test_rust_lowering_preserves_step3_excel_error_literals():
     assert rust_project._expression(program, str, str) == 'Error("#N/A")'
 
 
+def test_reviewed_rust_cases_use_bound_text_compatibility(tmp_path):
+    if not shutil.which('cargo'):
+        pytest.skip('Requires Cargo to build the generated standalone model')
+    plan = {'order': ['result'], 'recurrences': []}
+    layout = {'raw_bindings': [], 'target_bindings': {'Result': 'result'}, 'text_compatibility_version': 2}
+    cases = []
+    for i, (case_id, version) in enumerate((('layout', {}), ('variant', {'text_compatibility_version': 1}))):
+        request = {'input_overrides': [], 'case': i}
+        cases.append({'id': case_id, 'trace': {'edges': [], 'cells': []}, 'raw_request': request,
+                      'request': json.dumps(request).encode(), 'metadata': {
+                          'formula_cells': [{'address': 'model!B1', 'variable_id': 'result',
+                                             'role': 'ordinary_formula', 'indices': []}],
+                          'named_bindings': {}, 'fixed_raw_bindings': [], **version}})
+    programs = {'model!B1': ('call', 'LEN', [('literal', '😀')])}
+    project = tmp_path / 'rust'
+    rust_project.write_project(project, plan, layout, cases, programs)
+    for index, expected in enumerate((1, 2)):
+        result = subprocess.check_output(['cargo', 'run', '--locked', '--quiet', '--', f'requests/{index}.json'],
+                                         cwd=project)
+        assert json.loads(result)['targets'] == {'Result': expected}
+
+
+def test_reviewed_rust_named_table_uses_each_cases_captured_cells(tmp_path):
+    if not shutil.which('cargo'):
+        pytest.skip('Requires Cargo to build the generated standalone model')
+    plan = {'order': ['result'], 'recurrences': []}
+    layout = {'raw_bindings': [{'address': f'sheet!{cell}', 'variable_id': cell, 'indices': []}
+                               for cell in ('A1', 'E1', 'E2', 'F1', 'F2')],
+              'target_bindings': {'Result': 'result'}}
+    table = {'kind': 'table', 'row_count': 2, 'column_count': 2, 'columns': {
+        str(col): [{'variable_id': f'{letter}{row}', 'indices': []} for row in (1, 2)]
+        for col, letter in ((1, 'E'), (2, 'F'))}}
+    formula = {'address': 'sheet!B1', 'variable_id': 'result', 'role': 'ordinary_formula', 'indices': []}
+    steps = [{'loop_axis': None, 'nodes': [{'snapshot': False, 'families': [('lookup', [{**formula, 'group': 0}])]}]}]
+    cases = []
+    for case_id, key, captured in (('saved', 's', {'F1': 4}), ('changed', 'x', {'F2': 7}), ('missing', 's', {})):
+        request = {'input_overrides': [], 'case': case_id}
+        raw = {'A1': key, 'E1': 's', 'E2': 'x', **captured}
+        trace = {'edges': [], 'cells': [{'address': f'Sheet!{cell}', 'role': 'source_value', 'value': value}
+                                       for cell, value in raw.items()]}
+        cases.append({'id': case_id, 'raw_request': request, 'request': json.dumps(request).encode(), 'trace': trace,
+                      'metadata': {'named_bindings': {'catalog': table}, 'fixed_raw_bindings': [],
+                                   'formula_cells': [formula], 'calculation_steps': steps}})
+    lookup = ('call', 'VLOOKUP', [('reference', CellRange('Sheet', 1, 1, 1, 1)), ('name', 'Catalog'),
+                                  ('literal', 2), ('literal', False)])
+    project = tmp_path / 'rust'
+    rust_project.write_project(project, plan, layout, cases, {'sheet!B1': lookup})
+    for index, expected in enumerate((4, 7, None)):
+        result = subprocess.run(['cargo', 'run', '--locked', '--quiet', '--', f'requests/{index}.json'], cwd=project,
+                                capture_output=True, text=True, check=False)
+        if expected is None:
+            assert result.returncode == 1 and 'tried to read sheet!F1' in result.stderr
+        else:
+            assert result.returncode == 0 and json.loads(result.stdout)['targets'] == {'Result': expected}
+
+
 def test_formal_rust_requires_sealed_schedule_only_for_new_variants(tmp_path):
     variant = {'variant_id': 'v0001', 'driver_sha256': 'a' * 64}
     files = {}

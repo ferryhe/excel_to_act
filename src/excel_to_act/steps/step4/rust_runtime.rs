@@ -77,7 +77,7 @@ fn unary(op: &str, value: Value) -> Value {
     }
 }
 
-fn compare(left: &Value, right: &Value) -> Ordering {
+fn compare(op: &str, left: &Value, right: &Value) -> Ordering {
     let rank = |value: &Value| match value {
         Blank | Number(_) => 0,
         #[cfg(/* text */ any())]
@@ -90,12 +90,12 @@ fn compare(left: &Value, right: &Value) -> Ordering {
         (Number(a), Number(b)) => a.partial_cmp(b).unwrap(),
         (Boolean(a), Boolean(b)) => a.cmp(b),
         #[cfg(/* text */ any())]
-        (Text(a), Text(b)) => a.to_lowercase().cmp(&b.to_lowercase()),
+        (Text(a), Text(b)) => compare_text(op, a, b),
         (Blank, Number(b)) => 0.0_f64.partial_cmp(b).unwrap(),
         (Blank, Boolean(b)) => false.cmp(b),
         #[cfg(/* text */ any())]
-        (Blank, Text(b)) => "".cmp(b),
-        (_, Blank) => compare(right, left).reverse(),
+        (Blank, Text(b)) => compare_text(op, "", b),
+        (_, Blank) => compare(op, right, left).reverse(),
         _ => rank(left).cmp(&rank(right)),
     }
 }
@@ -103,8 +103,11 @@ fn compare(left: &Value, right: &Value) -> Ordering {
 fn comparison(op: &str, left: Value, right: Value) -> Value {
     if matches!(left, Error(_)) { return left; }
     if matches!(right, Error(_)) { return right; }
-    let order = compare(&left, &right);
-    Boolean(match op {
+    Boolean(comparison_result(op, compare(op, &left, &right)))
+}
+
+fn comparison_result(op: &str, order: Ordering) -> bool {
+    match op {
         "=" => order.is_eq(),
         "<>" => !order.is_eq(),
         "<" => order.is_lt(),
@@ -112,7 +115,7 @@ fn comparison(op: &str, left: Value, right: Value) -> Value {
         ">" => order.is_gt(),
         ">=" => !order.is_lt(),
         _ => unreachable!(),
-    })
+    }
 }
 
 fn binary(op: &str, left: Value, right: Value) -> Value {

@@ -161,6 +161,7 @@ def test_named_key_indexes_are_local_and_leave_driver_written_keys_and_returns_l
     assert runtime.lookup_name(values, "labels") is labels
     assert runtime.lookup_name(values, "dynamic") == [1]
     table = runtime.lookup_name(values, "table")
+    assert table.index_keys
     assert runtime.vlookup(lambda: "age", lambda: table, lambda: 2, lambda: False) == 1
     values["answer"] = 2
     assert runtime.lookup_name(values, "dynamic") == [2]
@@ -169,6 +170,20 @@ def test_named_key_indexes_are_local_and_leave_driver_written_keys_and_returns_l
     changed = {"__names__": names, "raw.keys": ["term", "AGE", "age"], "answer": 3}
     runtime.prepare_lookup_cache(changed, [{"variable_id": "answer"}])
     assert runtime.match(lambda: "age", lambda: runtime.lookup_name(changed, "labels"), lambda: 0) == 2
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_exact_named_lookup_skips_keys_outside_the_captured_prefix(captured):
+    unavailable = ({"variable_id": "later", "indices": []} if captured else {"missing_address": "Sheet!A2"})
+    values = {"__names__": {"table": {"kind": "table", "row_count": 2, "column_count": 2, "columns": {
+        "1": [{"variable_id": "first", "indices": []}, unavailable],
+        "2": [{"variable_id": "returned", "indices": []}, {"missing_address": "Sheet!B2"}],
+    }}}, "first": "s", "returned": 4, "later": runtime.MissingSourceValue("Sheet!A2")}
+    runtime.prepare_lookup_cache(values, [])
+    table = runtime.lookup_name(values, "table")
+    assert runtime.vlookup(lambda: "s", lambda: table, lambda: 2, lambda: False) == 4
+    with pytest.raises(runtime.CalculationBlocked, match="Sheet!A2"):
+        runtime.vlookup(lambda: "missing", lambda: table, lambda: 2, lambda: False)
 
 
 def test_formula_reuse_requires_all_typed_scalar_reads_and_preserves_lazy_branches():

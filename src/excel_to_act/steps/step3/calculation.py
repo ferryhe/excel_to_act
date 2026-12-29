@@ -198,7 +198,8 @@ class _Parser:
                         continue
                     if next_token.type == "FUNC" and next_token.subtype == "CLOSE":
                         function = name.lower().removeprefix("_xlfn.")
-                        if self.tokens[self.position - 1].type == "SEP" and (function in TEXT_ARITY or function == "vlookup"):
+                        if self.tokens[self.position - 1].type == "SEP" and (
+                                function in TEXT_ARITY or function in {"vlookup", "countif"}):
                             args.append(("literal", None))
                         break
                     start = self.position
@@ -570,7 +571,7 @@ class FormulaEvaluator:
 
     def _evaluate(self, node: Any, sheet: str, owner: str, *, aggregate_operand: str | None = None,
                   criteria_operand: bool | Literal["COUNT"] = False, match_vector: bool = False,
-                  array_formula: bool = False) -> Any:
+                  array_formula: bool = False, lookup_column: bool = False) -> Any:
         kind = node[0]
         if kind == "literal":
             return node[1]
@@ -600,7 +601,8 @@ class FormulaEvaluator:
             return result
         if kind == "call":
             return self._call(node[1], node[2], sheet, owner, aggregate_operand=aggregate_operand,
-                              criteria_operand=criteria_operand, match_vector=match_vector, array_formula=array_formula)
+                              criteria_operand=criteria_operand, match_vector=match_vector, array_formula=array_formula,
+                              lookup_column=lookup_column)
         if kind == "unary":
             value = self._evaluate(node[2], sheet, owner, aggregate_operand=aggregate_operand,
                                    match_vector=match_vector, array_formula=array_formula)
@@ -681,7 +683,7 @@ class FormulaEvaluator:
 
     def _call(self, name: str, args: list[Any], sheet: str, owner: str, *, aggregate_operand: str | None,
               criteria_operand: bool | Literal["COUNT"] = False, match_vector: bool = False,
-              array_formula: bool = False) -> Any:
+              array_formula: bool = False, lookup_column: bool = False) -> Any:
         if name == "ROW" and not args:
             anchor = _parse_reference(owner, sheet)
             if not anchor:
@@ -779,7 +781,8 @@ class FormulaEvaluator:
                 index = 1 if selected else 2
                 return False if index == len(args) else self._evaluate(
                     args[index], sheet, owner, aggregate_operand=aggregate_operand,
-                    criteria_operand=criteria_operand, match_vector=match_vector, array_formula=array_formula)
+                    criteria_operand=criteria_operand, match_vector=match_vector, array_formula=array_formula,
+                    lookup_column=lookup_column)
 
             condition = self._evaluate(args[0], sheet, owner, aggregate_operand=aggregate_operand)
             if isinstance(condition, list) or isinstance(condition, CellRange) and not condition.single:
@@ -864,9 +867,11 @@ class FormulaEvaluator:
             if failed:
                 value = self._evaluate(args[1], sheet, owner, aggregate_operand=aggregate_operand,
                                        match_vector=match_vector, array_formula=array_formula)
+                if lookup_column:
+                    return self._scalar(value)
                 if collapse:
                     return self._aggregate_branch_value(value)
-            elif collapse:
+            elif collapse or lookup_column:
                 return tested
             if match_vector and isinstance(value, CellRange) and value.single:
                 value = self._scalar(value)
@@ -1091,28 +1096,32 @@ class FormulaEvaluator:
         return index + 1 if index is not None else ExcelError("#N/A")
 
     def _vlookup(self, args: list[Any], sheet: str, owner: str) -> Any:
-        from excel_to_act.steps.step4.modular_runtime import exact_match, exact_vlookup_column, vlookup_mode
+        from excel_to_act.steps.step4.modular_runtime import (
+            exact_match, exact_vlookup_column, exact_vlookup_scalar_error, vlookup_column_error, vlookup_mode,
+        )
 
         if len(args) not in {3, 4}:
             raise CalculationBlocked(f"VLOOKUP requires three or four arguments at {owner}")
         needle = self._scalar(self._evaluate(args[0], sheet, owner))
         table = self._evaluate(args[1], sheet, owner)
-        column_value = self._scalar(self._evaluate(args[2], sheet, owner))
+        column_operand = self._evaluate(args[2], sheet, owner, lookup_column=True)
+        column_value = self._scalar(column_operand)
         mode_value = self._scalar(self._evaluate(args[3], sheet, owner)) if len(args) == 4 else True
         approximate = vlookup_mode(needle, table, column_value, mode_value, ExcelError)
         if isinstance(approximate, ExcelError):
             return approximate
         exact = not approximate
         if exact:
-            column = exact_vlookup_column(column_value, ExcelError)
+            column_reference = isinstance(column_operand, CellRange) and column_operand.single
+            column = exact_vlookup_column(column_value, ExcelError, reference=column_reference)
             if isinstance(column, ExcelError):
                 return column
             if isinstance(table, list) and table and table[0]:
-                if column > len(table[0]):
-                    return ExcelError("#REF!")
                 selected = exact_match(needle, [row[0] for row in table], ExcelError)
                 if isinstance(selected, ExcelError):
                     return selected
+                if (error := vlookup_column_error(column, len(table[0]), ExcelError)) is not None:
+                    return error
                 result = table[selected - 1][column - 1]
                 return 0 if result is None else result
         else:
@@ -1120,20 +1129,27 @@ class FormulaEvaluator:
                 return ExcelError("#VALUE!")
             column = int(column_value)
         if not isinstance(table, CellRange):
+            if exact and (error := exact_vlookup_scalar_error(table, ExcelError)) is not None:
+                return error
             return ExcelError("#VALUE!")
         width = table.max_col - table.min_col + 1
-        if column < 1:
-            return ExcelError("#VALUE!")
-        if column > width:
-            return ExcelError("#REF!")
-        keys = [self.evaluate_cell(table.sheet, row, table.min_col, dependency=False)
-                for row in range(table.min_row, table.max_row + 1)]
+        column_error = vlookup_column_error(column, width, ExcelError)
+        if not exact and column_error is not None:
+            return column_error
+        keys = (self.evaluate_cell(table.sheet, row, table.min_col, dependency=False)
+                for row in range(table.min_row, table.max_row + 1))
         match_index: int | None = None
         if exact:
             selected = exact_match(needle, keys, ExcelError)
+            if column_error is not None:
+                end = table.min_row + selected - 1 if isinstance(selected, int) else table.max_row
+                key_column = CellRange(table.sheet, table.min_row, table.min_col, end, table.min_col)
+                self._record_edge(key_column.address, "range_read")
+                return selected if isinstance(selected, ExcelError) else column_error
             if isinstance(selected, int):
                 match_index = selected - 1
         else:
+            keys = list(keys)
             candidate_start = 0
             if (isinstance(needle, (int, float)) and keys and isinstance(keys[0], str)
                     and len(keys) > 1 and all(isinstance(key, (int, float)) for key in keys[1:])):

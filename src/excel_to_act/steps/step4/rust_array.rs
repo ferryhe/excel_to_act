@@ -27,6 +27,7 @@ fn array_binary(operator: &str, left: Matrix, right: Matrix) -> Matrix {
     }
     let height = left.shape.0.max(right.shape.0);
     let width = left.shape.1.max(right.shape.1);
+    let compare = matches!(operator, "=" | "<>" | "<" | "<=" | ">" | ">=");
     let mut values = Vec::with_capacity(height * width);
     for row in 0..height {
         for col in 0..width {
@@ -34,7 +35,9 @@ fn array_binary(operator: &str, left: Matrix, right: Matrix) -> Matrix {
                 || (right.shape.0 != 1 && row >= right.shape.0) || (right.shape.1 != 1 && col >= right.shape.1) {
                 values.push(Error("#N/A"));
             } else {
-                values.push(binary(operator, operand(left.broadcast(row, col)), operand(right.broadcast(row, col))));
+                let (a, b) = (left.broadcast(row, col), right.broadcast(row, col));
+                values.push(if compare { comparison(operator, a, b) }
+                            else { binary(operator, operand(a), operand(b)) });
             }
         }
     }
