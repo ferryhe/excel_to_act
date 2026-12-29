@@ -23,6 +23,7 @@ from .reference import EDITS, ROOT, original, sources
 
 ENTRY = perf_counter()
 ENGINES = ("project", *PINS)
+EXTRA = ("excel_grapher", "modelwright", "xl_translator")
 REPEATS = 6
 SPARSE_12 = ("Summary!B2", "Timeline!D2", "Rent Roll!AP14", "Cash Flow!B2")
 SAMPLE4_VBA_MARGIN = frozenset(f"Data!F{row}" for row in range(2, 10))
@@ -96,6 +97,14 @@ def evaluate(engine, model, path, targets, index, edit=None, *, mode="full", pha
             return {"excel_error": value.code} if isinstance(value, ExcelError) else value
         calls = {"evaluate_cell_calls": len(targets)}
         read_phase = "evaluation_read_seconds", perf_counter()
+    elif engine == "excel_grapher":
+        def read(addr):
+            return model.evaluate(addr, overrides={edit[0]: edit[1]} if edit else None)
+        calls = {"evaluate_calls": len(targets)}
+    elif engine in EXTRA:
+        raw = model({edit[0]: edit[1]} if edit else {})
+        read = raw.__getitem__
+        calls = {"calculate_calls": 1}
     elif engine == "pycel":
         registered = start
         if edit:
@@ -132,6 +141,8 @@ def evaluate(engine, model, path, targets, index, edit=None, *, mode="full", pha
             v = read(addr)
             if isinstance(v, date):
                 v = to_excel(v, MAC_EPOCH if index == 8 else WINDOWS_EPOCH)
+            if engine in EXTRA and type(v).__name__ in ("XlError", "XLError"):
+                v = {"excel_error": str(v)}
             values[addr] = normalize(v, engine)
         except Exception:
             values[addr] = None
@@ -191,7 +202,16 @@ def outcome(expected, values, stable, read_failures=(), *, unrun_vba=()):
 def worker(engine, path, index, mode="full", scope="all", repeat=REPEATS):
     work = path.parent.parent
     targets = list(SPARSE_12) if scope == "sparse" else json.loads((work / "targets.json").read_bytes())
-    load = setup(engine)
+    if engine in EXTRA:
+        from tempfile import TemporaryDirectory
+        from .extra_engines import prepare
+        # Generated Python is executable. Only process the frozen, cache-cleared fixtures.
+        with TemporaryDirectory() as tmp:
+            if path.read_bytes() != uncached(sources()[index - 1], Path(tmp)).read_bytes():
+                raise ValueError("Unexpected workbook bytes")
+        load = prepare(engine, targets, index)
+    else:
+        load = setup(engine)
     ready = perf_counter()
     rounds, phases = [], []
     for _ in range(repeat):
@@ -351,7 +371,7 @@ def paired_sample12(out, interpreter):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 5 and sys.argv[1] in ENGINES:
+    if len(sys.argv) >= 5 and sys.argv[1] in ENGINES + EXTRA:
         name, filename, number, dest, *options = sys.argv[1:]
         mode, scope, repeat = options or ("full", "all", REPEATS)
         try:
