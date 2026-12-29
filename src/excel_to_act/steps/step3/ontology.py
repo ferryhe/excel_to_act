@@ -12,7 +12,7 @@ from excel_to_act.steps.step3.calculation import CalculationBlocked
 from excel_to_act.steps.step3.operators import formula_program
 
 
-def _templates(mapping, formulas):
+def _templates(mapping, formulas, shared_origins=None):
     """Only compress a vertical run if A1 translation reproduces each source formula."""
     def location(address):
         sheet, local = address.rsplit("!", 1)
@@ -28,7 +28,9 @@ def _templates(mapping, formulas):
         expression = formulas.get(address.casefold())
         if not expression:
             raise ValueError(f"missing source formula for {address}")
-        if translator and previous == (sheet, column, row - 1):
+        shared_origin = (shared_origins or {}).get(address.casefold())
+        if (translator and previous == (sheet, column, row - 1)
+                and runs[-1].get("shared_origin") == shared_origin):
             try:
                 if translator.translate_formula(local) == expression:
                     runs[-1]["fill"] = runs[-1]["origin"] + ":" + local
@@ -37,7 +39,7 @@ def _templates(mapping, formulas):
             except (TranslatorError, ValueError, IndexError):
                 pass
         runs.append(dict(family_id=mapping["equation_family_id"], origin=address,
-                         fill=address, expression=expression))
+                         fill=address, expression=expression, shared_origin=shared_origin))
         previous = (sheet, column, row)
         try:
             translator = A1Translator(expression, origin=local)
@@ -56,9 +58,11 @@ def build_ontology(plan, trace, report):
     formulas = {cell["address"].casefold(): cell.get("formula") for cell in trace["cells"]}
     table_columns = {cell["address"].casefold(): cell["table_columns"]
                      for cell in trace["cells"] if cell.get("table_columns")}
+    shared_origins = {cell["address"].casefold(): cell["shared_formula_origin"]
+                      for cell in trace["cells"] if "shared_formula_origin" in cell}
     grouped = defaultdict(list)
     for mapping in plan["source_mappings"]:
-        grouped[mapping["variable_id"]].extend(_templates(mapping, formulas))
+        grouped[mapping["variable_id"]].extend(_templates(mapping, formulas, shared_origins))
 
     inputs, calculations, outputs = {}, {}, {}
     review = []

@@ -74,7 +74,8 @@ def execution_plan(programs, calls, names, targets):
                 visit(arg, guards, eager)
         elif kind == "range":
             start, end = node[1:]
-            if not (start[0] == "reference" and end[:2] == ("call", "OFFSET") and end[2][0] == start):
+            if not (start[0] == "reference" and end[:2] == ("call", "OFFSET") and end[2]
+                    and end[2][0][:2] == start[:2]):
                 # A computed range may include additional cells between its endpoints.
                 for owner in candidates:
                     read(owner, ())

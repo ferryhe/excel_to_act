@@ -1,4 +1,4 @@
-"""Lossless vertical formula templates shared by Step 3 and the Python emitter."""
+"""Lossless vertical formula templates shared by Step 3 and the calculation emitters."""
 
 import math
 import re
@@ -16,16 +16,43 @@ CALLS = {op: "VLOOKUP" if op == "lookup" else op.upper()
 _FUNCTIONS = {name: op for op, name in CALLS.items()}
 
 
+ERROR_HANDLERS = frozenset({"IFERROR", "IFNA"})
+LAZY_CALLS = ERROR_HANDLERS | {"IF"}
+FINITE_UNARY = frozenset({"+", "-", "%"})
+FINITE_BINARY = frozenset({"+", "-", "*", "/", "=", "<>", "<", "<=", ">", ">="})
+
+
+def valid_call_arguments(name, count):
+    op = _FUNCTIONS[name]
+    low, high = ARITY[op]
+    return (low <= count <= high
+            and (op != "countifs" or count % 2 == 0)
+            and (op not in {"sumifs", "averageifs"} or count % 2 == 1))
+
+
+def reference_sum(name, args):
+    """The finite backends share the SUM(single reference) argument form."""
+    if name == "SUM" and len(args) == 1 and args[0][0] == "reference":
+        return args[0][1]
+    return None
+
+
+def finite_scalar_call(name, args):
+    return reference_sum(name, args) is not None or (
+        (name == "MOD" or name in LAZY_CALLS) and valid_call_arguments(name, len(args)))
+
+
 def formula_program(expression: str, origin: str, *, projection: bool, table_columns=None, resolve_table=None) -> dict:
     sheet, local = origin.rsplit("!", 1)
     _, row = coordinate_from_string(local)
 
     def cell(target, text, single):
         col, number = coordinate_from_string(text)
+        column_relative = not text.startswith("$")
         relative = not re.search(r"\$\d+$", text)
         if single and projection and relative and target.casefold() == sheet.casefold() and number == row - 1:
-            return dict(op="previous", sheet=target, column=col)
-        return dict(op="cell", sheet=target, column=col, relative=relative,
+            return dict(op="previous", sheet=target, column=col, column_relative=column_relative)
+        return dict(op="cell", sheet=target, column=col, column_relative=column_relative, relative=relative,
                     row=number - row if relative else number)
 
     def encode(node):
@@ -39,8 +66,9 @@ def formula_program(expression: str, origin: str, *, projection: bool, table_col
         if kind == "name":
             return dict(op="name", value=value)
         if kind == "columns":
-            first, last = rest[0].replace("$", "").upper().split(":")
-            return dict(op="columns", sheet=value.sheet, first=first, last=last)
+            first, last = rest[0].upper().split(":")
+            return dict(op="columns", sheet=value.sheet, first=first.lstrip("$"), last=last.lstrip("$"),
+                        first_relative=not first.startswith("$"), last_relative=not last.startswith("$"))
         if kind == "reference":
             parts = rest[0].split(":")
             cells = [cell(value.sheet, text, len(parts) == 1) for text in parts]
@@ -79,7 +107,7 @@ def decision_sites(key, calculation):
         sites = []
 
         def visit(node):
-            if node.op in ("if", "iferror", "ifna"):
+            if node.op.upper() in LAZY_CALLS:
                 sites.append(f"{prefix}:{len(sites) + 1}:{node.op}")
             for child in getattr(node, "args", ()):
                 visit(child)
@@ -131,7 +159,7 @@ def branch_catalog(model, exclusions=None, exception_tests=None):
     return {"sites": sites, "exclusions": exclusions, **({"exception_tests": tests} if tests else {})}
 
 
-def lower_program(program: Operation, row: int, sites=None) -> tuple:
+def lower_program(program: Operation, row: int, sites=None, *, keep_anchors=False) -> tuple:
     """Build the emitter's typed expression without parsing the Excel annotation."""
     op = program.op
     if op == "unsupported":
@@ -139,28 +167,40 @@ def lower_program(program: Operation, row: int, sites=None) -> tuple:
     if op in ("literal", "name"):
         return (op, program.value)
     if op == "array":
-        return ("array", tuple(tuple(lower_program(item, row) for item in items) for items in program.rows))
+        return ("array", tuple(tuple(lower_program(item, row, keep_anchors=keep_anchors) for item in items) for items in program.rows))
     if op == "error":
         return ("literal", ExcelError(program.value))
     if op == "columns":
         columns = a1_columns(f"{program.first}:{program.last}", program.sheet)
         if columns is None:
             raise CalculationBlocked(f"invalid whole column at {program.sheet}!{program.first}:{program.last}")
+        if keep_anchors:
+            first = column_index_from_string(program.first)
+            last = column_index_from_string(program.last)
+            return ("columns", columns[0], ((None, (first, program.first_relative)),
+                                            (None, (last, program.last_relative))))
         return ("columns", columns[0])
     if op in ("cell", "previous"):
         col = column_index_from_string(program.column)
         target = row - 1 if op == "previous" else program.row + (row if program.relative else 0)
         if not 1 <= target <= 1048576 or col > 16384:
             raise CalculationBlocked(f"invalid operator coordinate {program.sheet}!{program.column}{target}")
-        return ("reference", CellRange(program.sheet, target, col, target, col))
-    label = next(sites) if sites is not None and op in ("if", "iferror", "ifna") else None
-    args = [lower_program(arg, row, sites) for arg in program.args]
+        reference = ("reference", CellRange(program.sheet, target, col, target, col))
+        if keep_anchors:
+            row_relative = op == "previous" or program.relative
+            return (*reference, (((target, row_relative), (col, program.column_relative)),))
+        return reference
+    label = next(sites) if sites is not None and op.upper() in LAZY_CALLS else None
+    args = [lower_program(arg, row, sites, keep_anchors=keep_anchors) for arg in program.args]
     if op == "area":
         start, end = (arg[1] for arg in args)
         if start.sheet.casefold() != end.sheet.casefold():
             raise CalculationBlocked("area endpoints must use the same sheet")
-        return ("reference", CellRange(start.sheet, min(start.min_row, end.min_row), min(start.min_col, end.min_col),
-                                       max(start.max_row, end.max_row), max(start.max_col, end.max_col)))
+        reference = ("reference", CellRange(start.sheet, min(start.min_row, end.min_row), min(start.min_col, end.min_col),
+                                           max(start.max_row, end.max_row), max(start.max_col, end.max_col)))
+        if keep_anchors:
+            return (*reference, args[0][2] + args[1][2])
+        return reference
     if op == "range":
         return ("range", *args)
     if op == "discount":

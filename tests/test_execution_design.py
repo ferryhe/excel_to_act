@@ -541,3 +541,19 @@ def test_execution_plan_in_chromium(execution_project):
         playwright.expect(other.get_by_label("Target device intent")).to_have_value("gpu")
         playwright.expect(other.get_by_text("This design has a saved execution plan.")).to_be_visible()
         browser.close()
+
+
+@pytest.mark.parametrize("endpoint", ["A1", "$A$1"])
+def test_same_physical_offset_endpoint_preserves_unrelated_guard_proof(endpoint):
+    from excel_to_act.steps.step3.calculation import _Parser
+    from excel_to_act.steps.step4.execution_plan import execution_plan
+
+    calls = [("main!B1", "conditional"), ("main!C1", "reader"), ("main!D1", "other")]
+    formulae = ['=IF(Mode="A",10,20)', '=IF(Mode="A",B1,0)', f'=SUM(A1:OFFSET({endpoint},1,0))']
+    programs = {}
+    for (address, owner), formula in zip(calls, formulae, strict=True):
+        node = _Parser(formula, "Main", keep_anchors=True).parse()
+        programs[address] = (*node, owner) if node[:2] == ("call", "IF") else node
+    _, conflicts = execution_plan(programs, calls, {"mode": {"variable_id": "mode"}},
+                                  {"Main!C1": "reader", "Main!D1": "other"})
+    assert conflicts["conditional/false"]["readers"] == ["reader"]

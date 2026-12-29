@@ -262,7 +262,7 @@ class FormulaEvaluator:
                  external_overrides: dict[str, dict[str, Any]] | None = None, *, track_branch_sites=False):
         self.workbook_path = workbook_path.resolve()
         try:
-            self.workbook = load_formula_workbook(self.workbook_path, date_serials=True)
+            self.workbook = load_formula_workbook(self.workbook_path, date_serials=True, keep_origins=True)
         except SharedFormulaError as exc:
             raise CalculationBlocked(str(exc)) from exc
         self.sheet_names = {sheet.casefold(): sheet for sheet in self.workbook.sheetnames}
@@ -417,6 +417,9 @@ class FormulaEvaluator:
             return value
         if not isinstance(formula, str):
             raise CalculationBlocked(f"unsupported formula object at {address}: {type(formula).__name__}")
+        shared_origin = (self.workbook.shared_formula_origins or {}).get((sheet, cell.coordinate))
+        if shared_origin is not None:
+            record["shared_formula_origin"] = shared_origin
         self.stack.append(key)
         previous_address = self._active_address
         self._active_address = address

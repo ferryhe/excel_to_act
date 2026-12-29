@@ -11,7 +11,7 @@ from excel_to_act.steps.step4 import rust_project
 from excel_to_act.steps.step4.modular_bundle import (
     _formula_cell_bindings, _named_bindings, _raw_bindings, _source_index, _target_bindings,
 )
-from excel_to_act.steps.step4.modular_compiler import _address_key, compile_mapped_families, grouped_execution
+from excel_to_act.steps.step4.modular_compiler import _address_key, bind_mapped_families, grouped_execution
 from .benchmark import matches, ROOT
 
 
@@ -52,14 +52,14 @@ def rust_probe(trace, programs, targets, out, *, semantic_plan=None):
     for cell in cells:
         if cell["role"] != "ordinary_formula" or len(cell["indices"]) > 1:
             raise ValueError(f"Case base at {cell['address']}: Rust does not support array formulas")
-    compiled = compile_mapped_families(semantic, trace, lambda name, *_: f"runtime.lookup_name(values, {name.casefold()!r})",
-                                       programs, named_bindings=names)
-    steps = grouped_execution(semantic, compiled, fallback_trace=trace)
+    bound = bind_mapped_families(semantic, trace, programs, named_bindings=names)
+    steps = grouped_execution(semantic, bound, fallback_trace=trace)
     request = {"input_overrides": [], "source_sha256": trace["source_sha256"]}
     case = {"id": "base", "trace": trace, "request": json.dumps(request).encode(), "raw_request": request,
             "metadata": {"formula_cells": cells, "named_bindings": names, "fixed_raw_bindings": [],
                          "criteria_epoch": trace["criteria_epoch"], "calculation_steps": steps}}
-    rust_project.write_project(out, None, layout, [case], programs)
+    rust_project.write_project(out, None, layout, [case],
+                               {address: member["formula"] for address, member in bound["formula_members"].items()})
 
 
 REPLAY = """

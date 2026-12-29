@@ -525,6 +525,17 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                       "branches": evaluator.branches, "dynamic_ranges": evaluator.dynamic_ranges}
             for kind, actual in replay.items():
                 expected = trace.get(kind)
+                if (kind == "cells" and isinstance(expected, list)
+                        and any("shared_formula_origin" in cell for cell in actual)):
+                    # Legacy evidence lacks this optional field. Compare the replay without it for those addresses.
+                    legacy_addresses = {cell["address"] for cell in expected
+                                        if isinstance(cell, dict) and isinstance(cell.get("address"), str)
+                                        and "shared_formula_origin" not in cell}
+                    actual = [
+                        {key: value for key, value in cell.items() if key != "shared_formula_origin"}
+                        if "shared_formula_origin" in cell and cell["address"] in legacy_addresses else cell
+                        for cell in actual
+                    ]
                 if (not isinstance(expected, list)
                         or _canonical_hash(sorted(actual, key=_canonical_hash))
                         != _canonical_hash(sorted(expected, key=_canonical_hash))):
@@ -666,9 +677,11 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                         "source_literals": case_literals,
                         "formula_cells": _formula_cell_bindings(case_plan, trace, case_index)}
             proof.update({"variant_id": variant_id, "variant_metadata_sha256": _canonical_hash(metadata),
-                          "schedule_version": "step4.calculation_steps.v1",
+                          "schedule_version": "step4.calculation_steps.v2",
                           "schedule_sha256": hash_bytes(schedule),
                           "driver_sha256": driver_sha})
+            compiled.pop("formula_members", None)
+            compiled.pop("group_signatures", None)
             variant_sources.append({"variant_id": variant_id, "metadata": metadata,
                                     "driver": driver, "compiled": compiled, "schedule": schedule})
         proofs.append(proof)
@@ -1987,7 +2000,7 @@ def _variable_inputs(layout, inputs, external_data, assets=None):
                             f"variant_{variant_id}.json"} <= files.keys()):
                 raise runtime.CalculationBlocked("selected formula variant is invalid or missing from the bundle")
 ''' + ('''            if ("schedule_version" in selected or "schedule_sha256" in selected) and (
-                    selected.get("schedule_version") != "step4.calculation_steps.v1"
+                    selected.get("schedule_version") not in ("step4.calculation_steps.v1", "step4.calculation_steps.v2")
                     or not selected.get("schedule_sha256")
                     or files.get(f"schedule_{variant_id}.json.gz") != selected["schedule_sha256"]):
                 raise runtime.CalculationBlocked("selected formula schedule is missing or stale")

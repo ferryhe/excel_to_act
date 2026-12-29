@@ -1137,6 +1137,8 @@ def _compile_nested_row_offset_shortcut(formula, *, dynamic=False):
     ("=IFERROR(SUM(OFFSET(A1:OFFSET(A1,1,0),-1,0,1,1)),99)", 99),
     ("=SUM(OFFSET(A1:OFFSET(A1,1,0),1,0,1,1))", 20),
     ("=SUM(OFFSET(A1:OFFSET(A1,1,0),1,0))", 50),
+    ("=SUM(OFFSET(A1:OFFSET(A1,1,0),0,0,1,-1))", 10),
+    ("=SUM(OFFSET(A1:OFFSET($A$1,1,0),0,0,1,-1))", 10),
 ])
 @pytest.mark.parametrize("compact", [False, True])
 def test_nested_row_offset_shortcut_retains_worksheet_boundaries(formula, expected, compact):
@@ -2337,3 +2339,126 @@ def test_external_formula_extent_is_indexed_as_an_input_not_an_emitted_family() 
     assert index[("rates", 5, 23)] == [
         SourceCell("external.ci_rate", (0,), ("attained_age",), "external_boundary_input")]
     assert index[("rates", 7, 23)][0].indices == (2,)
+
+
+def test_shared_groups_carry_operand_bindings_before_python_rendering(monkeypatch):
+    from copy import deepcopy
+
+    from excel_parity_support import build_plan
+    from excel_to_act.steps.step3.calculation import ExcelError
+    from excel_to_act.steps.step4 import modular_compiler as compiler
+
+    formulas = ["=IF(A1, A1+Rate, #DIV/0!)", "=IF(A2, A2+Rate, #DIV/0!)",
+                "=IF($A3, $A3+Rate, #DIV/0!)", "=IF(A4, A4+Rate, #DIV/0!)"]
+    trace = {"source_sha256": "fixture", "cells": [
+        {"address": f"Main!B{row}", "formula": formula, "role": "calculated_formula"}
+        for row, formula in enumerate(formulas, 1)
+    ]}
+    plan, _ = build_plan(trace, {"one": "Main!A1", "two": "Main!A2", "three": "Main!A3",
+                                 "vector": "Main!A4:A5", "rate": "Main!D1"},
+                         {"out": "Main!B1:B4"})
+    names = {"rate": {"kind": "variable", "variable_id": "rate", "indices": []}}
+    bound = compiler.bind_mapped_families(plan, trace, named_bindings=names)
+    first, second, mixed, vector = bound["formula_members"].values()
+    assert first["group"] == second["group"]
+    assert len({first["group"], mixed["group"], vector["group"]}) == 3
+    assert first["raw_slots"] == ("one",) and second["raw_slots"] == ("two",)
+    assert first["named_bindings"] == names
+    assert first["value_type"] is None and first["shape"] == ()
+    rows, = vector["reference_bindings"].values()
+    assert [(cell.variable_id, cell.indices) for cell in rows[0]] == [("vector", (0,))]
+    assert first["formula"][2][2] == ("literal", ExcelError("#DIV/0!"))
+
+    renamed = deepcopy(plan)
+    renamed["equation_families"][0]["function_name"] = "changed_format"
+    render = compiler.compile_formula_function
+
+    def new_format(*args, **kwargs):
+        return render(*args, **kwargs).replace("return ", "return  ")
+
+    monkeypatch.setattr(compiler, "compile_formula_function", new_format)
+    compiled = compiler.compile_mapped_families(
+        renamed, trace, lambda *_: "values['rate']", named_bindings=names)
+    assert "return  " in compiled["functions"]["changed_format"]
+    assert compiled["group_signatures"] == bound["group_signatures"]
+    assert compiler.grouped_execution(renamed, compiled) == compiler.grouped_execution(plan, bound)
+
+
+def test_legacy_row_anchors_keep_coincident_references_in_distinct_groups():
+    from excel_parity_support import build_plan
+    from excel_to_act.schemas.step3_ontology import Formula
+    from excel_to_act.steps.step3.operators import formula_program, lower_program
+    from excel_to_act.steps.step4.modular_compiler import bind_mapped_families
+
+    trace = {"source_sha256": "fixture", "cells": [
+        {"address": "Main!B1", "role": "calculated_formula", "formula": "=A1+1"},
+        {"address": "Main!B2", "role": "calculated_formula", "formula": "=A$1+1"},
+    ]}
+    plan, _ = build_plan(trace, {"source": "Main!A1"}, {"out": "Main!B1:B2"})
+    programs = {}
+    for row, member in enumerate(trace["cells"], 1):
+        address, expression = member["address"], member["formula"]
+        program = formula_program(expression, address, projection=False)
+        del program["args"][0]["column_relative"]
+        rule = Formula(family_id="out", origin=address, fill=address, expression=expression, program=program)
+        programs[f"main!B{row}"] = lower_program(rule.program, row, keep_anchors=True)
+    bound = bind_mapped_families(plan, trace, programs)
+    assert {member["group"] for member in bound["formula_members"].values()} == {0, 1}
+
+
+@pytest.mark.parametrize("columns", [1, 2])
+def test_cumulative_sum_reuses_contiguous_reference_bindings(monkeypatch, columns):
+    from excel_parity_support import build_plan
+    from excel_to_act.steps.step4 import modular_compiler as compiler
+
+    input_end, output = ("A", "B") if columns == 1 else ("B", "C")
+    trace = {"source_sha256": "fixture", "cells": [
+        {"address": f"Main!{output}{row}", "formula": f"=SUM($A$1:{input_end}{row})", "role": "calculated_formula"}
+        for row in range(1, 9)
+    ]}
+    plan, _ = build_plan(trace, {"source": f"Main!A1:{input_end}8"}, {"out": f"Main!{output}1:{output}8"})
+    original = compiler._resolved_source_cells
+
+    def forbid_expansion(reference, *args, **kwargs):
+        assert reference.single, "A contiguous reference should not build a per-cell matrix"
+        return original(reference, *args, **kwargs)
+
+    monkeypatch.setattr(compiler, "_resolved_source_cells", forbid_expansion)
+    compiled = compiler.compile_mapped_families(plan, trace, lambda *_: "None")
+    scope = {"runtime": runtime}
+    for body in compiled["functions"].values():
+        exec(body, scope)
+    exec(compiler.render_grouped_driver(plan, compiled), scope)
+    inputs = list(range(1, 9)) if columns == 1 else [[row, row] for row in range(1, 9)]
+    values = {"source": inputs, "out": [None] * 8}
+    scope["run_pricing"](values, {name: scope[name] for name in compiled["functions"]})
+    assert values["out"] == [columns * total for total in (1, 3, 6, 10, 15, 21, 28, 36)]
+
+
+def test_compact_vector_proof_checks_the_interior_binding():
+    from copy import deepcopy
+
+    from excel_parity_support import build_plan
+    from excel_to_act.steps.step4.modular_compiler import bind_mapped_families
+
+    trace = {"source_sha256": "fixture", "cells": [
+        {"address": "Main!B1", "formula": "=SUM(A1:A3)", "role": "calculated_formula"}
+    ]}
+    plan, _ = build_plan(trace, {"source": "Main!A1:A3"}, {"out": "Main!B1"})
+    bound = bind_mapped_families(plan, trace)
+    source, = bound["formula_members"]["main!B1"]["reference_bindings"].values()
+    assert [row[0].indices for row in source.rows(bound["source_index"])] == [(0,), (1,), (2,)]
+
+    split, _ = build_plan(trace, {"source": "Main!A1:A3", "middle": "Main!A2"}, {"out": "Main!B1"})
+    extents = split["variables"][0]["source_extents"]
+    extents.append(deepcopy(extents[0]))
+    extents[0]["ref"], extents[1]["ref"] = "Main!A1", "Main!A3"
+    bound = bind_mapped_families(split, trace)
+    rows, = bound["formula_members"]["main!B1"]["reference_bindings"].values()
+    assert [row[0].variable_id for row in rows] == ["source", "middle", "source"]
+    assert [row[0].indices for row in rows] == [(0,), (), (2,)]
+    compiled = compile_mapped_families(split, trace, lambda *_: "None")
+    scope = {"runtime": runtime}
+    exec(compiled["functions"]["calculate_out"], scope)
+    refs = compiled["source_family_bindings"]["out"]
+    assert scope["calculate_out"]({"source": [1, None, 3], "middle": 10}, refs) == 14

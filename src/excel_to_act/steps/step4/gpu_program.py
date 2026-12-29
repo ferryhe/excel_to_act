@@ -3,10 +3,12 @@
 import math
 from time import perf_counter
 
+from excel_to_act.steps.step3.operators import reference_sum
 from excel_to_act.steps.step4.exact_case_schedule import range_cells, scalar_bindings, scheduled_cells
 from excel_to_act.steps.step4.modular_compiler import _address_key
 from excel_to_act.steps.step4.modular_runtime import binary_values, excel_sum
 
+_CUDA_UNARY = frozenset({'+', '-'})
 _CUDA_ARITHMETIC = {'+': '__dadd_rn', '-': '__dsub_rn', '*': '__dmul_rn'}
 
 
@@ -26,7 +28,7 @@ def _cuda_source(tree):
         if kind == 'reference' and args[0].single:
             address = _address_key(args[0].address)
             return reads.setdefault(address, f'x{len(reads)}')
-        if kind == 'unary' and args[0] in ('+', '-'):
+        if kind == 'unary' and args[0] in _CUDA_UNARY:
             return f'({args[0]}({lower(args[1])}))'
         if kind == 'binary' and args[0] in _CUDA_ARITHMETIC:
             return f'{_CUDA_ARITHMETIC[args[0]]}({lower(args[1])}, {lower(args[2])})'
@@ -48,7 +50,7 @@ def _cpu_expression(node, validate_read):
     if kind == 'reference' and args[0].single:
         address = validate_read(_address_key(args[0].address))
         return lambda values: values[address]
-    if kind == 'unary' and args[0] in ('+', '-'):
+    if kind == 'unary' and args[0] in _CUDA_UNARY:
         child = _cpu_expression(args[1], validate_read)
         return child if args[0] == '+' else lambda values: -child(values)
     if kind == 'binary' and args[0] in _CUDA_ARITHMETIC:
@@ -56,8 +58,8 @@ def _cpu_expression(node, validate_read):
         left = _cpu_expression(first, validate_read)
         right = _cpu_expression(second, validate_read)
         return lambda values: binary_values(operation, left(values), right(values))
-    if kind == 'call' and args[0] == 'SUM' and len(args[1]) == 1 and args[1][0][0] == 'reference':
-        addresses = [validate_read(address) for address in range_cells(args[1][0][1])]
+    if kind == 'call' and (ref := reference_sum(*args[:2])) is not None:
+        addresses = [validate_read(address) for address in range_cells(ref)]
         return lambda values: excel_sum(*(lambda address=address: values[address] for address in addresses))
     detail = args[0] if kind in ('call', 'binary', 'unary') else kind
     raise ValueError(f'unsupported hybrid CPU operation {detail}')

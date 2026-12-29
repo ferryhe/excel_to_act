@@ -6,8 +6,12 @@ from excel_to_act.steps.step3.calculation import _parse_reference
 from excel_to_act.steps.step4.modular_compiler import _address_key
 
 
+def is_vector(ref):
+    return ref.min_col == ref.max_col or ref.min_row == ref.max_row
+
+
 def range_cells(ref):
-    if ref.min_col != ref.max_col and ref.min_row != ref.max_row:
+    if not is_vector(ref):
         raise ValueError(f'only a one-dimensional SUM range is supported: {ref.address}')
     return [f'{ref.sheet.casefold()}!{get_column_letter(col)}{row}'
             for row in range(ref.min_row, ref.max_row + 1)

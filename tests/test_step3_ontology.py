@@ -126,7 +126,8 @@ def test_operator_binding_is_complete_and_rejects_stale_or_invalid_rules():
             "variables": {"amount": {"role": "raw", "shape": []}, "charge": {"role": "derived", "shape": []}},
             "source_mappings": [{"source_members": ["S!B1"], "variable_id": "charge", "equation_family_id": "service"}]}
     model = ModelOntology.model_validate(raw)
-    assert bind_ontology(model, plan, "b"*64) == {"s!B1": _Parser("=A1*0.1", "S").parse()}
+    formula = model.calculations["charge"].formulas[0]
+    assert bind_ontology(model, plan, "b"*64) == {"s!B1": lower_program(formula.program, 1, keep_anchors=True)}
     with pytest.raises(ValueError, match="different workbook or semantic plan"):
         bind_ontology(model, plan, "c"*64)
     formula = raw["calculations"]["charge"]["formulas"][0]
@@ -145,3 +146,20 @@ def test_operator_binding_is_complete_and_rejects_stale_or_invalid_rules():
     formula["family_id"] = "different"
     with pytest.raises(ValueError, match="duplicate ontology binding"):
         bind_ontology(ModelOntology.model_validate(raw), plan, "b"*64, observed_formulas=set())
+
+
+def test_operation_keeps_mixed_anchors_on_each_range_endpoint():
+    rule = Formula(family_id="mixed", origin="S!D10", fill="S!D10:D12",
+                   expression="=SUM($A10:B$12)+$D9",
+                   program=formula_program("=SUM($A10:B$12)+$D9", "S!D10", projection=True))
+    node = lower_program(rule.program, 12, keep_anchors=True)
+    assert node[2][2][0][2] == (((12, True), (1, False)), ((12, False), (2, True)))
+    assert node[3][2] == (((11, True), (4, False)),)
+    raw = rule.model_dump()
+    del raw["program"]["args"][0]["args"][0]["args"][1]["column_relative"]
+    del raw["program"]["args"][1]["column_relative"]
+    legacy_rule = Formula.model_validate(raw)
+    legacy = lower_program(legacy_rule.program, 12, keep_anchors=True)
+    assert legacy[2][2][0][2] == (((12, True), (1, False)), ((12, False), (2, None)))
+    assert legacy[3][2] == (((11, True), (4, None)),)
+    assert lower_program(legacy_rule.program, 12) == _Parser("=SUM($A12:B$12)+$D11", "S").parse()

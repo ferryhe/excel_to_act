@@ -545,6 +545,7 @@ def test_exact_case_rechecks_execution_refinement_against_its_own_trace(
                                   implementation=implementation)
         proof = verify()
         assert proof[0]["trace_sha256"] == refs["trace"]["sha256"]
+        assert proof[0]["schedule_version"] == "step4.calculation_steps.v2"
         assert variants[0]["metadata"]["execution_refinements"][0]["trace_sha256"] == refs["trace"]["sha256"]
         assert "calculation_steps" not in variants[0]["metadata"]
         assert _canonical_hash(variants[0]["metadata"]) == proof[0]["variant_metadata_sha256"]

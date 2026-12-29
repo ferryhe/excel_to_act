@@ -103,7 +103,10 @@ def test_shared_source_and_active_formula_match(tmp_path, address, formula, want
     path = _book(tmp_path / "work.xlsx")
     results, trace = read_source(path, [address])
     assert results[address] == wanted
-    assert next(cell for cell in trace["cells"] if cell["address"] == address)["formula"] == formula
+    record = next(cell for cell in trace["cells"] if cell["address"] == address)
+    assert record["formula"] == formula
+    if address == f"{SHEET}!G8":
+        assert record["shared_formula_origin"] == f"{SHEET}!G9"
     facts = scan_step1_source(path)
     sheet, coord = address.split("!")
     fact = next(cell for cell in facts["cells"] if (cell["sheet"], cell["address"]) == (sheet, coord))
@@ -302,3 +305,70 @@ def test_leftward_shared_group_survives_workflow_reopens(tmp_path, monkeypatch, 
         assert requests[0]["input_overrides"] == [
             {"sheet": SHEET, "address": "E35", "qualified_address": f"{SHEET}!E35", "value": 9},
         ]
+
+
+@pytest.mark.parametrize(("field", "replacement", "accept"), [
+    ("legacy", None, True),
+    ("current", None, True),
+    ("shared_formula_origin", f"{SHEET}!G10", False),
+    ("shared_formula_origin", None, False),
+    ("formula", "=13", False),
+    ("value", 13, False),
+])
+def test_exact_case_replays_sealed_shared_formula_trace(tmp_path, monkeypatch, field, replacement, accept):
+    from hashlib import sha256
+
+    from excel_to_act.steps.step4 import modular_bundle as bundle
+
+    source = _book(tmp_path / "shared.xlsx")
+    target = f"{SHEET}!G8"
+    results, trace = read_source(source, [target], complete_arrays=True)
+    assert results[target] == 12
+    record = next(cell for cell in trace["cells"] if cell["address"] == target)
+    assert record["shared_formula_origin"] == f"{SHEET}!G9"
+    if field in {"legacy", "formula", "value"}:
+        del record["shared_formula_origin"]
+    if field not in {"legacy", "current"}:
+        record[field] = replacement
+    values = {bundle._address_key(cell["address"]): cell["value"] for cell in trace["cells"]
+              if cell["role"] == "source_value"}
+    plan, _ = build_plan(trace, {"amount": f"{SHEET}!B8", "addend": f"{SHEET}!E4"}, {"out": target})
+    profile = {"source_sha256": trace["source_sha256"]}
+    boundary = "a" * 64
+    refs = {}
+
+    def bind(name, value):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(value), encoding="utf-8")
+        refs[name] = {"path": str(path), "sha256": hash_file(path)}
+        return path
+
+    bind("plan", plan)
+    bind("profile", profile)
+    bind("raw_request", {"input_overrides": []})
+    bind("public_request", {"inputs": {}, "external_data": {}})
+    input_hash = sha256(b"[]").hexdigest()
+    bind("producer", {"source_sha256": trace["source_sha256"], "input_sha256": input_hash,
+                      "cuts": {}, "boundary_json": {"sha256": boundary}})
+    trace.update(input_sha256=input_hash, request_sha256=refs["raw_request"]["sha256"],
+                 producer_sha256=refs["producer"]["sha256"])
+    sealed_trace = bind("trace", trace)
+    monkeypatch.setattr(bundle, "verify_case_semantic_pair", lambda *_: (plan, profile, {}))
+    monkeypatch.setattr(bundle, "verify_native_case_producer", lambda *_: None)
+    monkeypatch.setattr(bundle, "validate_family_coverage", lambda *_: None)
+    variants = []
+
+    def generate():
+        return bundle._verified_case_layout([refs], {}, [], source, plan, profile, trace, [target], {},
+                                            values, variants, boundary_artifact_sha256=boundary)
+
+    if accept:
+        proof, = generate()
+        assert len(variants) == 1
+        assert proof["trace_sha256"] == refs["trace"]["sha256"] == variants[0]["metadata"]["trace_sha256"]
+    else:
+        with pytest.raises(CalculationBlocked, match="exact-case source cells closure differs from trace"):
+            generate()
+        assert not variants
+    assert hash_file(sealed_trace) == refs["trace"]["sha256"]
+    assert hash_file(source) == trace["source_sha256"]
