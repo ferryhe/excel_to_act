@@ -383,7 +383,7 @@ class ActionPlans:
         card = plan["card"]
         if plan["grant"] is not None:
             self.studio._check_excel_grant(plan["grant"], project, card["versions"]["manifest"])
-        current = self.studio.snapshot(project)
+        current = self.studio.snapshot(project, include_batch_order=False)
         stage = card["stage"]
         if (_versions(current, stage) != card["versions"] or _step_id(stage) != card["step"]
                 or card["action"] not in _catalog(current, stage)):
@@ -433,7 +433,7 @@ class ActionPlans:
                         body["intent"].get("id") != "matrix-case"):
                     raise ValueError("当前视图没有可预览的操作。")
                 root = self.studio.root(project)
-                data = self.studio.snapshot(project)
+                data = self.studio.snapshot(project, include_batch_order=False)
                 versions = _versions(data, 3)
                 if any(body.get(k) != versions[k] for k in ("manifest", "fingerprint", "version", "matrixRevision")):
                     raise ValueError("工作流或草稿版本已更新，请刷新后重新预览。")

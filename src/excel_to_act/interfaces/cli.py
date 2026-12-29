@@ -319,6 +319,19 @@ def workflow_calculate(
         raise typer.Exit(code=1) from exc
 
 
+@workflow_app.command("recommend-order")
+def workflow_recommend_order(
+    workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+) -> None:
+    """Recommend a batch grouping from current Step 4 evidence."""
+    from excel_to_act.steps.calculation_plan import recommend_batch_order
+
+    result = recommend_batch_order(workflow)
+    _emit_json(result)
+    if result["status"] != "pass":
+        raise typer.Exit(code=1)
+
+
 @workflow_app.command("batch")
 def workflow_batch(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),

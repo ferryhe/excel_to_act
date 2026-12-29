@@ -1,6 +1,7 @@
 """Automatic fourth step. Existing review IDs stay stable across native workflows."""
 
 from collections import Counter
+import json
 from pathlib import Path
 
 from . import conversion_workflow as workflow
@@ -139,7 +140,8 @@ def plan_markdown(plan):
     return "\n".join(lines) + "\n"
 
 
-def plan_status(root: Path, manifest: dict, design_status=None) -> dict:
+def plan_status(root: Path, manifest: dict, design_status=None, *, payloads=None) -> dict:
+    """Check the current plan and return any requested artifact bytes in payloads."""
     pointer = manifest.get("calculation_plan")
     state = {"stage": 0, "revision": None, "status": "missing", "reasons": []}
     if not pointer:
@@ -158,7 +160,14 @@ def plan_status(root: Path, manifest: dict, design_status=None) -> dict:
         artifact = pointer["artifact"]
         for kind in artifact_kinds(pointer):
             path = _artifact_path(root, artifact[kind])
-            if not path.is_file() or workflow.hash_file(path) != artifact[kind + "_sha256"]:
+            if not path.is_file():
+                raise ValueError("Calculation plan file is missing or changed.")
+            if payloads is not None and kind in payloads:
+                content = path.read_bytes()
+                if workflow.hash_bytes(content) != artifact[kind + "_sha256"]:
+                    raise ValueError("Calculation plan file is missing or changed.")
+                payloads[kind] = content
+            elif workflow.hash_file(path) != artifact[kind + "_sha256"]:
                 raise ValueError("Calculation plan file is missing or changed.")
         if is_legacy(pointer["summary"]) and not workflow.current_revision(manifest, 4):
             raise ValueError(_LEGACY_REFRESH)
@@ -166,6 +175,202 @@ def plan_status(root: Path, manifest: dict, design_status=None) -> dict:
     except (OSError, KeyError, TypeError, ValueError) as exc:
         state.update(status="stale", reasons=[str(exc)])
     return state
+
+
+_DIRECTIONAL_AXES = ("P", "PT", "S", "ST")
+_ORDER_RULE = (
+    "Compare P/PT and S/ST reuse-candidate object counts for independent requests with comparable policy "
+    "and scenario variation. The larger group determines the outer axis. Keep the input order on ties "
+    "or when there is no directional evidence or no evidence for both independent axes."
+)
+_ORDER_LIMITS = (
+    "Confirmed input axes describe structural opportunities. Check repeated policy or scenario values "
+    "and variation of the other axis in the actual batch before applying the suggestion.",
+    "Object counts are unweighted and do not measure runtime or predict a speedup. "
+    "Reuse requires independently verified runtime dependencies and matching values.",
+    "Use the suggestion only to group independent requests. Keep each request's dependencies and time recurrence.",
+)
+_ORDER_STALE = "Step 4 evidence is missing, changed, or bound to a different revision."
+_ORDER_UNSUPPORTED = "The saved plan lacks supported Step 4 reuse and input-axis evidence."
+
+
+def _order_unavailable(code, reason):
+    return {"schema_version": "calculation.batch_order.v1", "status": "blocked", "available": False,
+            "suggestion": None, "outer": None, "inner": None, "reason_code": code, "reason": reason,
+            "evidence": None, "rule": _ORDER_RULE, "limits": list(_ORDER_LIMITS)}
+
+
+def batch_order_upstream_current(root, manifest, design=None, *, stages=None, boundary=None):
+    """Check the saved upstream evidence that binds the design for the recommendation."""
+    digests = {}
+
+    def digest(path):
+        if path not in digests:
+            digests[path] = workflow.hash_file(path)
+        return digests[path]
+
+    def verified(revision, view):
+        artifact = revision["artifact"]
+        if stages is None:
+            return all(digest(_artifact_path(root, artifact[kind])) == artifact[f"{kind}_sha256"]
+                       for kind in ("json", "md"))
+        if (view is None or view["status"] == "stale" or view["revision"] != revision["revision"]
+                or view["jsonSha256"] != artifact["json_sha256"] or view["mdSha256"] != artifact["md_sha256"]):
+            return False
+        for kind in ("json", "md"):
+            digests[Path(view[f"{kind}Path"])] = artifact[f"{kind}_sha256"]
+        return True
+
+    try:
+        revision = workflow.current_revision(manifest, 3)
+        revisions = [revision]
+        if stages is not None and not verified(revision, stages[2]):
+            return False
+        if design is None:
+            artifact = revision["artifact"]
+            design_path = _artifact_path(root, artifact["json"])
+            content = design_path.read_bytes()
+            digests[design_path] = workflow.hash_bytes(content)
+            if (digests[design_path] != artifact["json_sha256"]
+                    or digest(_artifact_path(root, artifact["md"])) != artifact["md_sha256"]):
+                return False
+            design = json.loads(content)
+            if not isinstance(design, dict):
+                return False
+        parents = set(revision.get("input_stages", {}))
+        reference = design.get("input_boundary_reference")
+        files = revision.get("input_files", {})
+        boundary_keys = {"json": "confirmed_input_boundary_json", "md": "confirmed_input_boundary_markdown"}
+        boundary_bound = any(key in files for key in boundary_keys.values())
+        if manifest.get("input_boundary_required") or reference is not None or boundary_bound:
+            pointer = manifest.get("input_boundary")
+            archived = workflow._input_boundary_revision(manifest)
+            if (not archived or not isinstance(reference, dict)
+                    or any(reference.get(key) != pointer.get(key)
+                           for key in ("revision", "boundary_sha256", "artifact"))
+                    or (boundary_bound and any(files.get(key, {}).get("sha256") != archived["artifact"][f"{kind}_sha256"]
+                                               for kind, key in boundary_keys.items()))
+                    or workflow.upstream_revision_changes(manifest, archived)
+                    or not verified(archived, boundary)):
+                return False
+            parents.update(archived.get("input_stages", {}))
+            revisions.append(archived)
+        for number in (2, 1):
+            if str(number) in parents:
+                upstream = workflow.current_revision(manifest, number)
+                if (not upstream or workflow.upstream_revision_changes(manifest, upstream)
+                        or not verified(upstream, stages[number - 1] if stages is not None else None)):
+                    return False
+                parents.update(upstream.get("input_stages", {}))
+                revisions.append(upstream)
+        if stages is not None and stages[2]["status"] != "unverified":
+            return True
+        source_paths = {Path(manifest["source"][key]) for key in ("workbook_path", "step1_source_copy_path")
+                        if manifest["source"].get(key)}
+        workbook_suffixes = (".xlsx", ".xlsm")
+
+        def workbook_input(key, path):
+            return (key in ("source_workbook", "step1_source_copy") or path in source_paths
+                    or path.suffix.lower() in workbook_suffixes
+                    or (key.startswith("step1:source_evidence/") and key.lower().endswith(workbook_suffixes)))
+
+        return not any(workflow._revision_input_staleness(item, digest=digest, skip=workbook_input)
+                       for item in revisions)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def batch_order_from_plan(state, pointer, plan, *, check_upstream=None):
+    """Interpret a current plan whose saved artifact bytes have already been verified."""
+    if state["status"] != "pass":
+        if _LEGACY_REFRESH in state.get("reasons", ()):
+            return _order_unavailable("unsupported", _ORDER_UNSUPPORTED)
+        if state["status"] == "missing":
+            return _order_unavailable("missing", "No saved Step 4 calculation plan is available.")
+        return _order_unavailable("stale", _ORDER_STALE)
+    optimization = plan.get("optimization")
+    if (plan.get("schema_version") != "calculation.plan.v2" or is_legacy(state["summary"])
+            or not isinstance(plan.get("input_axes"), dict)
+            or not isinstance(plan.get("objects"), dict) or not isinstance(optimization, dict)
+            or not isinstance(optimization.get("reuse_axes"), dict)):
+        return _order_unavailable("unsupported", _ORDER_UNSUPPORTED)
+    if plan.get("binding") != pointer["binding"] or plan.get("summary") != pointer["summary"]:
+        return _order_unavailable("stale", "The saved classification does not match the current calculation plan record.")
+
+    candidates = Counter()
+    for key, axis in optimization["reuse_axes"].items():
+        if axis not in _DIRECTIONAL_AXES:
+            continue
+        row = plan["objects"].get(key)
+        if not isinstance(row, dict) or row.get("axes") != axis or row.get("reuse_candidate") is not True:
+            return _order_unavailable("stale", "The saved reuse candidates do not match the classified objects.")
+        if row.get("method") not in (None, "review", "unclassified"):
+            candidates[axis] += 1
+    if check_upstream is not None and not check_upstream():
+        return _order_unavailable("stale", _ORDER_STALE)
+    inputs = Counter(row["axes"] for row in plan["input_axes"].values()
+                     if isinstance(row, dict) and row.get("axes") in _DIRECTIONAL_AXES
+                     and row.get("axis_evidence") and not row.get("axis_risks"))
+    policy, scenario = candidates["P"] + candidates["PT"], candidates["S"] + candidates["ST"]
+    comparable = bool((inputs["P"] or inputs["PT"]) and (inputs["S"] or inputs["ST"]))
+    outer = inner = None
+    suggestion = "keep_order"
+    if not policy and not scenario:
+        code, reason = "no_directional_candidates", "No validated P/PT or S/ST reuse candidates."
+    elif not comparable:
+        code, reason = "no_comparable_variation", "Independent policy and scenario input axes are not both confirmed."
+    elif policy == scenario:
+        code, reason = "tie", "The P/PT and S/ST reuse-candidate counts are equal."
+    elif policy > scenario:
+        code, reason = "policy_candidates", "The plan has more P/PT than S/ST reuse candidates."
+        suggestion, outer, inner = "policy_first", "policy", "scenario"
+    else:
+        code, reason = "scenario_candidates", "The plan has more S/ST than P/PT reuse candidates."
+        suggestion, outer, inner = "scenario_first", "scenario", "policy"
+    return {"schema_version": "calculation.batch_order.v1", "status": "pass", "available": True,
+            "suggestion": suggestion, "outer": outer, "inner": inner, "reason_code": code, "reason": reason,
+            "evidence": {"binding": pointer["binding"], "plan_revision": pointer["revision"],
+                         "plan_sha256": pointer["artifact"]["json_sha256"],
+                         "candidate_counts": {axis: candidates[axis] for axis in _DIRECTIONAL_AXES},
+                         "confirmed_input_counts": {axis: inputs[axis] for axis in _DIRECTIONAL_AXES},
+                         "comparable_structural_variation": comparable},
+            "rule": _ORDER_RULE, "limits": list(_ORDER_LIMITS)}
+
+
+def recommend_batch_order(root: Path, *, authorize=None) -> dict:
+    """Read the recommended order from current, saved Step 4 evidence."""
+    root = root.expanduser().resolve()
+    manifest_path = root / workflow.MANIFEST_NAME
+    try:
+        stamp = workflow.hash_file(manifest_path)
+    except OSError as exc:
+        return _order_unavailable("invalid_workflow", str(exc))
+    if authorize:
+        authorize(stamp)
+    try:
+        _, manifest = workflow.load_workflow(root)
+        if workflow.workflow_origin(manifest) != "native":
+            result = _order_unavailable("unsupported", "This workflow has no native Step 4 calculation plan.")
+        else:
+            payloads = {"json": b""}
+            state = plan_status(root, manifest, "unverified", payloads=payloads)
+            plan = {}
+            if state["status"] == "pass":
+                plan = json.loads(payloads["json"])
+                if not isinstance(plan, dict):
+                    raise ValueError("Calculation plan must be a JSON object.")
+            result = batch_order_from_plan(
+                state, manifest.get("calculation_plan"), plan,
+                check_upstream=lambda: batch_order_upstream_current(root, manifest))
+    except (OSError, ValueError, KeyError, TypeError):
+        result = _order_unavailable("stale", _ORDER_STALE)
+    try:
+        current = workflow.hash_file(manifest_path)
+    except OSError:
+        current = None
+    if authorize:
+        authorize(current)
+    return result if current == stamp else _order_unavailable("stale", _ORDER_STALE)
 
 
 def artifact_kinds(pointer):

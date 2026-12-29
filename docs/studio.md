@@ -23,6 +23,8 @@ Each project has its own `PROJECT/workflow/workflow.json` below the projects dir
 
 ## Conversation and progress
 
+Step 4 shows **Batch request order** from the current saved classification in live Studio and offline snapshots. It compares confirmed reuse candidates and names the outer and inner grouping when both independent input axes are supported. See the [batch order rule and command](cli.md#batch-order-recommendation).
+
 Select the progress count on the left or ask “Show workflow progress” to see all eight steps and the next action. The overview separates the approved input boundary from the submitted design. A later matrix draft stays separate until you submit and confirm it. Step 6 counts comparisons across cases, so four outputs across 32 cases produce 128 output comparisons. Independent engineering records remain available for reference and never count toward approval.
 
 In **Generate model**, open **Formualizer numerical preview** under the additional actions to compare the approved saved scenario. The comparison uses the optional Formualizer 0.18.0 binary wheel installed in Studio's Python environment. The result shows agreement, differences, or a fallback to Python. The usual Python discovery, generation and Excel reconciliation actions provide workflow evidence.

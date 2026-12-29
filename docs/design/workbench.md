@@ -55,6 +55,7 @@ excel-to-act mcp --projects output --project demo --studio-port 8765 --expected-
 | --- | --- |
 | `workflow_status` | 按 `steps` 读取八步进度，按 `approval_stage` 对应审批记录。`reportsOnly` 为真时只做了报告核对，完整依赖核验仍由工作台执行 |
 | `read_stage_report` | 按审批编号 1 至 7 分页读取 Markdown 或 JSON。用 `boundary` 读取输入边界，用 `calculation` 读取第 4 步计算计划。续页带上前页的 `sha256` 作为 `expected_sha` |
+| `recommend_batch_order` | 用当前第 4 步已核对的复用候选，建议独立批量请求按保单或情景分组。命令及 JSON 示例见[批量顺序说明](../cli.md#batch-order-recommendation)。实际复用和运行时间需另行验证 |
 | `inspect_workbook` | 按工作表和从 1 开始的行列读取封存副本，单次最多 16 行 12 列。公式值来自保存时的缓存，工具不会打开 Excel 或执行宏 |
 | `search_ontology` | 用业务名、Excel 名、地址或带类型的键查找对象。优先精确匹配，可限定 `input`、`calc`、`output` |
 | `trace_dependencies` | 用搜索返回的键读取本体中的直接上下游、公式和行偏移。根据需要沿相邻键继续。范围限于已建立的本体 |
