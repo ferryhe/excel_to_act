@@ -37,7 +37,7 @@ def rust_probe(trace, programs, targets, out, *, semantic_plan=None):
     # Reject unsupported operations before materializing a large, unusable schedule.
     for address, program in programs.items():
         try:
-            rust_project._expression(program, str, str)
+            rust_project._expression(program, str, str, epoch=trace['criteria_epoch'])
         except ValueError as exc:
             raise ValueError(f"Case base at {address}: {exc}") from exc
     raw = {cell["address"]: cell["value"] for cell in trace["cells"] if cell["role"] == "source_value"}

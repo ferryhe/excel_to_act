@@ -1,19 +1,27 @@
 """Lower the reviewed finite CPU plan to a standalone Rust crate."""
 
-from collections import Counter
+from bisect import bisect_left
+from collections import Counter, defaultdict
+from functools import lru_cache, partial
 import json
 import math
 from pathlib import Path
 
 from openpyxl.utils.cell import coordinate_to_tuple
+from openpyxl.utils.datetime import MAC_EPOCH, WINDOWS_EPOCH
 
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.steps.step3.calculation import ExcelError
 from excel_to_act.steps.step3.operators import (
-    FINITE_BINARY, FINITE_UNARY, finite_scalar_call, materializes_scalar_formula, reference_sum, reference_sumproduct,
+    DATE_FUNCTIONS, FINITE_BINARY, FINITE_UNARY, finite_scalar_call, materializes_scalar_formula, reference_sum,
+    reference_sumproduct,
 )
 from excel_to_act.steps.step4.exact_case_schedule import checked_cell_order, range_cells, scalar_bindings, scheduled_cells
 from excel_to_act.steps.step4.modular_compiler import _address_key, _ast_skeleton
+from excel_to_act.steps.step4.modular_runtime import count_argument
+
+
+_DATE_SYSTEMS = {WINDOWS_EPOCH.isoformat(): 'false', MAC_EPOCH.isoformat(): 'true'}
 
 
 def _string(value):
@@ -39,7 +47,27 @@ def _literal(value, features=None):
     raise ValueError('the CPU subset requires a finite number, boolean, text, blank or Excel error')
 
 
-def _expression(node, read, name, features=None):
+def _count_argument(node, emit, read, count_cells, epoch):
+    kind, value = node[:2]
+    if kind in {'reference', 'columns'}:
+        reads = () if count_cells is None else count_cells(value)
+        return 'count_references(&[' + ', '.join(map(read, reads)) + '])'
+    if kind == 'literal':
+        return str(count_argument(value, epoch=epoch))
+    if node[:2] == ('call', 'IF') and len(node[2]) in (2, 3):
+        test, *arms = node[2]
+        counts = [_count_argument(arm, emit, read, count_cells, epoch) for arm in arms]
+        no = counts[1] if len(counts) == 2 else '1'
+        return f'match truth({emit(test)}) {{ Ok(true) => {counts[0]}, Ok(false) => {no}, Err(_) => 0 }}'
+    if kind == 'name':
+        raise ValueError('COUNT requires a directly bound reference or a scalar value argument')
+    operand = emit(node)
+    if kind == 'call' and value in {'IFERROR', 'IFNA'}:
+        operand = f'materialize_scalar({operand})'
+    return f'count_value({operand})'
+
+
+def _expression(node, read, name, features=None, *, epoch=None, count_cells=None):
     kind, *args = node
     if kind == 'literal':
         return _literal(args[0], features)
@@ -48,10 +76,12 @@ def _expression(node, read, name, features=None):
     if kind == 'reference' and args[0].single:
         return read(_address_key(args[0].address))
     if kind == 'unary' and args[0] in FINITE_UNARY:
-        return f'unary({_string(args[0])}, {_expression(args[1], read, name, features)})'
+        value = _expression(args[1], read, name, features, epoch=epoch, count_cells=count_cells)
+        return f'unary({_string(args[0])}, {value})'
     if kind == 'binary' and args[0] in FINITE_BINARY:
         op, left, right = args
-        operands = ', '.join(_expression(child, read, name, features) for child in (left, right))
+        operands = ', '.join(_expression(child, read, name, features, epoch=epoch, count_cells=count_cells)
+                             for child in (left, right))
         if op == '&':
             if features is not None:
                 features.add('text')
@@ -67,12 +97,32 @@ def _expression(node, read, name, features=None):
         return f'reference_sumproduct({size}, {", ".join(rectangles)})'
     if kind == 'call' and finite_scalar_call(*args[:2]):
         op, children = args[:2]
+        emit = partial(_expression, read=read, name=name, features=features, epoch=epoch, count_cells=count_cells)
+        if op in DATE_FUNCTIONS:
+            if epoch not in _DATE_SYSTEMS:
+                raise ValueError('date functions require a bound 1900 or 1904 workbook date system')
+            if features is not None:
+                features.update(('date', 'numeric_text'))
+            mac = _DATE_SYSTEMS[epoch]
+            return f'excel_date({_string(op)}, {mac}, &[' + ', '.join(map(emit, children)) + '])'
+        if op in {'MATCH', 'ROWS', 'COUNT'}:
+            if features is not None:
+                features.update(('reference', 'numeric_text'))
+            if op == 'ROWS':
+                ref = children[0][1]
+                return f'Number({ref.max_row - ref.min_row + 1}.0)'
+            if op == 'MATCH':
+                key = emit(children[0])
+                vector = ', '.join(map(read, range_cells(children[1][1])))
+                return f'match {key} {{ Error(code) => Error(code), key => exact_match(key, &[{vector}])? }}'
+            counts = ', '.join(_count_argument(child, emit, read, count_cells, epoch) for child in children)
+            return f'Number([{counts}].into_iter().sum::<usize>() as f64)'
         if op == 'MOD':
-            left, right = (_expression(child, read, name, features) for child in children)
+            left, right = map(emit, children)
             return f'binary("MOD", {left}, {right})'
         if ref := reference_sum(op, children):
             return 'sum(&[' + ', '.join(map(read, range_cells(ref))) + '])'
-        first, second, *rest = [_expression(child, read, name, features) for child in children]
+        first, second, *rest = map(emit, children)
         if op == 'IF':
             no = rest[0] if rest else 'Boolean(false)'
             return f'match truth({first}) {{ Ok(true) => {second}, Ok(false) => {no}, Err(e) => e }}'
@@ -121,7 +171,7 @@ def _step_order(steps, cells):
     return ordered
 
 
-def _runs(calls, programs, operands, coordinates, scalar_inputs):
+def _runs(calls, programs, operands, coordinates, scalar_inputs, reference_key):
     """A run advances by one physical row/column, with each read fixed or moving in lockstep."""
     run = []
     movement = None
@@ -130,12 +180,13 @@ def _runs(calls, programs, operands, coordinates, scalar_inputs):
     for call in sorted(calls, key=lambda item: item.get('schedule_point', 0)):
         address = call['address']
         point = call.get('schedule_point', 0)
+        skeleton = _ast_skeleton(programs[address], reference_key=reference_key)
         if 'group' in call:
-            signature = (call['group'], call.get('logical_offset'), _ast_skeleton(programs[address]))
+            signature = (call['group'], call.get('logical_offset'), skeleton)
         else:
             # Older sealed schedules store Python function IDs and reference slots.
             bindings = tuple(None if key in scalar_inputs else key for key in call['bindings'])
-            signature = (call['function_name'], bindings, call.get('logical_offset'), _ast_skeleton(programs[address]))
+            signature = (call['function_name'], bindings, call.get('logical_offset'), skeleton)
         positions = [coordinates[a] for a in (address, *operands[address])]
         if run:
             delta = [(s == t, y - r, x - c) for (s, y, x), (t, r, c) in zip(positions, previous)]
@@ -156,13 +207,20 @@ def _runs(calls, programs, operands, coordinates, scalar_inputs):
         yield start, run
 
 
-def _grouped_source(steps, cells, raw, targets, programs, expression, source_literal, stats, scalar_inputs):
+def _grouped_source(steps, cells, raw, targets, programs, expression, source_literal, stats, scalar_inputs, features):
     # No prefilled formula results. None is unreadable, including in a pending snapshot.
     operands = {}
     for cell in cells:
         reads = []
         expression(cell, lambda address: reads.append(address) or '')
         operands[cell['address']] = reads
+
+    def shape(node):
+        ref = node[1]
+        return ref.max_row - ref.min_row, ref.max_col - ref.min_col
+
+    # A ROWS argument has no value slots to distinguish a growing range from a moving range.
+    reference_key = shape if features is not None and 'reference' in features else None
     addresses = set(operands) | set(targets)
     for reads in operands.values():
         addresses.update(reads)
@@ -192,7 +250,7 @@ def _grouped_source(steps, cells, raw, targets, programs, expression, source_lit
             if node['snapshot']:
                 lines.append(f'{indent}let mut pending = Vec::new();')
             for _family_id, calls in node['families']:
-                for start, run in _runs(calls, programs, operands, coordinates, scalar_inputs):
+                for start, run in _runs(calls, programs, operands, coordinates, scalar_inputs, reference_key):
                     end = start + len(run)
                     guard = loop and (start != lo or end != hi)
                     inner = indent
@@ -254,6 +312,29 @@ def _case_source(plan, layout, case, programs, number, *, report=None, features=
                                != source_literal(qualified, value, validation_only=True)):
             raise ValueError(f'Case {case["id"]}, source {qualified}: approved raw input differs from the case trace')
         raw[address] = (qualified, value)
+    epoch = case['metadata'].get('criteria_epoch', layout.get('criteria_epoch'))
+    columns = None
+
+    @lru_cache(maxsize=None)
+    def count_cells(ref):
+        nonlocal columns
+        if columns is None:
+            columns = defaultdict(list)
+            for address in raw.keys() | slots.keys():
+                sheet, local = address.rsplit('!', 1)
+                row, col = coordinate_to_tuple(local)
+                columns[sheet, col].append((row, address))
+            for entries in columns.values():
+                entries.sort()
+        sheet = ref.sheet.casefold()
+        addresses = []
+        for col in range(ref.min_col, ref.max_col + 1):
+            entries = columns.get((sheet, col), ())
+            start = bisect_left(entries, (ref.min_row, ''))
+            stop = bisect_left(entries, (ref.max_row + 1, ''))
+            addresses.extend(address for _, address in entries[start:stop])
+        return tuple(addresses)
+
     bindings = scalar_bindings(layout, case['metadata'], cells)
     names = case['metadata']['named_bindings']
     targets = []
@@ -278,7 +359,7 @@ def _case_source(plan, layout, case, programs, number, *, report=None, features=
         owner, address = cell['variable_id'], cell['address']
         try:
             program = programs[address]
-            value = _expression(program, read, named, features)
+            value = _expression(program, read, named, features, epoch=epoch, count_cells=count_cells)
             if materializes_scalar_formula(program, lambda _: True):
                 return f'materialize_scalar({value})'
             return value
@@ -290,7 +371,7 @@ def _case_source(plan, layout, case, programs, number, *, report=None, features=
     if steps and any(step['loop_axis'] is not None for step in steps):
         scalar_inputs = {variable for (variable, indices), address in bindings.items() if not indices and address in raw}
         lines.extend(_grouped_source(steps, cells, raw, targets, programs, expression, source_literal, stats,
-                                     scalar_inputs))
+                                     scalar_inputs, features))
     else:
         def read(address):
             if address in slots:
@@ -342,10 +423,10 @@ def write_project(project, plan, layout, cases, programs):
                 'fn approved(request: &Json) -> Result<(&\'static str, Vec<Value>), String> {',
                 *dispatch, '    Err("Request values do not match an approved frozen case.".into())', '}']
     template = Path(__file__).with_name('rust_runtime.rs').read_text(encoding='utf-8')
+    template += mod_source() + ''.join(Path(__file__).with_name(f'rust_{feature}.rs').read_text(encoding='utf-8')
+                                      for feature in sorted(features))
     template = template.replace('/* text */ any()', 'all()' if 'text' in features else 'any()')
-    optional = ''.join(Path(__file__).with_name(f'rust_{feature}.rs').read_text(encoding='utf-8')
-                       for feature in sorted(features))
-    (project / 'src/main.rs').write_text(template + mod_source() + optional + '\n'.join(sources) + '\n',
+    (project / 'src/main.rs').write_text(template + '\n'.join(sources) + '\n',
                                          encoding='utf-8', newline='\n')
     return {path.relative_to(project).as_posix(): workflow.hash_file(path)
             for path in sorted(project.rglob('*')) if path.is_file()}

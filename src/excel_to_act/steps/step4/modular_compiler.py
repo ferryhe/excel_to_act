@@ -18,11 +18,11 @@ from openpyxl.utils.cell import (
     range_boundaries,
 )
 
-from excel_to_act.references import approved_reference_geometry, if_arm_shape, traced_table_column
+from excel_to_act.references import approved_reference_geometry, if_arm_shape, static_range, traced_table_column
 from excel_to_act.schemas.step3_ontology import TEXT_ARITY, ModelOntology
 from excel_to_act.steps.step3.calculation import CalculationBlocked, CellRange, ExcelError, _Parser, _parse_reference
 from excel_to_act.steps.step3.operators import (
-    CALLS, ERROR_HANDLERS, decision_sites, lower_program, materializes_scalar_formula,
+    CALLS, DATE_FUNCTIONS, ERROR_HANDLERS, decision_sites, lower_program, materializes_scalar_formula,
     reference_sumproduct, valid_call_arguments,
 )
 from excel_to_act.steps.step4.modular_runtime import CONDITIONAL_AGGREGATES, criteria_range_operand
@@ -2245,11 +2245,12 @@ def _cell_ordered_steps(semantic_plan: dict[str, Any], compilation: dict[str, An
         by_sheet.setdefault(ref.sheet.casefold(), {}).setdefault(ref.min_row, {})[ref.min_col] = address
 
     def referenced_cells(source_ref: str, owner: str) -> list[str]:
-        ref = _parse_reference(source_ref, owner.split("!", 1)[0])
+        ref = static_range(source_ref, owner.split("!", 1)[0])
         if ref is None:
             raise CalculationBlocked(f"case trace has an invalid formula prerequisite: {source_ref}")
         rows = by_sheet.get(ref.sheet.casefold(), {})
-        return [address for row in range(ref.min_row, ref.max_row + 1)
+        occupied = rows if ref.min_row == 1 and ref.max_row == 1_048_576 else range(ref.min_row, ref.max_row + 1)
+        return [address for row in occupied
                 for col, address in rows.get(row, {}).items()
                 if ref.min_col <= col <= ref.max_col]
 
@@ -2912,7 +2913,7 @@ def _emit_node(
             call_args += f", hits=values.get('__branches__'), site={node[3]!r}"
         if name == "INDEX" and match_vector:
             call_args += ", keep_vector=True"
-        if name in {"YEAR", "DAY", "DATE"}:
+        if name in DATE_FUNCTIONS:
             return f"runtime.date_function({name!r}, {call_args}, epoch=values.get('__criteria_epoch__'))"
         if name.lower() in TEXT_ARITY:
             location = text_owner() if text_owner is not None else repr(owner)

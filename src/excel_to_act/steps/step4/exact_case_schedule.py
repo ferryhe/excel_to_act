@@ -1,8 +1,8 @@
 """Coordinates and dependency order shared by finite backend trials."""
 
-from openpyxl.utils.cell import get_column_letter
+from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter
 
-from excel_to_act.steps.step3.calculation import _parse_reference
+from excel_to_act.references import static_range
 from excel_to_act.steps.step4.modular_compiler import _address_key
 
 
@@ -43,8 +43,16 @@ def checked_cell_order(cells, edges):
         if consumer not in slots:
             continue
         owner = cells[slots[consumer]]['variable_id']
-        ref = _parse_reference(edge['prerequisite'], '')
-        prerequisites = range_cells(ref, vector_only=False) if ref and ref.sheet else []
+        ref = static_range(edge['prerequisite'], '')
+        if ref is None or not ref.sheet:
+            continue
+        if ref.min_row == 1 and ref.max_row == 1_048_576:
+            sheet = ref.sheet.casefold()
+            prerequisites = (address for address in slots
+                             for tab, local in (address.rsplit('!', 1),)
+                             if tab == sheet and ref.min_col <= coordinate_to_tuple(local)[1] <= ref.max_col)
+        else:
+            prerequisites = range_cells(ref, vector_only=False)
         for prerequisite in prerequisites:
             if prerequisite in slots and slots[consumer] <= slots[prerequisite]:
                 raise ValueError(f'{owner} at {consumer}: reviewed row order reads {prerequisite} before it is available')

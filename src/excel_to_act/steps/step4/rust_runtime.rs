@@ -55,6 +55,11 @@ fn number(value: Value) -> Result<f64, Value> {
 }
 
 fn truth(value: Value) -> Result<bool, Value> {
+    #[cfg(/* text */ any())]
+    if let Text(text) = &value {
+        if text.eq_ignore_ascii_case("TRUE") { return Ok(true); }
+        if text.eq_ignore_ascii_case("FALSE") { return Ok(false); }
+    }
     number(value).map(|value| value != 0.0)
 }
 
