@@ -213,7 +213,7 @@ def run_generated(plan, trace, programs, bindings, raw):
     return outputs
 
 
-def run_standalone(path, plan, trace, programs, raw, targets, case, directory):
+def generate_standalone(path, plan, trace, programs, raw, targets, case, directory):
     digest = trace["source_sha256"]
     profile = {"source_sha256": digest, "families": [
         {"family_id": item["source_family_id"], "member_count": item["member_count"],
@@ -224,7 +224,7 @@ def run_standalone(path, plan, trace, programs, raw, targets, case, directory):
         evidence_path = directory / f"{label}.json"
         evidence_path.write_text(json.dumps(payload), encoding="utf-8")
         inputs[label] = evidence_path
-    built = build_modular_bundle_files(
+    return build_modular_bundle_files(
         semantic_plan=plan, source_profile=profile, trace=trace, raw_source_values=raw,
         source_path=path, semantic_plan_path=inputs["plan"], source_profile_path=inputs["profile"],
         semantic_map_path=inputs["plan"], revision_dir=directory / "generated", target_names=list(targets),
@@ -233,6 +233,10 @@ def run_standalone(path, plan, trace, programs, raw, targets, case, directory):
         trace_sha256=hash_file(inputs["trace"]), trace_path=inputs["trace"], trace_source="test parity",
         scenario_ids=[case], programs=programs,
     )
+
+
+def run_standalone(path, plan, trace, programs, raw, targets, case, directory):
+    built = generate_standalone(path, plan, trace, programs, raw, targets, case, directory)
     path.unlink()
     isolated = shutil.copytree(Path(built["bundle"]), directory / "isolated")
     assert {item.name for item in isolated.iterdir()} == set(built["bundle_hashes"])
