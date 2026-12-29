@@ -149,7 +149,7 @@ def test_uncached_preserves_literals_and_container_variants(tmp_path):
 
 
 def test_stored_observations_match_report():
-    for directory in (ROOT, ROOT / "after108"):
+    for directory in (ROOT, ROOT / "after108", ROOT / "after118"):
         raw = json.loads((directory / "measurements.json").read_bytes())
         assert report(raw["samples"]) == (directory / "report.md").read_text(encoding="utf8")
         assert sum(s["checked"] for s in raw["samples"]) == 16475

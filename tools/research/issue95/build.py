@@ -13,8 +13,10 @@ ROOT = Path(__file__).resolve().parents[3]
 RELEASE = "2026-12-28.1"
 SYNTHETIC_RELEASE = "2026-12-28.2"
 AFTER_108_RELEASE = "2026-12-28.3"
+AFTER_118_RELEASE = "2026-12-28.4"
 SOURCE_24 = "tools/research/samples24"
 SOURCE_AFTER_108 = SOURCE_24 + "/after108"
+SOURCE_AFTER_118 = SOURCE_24 + "/after118"
 SOURCE_93 = "tools/research/issue95/approved"
 SOURCE_94 = "tools/research/issue94"
 PIN = "7d6bedb9303d727bc4deb33d6c131ed768a46474"
@@ -29,6 +31,8 @@ APPROVED = {
     f"{SOURCE_24}/measurements.json": "5abba956e7d46e0a005cd7a472af5900f3934e66d53f550692e767d2570fea10",
     f"{SOURCE_AFTER_108}/measurements.json": "57abcad7b5e39c5c2fe4f148ddd874f2da680292b2d2bf8f0aae05b71de0dc6b",
     f"{SOURCE_AFTER_108}/report.md": "c6c141862984f12746966a0f7283dde3498626a6668249b8096985ed8410ccc7",
+    f"{SOURCE_AFTER_118}/measurements.json": "ec11315f8a97b4bd18f74a47cfb7f917ddd973ce033dca2035daf6be1fdb9df7",
+    f"{SOURCE_AFTER_118}/report.md": "66870660c5814302e3f5e8c52e05747e5b0b5d5df0ea7d97e8883833dd6fa3b3",
     f"{SOURCE_93}/catalog-export.json": "070fdb9f06b3de5426735b82a3fa059ea575d721d08ff61857dc39a8d232fb9e",
     f"{SOURCE_93}/public-comparison.json": "1bef0f68926d57eb0e1c926787658506e1f453b4750ec996afe5219fbafed158",
     f"{SOURCE_93}/public-comparison.md": "fa8cc97de3728dd80e6cdb0fd254aec082bedc38fc2985346de6524833c1868b",
@@ -331,7 +335,7 @@ def synthetic_group(measurements, catalog):
     }
 
 
-def synthetic_comparison(before, after, old_group):
+def synthetic_comparison(before, after, old_group, previous_release):
     require(before["versions"].keys() == after["versions"].keys(), "different comparison tools")
     pairs = []
     for old, new in zip(before["samples"], after["samples"], strict=True):
@@ -349,7 +353,7 @@ def synthetic_comparison(before, after, old_group):
         rows.append({"name": name, "version": row["version"], "accuracy": row["accuracy"], "code": row["code"],
                      "before": old, "after": new,
                      "speedup": {key: old[key] / new[key] for key in ("first_load", "reload")}})
-    return {"release": SYNTHETIC_RELEASE, "files": len(pairs),
+    return {"release": previous_release, "files": len(pairs),
             "cells": sum(s["targets"] for s in old_samples), "rows": rows}
 
 
@@ -358,15 +362,23 @@ def synthetic_dataset(root, release=SYNTHETIC_RELEASE):
     approved = read_approved(root)
     catalog = json.loads(files["catalog-export.json"])
     extra = json.loads(approved[f"{SOURCE_24}/catalog-export.json"])
-    source = SOURCE_24 if release == SYNTHETIC_RELEASE else SOURCE_AFTER_108
+    sources = {SYNTHETIC_RELEASE: SOURCE_24, AFTER_108_RELEASE: SOURCE_AFTER_108, AFTER_118_RELEASE: SOURCE_AFTER_118}
+    source = sources[release]
     raw = approved[f"{source}/measurements.json"]
     measurements = json.loads(raw)
     group = synthetic_group(measurements, extra)
-    if release == AFTER_108_RELEASE:
-        before = json.loads(approved[f"{SOURCE_24}/measurements.json"])
-        group["version"] = "合成样本 · v2 · 8a9df06"
+    if release != SYNTHETIC_RELEASE:
+        previous, version = {
+            AFTER_108_RELEASE: (SYNTHETIC_RELEASE, "v2 · 8a9df06"),
+            AFTER_118_RELEASE: (AFTER_108_RELEASE, "v3 · fa6eab6"),
+        }[release]
+        before = json.loads(approved[f"{sources[previous]}/measurements.json"])
+        group["version"] = f"合成样本 · {version}"
         group["baseline"] = f"project（excel_to_act {measurements['versions']['project']}）"
-        group["comparison"] = synthetic_comparison(before, measurements, synthetic_group(before, extra))
+        group["comparison"] = synthetic_comparison(before, measurements, synthetic_group(before, extra), previous)
+    if release == AFTER_118_RELEASE:
+        group["notes"] += ("本项目使用 Python 追踪求值。第 11 份按原生成器计分，Returns!J4 的错误类型"
+                           "与桌面 Excel 不同。桌面 Excel 补测结果单列在复跑说明中。")
     catalog["sources"].extend(extra["sources"])
     data = json.loads(files["benchmarks.json"])
     data["release"] = release
@@ -379,8 +391,9 @@ def synthetic_dataset(root, release=SYNTHETIC_RELEASE):
 
 
 DATASETS = {RELEASE: initial_dataset, SYNTHETIC_RELEASE: synthetic_dataset,
-            AFTER_108_RELEASE: lambda root: synthetic_dataset(root, AFTER_108_RELEASE)}
-DEFAULT_RELEASE = AFTER_108_RELEASE
+            AFTER_108_RELEASE: lambda root: synthetic_dataset(root, AFTER_108_RELEASE),
+            AFTER_118_RELEASE: lambda root: synthetic_dataset(root, AFTER_118_RELEASE)}
+DEFAULT_RELEASE = AFTER_118_RELEASE
 
 
 def site_files(root):
