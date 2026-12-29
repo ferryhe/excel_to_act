@@ -22,7 +22,8 @@ from excel_to_act.references import approved_reference_geometry, if_arm_shape, s
 from excel_to_act.schemas.step3_ontology import TEXT_ARITY, ModelOntology
 from excel_to_act.steps.step3.calculation import CalculationBlocked, CellRange, ExcelError, _Parser, _parse_reference
 from excel_to_act.steps.step3.operators import (
-    CALLS, DATE_FUNCTIONS, ERROR_HANDLERS, decision_sites, lower_program, materializes_scalar_formula,
+    CALLS, DATE_FUNCTIONS, ERROR_HANDLERS, array_offset_error_handler, decision_sites, lower_program,
+    materializes_scalar_formula,
     reference_sumproduct, valid_call_arguments,
 )
 from excel_to_act.steps.step4.modular_runtime import CONDITIONAL_AGGREGATES, criteria_range_operand
@@ -1066,13 +1067,16 @@ def bind_mapped_families(
             structure = _ast_skeleton(formula, partial(_reference_pattern, owner=parsed),
                                       name_key, branch_sites=True)
             shape = arrays.get(key, ())
+            single_cell_array = source_formulas.get(key, {}).get("single_cell_array") is True
             value_type = types.get(owner, variables[owner].get("value_type"))
-            signature = (equation, len(output.indices), shape, value_type, structure, tuple(reference_signatures))
+            signature = (equation, len(output.indices), shape, single_cell_array, value_type, structure,
+                         tuple(reference_signatures))
             origin, shared_origin = origins.get(key, (address, source_formulas.get(key, {}).get("shared_formula_origin")))
             members[key] = {"address": key, "origin": origin, "shared_origin": shared_origin,
                             "source_family_id": family, "equation_family_id": equation,
                             "variable_id": owner, "indices": output.indices, "axes": output.axes,
-                            "value_type": value_type, "shape": shape, "group": groups.setdefault(signature, len(groups)),
+                            "value_type": value_type, "shape": shape, "single_cell_array": single_cell_array,
+                            "group": groups.setdefault(signature, len(groups)),
                             "formula": formula, "source_ref": parsed, "reference_bindings": references,
                             "raw_slots": tuple(slots), "named_bindings": names}
     return {"formula_members": members, "group_signatures": tuple(groups),
@@ -1278,7 +1282,8 @@ def compile_mapped_families(
                 resolve_criteria_name=criteria_name_resolver,
                 resolve_geometry_name=geometry_name_resolver,
                 singleton_lookup_name=singleton_lookup_name,
-                array_formula=bool(member["shape"]),
+                array_formula=bool(member["shape"]) or member["single_cell_array"],
+                output_shape=tuple(member["shape"]) if member["shape"] or member["single_cell_array"] else None,
                 legacy_calculation=legacy_calculation,
                 text_owner=(partial(_mapped_text_owner, parsed, member["indices"], mapping)
                             if index_parameters and not member["shape"] else None),
@@ -2890,7 +2895,8 @@ def _emit_node(
                 lookup = f"runtime.reference_argument({lookup})"
             return f"runtime.indirect(lambda: {emitted[0]}, lambda target: {lookup})"
         if name == "OFFSET":
-            call_args = ", ".join(f"lambda: {arg}" for arg in emitted)
+            call_args = ", ".join("None" if i >= 3 and args[i] == ("literal", None) else f"lambda: {arg}"
+                                  for i, arg in enumerate(emitted))
             if worksheet_operand or criteria_operand or defer_reference:
                 call_args += ", materialize=False"
             if criteria_operand:
@@ -2921,6 +2927,8 @@ def _emit_node(
                     f"version=values.get('__text_compatibility_version__', 1), owner={location})")
         if name == "MATCH":
             call_args += ", epoch=values.get('__criteria_epoch__')"
+        if aggregate_operand == "array_formula" and array_offset_error_handler(name, args):
+            return f"runtime.array_error_range({name!r}, {call_args})"
         if (error_handler and criteria_operand == "COUNT" and args[0][0] == "reference"
                 and not args[0][1].single and _source_shape(args[0][1])[0] != 1_048_576):
             return f"runtime.count_error_range({name!r}, {call_args})"
@@ -2959,6 +2967,7 @@ def compile_formula_function(
     resolve_criteria_name: Callable[[str, str, str], str] | None = None,
     resolve_geometry_name: Callable[[str, str], CellRange | None] | None = None,
     array_formula: bool = False,
+    output_shape: tuple[int, ...] | None = None,
     text_owner: Callable[[], str] | None = None,
     singleton_lookup_name: Callable[[str, str], bool] | None = None,
     legacy_calculation: bool = False,
@@ -3012,7 +3021,12 @@ def compile_formula_function(
     # A worksheet formula returns values, even when its selected branch is a
     # single-cell reference. Keep range references intact as lists for the
     # small array operations this runtime supports.
-    if _returns_index_or_offset(node):
+    if output_shape is not None:
+        rows, columns = output_shape or (1, 1)
+        result = f"runtime.fit_array({expression}, {rows}, {columns})"
+        if not output_shape:
+            result += "[0][0]"
+    elif _returns_index_or_offset(node):
         options = ", array_formula=True" if array_formula else ""
         result = f"runtime.formula_result({expression}{options})"
     else:

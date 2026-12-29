@@ -426,8 +426,16 @@ class FormulaEvaluator:
         previous_address = self._active_address
         self._active_address = address
         try:
-            result = self.evaluate_formula(formula, sheet, address, worksheet_scalar=array is None)
-            if array is not None and isinstance(result, list):
+            shape = None if array is None else (array["max_row"] - array["min_row"] + 1,
+                                                array["max_col"] - array["min_col"] + 1)
+            if shape == (1, 1):
+                record["single_cell_array"] = True
+            result = self.evaluate_formula(formula, sheet, address, worksheet_scalar=array is None,
+                                           array_formula=shape is not None)
+            if shape is not None:
+                from excel_to_act.steps.step4.modular_runtime import fit_array
+
+                result = fit_array(result, *shape, error_type=ExcelError)
                 self.array_results[key] = result
                 result = result[row - array["min_row"]][col - array["min_col"]]
             self.cache[key] = result
@@ -457,7 +465,8 @@ class FormulaEvaluator:
                 None if reference is EMPTY_TABLE_COLUMN else qualified_range(reference))
         return reference
 
-    def evaluate_formula(self, formula: str, sheet: str, owner: str, *, worksheet_scalar=False) -> Any:
+    def evaluate_formula(self, formula: str, sheet: str, owner: str, *, worksheet_scalar=False,
+                         array_formula=False) -> Any:
         previous = self._branch_sites
         has_table_syntax = "[" in formula
         try:
@@ -471,7 +480,9 @@ class FormulaEvaluator:
             raise CalculationBlocked(f"{owner} {formula}: {exc}") from exc
         self._branch_sites = sites
         try:
-            value = self._evaluate(tree, sheet, owner)
+            value = self._evaluate(tree, sheet, owner, array_formula=array_formula)
+            if array_formula and isinstance(value, CellRange) and not value.single:
+                return [[0 if item is None else item for item in row] for row in self._range_values(value)]
             if isinstance(value, IndexedRange):
                 if not value.single:
                     return [[0 if item is None else item for item in row] for row in self._range_values(value)]
@@ -558,7 +569,8 @@ class FormulaEvaluator:
             self.name_stack.pop()
 
     def _evaluate(self, node: Any, sheet: str, owner: str, *, aggregate_operand: str | None = None,
-                  criteria_operand: bool | Literal["COUNT"] = False, match_vector: bool = False) -> Any:
+                  criteria_operand: bool | Literal["COUNT"] = False, match_vector: bool = False,
+                  array_formula: bool = False) -> Any:
         kind = node[0]
         if kind == "literal":
             return node[1]
@@ -588,18 +600,18 @@ class FormulaEvaluator:
             return result
         if kind == "call":
             return self._call(node[1], node[2], sheet, owner, aggregate_operand=aggregate_operand,
-                              criteria_operand=criteria_operand, match_vector=match_vector)
+                              criteria_operand=criteria_operand, match_vector=match_vector, array_formula=array_formula)
         if kind == "unary":
             value = self._evaluate(node[2], sheet, owner, aggregate_operand=aggregate_operand,
-                                   match_vector=match_vector)
+                                   match_vector=match_vector, array_formula=array_formula)
             if isinstance(value, list) or isinstance(value, CellRange) and not value.single:
                 return [[_unary(node[1], item, aggregate_operand) for item in row] for row in self._matrix(value)]
             return _unary(node[1], self._scalar(value), aggregate_operand)
         if kind == "binary":
             left = self._evaluate(node[2], sheet, owner, aggregate_operand=aggregate_operand,
-                                  match_vector=match_vector)
+                                  match_vector=match_vector, array_formula=array_formula)
             right = self._evaluate(node[3], sheet, owner, aggregate_operand=aggregate_operand,
-                                   match_vector=match_vector)
+                                   match_vector=match_vector, array_formula=array_formula)
             return _array_binary(node[1], left, right, self, aggregate_operand=aggregate_operand)
         raise CalculationBlocked(f"unknown parsed expression {kind!r} at {owner}")
 
@@ -668,7 +680,8 @@ class FormulaEvaluator:
         return CriteriaRange((height, width), read, positions, expand)
 
     def _call(self, name: str, args: list[Any], sheet: str, owner: str, *, aggregate_operand: str | None,
-              criteria_operand: bool | Literal["COUNT"] = False, match_vector: bool = False) -> Any:
+              criteria_operand: bool | Literal["COUNT"] = False, match_vector: bool = False,
+              array_formula: bool = False) -> Any:
         if name == "ROW" and not args:
             anchor = _parse_reference(owner, sheet)
             if not anchor:
@@ -766,7 +779,7 @@ class FormulaEvaluator:
                 index = 1 if selected else 2
                 return False if index == len(args) else self._evaluate(
                     args[index], sheet, owner, aggregate_operand=aggregate_operand,
-                    criteria_operand=criteria_operand, match_vector=match_vector)
+                    criteria_operand=criteria_operand, match_vector=match_vector, array_formula=array_formula)
 
             condition = self._evaluate(args[0], sheet, owner, aggregate_operand=aggregate_operand)
             if isinstance(condition, list) or isinstance(condition, CellRange) and not condition.single:
@@ -806,15 +819,31 @@ class FormulaEvaluator:
                 raise CalculationBlocked(f"{name} requires two arguments at {owner}")
             value = self._evaluate(args[0], sheet, owner, aggregate_operand=aggregate_operand,
                                    match_vector=match_vector)
+            if array_formula and isinstance(value, CellRange) and not value.single:
+                from excel_to_act.steps.step3.operators import array_offset_error_handler
+                from excel_to_act.steps.step4.modular_runtime import array_error_values
+
+                if array_offset_error_handler(name, args):
+                    def replace():
+                        replacement = self._evaluate(args[1], sheet, owner, array_formula=True)
+                        if isinstance(replacement, CellRange) and not replacement.single:
+                            raise CalculationBlocked("CSE OFFSET error replacement must be a scalar")
+                        return self._scalar(self._aggregate_branch_value(replacement))
+
+                    result, caught = array_error_values(name, self._range_values(value), replace, ExcelError,
+                                                        consumer="CSE OFFSET")
+                    self._record_branch(owner, name, args, 2 if caught else 1, caught_error=caught.code if caught else None)
+                    return result
             if (criteria_operand == "COUNT" and args[0][0] == "reference"
                     and not value.single and (value.min_row, value.max_row) != (1, 1_048_576)):
-                from excel_to_act.steps.step4.modular_runtime import count_error_values
+                from excel_to_act.steps.step4.modular_runtime import array_error_values
 
                 def fallback():
                     replacement = self._evaluate(args[1], sheet, owner)
                     return self._scalar(self._aggregate_branch_value(replacement))
 
-                result, caught = count_error_values(name, self._range_values(value), fallback, ExcelError)
+                result, caught = array_error_values(name, self._range_values(value), fallback, ExcelError,
+                                                    consumer="COUNT")
                 self._record_branch(owner, name, args, 2 if caught else 1, caught_error=caught.code if caught else None)
                 return result
             array = False
@@ -834,7 +863,7 @@ class FormulaEvaluator:
             self._record_branch(owner, name, args, 2 if failed else 1, caught_error=caught)
             if failed:
                 value = self._evaluate(args[1], sheet, owner, aggregate_operand=aggregate_operand,
-                                       match_vector=match_vector)
+                                       match_vector=match_vector, array_formula=array_formula)
                 if collapse:
                     return self._aggregate_branch_value(value)
             elif collapse:
@@ -1143,9 +1172,14 @@ class FormulaEvaluator:
         values = [self._scalar(self._evaluate(arg, sheet, owner)) for arg in args[1:]]
         if error := next((value for value in values if isinstance(value, ExcelError)), None):
             return error
-        row_offset, col_offset = int(_number(values[0])), int(_number(values[1]))
-        height = int(_number(values[2])) if len(values) >= 3 else base.max_row - base.min_row + 1
-        width = int(_number(values[3])) if len(values) >= 4 else base.max_col - base.min_col + 1
+        try:
+            row_offset, col_offset = int(_number(values[0])), int(_number(values[1]))
+            height = (int(_number(values[2])) if len(args) >= 4 and args[3] != ("literal", None)
+                      else base.max_row - base.min_row + 1)
+            width = (int(_number(values[3])) if len(args) >= 5 and args[4] != ("literal", None)
+                     else base.max_col - base.min_col + 1)
+        except (ValueError, OverflowError):
+            return ExcelError("#VALUE!")
         start_row, start_col = base.min_row + row_offset, base.min_col + col_offset
         end_row, end_col = start_row + height - 1, start_col + width - 1
         if height < 1 or width < 1 or start_row < 1 or start_col < 1 or end_row > 1_048_576 or end_col > 16_384:

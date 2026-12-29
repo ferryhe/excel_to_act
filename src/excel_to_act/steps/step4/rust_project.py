@@ -7,14 +7,15 @@ import json
 import math
 from pathlib import Path
 
-from openpyxl.utils.cell import coordinate_to_tuple
+from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter
 from openpyxl.utils.datetime import MAC_EPOCH, WINDOWS_EPOCH
 
+from excel_to_act.references import static_range
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.steps.step3.calculation import ExcelError
 from excel_to_act.steps.step3.operators import (
-    DATE_FUNCTIONS, FINITE_BINARY, FINITE_UNARY, finite_scalar_call, materializes_scalar_formula, reference_sum,
-    reference_sumproduct,
+    DATE_FUNCTIONS, FINITE_BINARY, FINITE_UNARY, array_offset_error_handler, finite_scalar_call,
+    materializes_scalar_formula, reference_sum, reference_sumproduct, rust_geometry_form, rust_range_call,
 )
 from excel_to_act.steps.step4.exact_case_schedule import checked_cell_order, range_cells, scalar_bindings, scheduled_cells
 from excel_to_act.steps.step4.modular_compiler import _address_key, _ast_skeleton
@@ -54,6 +55,8 @@ def _count_argument(node, emit, read, count_cells, epoch):
         return 'count_references(&[' + ', '.join(map(read, reads)) + '])'
     if kind == 'literal':
         return str(count_argument(value, epoch=epoch))
+    if node[:2] == ('call', 'OFFSET'):
+        return f'count_references(&{emit(node, matrix=True)}.values)'
     if node[:2] == ('call', 'IF') and len(node[2]) in (2, 3):
         test, *arms = node[2]
         counts = [_count_argument(arm, emit, read, count_cells, epoch) for arm in arms]
@@ -67,21 +70,86 @@ def _count_argument(node, emit, read, count_cells, epoch):
     return f'count_value({operand})'
 
 
-def _expression(node, read, name, features=None, *, epoch=None, count_cells=None):
+def _shape(ref):
+    return ref.max_row - ref.min_row + 1, ref.max_col - ref.min_col + 1
+
+
+def _dynamic_reference(node):
+    return node[0] == 'range' or node[:2] == ('call', 'OFFSET')
+
+
+def _geometry(node, emit, locate):
+    if node[0] == 'reference' and rust_geometry_form(node):
+        ref = node[1]
+        anchor = f'{ref.sheet.casefold()}!{get_column_letter(ref.min_col)}{ref.min_row}'
+        return f'Ok(rect(COORDS[{locate(anchor)}], {_shape(ref)!r}))'
+    if node[0] == 'range':
+        left, right = (_geometry(part, emit, locate) for part in node[1:])
+        return f'between({left}, {right})'
+    if node[:2] == ('call', 'OFFSET') and rust_geometry_form(node):
+        base, *offsets = node[2]
+        geom = _geometry(base, emit, locate)
+        args = ('None' if i >= 2 and item == ('literal', None) else f'Some({emit(item)})'
+                for i, item in enumerate(offsets))
+        return (f'match {geom} {{ Ok(base) => offset(base, &[' + ', '.join(args)
+                + ']), Err(error) => Err(error) }')
+    raise ValueError('Rust OFFSET and range endpoints require a bounded worksheet reference')
+
+
+def _matrix(node, read, emit, locate, features):
+    kind = node[0]
+    if kind == 'reference' and rust_geometry_form(node):
+        ref = node[1]
+        values = ', '.join(map(read, range_cells(ref, vector_only=False)))
+        return f'Matrix::new({_shape(ref)!r}, vec![{values}])'
+    if kind == 'array':
+        rows = node[1]
+        if not rows or not rows[0] or any(len(row) != len(rows[0]) for row in rows):
+            raise ValueError('Rust requires a rectangular array constant')
+        values = ', '.join(emit(item) for row in rows for item in row)
+        return f'Matrix::new(({len(rows)}, {len(rows[0])}), vec![{values}])'
+    if _dynamic_reference(node):
+        if features is not None:
+            features.add('geometry')
+        geom = _geometry(node, emit, locate)
+        return f'window({geom}, COORDS.len(), |coordinate| load_coordinate(&values, coordinate))?'
+    if kind == 'binary' and node[1] in {'+', '-', '*', '/'}:
+        if features is not None:
+            features.add('numeric_text')
+        left, right = (_matrix(child, read, emit, locate, features) for child in node[2:])
+        return f'array_binary({_string(node[1])}, {left}, {right})'
+    if kind == 'columns' or kind == 'reference':
+        raise ValueError('Rust array values require a bounded worksheet rectangle')
+    if kind == 'name' or kind == 'call' and (
+            node[1] == 'INDEX' and rust_range_call(*node[1:3])
+            or node[1] == 'IF' and finite_scalar_call(*node[1:3])
+            or array_offset_error_handler(*node[1:3])):
+        return emit(node, matrix=True)
+    return f'Matrix::new((1, 1), vec![{emit(node)}])'
+
+
+def _expression(node, read, name, features=None, *, epoch=None, count_cells=None, locate=str, matrix=False):
     kind, *args = node
+    emit = partial(_expression, read=read, name=name, features=features, epoch=epoch, count_cells=count_cells,
+                   locate=locate)
     if kind == 'literal':
         return _literal(args[0], features)
     if kind == 'name':
-        return name(args[0])
+        return name(args[0], matrix=True) if matrix else name(args[0])
     if kind == 'reference' and args[0].single:
         return read(_address_key(args[0].address))
+    if _dynamic_reference(node):
+        if matrix:
+            return _matrix(node, read, emit, locate, features)
+        if features is not None:
+            features.add('geometry')
+        return (f'dynamic_scalar({_geometry(node, emit, locate)}, '
+                '|coordinate| load_coordinate(&values, coordinate))?')
     if kind == 'unary' and args[0] in FINITE_UNARY:
-        value = _expression(args[1], read, name, features, epoch=epoch, count_cells=count_cells)
-        return f'unary({_string(args[0])}, {value})'
+        return f'unary({_string(args[0])}, {emit(args[1])})'
     if kind == 'binary' and args[0] in FINITE_BINARY:
         op, left, right = args
-        operands = ', '.join(_expression(child, read, name, features, epoch=epoch, count_cells=count_cells)
-                             for child in (left, right))
+        operands = f'{emit(left)}, {emit(right)}'
         if op == '&':
             if features is not None:
                 features.add('text')
@@ -95,9 +163,34 @@ def _expression(node, read, name, features=None, *, epoch=None, count_cells=None
         rectangles = ['&[' + ', '.join(map(read, range_cells(ref, vector_only=False))) + ']' for ref in refs]
         size = 'None' if pairs is None else f'Some({pairs})'
         return f'reference_sumproduct({size}, {", ".join(rectangles)})'
+    if kind == 'call' and rust_range_call(*args[:2]):
+        op, children = args[:2]
+        if op == 'MAX':
+            if features is not None:
+                features.add('array')
+            values = ', '.join(map(read, range_cells(children[0][1], vector_only=False)))
+            return f'maximum(&[{values}])'
+        if op == 'SUM':
+            if features is not None:
+                features.add('array')
+            return f'sum(&{_matrix(children[0], read, emit, locate, features)}.values)'
+        if op == 'COUNTIF':
+            if features is not None:
+                features.update(('criteria', 'numeric_text'))
+            ref = children[0][1]
+            addresses = () if count_cells is None else count_cells(ref)
+            values = ', '.join(map(read, addresses))
+            rows, cols = _shape(ref)
+            return f'count_if({emit(children[1])}, &[{values}], {rows * cols - len(addresses)})?'
+        if op == 'INDEX':
+            if features is not None:
+                features.update(('array', 'numeric_text'))
+            source = _matrix(children[0], read, emit, locate, features)
+            selectors = ', '.join(map(emit, children[1:]))
+            helper = 'index_array' if matrix else 'index_scalar'
+            return f'{helper}({source}, &[{selectors}])'
     if kind == 'call' and finite_scalar_call(*args[:2]):
         op, children = args[:2]
-        emit = partial(_expression, read=read, name=name, features=features, epoch=epoch, count_cells=count_cells)
         if op in DATE_FUNCTIONS:
             if epoch not in _DATE_SYSTEMS:
                 raise ValueError('date functions require a bound 1900 or 1904 workbook date system')
@@ -122,10 +215,18 @@ def _expression(node, read, name, features=None, *, epoch=None, count_cells=None
             return f'binary("MOD", {left}, {right})'
         if ref := reference_sum(op, children):
             return 'sum(&[' + ', '.join(map(read, range_cells(ref))) + '])'
-        first, second, *rest = map(emit, children)
+        if matrix and array_offset_error_handler(op, children):
+            source, replacement = (_matrix(child, read, emit, locate, features) for child in children)
+            only_na = 'true' if op == 'IFNA' else 'false'
+            return f'array_error_handler({source}, || Ok({replacement}), {only_na})?'
         if op == 'IF':
-            no = rest[0] if rest else 'Boolean(false)'
-            return f'match truth({first}) {{ Ok(true) => {second}, Ok(false) => {no}, Err(e) => e }}'
+            first = emit(children[0])
+            branch = partial(_matrix, read=read, emit=emit, locate=locate, features=features) if matrix else emit
+            yes = branch(children[1])
+            no = branch(children[2] if len(children) == 3 else ('literal', False))
+            error = 'Matrix::new((1, 1), vec![e])' if matrix else 'e'
+            return f'match truth({first}) {{ Ok(true) => {yes}, Ok(false) => {no}, Err(e) => {error} }}'
+        first, second = map(emit, children)
         error = 'Error(_)' if op == 'IFERROR' else 'Error("#N/A")'
         return f'match {first} {{ {error} => {second}, value => value }}'
     detail = args[0] if kind in ('call', 'binary', 'unary') else kind
@@ -140,7 +241,16 @@ def _scheduled_cells(plan, formulas, edges, steps=None):
             return reviewed
     elif steps is None:
         raise ValueError('missing formula schedule')
-    return checked_cell_order(_step_order(steps, formulas), edges)
+    followers = defaultdict(list)
+    for cell in formulas:
+        if cell.get('role') == 'array_follower':
+            followers[cell['array_anchor']].append(cell)
+    anchors = [cell for cell in formulas if cell.get('role') != 'array_follower'] if followers else formulas
+    ordered = _step_order(steps, anchors)
+    expanded = [member for cell in ordered for member in (cell, *followers.get(cell['address'], ()))]
+    if len(expanded) != len(formulas):
+        raise ValueError('Rust array follower is missing its scheduled anchor')
+    return checked_cell_order(expanded, edges)
 
 
 def _step_order(steps, cells):
@@ -207,41 +317,76 @@ def _runs(calls, programs, operands, coordinates, scalar_inputs, reference_key):
         yield start, run
 
 
-def _grouped_source(steps, cells, raw, targets, programs, expression, source_literal, stats, scalar_inputs, features):
+def _grouped_source(steps, cells, raw, targets, programs, expression, source_literal, stats, scalar_inputs, features,
+                    arrays, structural_blanks):
     # No prefilled formula results. None is unreadable, including in a pending snapshot.
     operands = {}
     for cell in cells:
+        if cell.get('role') == 'array_follower':
+            continue
         reads = []
-        expression(cell, lambda address: reads.append(address) or '')
+
+        def record(address):
+            reads.append(address)
+            return ''
+
+        expression(cell, record, record)
         operands[cell['address']] = reads
 
-    def shape(node):
-        ref = node[1]
-        return ref.max_row - ref.min_row, ref.max_col - ref.min_col
+    # Geometry-only reads and equal-length rectangles may differ even with the same slots.
+    def reference_key(node):
+        return _shape(node[1])
 
-    # A ROWS argument has no value slots to distinguish a growing range from a moving range.
-    reference_key = shape if features is not None and 'reference' in features else None
-    addresses = set(operands) | set(targets)
+    shape_key = reference_key if features.intersection({'array', 'criteria', 'geometry', 'reference'}) else None
+    geometry = 'geometry' in features
+    addresses = {cell['address'] for cell in cells} | set(targets)
+    if geometry:
+        addresses.update(raw)
+        addresses.update(structural_blanks)
     for reads in operands.values():
         addresses.update(reads)
     coordinates = {a: (a.rsplit('!', 1)[0], *coordinate_to_tuple(a.rsplit('!', 1)[1])) for a in addresses}
     ordered = sorted(addresses, key=lambda a: (coordinates[a][0], coordinates[a][2], coordinates[a][1]))
     slots = {address: i for i, address in enumerate(ordered)}
-    data = [f'Some({source_literal(*raw[a])})' if a in raw and a not in operands else 'None' for a in ordered]
+    formula_addresses = {cell['address'] for cell in cells}
+    data = ['None' if a in formula_addresses else f'Some({source_literal(*raw[a])})' if a in raw
+            else 'Some(Blank)' if a in structural_blanks else 'None' for a in ordered]
     # Bound stack use and output code size while avoiding allocation overhead on small cases.
     small = max(len(ordered), len(targets)) <= 64
     storage = '' if small else 'vec!'
-    lines = [
-        '    const ADDRESSES: &[&str] = &[' + ', '.join(map(_string, ordered)) + '];',
+    lines = ['    const ADDRESSES: &[&str] = &[' + ', '.join(map(_string, ordered)) + '];']
+    if geometry and not small:
+        lines.append('    #[inline(never)]')
+    lines.extend([
         '    fn load(values: &[Option<Value>], index: usize) -> Result<Value, String> {',
         '        slot_value!(values[index]).map_or_else(|| missing(ADDRESSES[index]), Ok)',
         '    }',
-        f'    let mut values = {storage}[' + ', '.join(data) + '];',
-    ]
+    ])
+    if geometry:
+        sheets = {sheet: i for i, sheet in enumerate(sorted({sheet for sheet, _, _ in coordinates.values()}))}
+        keys = [(sheets[tab], col, row) for tab, row, col in map(coordinates.__getitem__, ordered)]
+        lines.extend([
+            f'    const COORDS: &[Coordinate] = &{keys};',
+            '    #[inline(never)]',
+            '    fn load_coordinate(values: &[Option<Value>], coordinate: Coordinate) -> Result<Value, String> {',
+            '        let slot = COORDS.binary_search(&coordinate)',
+            '            .map_err(|_| format!("Unavailable worksheet coordinate {coordinate:?} in the frozen case"))?;',
+            '        load(values, slot)',
+            '    }',
+        ])
+    if geometry and not small:
+        entries = ', '.join(f'({i}, {value})' for i, value in enumerate(data) if value != 'None')
+        lines.append(f'    let mut values = vec![None; {len(ordered)}];')
+        if entries:
+            lines.append(f'    for (slot, value) in [{entries}] {{ values[slot] = value; }}')
+    else:
+        lines.append(f'    let mut values = {storage}[' + ', '.join(data) + '];')
     by_address = {cell['address']: cell for cell in cells}
-    for step in steps:
+    split_steps = geometry and not small
+    for step_number, step in enumerate(steps):
         loop = step['loop_axis'] is not None
         indent = '        ' if loop else '    '
+        first_line = len(lines)
         if loop:
             lo, hi = step['loop_start'], step['loop_stop']
             lines.append(f'    for i in {lo}..{hi} {{')
@@ -250,7 +395,7 @@ def _grouped_source(steps, cells, raw, targets, programs, expression, source_lit
             if node['snapshot']:
                 lines.append(f'{indent}let mut pending = Vec::new();')
             for _family_id, calls in node['families']:
-                for start, run in _runs(calls, programs, operands, coordinates, scalar_inputs, reference_key):
+                for start, run in _runs(calls, programs, operands, coordinates, scalar_inputs, shape_key):
                     end = start + len(run)
                     guard = loop and (start != lo or end != hi)
                     inner = indent
@@ -273,8 +418,18 @@ def _grouped_source(steps, cells, raw, targets, programs, expression, source_lit
 
                     destination = index(run)
                     reads = iter(zip(*(operands[a] for a in run), strict=True))
-                    body = expression(by_address[run[0]], lambda _: f'load(&values, {index(next(reads))})?')
-                    if node['snapshot']:
+                    anchor = run[0]
+                    body = expression(by_address[anchor], lambda _: f'load(&values, {index(next(reads))})?',
+                                      lambda _: index(next(reads)))
+                    if anchor in arrays:
+                        if loop or node['snapshot'] or len(run) != 1:
+                            raise ValueError(f'{anchor}: array anchor requires an atomic scalar step')
+                        shape, members = arrays[anchor]
+                        destinations = [slots[member] for member in members]
+                        lines.append(f'{inner}let array = spill({body}, {shape!r});')
+                        lines.append(f'{inner}for (slot, value) in {destinations}.into_iter().zip(array) {{'
+                                     ' values[slot] = Some(value); }')
+                    elif node['snapshot']:
                         lines.append(f'{inner}pending.push(({destination}, {body}));')
                     else:
                         lines.append(f'{inner}values[{destination}] = Some({body});')
@@ -284,9 +439,22 @@ def _grouped_source(steps, cells, raw, targets, programs, expression, source_lit
                 lines.append(indent + 'for (slot, value) in pending.drain(..) { values[slot] = Some(value); }')
         if loop:
             lines.append('    }')
+        if split_steps:
+            # Separate large scheduling regions before LLVM optimizes their independent bodies.
+            body = lines[first_line:]
+            del lines[first_line:]
+            lines.extend([
+                '    #[inline(never)]',
+                f'    fn step_{step_number}(values: &mut [Option<Value>]) -> Result<(), String> {{',
+                *('    ' + line for line in body), '        Ok(())', '    }',
+                f'    step_{step_number}(&mut values)?;',
+            ])
     selections = [slots[address] for address in targets]
     if small:
         lines.append('    Ok(vec![' + ', '.join(f'load(&values, {i})?' for i in selections) + '])')
+    elif geometry:
+        lines.extend([f'    const SELECTIONS: &[usize] = &{selections};',
+                      '    SELECTIONS.iter().map(|&i| load(&values, i)).collect()'])
     else:
         lines.append(f'    {selections}.into_iter().map(|i| load(&values, i)).collect()')
     return lines
@@ -295,12 +463,39 @@ def _grouped_source(steps, cells, raw, targets, programs, expression, source_lit
 def _case_source(plan, layout, case, programs, number, *, report=None, features=None):
     steps = case['metadata'].get('calculation_steps')
     cells, slots = _scheduled_cells(plan, case['metadata']['formula_cells'], case['trace']['edges'], steps)
+    case_features = set()
+    by_address = {cell['address']: cell for cell in cells}
+    followers = {cell['address'] for cell in cells if cell.get('role') == 'array_follower'}
+    covered_followers = set()
+    arrays = {}
+    single_cell_arrays = {_address_key(cell['address']) for cell in case['trace']['cells']
+                          if cell['role'] == 'calculated_formula' and cell.get('single_cell_array') is True}
+    for instance in case['metadata'].get('array_instances', []):
+        anchor = _address_key(instance['anchor'])
+        ref = static_range(instance['array_ref'], anchor.rsplit('!', 1)[0])
+        listed = [_address_key(address) for address in instance['source_members']]
+        if ref is None or list(_shape(ref)) != instance['shape'] or math.prod(_shape(ref)) != len(listed) + 1:
+            raise ValueError(f'{anchor}: invalid Rust array geometry')
+        members = range_cells(ref, vector_only=False)
+        if (not members or members[0] != anchor or set(members[1:]) != set(listed)
+                or anchor in arrays or anchor not in by_address
+                or covered_followers.intersection(members)
+                or any(address not in followers or by_address[address]['array_anchor'] != anchor
+                       or by_address[address]['variable_id'] != by_address[anchor]['variable_id']
+                       for address in members[1:])):
+            raise ValueError(f'{anchor}: invalid Rust array anchor and follower bindings')
+        arrays[anchor] = _shape(ref), members
+        covered_followers.update(members[1:])
+    if followers != covered_followers:
+        raise ValueError('Rust array mappings differ from the scheduled followers')
     raw = {_address_key(record['address']): (record['address'], record['value']) for record in case['trace']['cells']
            if record['role'] == 'source_value'}
+    structural_blanks = {_address_key(record['address']) for record in case['trace']['cells']
+                         if record['role'] == 'structural_blank' and record['value'] is None}
 
     def source_literal(address, value, *, validation_only=False):
         try:
-            return _literal(value, None if validation_only else features)
+            return _literal(value, None if validation_only else case_features)
         except (ValueError, TypeError, OverflowError) as exc:
             raise ValueError(f'Case {case["id"]}, source {address}: {exc}') from exc
 
@@ -345,21 +540,43 @@ def _case_source(plan, layout, case, programs, number, *, report=None, features=
             raise ValueError(f'{variable}: output {selector} has no bound scalar value in case {case["id"]}')
         targets.append(address)
 
-    def expression(cell, read):
-        def named(name):
+    def expression(cell, read, locate=str):
+        def item_address(item):
+            if 'address' in item:
+                return item['address']
+            return bindings.get((item.get('variable_id'), tuple(item.get('indices', []))))
+
+        def named(name, *, matrix=False):
             spec = names.get(name.casefold(), {})
-            if spec.get('kind') == 'source_literal':
-                return read(spec['address'])
-            if spec.get('kind') in ('variable', 'coordinate'):
-                address = bindings.get((spec['variable_id'], tuple(spec.get('indices', []))))
+            if matrix and spec.get('kind') == 'table':
+                height, width = spec['row_count'], spec['column_count']
+                columns = [spec['columns'].get(str(col), ()) for col in range(1, width + 1)]
+                if height < 1 or width < 1 or any(len(column) != height for column in columns):
+                    raise ValueError(f'named array {name} has inconsistent bound geometry')
+                addresses = [item_address(item) for row in zip(*columns, strict=True) for item in row]
+                if any(address not in raw and address not in slots for address in addresses):
+                    raise ValueError(f'named array {name} has a cell without a bound value')
+                return f'Matrix::new(({height}, {width}), vec![' + ', '.join(map(read, addresses)) + '])'
+            if spec.get('kind') in ('source_literal', 'variable', 'coordinate'):
+                address = item_address(spec)
                 if address is not None:
-                    return read(address)
+                    value = read(address)
+                    return f'Matrix::new((1, 1), vec![{value}])' if matrix else value
             raise ValueError(f'unsupported or unbound scalar name: {name}')
 
         owner, address = cell['variable_id'], cell['address']
         try:
             program = programs[address]
-            value = _expression(program, read, named, features, epoch=epoch, count_cells=count_cells)
+            emit = partial(_expression, read=read, name=named, features=case_features, epoch=epoch,
+                           count_cells=count_cells, locate=locate)
+            if address in arrays:
+                case_features.add('array')
+                return _matrix(program, read, emit, locate, case_features)
+            if address in single_cell_arrays:
+                case_features.add('array')
+                value = _matrix(program, read, emit, locate, case_features)
+                return f'materialize_scalar({value}.broadcast(0, 0))'
+            value = emit(program)
             if materializes_scalar_formula(program, lambda _: True):
                 return f'materialize_scalar({value})'
             return value
@@ -368,11 +585,8 @@ def _case_source(plan, layout, case, programs, number, *, report=None, features=
 
     stats = {'case_id': case['id'], 'members': len(cells), 'bodies': 0, 'loops': 0, 'fallbacks': Counter()}
     lines = [f'fn run_{number}() -> Result<Vec<Value>, String> {{']
-    if steps and any(step['loop_axis'] is not None for step in steps):
-        scalar_inputs = {variable for (variable, indices), address in bindings.items() if not indices and address in raw}
-        lines.extend(_grouped_source(steps, cells, raw, targets, programs, expression, source_literal, stats,
-                                     scalar_inputs, features))
-    else:
+    grouped = bool(arrays) or steps and any(step['loop_axis'] is not None for step in steps)
+    if not grouped:
         def read(address):
             if address in slots:
                 return f'read(&values, {slots[address]}, {_string(address)})?'
@@ -380,13 +594,23 @@ def _case_source(plan, layout, case, programs, number, *, report=None, features=
                 return source_literal(*raw[address])
             return f'missing({_string(address)})?'
 
-        reason = 'legacy scalar schedule' if steps is None else (
-            'checked cell order' if any('fallback' in step for step in steps) else 'scalar')
-        stats['fallbacks'][reason] = stats['bodies'] = len(cells)
-        lines.append('    let mut values: Vec<Value> = Vec::new();')
-        for cell in cells:
-            lines.append(f'    values.push({expression(cell, read)});')
-        lines.append('    Ok(vec![' + ', '.join(map(read, targets)) + '])')
+        bodies = [f'    values.push({expression(cell, read)});' for cell in cells]
+        grouped = 'geometry' in case_features
+        if not grouped:
+            reason = 'legacy scalar schedule' if steps is None else (
+                'checked cell order' if any('fallback' in step for step in steps) else 'scalar')
+            stats['fallbacks'][reason] = stats['bodies'] = len(cells)
+            lines.extend(['    let mut values: Vec<Value> = Vec::new();', *bodies,
+                          '    Ok(vec![' + ', '.join(map(read, targets)) + '])'])
+    if grouped:
+        if steps is None:
+            steps = [{'loop_axis': None, 'fallback': 'legacy scalar schedule',
+                      'nodes': [{'snapshot': False, 'families': [('', [cell])]} for cell in cells]}]
+        scalar_inputs = {variable for (variable, indices), address in bindings.items() if not indices and address in raw}
+        lines.extend(_grouped_source(steps, cells, raw, targets, programs, expression, source_literal, stats,
+                                     scalar_inputs, case_features, arrays, structural_blanks))
+    if features is not None:
+        features.update(case_features)
     if report is not None:
         report.append(stats)
     return '\n'.join([*lines, '}'])
@@ -422,6 +646,10 @@ def write_project(project, plan, layout, cases, programs):
     sources += [f'const TARGETS: &[&str] = &[{selectors}];',
                 'fn approved(request: &Json) -> Result<(&\'static str, Vec<Value>), String> {',
                 *dispatch, '    Err("Request values do not match an approved frozen case.".into())', '}']
+    if 'geometry' in features:
+        features.add('array')
+    if 'array' in features:
+        features.add('numeric_text')
     template = Path(__file__).with_name('rust_runtime.rs').read_text(encoding='utf-8')
     template += mod_source() + ''.join(Path(__file__).with_name(f'rust_{feature}.rs').read_text(encoding='utf-8')
                                       for feature in sorted(features))

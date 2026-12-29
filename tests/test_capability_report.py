@@ -662,3 +662,71 @@ def test_reference_sum_and_lazy_forms_match_the_finite_emitters(tmp_path):
         with pytest.raises(ValueError, match="one-dimensional SUM range"):
             emitter(program("C2"))
     wb.close()
+
+
+def test_rust_range_capabilities_keep_formal_array_and_cuda_boundaries(tmp_path):
+    path = tmp_path / "ranges.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.append([2, 3, "=SUM(A1:A2*B1:B2)", "=SUM(A1:OFFSET(A1,1,0))"])
+    ws.append([4, 5, "=MAX(A1:B2)", "=COUNTIF(A:A,2)"])
+    ws["C3"] = "=INDEX({2,4},MOD(A1,2)+1)"
+    ws["D3"] = ArrayFormula("D3:D4", "=A1:A2*2")
+    ws["C4"] = '=COUNTIF(A1:A2,">Banana")'
+    ws["C5"] = '=COUNTIF(A1:A2,">1")'
+    wb.save(path)
+    wb.close()
+
+    targets = ["Sheet!C1", "Sheet!C2", "Sheet!C3", "Sheet!C4", "Sheet!C5", "Sheet!D1", "Sheet!D2", "Sheet!D4"]
+    result = capability_report(path, targets=targets)
+    rust = result["backends"]["rust_generic"]
+    assert rust["selected_targets"] == {"supported": 5, "unverified": 1, "unsupported": 2}
+    assert result["backends"]["cuda_hybrid_cpu"]["selected_targets"]["unsupported"] == len(targets)
+    gaps = [row for row in result["gaps"] if row["backend"] == "rust_generic"]
+    assert any(item["operation"] == "array_formula" and "Formal Rust trials" in item["reason"] for item in gaps)
+    assert any(item["operation"] == "OFFSET" and item["status"] == "unverified" for item in gaps)
+    assert any(item["operation"] == "COUNTIF" and item["examples"] == ["Sheet!C4"] for item in gaps)
+
+
+@pytest.mark.parametrize(("member", "status"), [
+    ("世界", "unsupported"),
+    ('=INDEX({"banana","pear"},1)', "unverified"),
+    ("banana", "supported"),
+])
+def test_rust_countif_screens_the_sparse_text_range(tmp_path, member, status):
+    path = tmp_path / "countif.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws["C1"], ws["C1048576"] = "Hello", member
+    ws["D1"] = '=COUNTIF(C:C,"hello")'
+    ws["D2"] = '=COUNTIF(C:C,">1")'
+    ws["D3"] = '=COUNTIF(C:C,"")'
+    wb.save(path)
+    wb.close()
+    for target, expected in (("D1", status), ("D2", "supported"), ("D3", "supported")):
+        result = capability_report(path, targets=[f"Sheet!{target}"])
+        assert result["backends"]["rust_generic"]["selected_targets"][expected] == 1
+
+
+def test_rust_recommendation_reports_the_formal_single_cell_cse_boundary(tmp_path):
+    path = tmp_path / "single-cell-cse.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.append([2, 7])
+    ws.append([3, 11])
+    ws["D1"] = ArrayFormula("D1", "=A1:B2")
+    ws["D2"] = ArrayFormula("D2", "=SUM(A1:A2*B1:B2)")
+    ws["D3"] = "=SUM(A1:A2)"
+    wb.save(path)
+    wb.close()
+    for target in ("D1", "D2"):
+        report = capability_report(path, targets=[f"Sheet!{target}"])
+        assert "rust_generic" not in report["recommendation"]["candidates"]
+        assert report["backends"]["rust_generic"]["selected_targets"]["unsupported"] == 1
+    gaps = [row for row in report["gaps"] if row["backend"] == "rust_generic"]
+    assert not any(row["operation"] == "reference" and "Sheet!D1" in row["examples"] for row in gaps)
+    assert any(row["operation"] == "array_formula" and row["examples"] == ["Sheet!D1", "Sheet!D2"]
+               and "logical array axes" in row["reason"] and "Standalone replay" in row["reason"]
+               for row in gaps)
+    scalar = capability_report(path, targets=["Sheet!D3"])
+    assert "rust_generic" in scalar["recommendation"]["candidates"]

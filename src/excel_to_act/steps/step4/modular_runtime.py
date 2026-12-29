@@ -1192,6 +1192,24 @@ def _broadcast_at(matrix, row, col):
     return matrix[0 if len(matrix) == 1 else row][0 if len(matrix[0]) == 1 else col]
 
 
+def fit_array(value, rows, columns, *, error_type=ExcelError):
+    """Distribute a CSE result over its declared cells in worksheet order."""
+    matrix = _array_matrix(value)
+    if matrix is None:
+        matrix = [[reference_value(value)]]
+    result = []
+    for row in range(rows):
+        items = []
+        for col in range(columns):
+            try:
+                item = _broadcast_at(matrix, row, col)
+            except IndexError:
+                item = error_type("#N/A")
+            items.append(0 if item is None else item)
+        result.append(items)
+    return result
+
+
 def array_binary_values(operator, left, right, apply, error_type=ExcelError):
     """Broadcast singleton axes and fill uncovered array positions with #N/A."""
     if not left or not right or not left[0] or not right[0]:
@@ -1838,21 +1856,36 @@ def _aggregate_branch_value(value: Any) -> Any:
     return 0 if item is None else item
 
 
-def count_error_values(name, rows, fallback, error_type=ExcelError):
-    """Apply an error handler to the finite reference consumed by COUNT."""
+def array_error_values(name, rows, fallback, error_type=ExcelError, *, consumer):
     def catches(item):
         return isinstance(item, error_type) and (name == "IFERROR" or item.code == "#N/A")
 
     caught = next((item for row in rows for item in row if catches(item)), None)
     replacement = fallback() if caught is not None else None
     if isinstance(replacement, (LogicalReference, TableView, ColumnOverlayTable, CriteriaRange, list, tuple)):
-        raise CalculationBlocked("COUNT error replacement must be a scalar")
+        raise CalculationBlocked(f"{consumer} error replacement must be a scalar")
     return [[replacement if catches(item) else 0 if item is None else item for item in row] for row in rows], caught
+
+
+def array_error_range(name, value, fallback, *, hits=None, site=None):
+    try:
+        result = force(value)
+    except ExcelError as error:
+        result = error
+    rows = _array_matrix(result)
+    if rows is None or is_singleton_matrix(rows):
+        handler = excel_iferror if name == "IFERROR" else excel_ifna
+        return handler(result, fallback, hits=hits, site=site, aggregate_operand=True)
+    result, caught = array_error_values(name, rows, lambda: _aggregate_branch_value(force(fallback)),
+                                        consumer="CSE OFFSET")
+    if hits is not None:
+        hits[site] = hits.get(site, 0) | (2 if caught is not None else 1)
+    return result
 
 
 def count_error_range(name, value, fallback, *, hits=None, site=None):
     rows = _array_matrix(force(value))
-    result, caught = count_error_values(name, rows, lambda: _aggregate_branch_value(force(fallback)))
+    result, caught = array_error_values(name, rows, lambda: _aggregate_branch_value(force(fallback)), consumer="COUNT")
     if hits is not None:
         hits[site] = hits.get(site, 0) | (2 if caught is not None else 1)
     return result

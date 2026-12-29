@@ -23,6 +23,10 @@ FINITE_BINARY = frozenset({"+", "-", "*", "/", "&", "=", "<>", "<", "<=", ">", "
 DATE_FUNCTIONS = frozenset({"YEAR", "DAY", "DATE"})
 
 
+def array_offset_error_handler(name, args):
+    return name in ERROR_HANDLERS and len(args) == 2 and args[0][:2] == ("call", "OFFSET")
+
+
 def valid_call_arguments(name, count):
     op = _FUNCTIONS[name]
     low, high = ARITY[op]
@@ -63,6 +67,30 @@ def finite_scalar_call(name, args):
                 and (args[1][1].min_row == args[1][1].max_row or args[1][1].min_col == args[1][1].max_col))
     return reference_sum(name, args) is not None or (
         (name == "MOD" or name in LAZY_CALLS) and valid_call_arguments(name, len(args)))
+
+
+def rust_geometry_form(node):
+    if node[0] == "reference":
+        return node[1].max_row - node[1].min_row < 1_048_575
+    if node[0] == "range":
+        return all(map(rust_geometry_form, node[1:]))
+    return (node[:2] == ("call", "OFFSET") and valid_call_arguments("OFFSET", len(node[2]))
+            and rust_geometry_form(node[2][0]))
+
+
+def rust_range_call(name, args):
+    if name == "OFFSET":
+        return rust_geometry_form(("call", name, args))
+    if name == "COUNTIF":
+        return len(args) == 2 and args[0][0] in {"reference", "columns"}
+    if name == "INDEX":
+        return len(args) in (2, 3) and args[0][0] == "array"
+    if len(args) != 1:
+        return False
+    value = args[0]
+    return (name == "SUM" and (value[:2] == ("binary", "*") or value[0] == "range"
+                               or value[:2] == ("call", "OFFSET"))
+            or name == "MAX" and value[0] == "reference" and rust_geometry_form(value))
 
 
 def materializes_scalar_formula(node, scalar_name=None):

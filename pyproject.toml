@@ -51,7 +51,7 @@ where = ["src"]
 "excel_to_act.steps.step1" = ["agent.md"]
 "excel_to_act.steps.step2" = ["agent.md"]
 "excel_to_act.steps.step3" = ["agent.md"]
-"excel_to_act.steps.step4" = ["agent.md", "parametric_model.py.tmpl", "rust_runtime.rs", "rust_mod.rs", "rust_text.rs", "rust_sumproduct.rs", "rust_date.rs", "rust_reference.rs", "rust_numeric_text.rs", "rust_Cargo.lock"]
+"excel_to_act.steps.step4" = ["agent.md", "parametric_model.py.tmpl", "rust_runtime.rs", "rust_mod.rs", "rust_text.rs", "rust_sumproduct.rs", "rust_date.rs", "rust_reference.rs", "rust_numeric_text.rs", "rust_array.rs", "rust_geometry.rs", "rust_criteria.rs", "rust_Cargo.lock"]
 "excel_to_act.steps.step5" = ["agent.md", "native_excel_oracle.ps1"]
 "excel_to_act.steps.step6" = [
   "agent.md",
