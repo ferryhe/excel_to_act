@@ -11,29 +11,33 @@ fn count_value(value: Value) -> usize {
     })
 }
 
-fn exact_match(needle: Value, values: &[Value]) -> Result<Value, String> {
+fn lookup_matcher(needle: Value) -> impl Fn(&Value) -> bool {
     #[cfg(/* text */ any())]
-    if let Text(text) = &needle {
-        // shortcut: plain ASCII lookup text, extend when Excel Unicode and wildcard rules are available
-        if !text.is_ascii() || text.contains(['*', '?', '~']) {
-            return Err("Exact text MATCH requires plain ASCII lookup text.".into());
-        }
-    }
-    for (index, value) in values.iter().enumerate() {
-        let matched = match (&needle, value) {
-            (Blank, Number(number)) => *number == 0.0,
-            (Number(a), Number(b)) => a == b,
-            (Boolean(a), Boolean(b)) => a == b,
-            #[cfg(/* text */ any())]
-            (Text(a), Text(b)) => {
-                if !b.is_ascii() {
-                    return Err("Exact text MATCH requires plain ASCII text in the lookup range.".into());
-                }
-                a.eq_ignore_ascii_case(b)
+    let text_key = if let Text(text) = &needle { Some(folded(text, false)) } else { None };
+    #[cfg(/* text */ any())]
+    let pattern = text_key.as_ref().filter(|key| key.contains(['*', '?', '~']))
+        .map(|key| wildcard_pattern(key));
+    move |value| match (&needle, value) {
+        (Blank, Number(number)) => *number == 0.0,
+        (Number(a), Number(b)) => a == b,
+        (Boolean(a), Boolean(b)) => a == b,
+        #[cfg(/* text */ any())]
+        (Text(_), Text(text)) => {
+            let key = text_key.as_ref().unwrap();
+            if let Some(pattern) = &pattern {
+                let units = folded(text, false).encode_utf16().collect::<Vec<_>>();
+                wildcard_match(pattern, &units, true)
+            } else if key.is_ascii() && text.is_ascii() {
+                key.eq_ignore_ascii_case(text)
+            } else {
+                folded(text, false) == *key
             }
-            _ => false,
-        };
-        if matched { return Ok(Number((index + 1) as f64)); }
+        }
+        _ => false,
     }
-    Ok(Error("#N/A"))
+}
+
+fn exact_match(needle: Value, values: &[Value]) -> Value {
+    let matches = lookup_matcher(needle);
+    values.iter().position(matches).map_or(Error("#N/A"), |i| Number((i + 1) as f64))
 }

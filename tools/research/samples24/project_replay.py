@@ -49,6 +49,7 @@ def rust_probe(trace, programs, targets, out, *, semantic_plan=None):
     case = {"id": "base", "trace": trace, "request": json.dumps(request).encode(), "raw_request": request,
             "metadata": {"formula_cells": cells, "named_bindings": names, "fixed_raw_bindings": [],
                          "criteria_epoch": trace["criteria_epoch"], "calculation_steps": steps,
+                         "text_compatibility_version": trace.get("text_compatibility_version", 1),
                          "array_instances": [instance for group in semantic.get("array_mappings", [])
                                              for instance in group["instances"]]}}
     rust_project.write_project(out, None, layout, [case],

@@ -116,24 +116,24 @@ def test_rust_reports_numeric_dates_and_direct_reference_modes(tmp_path):
     wb.save(path)
     wb.close()
 
-    supported = capability_report(path, targets=['Sheet!B1', 'Sheet!B2', 'Sheet!B3'])
-    assert supported['backends']['rust_generic']['selected_targets']['supported'] == 3
+    supported = capability_report(path, targets=['Sheet!B1', 'Sheet!B2', 'Sheet!B3', 'Sheet!B4', 'Sheet!B9'])
+    assert supported['backends']['rust_generic']['selected_targets']['supported'] == 5
     assert supported['backends']['rust_selector']['selected_targets']['supported'] == 0
-    limited = capability_report(path, targets=[f'Sheet!B{row}' for row in range(4, 10)])
-    assert limited['backends']['rust_generic']['selected_targets']['unsupported'] == 6
+    limited = capability_report(path, targets=[f'Sheet!B{row}' for row in range(5, 9)])
+    assert limited['backends']['rust_generic']['selected_targets']['unsupported'] == 4
     gaps = [gap for gap in limited['gaps'] if gap['backend'] == 'rust_generic']
-    assert any(gap['operation'] == 'MATCH' and 'wildcard' in gap['reason'] for gap in gaps)
+    assert any(gap['operation'] == 'MATCH' and 'literal mode 0' in gap['reason'] for gap in gaps)
     assert any(gap['operation'] == 'YEAR' and 'date text' in gap['reason'] for gap in gaps)
 
 
 @pytest.mark.parametrize(('formula', 'status'), [
-    ('=MATCH("Al"&"*",A1:A3,0)', 'unsupported'),
+    ('=MATCH("Al"&"*",A1:A3,0)', 'supported'),
     ('=YEAR("2024-01-"&"15")', 'unsupported'),
     ('=COUNT(C1&"")', 'unsupported'),
-    ('=MATCH("ALPHA",A4:A4,0)', 'unsupported'),
+    ('=MATCH("ALPHA",A4:A4,0)', 'supported'),
     ('=COUNT("1,00"&C7)', 'unsupported'),
-    ('=MATCH("BETA",A1:A2,0)', 'unverified'),
-    ('=MATCH(C2&"",A1:A3,0)', 'unverified'),
+    ('=MATCH("BETA",A1:A2,0)', 'supported'),
+    ('=MATCH(C2&"",A1:A3,0)', 'supported'),
     ('=YEAR(C3&"")', 'unverified'),
     ('=COUNT(C4&"")', 'unverified'),
     ('=MATCH("Al"&"pha",A1:A1,0)', 'supported'),
@@ -680,17 +680,17 @@ def test_rust_range_capabilities_keep_formal_array_and_cuda_boundaries(tmp_path)
     targets = ["Sheet!C1", "Sheet!C2", "Sheet!C3", "Sheet!C4", "Sheet!C5", "Sheet!D1", "Sheet!D2", "Sheet!D4"]
     result = capability_report(path, targets=targets)
     rust = result["backends"]["rust_generic"]
-    assert rust["selected_targets"] == {"supported": 5, "unverified": 1, "unsupported": 2}
+    assert rust["selected_targets"] == {"supported": 6, "unverified": 1, "unsupported": 1}
     assert result["backends"]["cuda_hybrid_cpu"]["selected_targets"]["unsupported"] == len(targets)
     gaps = [row for row in result["gaps"] if row["backend"] == "rust_generic"]
     assert any(item["operation"] == "array_formula" and "Formal Rust trials" in item["reason"] for item in gaps)
     assert any(item["operation"] == "OFFSET" and item["status"] == "unverified" for item in gaps)
-    assert any(item["operation"] == "COUNTIF" and item["examples"] == ["Sheet!C4"] for item in gaps)
+    assert not any(item["operation"] == "COUNTIF" and "Sheet!C4" in item["examples"] for item in gaps)
 
 
 @pytest.mark.parametrize(("member", "status"), [
-    ("世界", "unsupported"),
-    ('=INDEX({"banana","pear"},1)', "unverified"),
+    ("世界", "supported"),
+    ('=INDEX({"banana","pear"},1)', "supported"),
     ("banana", "supported"),
 ])
 def test_rust_countif_screens_the_sparse_text_range(tmp_path, member, status):
@@ -706,6 +706,34 @@ def test_rust_countif_screens_the_sparse_text_range(tmp_path, member, status):
     for target, expected in (("D1", status), ("D2", "supported"), ("D3", "supported")):
         result = capability_report(path, targets=[f"Sheet!{target}"])
         assert result["backends"]["rust_generic"]["selected_targets"][expected] == 1
+
+
+def test_rust_capabilities_report_the_text_version_and_lookup_boundaries(tmp_path):
+    from test_excel_text_semantics import with_compatibility_version
+
+    path = tmp_path / 'lookup.xlsx'
+    versioned = tmp_path / 'unknown-version.xlsx'
+    book = Workbook()
+    sheet = book.active
+    for row, formula in enumerate((
+        '=VLOOKUP("s",{"ſ",1;"s",2},2,FALSE)', '=VLOOKUP("s",{"s",1},2)',
+        '=LEN("😀")', '=SEARCH("x","😀x")', '=LENB("😀")', '=EXACT("ﬁ","fi")', '=UPPER("α")',
+    ), 1):
+        sheet.cell(row, 1, formula)
+    book.save(path)
+    book.close()
+    with_compatibility_version(path, versioned, 3)
+    targets = [f'Sheet!A{row}' for row in range(1, 8)]
+    normal = capability_report(path, targets=targets)
+    unknown = capability_report(versioned, targets=targets)
+    assert normal['backends']['rust_generic']['selected_targets'] == {
+        'supported': 5, 'unverified': 0, 'unsupported': 2}
+    assert unknown['backends']['rust_generic']['selected_targets'] == {
+        'supported': 3, 'unverified': 2, 'unsupported': 2}
+    gaps = [gap for gap in unknown['gaps'] if gap['backend'] == 'rust_generic']
+    assert {gap['operation'] for gap in gaps if gap['code'] == 'unknown_text_version'} == {'LEN', 'SEARCH'}
+    assert any(gap['operation'] == 'VLOOKUP' and 'exact mode' in gap['reason'] for gap in gaps)
+    assert any(gap['operation'] == 'UPPER' and 'U+03B1' in gap['reason'] for gap in gaps)
 
 
 def test_rust_recommendation_reports_the_formal_single_cell_cse_boundary(tmp_path):

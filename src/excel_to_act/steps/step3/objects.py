@@ -230,7 +230,8 @@ class ObjectAnalysis:
                 raise ValueError(f"invalid lookup selection at {consumer}")
             self.lookup.add(self.owner.get(consumer))
             letter = get_column_letter(left)
-            self._link(consumer, f"{sheet}!{letter}{top}:{letter}{bottom}")
+            last_key = row if item.get("match_mode") == "exact" and row is not None else bottom
+            self._link(consumer, f"{sheet}!{letter}{top}:{letter}{last_key}")
             if row is not None:
                 self._link(consumer, f"{sheet}!{get_column_letter(col)}{row}")
         for edge in trace["edges"]:

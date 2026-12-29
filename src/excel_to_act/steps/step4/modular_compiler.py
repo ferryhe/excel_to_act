@@ -8,7 +8,7 @@ from functools import lru_cache, partial
 from heapq import heappop, heappush
 from itertools import product
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Literal
 
 from openpyxl.utils.cell import (
@@ -26,7 +26,7 @@ from excel_to_act.steps.step3.operators import (
     materializes_scalar_formula,
     reference_sumproduct, valid_call_arguments,
 )
-from excel_to_act.steps.step4.modular_runtime import CONDITIONAL_AGGREGATES, criteria_range_operand
+from excel_to_act.steps.step4.modular_runtime import CONDITIONAL_AGGREGATES, criteria_range_operand, vlookup_mode
 
 
 _HELPERS = {"if": "excel_if", "iferror": "excel_iferror", "ifna": "excel_ifna",
@@ -1254,14 +1254,25 @@ def compile_mapped_families(
                 mode = ""
                 if offset and 1 not in shape:
                     rank = 2
-                if offset:
-                    mode = ", scalar=False" if reference_only else ", materialize=True"
+                if reference_only:
+                    mode = ", scalar=False"
+                elif offset:
+                    mode = ", materialize=True"
                 if criteria:
                     criteria_columns.setdefault(source_sheet, set()).update(
                         range(col, col + shape[1]))
                     mode = ", criteria=True"
                 return (f"runtime.mapped_worksheet_reference(values, {anchor}, {shape!r}, "
                         f"{variable_id!r}, {rank!r}{mode})")
+
+            def lookup_reference_resolver(reference: CellRange, sheet: str, owner: str) -> tuple[str, bool]:
+                rows = member["reference_bindings"].get(reference)
+                if isinstance(rows, _RectangleBinding) or rows is not None and all(
+                        cell.role in {"raw_input", "raw_source", "source_literal", "adapter_metadata"}
+                        for row in rows for cell in row):
+                    expression = reference_resolver(reference, sheet, owner)
+                    return (f"runtime.table_view([[{expression}]])" if reference.single else expression), False
+                return worksheet_resolver(reference, sheet, owner, reference_only=True, indexed=True), rows is None
 
             def criteria_name_resolver(name: str, sheet: str, owner: str) -> str:
                 expression = family_name_resolver(name, sheet, owner)
@@ -1278,6 +1289,7 @@ def compile_mapped_families(
                 reference_resolver, family_name_resolver, index_parameters=index_parameters,
                 resolve_metadata_column=lambda ref: _row_offset_column(ref, variables, source_index),
                 resolve_worksheet_reference=worksheet_resolver,
+                resolve_lookup_reference=lookup_reference_resolver,
                 resolve_aggregate_reference=partial(reference_resolver, aggregate_operand=True),
                 resolve_criteria_name=criteria_name_resolver,
                 resolve_geometry_name=geometry_name_resolver,
@@ -1451,11 +1463,12 @@ def _build_execution_schedule(
 
     def mapped_formula_members(reference_text: Any) -> list[str]:
         """Expand a finite trace range only to known mapped formula outputs."""
-        reference = _parse_reference(reference_text, "Main")
+        reference = (reference_text if isinstance(reference_text, CellRange)
+                     else _parse_reference(reference_text, "Main"))
         if reference is None or not reference.sheet:
             return []
         if reference.single:
-            address = _address_key(reference_text)
+            address = _address_key(reference.address)
             return [address] if address in family_owner else []
         if any(value is None for value in (
                 reference.min_row, reference.max_row, reference.min_col, reference.max_col)):
@@ -1475,7 +1488,7 @@ def _build_execution_schedule(
             lookups_by_consumer.setdefault(lookup["formula_cell"].casefold(), []).append(lookup)
 
     def lookup_formula_members(consumer_address: str, reference_text: Any) -> list[str]:
-        """Expand a VLOOKUP table edge to its searched key and selected return columns."""
+        """Use only the active reads of an exact lookup and retain full approximate dependencies."""
         table = _parse_reference(reference_text, "Main")
         if (table is None or any(value is None for value in (
                 table.min_row, table.max_row, table.min_col, table.max_col))):
@@ -1509,6 +1522,13 @@ def _build_execution_schedule(
                 raise CalculationBlocked(
                     f"active VLOOKUP footprint has an invalid column at {consumer_address}"
                 )
+            if record.get("match_mode") == "exact":
+                ref, row, column = lookup_active_bounds(record, consumer_address)
+                keys = replace(ref, max_col=ref.min_col, max_row=ref.max_row if row is None else row)
+                member_addresses.update(mapped_formula_members(keys))
+                if row is not None:
+                    member_addresses.update(mapped_formula_members(CellRange(ref.sheet, row, column, row, column)))
+                continue
             for relative_column in {lookup_column, return_column}:
                 column = table.min_col + relative_column - 1
                 column_range = (
@@ -2275,21 +2295,14 @@ def _cell_ordered_steps(semantic_plan: dict[str, Any], compilation: dict[str, An
             for lookup in lookups.get(consumer, []):
                 if lookup.get("table_range", "").casefold() != edge["prerequisite"].casefold():
                     continue
-                ref = _parse_reference(lookup["table_range"], consumer.split("!", 1)[0])
-                row, column = lookup.get("matched_row"), lookup.get("return_column")
-                if (ref is None or row is not None and not isinstance(row, int)
-                        or not isinstance(column, int)):
-                    raise CalculationBlocked("case lookup has malformed source selection")
-                if (row is not None and not ref.min_row <= row <= ref.max_row
-                        or not 1 <= column <= ref.max_col - ref.min_col + 1):
-                    raise CalculationBlocked("case lookup selected a cell outside its source range")
+                ref, row, column = lookup_active_bounds(lookup, consumer)
                 sheet_rows = by_sheet.get(ref.sheet.casefold(), {})
                 for key_row in range(ref.min_row, (row if row is not None else ref.max_row) + 1):
                     key_cell = sheet_rows.get(key_row, {}).get(ref.min_col)
                     if key_cell is not None:
                         prerequisites.append(key_cell)
                 if row is not None:
-                    selected = sheet_rows.get(row, {}).get(ref.min_col + column - 1)
+                    selected = sheet_rows.get(row, {}).get(column)
                     if selected is not None:
                         prerequisites.append(selected)
         else:
@@ -2515,6 +2528,17 @@ def _python_name(value: str) -> str:
     return "_" + normalized.casefold()
 
 
+def lookup_active_bounds(lookup, owner):
+    ref = _parse_reference(lookup["table_range"], owner.split("!", 1)[0])
+    row, column = lookup.get("matched_row"), lookup.get("return_column")
+    if ref is None or row is not None and not isinstance(row, int) or not isinstance(column, int):
+        raise CalculationBlocked("case lookup has malformed source selection")
+    if (row is not None and not ref.min_row <= row <= ref.max_row
+            or not 1 <= column <= ref.max_col - ref.min_col + 1):
+        raise CalculationBlocked("case lookup selected a cell outside its source range")
+    return ref, row, ref.min_col + column - 1
+
+
 def _address_key(address: Any) -> str:
     if not isinstance(address, str) or "!" not in address:
         raise CalculationBlocked(f"source map contains an unqualified cell address: {address!r}")
@@ -2706,6 +2730,7 @@ def _emit_node(
     resolve_name: Callable[[str, str, str], str],
     resolve_worksheet_reference: Callable[..., str],
     resolve_aggregate_reference: Callable[..., str],
+    resolve_lookup_reference: Callable[[CellRange, str, str], tuple[str, bool]] | None = None,
     resolve_metadata_column: Callable[[CellRange], str | None] | None = None,
     resolve_criteria_name: Callable[[str, str, str], str] | None = None,
     resolve_geometry_name: Callable[[str, str], CellRange | None] | None = None,
@@ -2717,6 +2742,7 @@ def _emit_node(
     index_operand: bool = False,
     defer_reference: bool = False,
     match_vector: bool = False,
+    lookup_column: bool = False,
     text_owner: Callable[[], str] | None = None,
     singleton_lookup_name: Callable[[str, str], bool] | None = None,
     legacy_calculation: bool = False,
@@ -2724,6 +2750,7 @@ def _emit_node(
     emit = partial(_emit_node, sheet=sheet, owner=owner, resolve_reference=resolve_reference,
                    resolve_name=resolve_name, resolve_worksheet_reference=resolve_worksheet_reference,
                    resolve_aggregate_reference=resolve_aggregate_reference, resolve_metadata_column=resolve_metadata_column,
+                   resolve_lookup_reference=resolve_lookup_reference,
                    resolve_criteria_name=resolve_criteria_name, resolve_geometry_name=resolve_geometry_name,
                    text_owner=text_owner, singleton_lookup_name=singleton_lookup_name,
                    legacy_calculation=legacy_calculation)
@@ -2759,7 +2786,8 @@ def _emit_node(
             return resolve_worksheet_reference(reference, sheet, owner)
         if aggregate_operand:
             return resolve_aggregate_reference(reference, sheet, owner)
-        return resolve_reference(reference, sheet, owner)
+        expression = resolve_reference(reference, sheet, owner)
+        return f"runtime.lookup_column_reference({expression})" if lookup_column and reference.single else expression
     if kind == "name":
         try:
             if defer_reference and resolve_geometry_name is not None:
@@ -2770,6 +2798,8 @@ def _emit_node(
             if criteria_operand and resolve_criteria_name is not None:
                 return resolve_criteria_name(str(node[1]), sheet, owner)
             expression = resolve_name(str(node[1]), sheet, owner)
+            if lookup_column and singleton_lookup_name is not None and singleton_lookup_name(node[1], sheet):
+                return f"runtime.lookup_column_reference({expression})"
             if match_vector:
                 return f"runtime.reference_argument({expression}, preserve_vector=True)"
             return (f"runtime.reference_argument({expression})"
@@ -2862,8 +2892,13 @@ def _emit_node(
             operands = ", ".join(f"lambda: {resolve_aggregate_reference(ref, sheet, owner)}" for ref in refs)
             return f"runtime.reference_sumproduct({pairs!r}, {operands})"
         error_handler = name in ERROR_HANDLERS
+        lookup_reference = (resolve_lookup_reference is not None and name == "VLOOKUP" and len(args) == 4
+                            and args[1][0] == "reference" and _source_shape(args[1][1])[0] < 1_048_576
+                            and (args[3][0] != "literal" or vlookup_mode(None, None, None, args[3][1]) is False))
         emitted = [
+            resolve_lookup_reference(arg[1], sheet, owner) if lookup_reference and i == 1 else
             emit(arg, logical_operand=name in {"AND", "OR"} or (logical_operand and name == "IF" and i > 0),
+                 lookup_column=name == "VLOOKUP" and i == 2 or lookup_column and name == "IF" and i > 0,
                  worksheet_operand=name in {"ROW", "ROWS"} or _worksheet_operand(name, i, worksheet_operand or criteria_operand),
                  criteria_operand=criteria_operand if name == "IF" and i > 0 else False,
                  geometry_operand=(name if name in {"ROW", "ROWS"} else geometry_operand if name == "IF" and i > 0 else None),
@@ -2882,7 +2917,10 @@ def _emit_node(
         ]
         if name == "IF" and len(emitted) == 2:
             emitted.append("runtime.literal(False)")
-        if name == "VLOOKUP":
+        sparse_lookup = False
+        if lookup_reference:
+            emitted[1], sparse_lookup = emitted[1]
+        elif name == "VLOOKUP":
             kind, table = args[1][:2]
             if (kind == "reference" and table.single
                     or kind == "name" and singleton_lookup_name is not None and singleton_lookup_name(table, sheet)):
@@ -2903,6 +2941,8 @@ def _emit_node(
                 call_args += ", criteria=True"
             return f"runtime.offset({call_args})"
         call_args = ", ".join(f"lambda: {arg}" for arg in emitted)
+        if sparse_lookup:
+            call_args += ", sparse_table=True"
         if name in {"SMALL", "LARGE"}:
             return f"runtime.rank({name!r}, {call_args})"
         if name in {"IRR", "XIRR"}:
@@ -2934,7 +2974,7 @@ def _emit_node(
             return f"runtime.count_error_range({name!r}, {call_args})"
         if error_handler and match_vector:
             call_args += ", match_vector=True"
-        elif (error_handler and (aggregate_operand or criteria_operand == "COUNT")
+        elif (error_handler and (aggregate_operand or criteria_operand == "COUNT" or lookup_column)
               or aggregate_operand and name == "TRANSPOSE"):
             call_args += ", aggregate_operand=True"
         return f"runtime.{helper}({call_args})"
@@ -2970,6 +3010,7 @@ def compile_formula_function(
     output_shape: tuple[int, ...] | None = None,
     text_owner: Callable[[], str] | None = None,
     singleton_lookup_name: Callable[[str, str], bool] | None = None,
+    resolve_lookup_reference: Callable[[CellRange, str, str], tuple[str, bool]] | None = None,
     legacy_calculation: bool = False,
 ) -> str:
     """Return Python source for a direct formula expression over named variables.
@@ -3005,6 +3046,7 @@ def compile_formula_function(
                             resolve_reference=resolve_reference, resolve_name=resolve_name,
                             resolve_worksheet_reference=resolve_worksheet_reference or direct_worksheet_reference,
                             resolve_aggregate_reference=resolve_aggregate_reference or direct_aggregate_reference,
+                            resolve_lookup_reference=resolve_lookup_reference,
                             resolve_metadata_column=resolve_metadata_column, resolve_criteria_name=resolve_criteria_name,
                             resolve_geometry_name=resolve_geometry_name,
                             singleton_lookup_name=singleton_lookup_name,

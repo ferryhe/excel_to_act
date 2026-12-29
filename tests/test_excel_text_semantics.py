@@ -253,13 +253,20 @@ def test_exact_lookup_and_numeric_text_use_the_same_rules_in_source_and_standalo
         'constant_row': ('=VLOOKUP("w",{"w",12;"x",13},2,FALSE)', 12),
         'constant_miss': ('=VLOOKUP("~*",{"＊",1},2,FALSE)', missing),
         'constant_low_column': ('=VLOOKUP("w",{"w",12},0,FALSE)', value_error),
+        'constant_low_column_miss': ('=VLOOKUP("missing",{"w",12},-1,FALSE)', missing),
         'text_column': ('=VLOOKUP("w",B4:C8," 2.9e0 ",FALSE)', 12),
         'percentage_column': ('=VLOOKUP("w",B4:C8,"2e2%",FALSE)', 12),
         'currency_column': ('=VLOOKUP("w",B4:C8,"$2",FALSE)', 12),
         'grouped_column': ('=VLOOKUP("w",B4:C8,"1,000",FALSE)', ref_error),
         'fullwidth_column': ('=VLOOKUP("w",B4:C8,"２",FALSE)', value_error),
         'wrong_column': ('=VLOOKUP("w",B4:C8,"2,0",FALSE)', value_error),
-        'high_column': ('=VLOOKUP("missing",B4:C8,3,FALSE)', ref_error),
+        'high_column_miss': ('=VLOOKUP("missing",B4:C8,3,FALSE)', missing),
+        'high_column_match': ('=VLOOKUP("w",B4:C8,3,FALSE)', ref_error),
+        'low_column_miss': ('=VLOOKUP("missing",B4:C8,0.9,FALSE)', missing),
+        'low_column_match': ('=VLOOKUP("w",B4:C8,0.9,FALSE)', value_error),
+        'invalid_column_miss': ('=VLOOKUP("missing",B4:C8,"x",FALSE)', value_error),
+        'constant_high_column_miss': ('=VLOOKUP("missing",{"w",12},3,FALSE)', missing),
+        'constant_high_column_match': ('=VLOOKUP("w",{"w",12},3,FALSE)', ref_error),
         'key_error': ('=VLOOKUP(#N/A,B4:C8,#DIV/0!,FALSE)', missing),
         'table_error': ('=VLOOKUP("w",#N/A,#DIV/0!,FALSE)', missing),
         'column_error': ('=VLOOKUP("w",B4:C8,#N/A,#DIV/0!)', missing),
@@ -294,11 +301,21 @@ def test_exact_lookup_and_numeric_text_use_the_same_rules_in_source_and_standalo
     assert (selection['match_mode'], selection['matched_row']) == ('exact', 4)
 
 
-def test_exact_column_overlay_checks_column_bounds_before_searching_keys():
-    table = runtime.ColumnOverlayTable(1, 2, {1: ['w'], 2: [12]}, index_keys=True)
-    for key, column, expected in [('w', ' 2e0 ', 12), ('missing', 0, runtime.ExcelError('#VALUE!')),
-                                  ('missing', 3, runtime.ExcelError('#REF!'))]:
-        assert runtime.vlookup(lambda: key, lambda: table, lambda: column, lambda: False) == expected
+@pytest.mark.parametrize('indexed', [False, True])
+def test_exact_column_overlay_searches_keys_before_numeric_column_bounds(indexed):
+    table = runtime.ColumnOverlayTable(1, 2, {1: ['w'], 2: [12]}, index_keys=indexed)
+    for key, column, mode, expected in [
+        ('w', ' 2e0 ', False, 12),
+        ('missing', 0, False, runtime.ExcelError('#N/A')),
+        ('w', 0.9, False, runtime.ExcelError('#VALUE!')),
+        ('missing', 'x', False, runtime.ExcelError('#VALUE!')),
+        ('missing', runtime.ExcelError('#DIV/0!'), False, runtime.ExcelError('#DIV/0!')),
+        ('missing', 3, False, runtime.ExcelError('#N/A')),
+        ('w', 3, False, runtime.ExcelError('#REF!')),
+        ('missing', 3, '', runtime.ExcelError('#VALUE!')),
+        (runtime.ExcelError('#DIV/0!'), 3, False, runtime.ExcelError('#DIV/0!')),
+    ]:
+        assert runtime.vlookup(lambda: key, lambda: table, lambda: column, lambda: mode) == expected
 
 
 @pytest.mark.parametrize('typed', [True, False])

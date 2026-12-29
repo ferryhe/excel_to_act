@@ -1443,6 +1443,9 @@ def test_first_divergence_uses_only_looked_up_cells(
     evaluator = FormulaEvaluator(source)
     try:
         evaluator.evaluate_cell("Main", 1, 1)
+        if evaluator.lookups and evaluator.lookups[0]["match_mode"] == "exact":
+            assert "Rates!A2" not in evaluator.cells
+            evaluator.evaluate_cell("Rates", 2, 1)
         trace = {"cells": list(evaluator.cells.values()), "edges": list(evaluator.edges.values()),
                  "lookups": evaluator.lookups}
         assert evaluator.cells["Main!A1"]["value"] == expected

@@ -2,10 +2,12 @@
 
 from bisect import bisect_left
 from collections import Counter, defaultdict
+from dataclasses import replace
 from functools import lru_cache, partial
 import json
 import math
 from pathlib import Path
+from unicodedata import combining, decomposition
 
 from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter
 from openpyxl.utils.datetime import MAC_EPOCH, WINDOWS_EPOCH
@@ -14,20 +16,62 @@ from excel_to_act.references import static_range
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.steps.step3.calculation import ExcelError
 from excel_to_act.steps.step3.operators import (
-    DATE_FUNCTIONS, FINITE_BINARY, FINITE_UNARY, array_offset_error_handler, finite_scalar_call,
+    DATE_FUNCTIONS, FINITE_BINARY, FINITE_UNARY, RUST_TEXT_FUNCTIONS, array_offset_error_handler, finite_scalar_call,
     materializes_scalar_formula, reference_sum, reference_sumproduct, rust_geometry_form, rust_range_call,
 )
 from excel_to_act.steps.step4.exact_case_schedule import checked_cell_order, range_cells, scalar_bindings, scheduled_cells
-from excel_to_act.steps.step4.modular_compiler import _address_key, _ast_skeleton
-from excel_to_act.steps.step4.modular_runtime import count_argument
+from excel_to_act.steps.step4.modular_compiler import _address_key, _ast_skeleton, lookup_active_bounds
+from excel_to_act.steps.step4 import modular_runtime as runtime
 
 
 _DATE_SYSTEMS = {WINDOWS_EPOCH.isoformat(): 'false', MAC_EPOCH.isoformat(): 'true'}
+_COMPARISONS = {'=', '<>', '<', '<=', '>', '>='}
+_INLINE_RANGE_LIMIT = 16
 
 
 def _string(value):
     return '"' + ''.join(f'\\u{{{ord(char):x}}}' if not char.isprintable() else
                          '\\' + char if char in '\\"' else char for char in value) + '"'
+
+
+@lru_cache(maxsize=4)
+def _unicode_tables(unicode, casing):
+    # Serialize the existing Python rules so the standalone crate needs no Unicode library or Python process.
+    narrow, wide, marks, upper, lower = [], [], [], [], []
+    if unicode:
+        for code in range(128, 0x110000):
+            if 0xD800 <= code <= 0xDFFF:
+                continue
+            char = chr(code)
+            if weight := combining(char):
+                marks.append((code, str(weight)))
+            if code <= 0xFFFF:
+                mapped = runtime._narrow_character(char)
+                if mapped != char:
+                    narrow.append((code, f"'\\u{{{ord(mapped):x}}}'"))
+            if code <= 0xFFFF or decomposition(char):
+                mapped = runtime._wide_unicode_text(char)
+                if mapped != char:
+                    wide.append((code, _string(mapped)))
+            if casing and code <= 0xFFFF:
+                for op, convert, table in (('UPPER', str.upper, upper), ('LOWER', str.lower, lower)):
+                    if convert(char) == char:
+                        continue
+                    try:
+                        mapped = runtime._excel_case(op, char)
+                    except runtime.CalculationBlocked:
+                        table.append((code, 'None'))
+                    else:
+                        if mapped != char:
+                            table.append((code, f"Some('\\u{{{ord(mapped):x}}}')"))
+    definitions = [f'const TEXT_RANK: &str = {_string("".join(runtime._CRITERION_TEXT_RANK))};\n']
+    tables = [('NARROW', 'char', narrow), ('WIDE', '&str', wide), ('COMBINING', 'u8', marks)]
+    if casing:
+        tables.extend([('UPPER', 'Option<char>', upper), ('LOWER', 'Option<char>', lower)])
+    for name, kind, pairs in tables:
+        entries = ''.join(f"    ('\\u{{{code:x}}}', {value}),\n" for code, value in pairs)
+        definitions.append(f'const {name}: &[(char, {kind})] = &[\n{entries}];\n')
+    return ''.join(definitions)
 
 
 def _literal(value, features=None):
@@ -44,6 +88,8 @@ def _literal(value, features=None):
     if isinstance(value, str):
         if features is not None:
             features.add('text')
+            if not value.isascii():
+                features.add('unicode_data')
         return f'Text(Rc::from({_string(value)}))'
     raise ValueError('the CPU subset requires a finite number, boolean, text, blank or Excel error')
 
@@ -54,7 +100,7 @@ def _count_argument(node, emit, read, count_cells, epoch):
         reads = () if count_cells is None else count_cells(value)
         return 'count_references(&[' + ', '.join(map(read, reads)) + '])'
     if kind == 'literal':
-        return str(count_argument(value, epoch=epoch))
+        return str(runtime.count_argument(value, epoch=epoch))
     if node[:2] == ('call', 'OFFSET'):
         return f'count_references(&{emit(node, matrix=True)}.values)'
     if node[:2] == ('call', 'IF') and len(node[2]) in (2, 3):
@@ -72,6 +118,16 @@ def _count_argument(node, emit, read, count_cells, epoch):
 
 def _shape(ref):
     return ref.max_row - ref.min_row + 1, ref.max_col - ref.min_col + 1
+
+
+def _range_values(addresses, read, locate, batch_reads, features):
+    if len(addresses) > _INLINE_RANGE_LIMIT:
+        if features is not None:
+            features.add('batch_ranges')
+        if batch_reads:
+            indices = ', '.join(map(locate, addresses))
+            return f'load_range(&values, &[{indices}])?'
+    return '[' + ', '.join(map(read, addresses)) + ']'
 
 
 def _dynamic_reference(node):
@@ -113,7 +169,7 @@ def _matrix(node, read, emit, locate, features):
             features.add('geometry')
         geom = _geometry(node, emit, locate)
         return f'window({geom}, COORDS.len(), |coordinate| load_coordinate(&values, coordinate))?'
-    if kind == 'binary' and node[1] in {'+', '-', '*', '/'}:
+    if kind == 'binary' and node[1] in {'+', '-', '*', '/'} | _COMPARISONS:
         if features is not None:
             features.add('numeric_text')
         left, right = (_matrix(child, read, emit, locate, features) for child in node[2:])
@@ -128,10 +184,14 @@ def _matrix(node, read, emit, locate, features):
     return f'Matrix::new((1, 1), vec![{emit(node)}])'
 
 
-def _expression(node, read, name, features=None, *, epoch=None, count_cells=None, locate=str, matrix=False):
+def _expression(node, read, name, features=None, *, epoch=None, text_version=1, owner='"formula"',
+                count_cells=None, locate=str, matrix=False, batch_reads=False, lookup_column=False):
     kind, *args = node
-    emit = partial(_expression, read=read, name=name, features=features, epoch=epoch, count_cells=count_cells,
-                   locate=locate)
+    emit = partial(_expression, read=read, name=name, features=features, epoch=epoch, text_version=text_version,
+                   owner=owner, count_cells=count_cells, locate=locate, batch_reads=batch_reads)
+    if lookup_column and node[:2] != ('call', 'IF'):
+        reference = kind == 'name' or kind == 'reference' and args[0].single
+        return f'({emit(node)}, {str(reference).lower()})'
     if kind == 'literal':
         return _literal(args[0], features)
     if kind == 'name':
@@ -154,7 +214,7 @@ def _expression(node, read, name, features=None, *, epoch=None, count_cells=None
             if features is not None:
                 features.add('text')
             return f'concatenate({operands})'
-        helper = 'comparison' if op in {'=', '<>', '<', '<=', '>', '>='} else 'binary'
+        helper = 'comparison' if op in _COMPARISONS else 'binary'
         return f'{helper}({_string(op)}, {operands})'
     if kind == 'call' and (product := reference_sumproduct(*args[:2])):
         if features is not None:
@@ -179,9 +239,32 @@ def _expression(node, read, name, features=None, *, epoch=None, count_cells=None
                 features.update(('criteria', 'numeric_text'))
             ref = children[0][1]
             addresses = () if count_cells is None else count_cells(ref)
-            values = ', '.join(map(read, addresses))
+            values = _range_values(addresses, read, locate, batch_reads, features)
             rows, cols = _shape(ref)
-            return f'count_if({emit(children[1])}, &[{values}], {rows * cols - len(addresses)})?'
+            return f'count_if({emit(children[1])}, &{values}, {rows * cols - len(addresses)})'
+        if op == 'VLOOKUP':
+            if features is not None:
+                features.update(('lookup', 'reference', 'numeric_text'))
+            key, table, column, *modes = children
+            mode = modes[0] if modes else ('literal', True)
+            head = emit(key)
+            tail = f'{emit(column, lookup_column=True)}, {emit(mode)}'
+            if table[0] in {'reference', 'name'}:
+                if table[0] == 'name':
+                    shape, addresses = name(table[1], lookup=True)
+                else:
+                    shape, addresses = _shape(table[1]), range_cells(table[1], vector_only=False)
+                slots = ', '.join(map(locate, addresses))
+                return (f'vlookup({head}, None, {tail}, {shape!r}, '
+                        f'&|index| load(&values, [{slots}][index]), {owner})?')
+            if table[0] == 'array':
+                data = _matrix(table, read, emit, locate, features)
+                if features is not None:
+                    features.add('array')
+                return (f'{{ let key = {head}; let table = {data}; vlookup(key, None, {tail}, table.shape, '
+                        f'&|index| Ok(slot_value!(table.values[index])), {owner})? }}')
+            return (f'vlookup({head}, Some({emit(table)}), {tail}, (0, 0), '
+                    f'&|_| unreachable!(), {owner})?')
         if op == 'INDEX':
             if features is not None:
                 features.update(('array', 'numeric_text'))
@@ -191,6 +274,11 @@ def _expression(node, read, name, features=None, *, epoch=None, count_cells=None
             return f'{helper}({source}, &[{selectors}])'
     if kind == 'call' and finite_scalar_call(*args[:2]):
         op, children = args[:2]
+        if op in RUST_TEXT_FUNCTIONS:
+            if features is not None:
+                features.update(('text', 'text_functions', 'numeric_text'))
+            operands = ', '.join(map(emit, children))
+            return f'text_function({_string(op)}, &[{operands}], {_string(repr(text_version))}, {owner})?'
         if op in DATE_FUNCTIONS:
             if epoch not in _DATE_SYSTEMS:
                 raise ValueError('date functions require a bound 1900 or 1904 workbook date system')
@@ -206,8 +294,8 @@ def _expression(node, read, name, features=None, *, epoch=None, count_cells=None
                 return f'Number({ref.max_row - ref.min_row + 1}.0)'
             if op == 'MATCH':
                 key = emit(children[0])
-                vector = ', '.join(map(read, range_cells(children[1][1])))
-                return f'match {key} {{ Error(code) => Error(code), key => exact_match(key, &[{vector}])? }}'
+                vector = _range_values(range_cells(children[1][1]), read, locate, batch_reads, features)
+                return f'match {key} {{ Error(code) => Error(code), key => exact_match(key, &{vector}) }}'
             counts = ', '.join(_count_argument(child, emit, read, count_cells, epoch) for child in children)
             return f'Number([{counts}].into_iter().sum::<usize>() as f64)'
         if op == 'MOD':
@@ -221,16 +309,42 @@ def _expression(node, read, name, features=None, *, epoch=None, count_cells=None
             return f'array_error_handler({source}, || Ok({replacement}), {only_na})?'
         if op == 'IF':
             first = emit(children[0])
-            branch = partial(_matrix, read=read, emit=emit, locate=locate, features=features) if matrix else emit
+            branch = (partial(_matrix, read=read, emit=emit, locate=locate, features=features) if matrix
+                      else partial(emit, lookup_column=True) if lookup_column else emit)
             yes = branch(children[1])
             no = branch(children[2] if len(children) == 3 else ('literal', False))
-            error = 'Matrix::new((1, 1), vec![e])' if matrix else 'e'
+            error = 'Matrix::new((1, 1), vec![e])' if matrix else '(e, false)' if lookup_column else 'e'
             return f'match truth({first}) {{ Ok(true) => {yes}, Ok(false) => {no}, Err(e) => {error} }}'
         first, second = map(emit, children)
         error = 'Error(_)' if op == 'IFERROR' else 'Error("#N/A")'
         return f'match {first} {{ {error} => {second}, value => value }}'
     detail = args[0] if kind in ('call', 'binary', 'unary') else kind
     raise ValueError(f'unsupported Rust operation {detail}; inspect this calculation in the execution plan')
+
+
+def _lookup_edges(trace):
+    # Verify the active lookup footprint for order. Rust still searches and reads the result itself.
+    lookups = defaultdict(list)
+    for lookup in trace.get('lookups', ()):
+        if lookup.get('function') == 'VLOOKUP' and lookup.get('match_mode') == 'exact':
+            key = lookup['formula_cell'].casefold(), lookup['table_range'].casefold()
+            lookups[key].append(lookup)
+    if not lookups:
+        return trace['edges']
+    edges = []
+    for edge in trace['edges']:
+        key = edge['consumer'].casefold(), edge['prerequisite'].casefold()
+        matches = lookups.get(key, ()) if edge.get('relationship') == 'lookup_table' else ()
+        if not matches:
+            edges.append(edge)
+        for lookup in matches:
+            table, row, column = lookup_active_bounds(lookup, edge['consumer'])
+            keys = replace(table, max_row=row if row is not None else table.max_row, max_col=table.min_col)
+            edges.append({**edge, 'prerequisite': keys.address})
+            if row is not None:
+                selected = replace(table, min_row=row, max_row=row, min_col=column, max_col=column)
+                edges.append({**edge, 'prerequisite': selected.address})
+    return edges
 
 
 def _scheduled_cells(plan, formulas, edges, steps=None):
@@ -353,15 +467,26 @@ def _grouped_source(steps, cells, raw, targets, programs, expression, source_lit
             else 'Some(Blank)' if a in structural_blanks else 'None' for a in ordered]
     # Bound stack use and output code size while avoiding allocation overhead on small cases.
     small = max(len(ordered), len(targets)) <= 64
+    batch_reads = 'batch_ranges' in features and (
+        'text' in features or any(isinstance(value, str) for _, value in raw.values()))
+    split_steps = (batch_reads or bool(features & {'geometry', 'lookup'})) and not small
     storage = '' if small else 'vec!'
     lines = ['    const ADDRESSES: &[&str] = &[' + ', '.join(map(_string, ordered)) + '];']
-    if geometry and not small:
+    if split_steps:
         lines.append('    #[inline(never)]')
     lines.extend([
         '    fn load(values: &[Option<Value>], index: usize) -> Result<Value, String> {',
         '        slot_value!(values[index]).map_or_else(|| missing(ADDRESSES[index]), Ok)',
         '    }',
     ])
+    if batch_reads:
+        # Avoid a separate cleanup branch for each reference-counted value in a long Rust array literal.
+        lines.extend([
+            '    #[inline(never)]',
+            '    fn load_range(values: &[Option<Value>], indices: &[usize]) -> Result<Vec<Value>, String> {',
+            '        indices.iter().map(|&i| load(values, i)).collect()',
+            '    }',
+        ])
     if geometry:
         sheets = {sheet: i for i, sheet in enumerate(sorted({sheet for sheet, _, _ in coordinates.values()}))}
         keys = [(sheets[tab], col, row) for tab, row, col in map(coordinates.__getitem__, ordered)]
@@ -382,7 +507,6 @@ def _grouped_source(steps, cells, raw, targets, programs, expression, source_lit
     else:
         lines.append(f'    let mut values = {storage}[' + ', '.join(data) + '];')
     by_address = {cell['address']: cell for cell in cells}
-    split_steps = geometry and not small
     for step_number, step in enumerate(steps):
         loop = step['loop_axis'] is not None
         indent = '        ' if loop else '    '
@@ -420,7 +544,7 @@ def _grouped_source(steps, cells, raw, targets, programs, expression, source_lit
                     reads = iter(zip(*(operands[a] for a in run), strict=True))
                     anchor = run[0]
                     body = expression(by_address[anchor], lambda _: f'load(&values, {index(next(reads))})?',
-                                      lambda _: index(next(reads)))
+                                      lambda _: index(next(reads)), f'ADDRESSES[{destination}]', batch_reads)
                     if anchor in arrays:
                         if loop or node['snapshot'] or len(run) != 1:
                             raise ValueError(f'{anchor}: array anchor requires an atomic scalar step')
@@ -462,7 +586,7 @@ def _grouped_source(steps, cells, raw, targets, programs, expression, source_lit
 
 def _case_source(plan, layout, case, programs, number, *, report=None, features=None):
     steps = case['metadata'].get('calculation_steps')
-    cells, slots = _scheduled_cells(plan, case['metadata']['formula_cells'], case['trace']['edges'], steps)
+    cells, slots = _scheduled_cells(plan, case['metadata']['formula_cells'], _lookup_edges(case['trace']), steps)
     case_features = set()
     by_address = {cell['address']: cell for cell in cells}
     followers = {cell['address'] for cell in cells if cell.get('role') == 'array_follower'}
@@ -508,6 +632,7 @@ def _case_source(plan, layout, case, programs, number, *, report=None, features=
             raise ValueError(f'Case {case["id"]}, source {qualified}: approved raw input differs from the case trace')
         raw[address] = (qualified, value)
     epoch = case['metadata'].get('criteria_epoch', layout.get('criteria_epoch'))
+    text_version = case['metadata'].get('text_compatibility_version', layout.get('text_compatibility_version', 1))
     columns = None
 
     @lru_cache(maxsize=None)
@@ -540,26 +665,37 @@ def _case_source(plan, layout, case, programs, number, *, report=None, features=
             raise ValueError(f'{variable}: output {selector} has no bound scalar value in case {case["id"]}')
         targets.append(address)
 
-    def expression(cell, read, locate=str):
+    def expression(cell, read, locate=str, owner_expression=None, batch_reads=False):
         def item_address(item):
             if 'address' in item:
                 return item['address']
             return bindings.get((item.get('variable_id'), tuple(item.get('indices', []))))
 
-        def named(name, *, matrix=False):
+        def named(name, *, matrix=False, lookup=False):
             spec = names.get(name.casefold(), {})
-            if matrix and spec.get('kind') == 'table':
+            if (matrix or lookup) and spec.get('kind') == 'table':
                 height, width = spec['row_count'], spec['column_count']
                 columns = [spec['columns'].get(str(col), ()) for col in range(1, width + 1)]
                 if height < 1 or width < 1 or any(len(column) != height for column in columns):
                     raise ValueError(f'named array {name} has inconsistent bound geometry')
-                addresses = [item_address(item) for row in zip(*columns, strict=True) for item in row]
-                if any(address not in raw and address not in slots for address in addresses):
-                    raise ValueError(f'named array {name} has a cell without a bound value')
+                addresses = []
+                for row in zip(*columns, strict=True):
+                    for item in row:
+                        address = item_address(item)
+                        if lookup and address is None:
+                            address = item.get('missing_address')
+                        if address is None or (not lookup and address not in raw and address not in slots
+                                               and address not in structural_blanks):
+                            raise ValueError(f'named array {name} has a cell without a bound value')
+                        addresses.append(_address_key(address) if lookup else address)
+                if lookup:
+                    return (height, width), addresses
                 return f'Matrix::new(({height}, {width}), vec![' + ', '.join(map(read, addresses)) + '])'
             if spec.get('kind') in ('source_literal', 'variable', 'coordinate'):
                 address = item_address(spec)
                 if address is not None:
+                    if lookup:
+                        return (1, 1), [address]
                     value = read(address)
                     return f'Matrix::new((1, 1), vec![{value}])' if matrix else value
             raise ValueError(f'unsupported or unbound scalar name: {name}')
@@ -568,7 +704,8 @@ def _case_source(plan, layout, case, programs, number, *, report=None, features=
         try:
             program = programs[address]
             emit = partial(_expression, read=read, name=named, features=case_features, epoch=epoch,
-                           count_cells=count_cells, locate=locate)
+                           text_version=text_version, owner=owner_expression or _string(address),
+                           count_cells=count_cells, locate=locate, batch_reads=batch_reads)
             if address in arrays:
                 case_features.add('array')
                 return _matrix(program, read, emit, locate, case_features)
@@ -592,10 +729,12 @@ def _case_source(plan, layout, case, programs, number, *, report=None, features=
                 return f'read(&values, {slots[address]}, {_string(address)})?'
             if address in raw:
                 return source_literal(*raw[address])
+            if address in structural_blanks:
+                return 'Blank'
             return f'missing({_string(address)})?'
 
         bodies = [f'    values.push({expression(cell, read)});' for cell in cells]
-        grouped = 'geometry' in case_features
+        grouped = bool({'geometry', 'lookup'} & case_features) or {'batch_ranges', 'text'} <= case_features
         if not grouped:
             reason = 'legacy scalar schedule' if steps is None else (
                 'checked cell order' if any('fallback' in step for step in steps) else 'scalar')
@@ -651,8 +790,15 @@ def write_project(project, plan, layout, cases, programs):
     if 'array' in features:
         features.add('numeric_text')
     template = Path(__file__).with_name('rust_runtime.rs').read_text(encoding='utf-8')
+    unicode = 'unicode_data' in features
+    features.difference_update(('unicode_data', 'batch_ranges'))
     template += mod_source() + ''.join(Path(__file__).with_name(f'rust_{feature}.rs').read_text(encoding='utf-8')
                                       for feature in sorted(features))
+    if 'text' in features:
+        template += _unicode_tables(unicode, 'text_functions' in features)
+    if 'criteria' in features:
+        errors = ', '.join(map(_string, runtime._CRITERION_ERRORS))
+        template += f'const CRITERION_ERRORS: &[&str] = &[{errors}];\n'
     template = template.replace('/* text */ any()', 'all()' if 'text' in features else 'any()')
     (project / 'src/main.rs').write_text(template + '\n'.join(sources) + '\n',
                                          encoding='utf-8', newline='\n')

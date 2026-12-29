@@ -583,6 +583,8 @@ def lookup_name(values: dict[str, Any], name: str, *, criteria: bool = False) ->
         columns = binding.get("columns", {})
         if not isinstance(columns, dict):
             raise CalculationBlocked(f"dynamic source table has invalid columns: {name!r}")
+        if index_keys:
+            index_keys = all(_captured_lookup_item(values, item) for item in columns.get("1", ()))
         result = ColumnOverlayTable(
             row_count=binding.get("row_count", 0),
             column_count=binding.get("column_count", 0),
@@ -595,6 +597,21 @@ def lookup_name(values: dict[str, Any], name: str, *, criteria: bool = False) ->
     if cache is not None:
         cache[key] = result
     return result
+
+
+def _captured_lookup_item(values, item):
+    # Inspect stored slots only. Indexing must not force a pending or unavailable key.
+    try:
+        indices = tuple(item.get("indices", ()))
+        if "variable_id" in item:
+            value = _nested_at(values[item["variable_id"]], indices)
+        elif "adapter_metadata_group" in item:
+            value = _nested_at(values["__adapter_metadata__"][item["adapter_metadata_group"]], indices)
+        else:
+            value = values["__source_values__"][item.get("address") or item["missing_address"]]
+    except (KeyError, IndexError, TypeError):
+        return False
+    return not isinstance(value, (MissingSourceValue, PendingFormula))
 
 
 def prepare_lookup_cache(values: dict[str, Any], formula_cells: Iterable[dict[str, Any]]) -> None:
@@ -2271,7 +2288,7 @@ def _table_rows(table: Any) -> tuple[tuple[Any, ...], ...]:
         return tuple(tuple(row) for row in table)
 
 
-def _lookup_row(keys: list[Any], key: Any, approximate: bool) -> int | ExcelError:
+def _lookup_row(keys: Iterable[Any], key: Any, approximate: bool) -> int | ExcelError:
     if not approximate:
         result = exact_match(key, keys)
         return result - 1 if isinstance(result, int) else result
@@ -2304,31 +2321,57 @@ def vlookup_mode(key, table, column, mode, error_type=ExcelError):
     return error_type("#VALUE!")
 
 
-def exact_vlookup_column(value, error_type=ExcelError):
+def exact_vlookup_column(value, error_type=ExcelError, *, reference=False):
+    if value is None:
+        return 0
+    if reference and value == "":
+        return None  # A referenced empty string has no return column after a successful match.
     column = _argument_number(value)
-    if column is not None and column >= 1:
-        return int(column)
-    return error_type("#VALUE!")
+    return int(column) if column is not None else error_type("#VALUE!")
+
+
+def lookup_column_reference(value):
+    return value if isinstance(value, LogicalReference) else logical_reference(value, (), ())
+
+
+def exact_vlookup_scalar_error(value, error_type=ExcelError):
+    if value is None or _argument_number(value) is not None:
+        return error_type("#N/A")
+    return error_type("#VALUE!") if isinstance(value, str) else None
+
+
+def vlookup_column_error(column, width, error_type=ExcelError):
+    if column is None or column > width:
+        return error_type("#REF!")
+    if column < 1:
+        return error_type("#VALUE!")
+    return None
 
 
 def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callable[[], Any],
-            approximate: Callable[[], Any] | None = None) -> Any:
+            approximate: Callable[[], Any] | None = None, *, sparse_table=False) -> Any:
     key = reference_value(force(lookup))
     table_value = literal(force(table))
-    column_value = reference_value(force(column))
+    column_operand = force(column)
+    column_value = reference_value(column_operand)
     mode_value = reference_value(force(approximate)) if approximate is not None else True
     approx = vlookup_mode(key, table_value, column_value, mode_value)
     if isinstance(approx, ExcelError):
         return approx
     if approx:
+        if sparse_table:
+            raise CalculationBlocked("a partially bound worksheet lookup table requires exact VLOOKUP mode")
         try:
             col = int(_number(column_value))
         except ExcelError as exc:
             return exc
     else:
-        col = exact_vlookup_column(column_value)
+        column_reference = isinstance(column_operand, LogicalReference) and not column_operand.shape
+        col = exact_vlookup_column(column_value, reference=column_reference)
         if isinstance(col, ExcelError):
             return col
+        if (error := exact_vlookup_scalar_error(table_value)) is not None:
+            return error
     if (isinstance(table_value, LogicalReference)
             and (len(table_value.shape) == 2
                  or (len(table_value.shape) == 1 and table_value.source_shape is not None))):
@@ -2349,25 +2392,34 @@ def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callabl
                 return data[start[0] + row][start[1] + column_index]
             return data[start[0] + row * width + column_index]
 
-        if col < 1 or col > width:
-            return ExcelError("#VALUE!" if col < 1 else "#REF!")
-        keys = [literal(cell(row, 0)) for row in range(height)]
+        if approx and (error := vlookup_column_error(col, width)) is not None:
+            return error
+        keys = (literal(cell(row, 0)) for row in range(height))
+        if approx:
+            keys = list(keys)
         selected = _lookup_row(keys, key, approx)
         if isinstance(selected, ExcelError):
             return selected
+        if not approx and (error := vlookup_column_error(col, width)) is not None:
+            return error
         result = reference_value(cell(selected, col - 1))
         return 0 if result is None or approx and result == "" else result
     error = _first_error([key, table_value])
     if error:
         return error
     if isinstance(table_value, ColumnOverlayTable):
-        if not approx and col > table_value.column_count:
-            return ExcelError("#REF!")
         try:
-            keys = table_value.indexed_keys if table_value.index_keys else table_value.column(1)
+            if table_value.index_keys:
+                keys = table_value.indexed_keys
+            elif approx:
+                keys = table_value.column(1)
+            else:
+                keys = (table_value.cell(1, row) for row in range(table_value.row_count))
             selected = _lookup_row(keys, key, approx)
             if isinstance(selected, ExcelError):
                 return selected
+            if not approx and (error := vlookup_column_error(col, table_value.column_count)) is not None:
+                return error
             result = reference_value(table_value.cell(col, selected))
             return 0 if result is None or approx and result == "" else result
         except ExcelError as exc:
@@ -2376,12 +2428,14 @@ def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callabl
         rows = _table_rows(table_value)
     except ExcelError as exc:
         return exc
-    if not rows or col < 1 or col > len(rows[0]):
-        return ExcelError("#REF!")
+    if not rows or approx and (col < 1 or col > len(rows[0])):
+        return ExcelError("#VALUE!" if not approx and col is not None and col < 1 else "#REF!")
     keys = [row[0] for row in rows]
     selected = _lookup_row(keys, key, approx)
     if isinstance(selected, ExcelError):
         return selected
+    if not approx and (error := vlookup_column_error(col, len(rows[0]))) is not None:
+        return error
     result = reference_value(rows[selected][col - 1])
     return 0 if result is None or approx and result == "" else result
 

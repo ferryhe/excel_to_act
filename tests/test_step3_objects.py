@@ -68,6 +68,23 @@ def test_lookup_uses_selected_columns_and_unions_observed_paths():
     assert items["pv"]["variation_axes"]["discount"] == "S"
 
 
+@pytest.mark.parametrize(('mode', 'row', 'needs_feedback'), [('exact', 3, False), ('exact', None, True),
+                                                            ('approximate', 3, True)])
+def test_lookup_object_graph_uses_the_active_exact_key_prefix(mode, row, needs_feedback):
+    plan, design = example()
+    plan['variables']['shock']['source_extents'] = [{'ref': 'Life!D3'}]
+    plan['variables']['feedback'] = {**plan['variables']['pv'], 'source_extents': [{'ref': 'Life!D4'}]}
+    case = trace([('D4', 'G3')])
+    case['cells'].append({'address': 'Life!D4', 'role': 'calculated_formula'})
+    case['edges'].append({'consumer': 'Life!G3', 'prerequisite': 'Life!D3:E4', 'relationship': 'lookup_table'})
+    case['lookups'] = [{'function': 'VLOOKUP', 'formula_cell': 'Life!G3', 'table_range': 'Life!D3:E4',
+                        'return_column': 2, 'matched_row': row, 'match_mode': mode}]
+    graph = ObjectAnalysis(plan, design)
+    graph.observe(case)
+    objects = graph.finish({})['objects']
+    assert ('feedback' in {dep['id'] for dep in objects['benefit']['dependencies']}) == needs_feedback
+
+
 def test_static_map_does_not_infer_time_from_source_row_or_schedule_dynamic_reads():
     plan, design = example()
     del design["object_model"]["objects"]["open"]
