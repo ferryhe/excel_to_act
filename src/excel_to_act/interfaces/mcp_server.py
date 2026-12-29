@@ -9,7 +9,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
-from pydantic import Field
+from pydantic import Field, StrictInt
 
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.steps.calculation_plan import ordered_steps
@@ -173,6 +173,16 @@ def make_mcp(projects: Path, project: str, *, port: int = 8765, allow_proposals:
         from excel_to_act.steps.calculation_plan import recommend_batch_order as recommend
 
         return recommend(root, authorize=check_manifest)
+
+    @server.tool(annotations=READ)
+    def read_formula_capabilities(manifest: str | None = None, targets: list[str] | None = None,
+                                  selector: str | None = None,
+                                  bounds: tuple[StrictInt, StrictInt] | None = None) -> dict[str, Any]:
+        """Screen formulas in the current sealed workbook. Optional targets and selector are qualified cells."""
+        from excel_to_act.views.studio_excel import read_formula_capabilities as read
+
+        return read(root, manifest=manifest if manifest is not None else workflow.hash_file(root / workflow.MANIFEST_NAME),
+                    authorize=check_manifest, targets=targets, selector=selector, bounds=bounds)
 
     @server.tool(annotations=READ)
     def read_stage_report(stage: Stage | Literal["boundary", "calculation"], kind: Literal["md", "json"] = "md",

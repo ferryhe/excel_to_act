@@ -15,6 +15,27 @@ from excel_to_act.views.studio_actions import _selector_address
 from excel_to_act.views.studio_candidates import output_candidates, scan
 
 
+def read_formula_capabilities(root: Path, *, manifest: str, authorize=None, **options) -> dict:
+    from excel_to_act.report.capabilities import capability_report
+
+    def check():
+        current = wf.hash_file(root / wf.MANIFEST_NAME)
+        if authorize:
+            authorize(current)
+        if current != manifest:
+            raise ValueError("工作流版本已变更，请刷新工作台。")
+
+    check()
+    _, saved = wf.load_workflow(root)
+    source = saved["source"]
+    if wf.workflow_origin(saved) != "native" or not source.get("step1_source_copy_path"):
+        raise ValueError("当前项目没有可浏览的封存工作簿。")
+    report = capability_report(Path(source["step1_source_copy_path"]),
+                               expected_sha256=source["workbook_sha256"], **options)
+    check()
+    return report
+
+
 def defined_cells(book):
     result = {}
     for name in book.defined_names:

@@ -86,6 +86,7 @@ const studioStrings: Record<string, string> = {
   "切换项目": "Switch project",
   "新建项目": "New project",
   "核验流程": "Verify workflow",
+  "公式能力": "Formula capabilities",
   "打开 Codex": "Open Codex",
   "收起 Codex": "Close Codex",
   "正在运行的任务": "Current task",

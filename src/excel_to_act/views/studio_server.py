@@ -144,8 +144,13 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
                                                                  "offset": int(params.get("offset", "0")),
                                                                  "summary": params.get("summary") == "true",
                                                                  "wait": params.get("wait") == "true"}))
-                if url.path in ("/api/report", "/api/input-evidence", "/api/reconciliation-detail"):
+                if url.path in ("/api/report", "/api/input-evidence", "/api/reconciliation-detail",
+                                "/api/formula-capabilities"):
                     self._check_token(tokens.get(params.get("project")))
+                if url.path == "/api/formula-capabilities":
+                    from excel_to_act.views.studio_excel import read_formula_capabilities
+
+                    return self._send(read_formula_capabilities(studio.root(params["project"]), manifest=params["manifest"]))
                 if url.path == "/api/reconciliation-detail":
                     detail, digest = studio.reconciliation_detail(
                         params["project"], revision=params.get("revision"), report_sha=params.get("report_sha"),

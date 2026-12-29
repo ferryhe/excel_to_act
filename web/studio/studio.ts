@@ -1154,6 +1154,7 @@ document.addEventListener("click", e=>{
     case "new-project": newProject(); break;
     case "run-action": workflowAction(live.actions.find(action => action.id === value)); break;
     case "verify": void startJob({label: "核验流程", route: "/api/run", body: {action: "verify", fields: {}}}); break;
+    case "formula-capabilities": void showFormulaCapabilities(); break;
     case "codex": toggleCodex(); break;
     case "codex-show": toggleCodex(true); break;
     case "codex-review":
@@ -1288,6 +1289,45 @@ async function api<T>(path: string, body?: unknown, token=live.token): Promise<T
 }
 function liveBinding() {
   return {project: live.project, fingerprint: data.fingerprint, manifest: live.manifest, version};
+}
+type FormulaCapabilities = {
+  coverage: Record<string,number>;
+  backends: Record<string,{formula_cells?: Record<string,number>; independent_run: {requirements:string}}>;
+  operations: {kind:string;operation:string;count:number;examples:string[]}[];
+  gaps: {backend:string;operation:string;reason:string;status:string;count:number;examples:string[]}[];
+};
+async function showFormulaCapabilities() {
+  modal(t("公式能力","Formula capabilities"),`<section id="formula-capability-result"><p role="status">${esc(t("正在扫描工作簿…","Scanning workbook…"))}</p></section>`);
+  const panel = $("formula-capability-result");
+  try {
+    const query = new URLSearchParams({project:live.project,manifest:live.manifest});
+    const report = await api<FormulaCapabilities>(`/api/formula-capabilities?${query}`);
+    if (!panel.isConnected || !$<HTMLDialogElement>("dialog").open) return;
+    const c = report.coverage;
+    const labels: Record<string,string> = {
+      python_modular:t("模块化 Python","Modular Python"), rust_generic:t("通用 Rust","Generic Rust"),
+      python_selector:t("专用 Python 选择器","Python selector"), rust_selector:t("专用 Rust 选择器","Rust selector"),
+      cuda_device:t("CUDA 设备","CUDA device"), cuda_hybrid_cpu:t("CUDA 混合 CPU","CUDA hybrid CPU"),
+      ruby:"Ruby", all:t("全部路径","All paths")
+    };
+    panel.innerHTML = `<p>${esc(t("本次扫描覆盖封存工作簿的所有公式。独立运行和对账均未验证。","Scanned all formulas in the sealed workbook. Standalone execution and reconciliation are unverified."))}</p>
+      <ul><li>${esc(t("公式格","Formula cells"))} ${c.formula_cells} · ${esc(t("已解析","Parsed"))} ${c.parsed_formula_cells} · ${esc(t("未解析","Unparsed"))} ${c.unparsed_formula_cells}</li>
+      <li>${esc(t("子表达式","Expressions"))} ${c.expressions} · ${esc(t("数组锚点","Array anchors"))} ${c.array_anchors} · ${esc(t("数组跟随格","Array followers"))} ${c.array_followers}</li></ul>
+      <details open><summary>${esc(t("后端静态能力","Static backend capability"))}</summary><ul>${Object.entries(report.backends).map(([name, value])=>{
+        const counts = value.formula_cells;
+        return `<li><strong>${esc(labels[name])}</strong> ${counts ? `${esc(t("支持","Supported"))} ${counts.supported} · ${esc(t("未验证","Unverified"))} ${counts.unverified} · ${esc(t("不支持","Unsupported"))} ${counts.unsupported}` : esc(t("未接入","Not integrated"))}<br><small>${esc(value.independent_run.requirements)}</small></li>`;
+      }).join("")}</ul></details>
+      <details open><summary>${esc(t("缺口","Gaps"))} (${report.gaps.length})</summary><ul>${report.gaps.map(gap=>
+        `<li><strong>${esc(labels[gap.backend])} · ${esc(gap.operation)}</strong> · ${esc(gap.status === "unverified" ? t("未验证","Unverified") : t("不支持","Unsupported"))} (${gap.count})<br>${esc(gap.reason)}<br><small>${esc(gap.examples.join(" · "))}</small></li>`).join("")}</ul></details>
+      <details><summary>${esc(t("函数与表达式用量","Function and expression usage"))} (${report.operations.length})</summary><ul>${report.operations.map(row=>
+        `<li>${esc(row.kind)} · <strong>${esc(row.operation)}</strong> (${row.count})<br><small>${esc(row.examples.join(" · "))}</small></li>`).join("")}</ul></details>`;
+  } catch (error) {
+    if (!panel.isConnected || !$<HTMLDialogElement>("dialog").open) return;
+    const message = document.createElement("p");
+    message.setAttribute("role", "alert");
+    message.textContent = `${t("无法加载公式能力。","Could not load formula capabilities.")} ${error.message}`;
+    panel.replaceChildren(message);
+  }
 }
 function updateRecoveries() {
   try {
@@ -1919,6 +1959,7 @@ function setupLive(skipDraftRecovery=false) {
   document.body.classList.add("live");
   $("live-controls").hidden = false;
   if (live.project) {
+    $("formula-capabilities").hidden = data.origin !== "native";
     $("model-caption").hidden=true;
     $("chat-extra").append(...$("codex-form").querySelectorAll("button[value=discover],button[value=review],#codex-diagnose,#codex-configure"));
     $("chat-tools").append($("tools"));
