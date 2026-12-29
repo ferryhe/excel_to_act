@@ -1,24 +1,46 @@
 #![allow(dead_code)]
 
 use serde_json::value::RawValue as Json;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
-
-#[derive(Clone, Copy)]
+#[cfg_attr(not(/* text */ any()), derive(Copy))]
+#[derive(Clone)]
 enum Value {
     Blank,
     Boolean(bool),
     Number(f64),
+    #[cfg(/* text */ any())]
+    Text(Rc<str>),
     Error(&'static str),
 }
 
 use Value::*;
+
+#[allow(unused_macros)]
+macro_rules! slot_value {
+    ($slot:expr) => {{
+        #[cfg(/* text */ any())]
+        let value = $slot.clone();
+        #[cfg(not(/* text */ any()))]
+        let value = $slot;
+        value
+    }};
+}
 
 fn missing(address: &str) -> Result<Value, String> {
     Err(format!("The active formula tried to read {address}, which is unavailable in the approved case schedule."))
 }
 
 fn read(values: &[Value], index: usize, address: &str) -> Result<Value, String> {
-    values.get(index).copied().map_or_else(|| missing(address), Ok)
+    #[cfg(/* text */ any())]
+    let value = values.get(index).cloned();
+    #[cfg(not(/* text */ any()))]
+    let value = values.get(index).copied();
+    value.map_or_else(|| missing(address), Ok)
+}
+
+fn materialize_scalar(value: Value) -> Value {
+    if matches!(value, Blank) { Number(0.0) } else { value }
 }
 
 fn number(value: Value) -> Result<f64, Value> {
@@ -26,6 +48,8 @@ fn number(value: Value) -> Result<f64, Value> {
         Blank => Ok(0.0),
         Boolean(value) => Ok(u8::from(value) as f64),
         Number(value) => Ok(value),
+        #[cfg(/* text */ any())]
+        Text(_) => Err(Error("#VALUE!")),
         Error(_) => Err(value),
     }
 }
@@ -48,6 +72,44 @@ fn unary(op: &str, value: Value) -> Value {
     }
 }
 
+fn compare(left: &Value, right: &Value) -> Ordering {
+    let rank = |value: &Value| match value {
+        Blank | Number(_) => 0,
+        #[cfg(/* text */ any())]
+        Text(_) => 1,
+        Boolean(_) => 2,
+        Error(_) => unreachable!(),
+    };
+    match (left, right) {
+        (Blank, Blank) => Ordering::Equal,
+        (Number(a), Number(b)) => a.partial_cmp(b).unwrap(),
+        (Boolean(a), Boolean(b)) => a.cmp(b),
+        #[cfg(/* text */ any())]
+        (Text(a), Text(b)) => a.to_lowercase().cmp(&b.to_lowercase()),
+        (Blank, Number(b)) => 0.0_f64.partial_cmp(b).unwrap(),
+        (Blank, Boolean(b)) => false.cmp(b),
+        #[cfg(/* text */ any())]
+        (Blank, Text(b)) => "".cmp(b),
+        (_, Blank) => compare(right, left).reverse(),
+        _ => rank(left).cmp(&rank(right)),
+    }
+}
+
+fn comparison(op: &str, left: Value, right: Value) -> Value {
+    if matches!(left, Error(_)) { return left; }
+    if matches!(right, Error(_)) { return right; }
+    let order = compare(&left, &right);
+    Boolean(match op {
+        "=" => order.is_eq(),
+        "<>" => !order.is_eq(),
+        "<" => order.is_lt(),
+        "<=" => !order.is_gt(),
+        ">" => order.is_gt(),
+        ">=" => !order.is_lt(),
+        _ => unreachable!(),
+    })
+}
+
 fn binary(op: &str, left: Value, right: Value) -> Value {
     let left = match number(left) { Ok(value) => value, Err(error) => return error };
     let right = match number(right) { Ok(value) => value, Err(error) => return error };
@@ -58,12 +120,6 @@ fn binary(op: &str, left: Value, right: Value) -> Value {
         "/" | "MOD" if right == 0.0 => Error("#DIV/0!"),
         "MOD" => finite(excel_mod(left, right)),
         "/" => finite(left / right),
-        "=" => Boolean(left == right),
-        "<>" => Boolean(left != right),
-        "<" => Boolean(left < right),
-        "<=" => Boolean(left <= right),
-        ">" => Boolean(left > right),
-        ">=" => Boolean(left >= right),
         _ => unreachable!(),
     }
 }
@@ -73,8 +129,10 @@ fn sum(values: &[Value]) -> Value {
     for value in values {
         match value {
             Number(value) => total += value,
-            Error(_) => return *value,
+            Error(code) => return Error(code),
             Blank | Boolean(_) => (),
+            #[cfg(/* text */ any())]
+            Text(_) => (),
         }
     }
     finite(total)
@@ -98,6 +156,8 @@ fn json_value(value: Value) -> String {
         Blank => "null".into(),
         Boolean(value) => value.to_string(),
         Number(value) => format!("{value:?}"),
+        #[cfg(/* text */ any())]
+        Text(value) => json_string(&value),
         Error(code) => format!("{{\"excel_error\":{}}}", json_string(code)),
     }
 }

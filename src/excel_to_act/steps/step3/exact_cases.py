@@ -19,6 +19,16 @@ from excel_to_act.steps.step3.input_boundary import confirmed_boundary_reference
 from excel_to_act.steps.native_policy import has_native_macro_policy
 
 
+TRACE_CALCULATION_VERSION = 2
+
+
+def trace_calculation_version(trace):
+    version = trace.get("calculation_version", 1)
+    if type(version) is not int or version not in (1, TRACE_CALCULATION_VERSION):
+        raise ValueError("exact-case trace calculation version is unsupported")
+    return version
+
+
 def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
                                      separators=(",", ":")).encode("utf-8")).hexdigest()
@@ -459,6 +469,7 @@ def _produce_case(case: dict[str, Any], boundary: dict[str, Any], source: Path,
                 ref = _parse_reference(address, "")
                 evaluator.evaluate_cell(ref.sheet, ref.min_row, ref.min_col, dependency=False)
         trace = {"schema_version": "step3.exact_case_trace.v1", "case_id": case_id,
+                 "calculation_version": TRACE_CALCULATION_VERSION,
                  "source_sha256": source_hash, "input_sha256": raw_digest,
                  "request_sha256": paths["raw_request"][1], "producer_sha256": producer_hash,
                  "cells": list(evaluator.cells.values()), "edges": list(evaluator.edges.values()),

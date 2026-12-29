@@ -10,8 +10,8 @@ def is_vector(ref):
     return ref.min_col == ref.max_col or ref.min_row == ref.max_row
 
 
-def range_cells(ref):
-    if not is_vector(ref):
+def range_cells(ref, *, vector_only=True):
+    if vector_only and not is_vector(ref):
         raise ValueError(f'only a one-dimensional SUM range is supported: {ref.address}')
     return [f'{ref.sheet.casefold()}!{get_column_letter(col)}{row}'
             for row in range(ref.min_row, ref.max_row + 1)
@@ -44,10 +44,7 @@ def checked_cell_order(cells, edges):
             continue
         owner = cells[slots[consumer]]['variable_id']
         ref = _parse_reference(edge['prerequisite'], '')
-        try:
-            prerequisites = range_cells(ref) if ref and ref.sheet else []
-        except ValueError as exc:
-            raise ValueError(f'{owner} at {consumer}: {exc}') from exc
+        prerequisites = range_cells(ref, vector_only=False) if ref and ref.sheet else []
         for prerequisite in prerequisites:
             if prerequisite in slots and slots[consumer] <= slots[prerequisite]:
                 raise ValueError(f'{owner} at {consumer}: reviewed row order reads {prerequisite} before it is available')

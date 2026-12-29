@@ -521,6 +521,7 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
         implementation_plan_sha256=implementation_sha256,
         variable_interface=variable_interface,
         programs=validated["programs"],
+        legacy_calculation=validated["legacy_calculation"],
         branch_catalog=validated.get("branch_catalog"),
         execution_refiner=_apply_family_execution_refinements,
     )

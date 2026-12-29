@@ -167,12 +167,8 @@ def _match_saved_closure(fresh: dict[str, Any], sealed: dict[str, Any],
             raise ValueError(f"fresh discovery differs from the saved exact-case {field} closure")
 
 
-def _exact_matrix_baseline(context: dict[str, Any], fresh_trace: dict[str, Any], *,
-                           include_ontology: bool = False) -> dict[str, Any] | None:
-    """Bind the saved Studio case to the current formula-text discovery and reviewed artifacts."""
-    from excel_to_act.steps.step3.exact_cases import _digest, _ref, load_bound_case, verify_case_semantic_pair
-    from excel_to_act.steps.step3.objects import ObjectAnalysis
-    from excel_to_act.steps.step4.modular_compiler import validate_family_coverage
+def _bound_saved_matrix(context):
+    from excel_to_act.steps.step3.exact_cases import load_bound_case, trace_calculation_version, verify_case_semantic_pair
 
     design = context["stage3"]["design"]
     domain = (design.get("tool_interface") or {}).get("support_domain", {})
@@ -193,9 +189,28 @@ def _exact_matrix_baseline(context: dict[str, Any], fresh_trace: dict[str, Any],
         raise ValueError("saved exact-case input boundary is stale")
     plan, profile, nested = verify_case_semantic_pair(case, source_hash, boundary_hash)
     identity, sealed, evidence = load_bound_case(nested["case_manifest"], "saved", source_path, boundary_path)
-    if (identity != plan["case_identity"] or fresh_trace.get("source_sha256") != source_hash
+    if (identity != plan["case_identity"]
             or plan.get("binding_sha256") != context["semantic_plan"].get("binding_sha256")
             or profile.get("inventory") != context["candidate_profile"].get("inventory")):
+        raise ValueError("saved exact-case plan does not bind the current source, analysis or request")
+    return {"cases": cases, "plan": plan, "profile": profile, "trace": sealed, "evidence": evidence,
+            "legacy_calculation": trace_calculation_version(sealed) == 1}
+
+
+def _exact_matrix_baseline(context: dict[str, Any], fresh_trace: dict[str, Any], *,
+                           include_ontology: bool = False, bound=None) -> dict[str, Any] | None:
+    """Check the fresh discovery against the saved case and its reviewed mappings."""
+    from excel_to_act.steps.step3.exact_cases import _digest, _ref
+    from excel_to_act.steps.step3.objects import ObjectAnalysis
+    from excel_to_act.steps.step4.modular_compiler import validate_family_coverage
+
+    bound = _bound_saved_matrix(context) if bound is None else bound
+    if bound is None:
+        return None
+    plan, profile, sealed = bound["plan"], bound["profile"], bound["trace"]
+    design = context["stage3"]["design"]
+    source_path, source_hash = context["source_path"], context["source_sha256"]
+    if fresh_trace.get("source_sha256") != source_hash:
         raise ValueError("saved exact-case plan does not bind the current source, analysis or request")
     targets = design["targets"]
     confirmed_targets = context["catalog"]["target_selection"]["targets"]
@@ -214,7 +229,7 @@ def _exact_matrix_baseline(context: dict[str, Any], fresh_trace: dict[str, Any],
     unrepresented = {_cell_key(item["evidence"]) for item in candidate.get("unknowns", [])
                      if item.get("category") == "unrepresented_source_coordinate"}
     request = {_cell_key(item["qualified_address"]): item["value"]
-               for item in evidence["raw_request"]["input_overrides"]}
+               for item in bound["evidence"]["raw_request"]["input_overrides"]}
     blanks = set()
     for cell in fresh_trace["cells"]:
         if cell["role"] != "source_value":
@@ -240,12 +255,13 @@ def _exact_matrix_baseline(context: dict[str, Any], fresh_trace: dict[str, Any],
     if hash_file(source_path) != source_hash:
         raise ValueError("source workbook changed during saved exact-case verification")
 
-    result = {"plan": plan, "profile": profile, "trace": sealed, "blank_addresses": blanks}
+    result = {"plan": plan, "profile": profile, "trace": sealed, "blank_addresses": blanks,
+              "legacy_calculation": bound["legacy_calculation"]}
     if include_ontology:
         static_plan = context["semantic_plan"]
         objects = ObjectAnalysis(static_plan, design)
         observed = set()
-        for index, entry in enumerate(cases):
+        for index, entry in enumerate(bound["cases"]):
             case_plan, trace = (plan, sealed) if index == 0 else (
                 read_json(_ref(entry["plan"], "exact-case plan")[0]),
                 read_json(_ref(entry["trace"], "exact-case trace")[0]))
@@ -354,7 +370,9 @@ def discover_active_trace(workflow_dir: Path, *, formualizer_preview: bool = Fal
                 allowed_source_values.update(_approved_stored_empty_addresses(
                     source_path, source_hash, read_json(scope[0]), candidate_trace))
 
-        evaluator = FormulaEvaluator(source_path, external_overrides=external_overrides)
+        bound = _bound_saved_matrix(external_context) if external_context is not None else None
+        evaluator = FormulaEvaluator(source_path, external_overrides=external_overrides,
+                                     legacy_calculation=bool(bound and bound["legacy_calculation"]))
         target_values: dict[str, Any] = {}
         requested_cells = 0
         for item in targets:
@@ -423,7 +441,7 @@ def discover_active_trace(workflow_dir: Path, *, formualizer_preview: bool = Fal
                  "external_boundary_cell_count": len(external_cells),
                  "raw_source_cell_count": len(source_cells)}
         if external_context is not None:
-            exact = _exact_matrix_baseline(external_context, trace)
+            exact = _exact_matrix_baseline(external_context, trace, bound=bound)
             for item in formula_cells:
                 key = _cell_key(item["address"])
                 if key not in candidate_formulae:

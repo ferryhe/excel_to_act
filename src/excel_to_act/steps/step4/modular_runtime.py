@@ -1260,20 +1260,21 @@ def _numeric_text_value(value: str) -> Any:
 _COMPARISONS = {"=": op.eq, "<>": op.ne, "<": op.lt, ">": op.gt, "<=": op.le, ">=": op.ge}
 
 
-def binary(operator: str, left: Callable[[], Any], right: Callable[[], Any], *, epoch=None) -> Any:
+def binary(operator: str, left: Callable[[], Any], right: Callable[[], Any], *, epoch=None, legacy_concat=False) -> Any:
     # Both operands are precedents, even when IFERROR will handle the left error.
     return binary_values(operator, _error_handler_value(force(left)), _error_handler_value(force(right)),
-                         epoch=epoch)
+                         epoch=epoch, legacy_concat=legacy_concat)
 
 
 def aggregate_binary(operator: str, left: Callable[[], Any], right: Callable[[], Any], *,
-                     epoch=None, compare_singletons=False) -> Any:
+                     epoch=None, compare_singletons=False, legacy_concat=False) -> Any:
     numeric = operator != "&" and operator not in _COMPARISONS
     a, b = force(left), force(right)
 
     def apply(operator, first, second):
         return binary_values(operator, _aggregate_arithmetic_operand(first, numeric=numeric, epoch=epoch),
-                             _aggregate_arithmetic_operand(second, numeric=numeric, epoch=epoch))
+                             _aggregate_arithmetic_operand(second, numeric=numeric, epoch=epoch),
+                             legacy_concat=legacy_concat)
 
     first, second = _array_matrix(a), _array_matrix(b)
     if first is not None or second is not None:
@@ -1287,13 +1288,15 @@ def aggregate_binary(operator: str, left: Callable[[], Any], right: Callable[[],
     return apply(operator, _error_handler_value(a), _error_handler_value(b))
 
 
-def binary_values(operator: str, a: Any, b: Any, *, epoch=None) -> Any:
+def binary_values(operator: str, a: Any, b: Any, *, epoch=None, legacy_concat=False) -> Any:
     if isinstance(a, ExcelError):
         return a
     if isinstance(b, ExcelError):
         return b
     if operator == "&":
-        return ("" if a is None else str(a)) + ("" if b is None else str(b))
+        if legacy_concat:
+            return ("" if a is None else str(a)) + ("" if b is None else str(b))
+        return _excel_text(a) + _excel_text(b)
     try:
         if operator in _COMPARISONS:
             return array_compare(operator, a, b)
@@ -1949,11 +1952,38 @@ def sumproduct(*values: Callable[[], Any]) -> Any:
         return 0
     if direct_error is not None:
         return direct_error
-    if any(shape != shapes[0] or math.prod(shape) != len(vector) for shape, vector in zip(shapes, vectors)):
-        return next((item for vector in vectors for item in vector if isinstance(item, ExcelError)),
-                    ExcelError("#VALUE!"))
+    matching = all(shape == shapes[0] and math.prod(shape) == len(vector)
+                   for shape, vector in zip(shapes, vectors, strict=True))
+    return _sumproduct_vectors(vectors, matching, blank_single)
+
+
+def reference_sumproduct(pairs, *values):
+    return reference_sumproduct_values(pairs, [_aggregate_items(force(value)) for value in values])
+
+
+def reference_sumproduct_values(pairs, vectors, error_type=ExcelError):
+    for vector in vectors:
+        if len(vector) == 1:
+            item = vector[0]
+            if item is None:
+                return error_type("#VALUE!")
+            if isinstance(item, error_type):
+                return item
+    for vector in vectors:
+        for item in vector:
+            if isinstance(item, error_type):
+                return item
+    if pairs is None or any(len(vector) != pairs for vector in vectors):
+        return error_type("#VALUE!")
+    result = _sumproduct_vectors(vectors, True, False)
+    return result if math.isfinite(result) else error_type("#NUM!")
+
+
+def _sumproduct_vectors(vectors, matching, blank_single):
+    if not matching:
+        return _first_error(item for vector in vectors for item in vector) or ExcelError("#VALUE!")
     total = 0.0
-    for row in zip(*vectors):
+    for row in zip(*vectors, strict=True):
         product = 1.0
         for item in row:
             if type(item) in (int, float):

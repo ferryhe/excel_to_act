@@ -21,7 +21,9 @@ from excel_to_act.references import (
 )
 from excel_to_act.steps.conversion_workflow import hash_bytes, hash_file, json_bytes
 from excel_to_act.steps.step3.calculation import CalculationBlocked, FormulaEvaluator, _parse_reference
-from excel_to_act.steps.step3.exact_cases import verify_case_semantic_pair, verify_native_case_producer
+from excel_to_act.steps.step3.exact_cases import (
+    trace_calculation_version, verify_case_semantic_pair, verify_native_case_producer,
+)
 from excel_to_act.steps.step4 import modular_runtime
 from excel_to_act.steps.step4.execution_plan import execution_plan
 from excel_to_act.steps.step4.modular_compiler import (
@@ -474,7 +476,8 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
         cuts = producer.get("cuts")
         if not isinstance(cuts, dict):
             raise CalculationBlocked("exact-case producer has no formula cuts")
-        evaluator = FormulaEvaluator(source_path)
+        legacy_calculation = trace_calculation_version(trace) == 1
+        evaluator = FormulaEvaluator(source_path, legacy_calculation=legacy_calculation)
         try:
             for address, value in raw.items():
                 ref = _parse_reference(address, "Main")
@@ -647,7 +650,7 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
             )
         compiled = compile_mapped_families(case_plan, trace, case_resolve_name, programs,
                                            criteria_presence=case_criteria_presence if "plan" in artifacts else None,
-                                           named_bindings=case_names)
+                                           named_bindings=case_names, legacy_calculation=legacy_calculation)
         driver = render_trace_driver(case_plan, compiled, trace)
         driver_sha = hashlib.sha256(driver.encode("utf-8")).hexdigest()
         proof = {"input_sha256": input_digest,
@@ -2424,6 +2427,7 @@ def build_modular_bundle_files(
     implementation_plan_sha256: str | None = None,
     variable_interface: dict[str, Any] | None = None,
     programs: dict[str, tuple] | None = None,
+    legacy_calculation: bool = False,
     branch_catalog: dict[str, Any] | None = None,
     calculation_plan: dict[str, Any] | None = None,
     execution_refiner: Callable[[dict[str, Any], dict[str, Any], dict[str, Any]],
@@ -2558,7 +2562,8 @@ def build_modular_bundle_files(
         return f"runtime.lookup_name(values, {name.casefold()!r})"
 
     compiled = compile_mapped_families(semantic_plan, trace, resolve_name, programs,
-                                       criteria_presence=criteria_presence, named_bindings=names)
+                                       criteria_presence=criteria_presence, named_bindings=names,
+                                       legacy_calculation=legacy_calculation)
     driver = render_trace_driver(semantic_plan, compiled, trace)
     if programs and branch_catalog and {item["address"] for item in formula_cells} == programs.keys():
         calls = [(item["address"], item["variable_id"]) for item in formula_cells]

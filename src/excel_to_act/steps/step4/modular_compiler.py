@@ -22,7 +22,8 @@ from excel_to_act.references import approved_reference_geometry, if_arm_shape, t
 from excel_to_act.schemas.step3_ontology import TEXT_ARITY, ModelOntology
 from excel_to_act.steps.step3.calculation import CalculationBlocked, CellRange, ExcelError, _Parser, _parse_reference
 from excel_to_act.steps.step3.operators import (
-    CALLS, ERROR_HANDLERS, decision_sites, lower_program, valid_call_arguments,
+    CALLS, ERROR_HANDLERS, decision_sites, lower_program, materializes_scalar_formula,
+    reference_sumproduct, valid_call_arguments,
 )
 from excel_to_act.steps.step4.modular_runtime import CONDITIONAL_AGGREGATES, criteria_range_operand
 
@@ -1122,6 +1123,7 @@ def compile_mapped_families(
     *,
     criteria_presence: dict | None = None,
     named_bindings: dict | None = None,
+    legacy_calculation: bool = False,
 ) -> dict[str, Any]:
     """Render the shared formula bindings as modular Python."""
     bound = bind_mapped_families(semantic_plan, trace, programs, named_bindings=named_bindings)
@@ -1277,6 +1279,7 @@ def compile_mapped_families(
                 resolve_geometry_name=geometry_name_resolver,
                 singleton_lookup_name=singleton_lookup_name,
                 array_formula=bool(member["shape"]),
+                legacy_calculation=legacy_calculation,
                 text_owner=(partial(_mapped_text_owner, parsed, member["indices"], mapping)
                             if index_parameters and not member["shape"] else None),
             )
@@ -2710,12 +2713,14 @@ def _emit_node(
     match_vector: bool = False,
     text_owner: Callable[[], str] | None = None,
     singleton_lookup_name: Callable[[str, str], bool] | None = None,
+    legacy_calculation: bool = False,
 ) -> str:
     emit = partial(_emit_node, sheet=sheet, owner=owner, resolve_reference=resolve_reference,
                    resolve_name=resolve_name, resolve_worksheet_reference=resolve_worksheet_reference,
                    resolve_aggregate_reference=resolve_aggregate_reference, resolve_metadata_column=resolve_metadata_column,
                    resolve_criteria_name=resolve_criteria_name, resolve_geometry_name=resolve_geometry_name,
-                   text_owner=text_owner, singleton_lookup_name=singleton_lookup_name)
+                   text_owner=text_owner, singleton_lookup_name=singleton_lookup_name,
+                   legacy_calculation=legacy_calculation)
     kind = node[0]
     if logical_operand and (kind in {"name", "reference"} or node[:2] == ("call", "INDIRECT")):
         expression = emit(node, worksheet_operand=worksheet_operand)
@@ -2797,6 +2802,8 @@ def _emit_node(
             options = ", epoch=values.get('__criteria_epoch__')"
             if aggregate_operand == "SUMPRODUCT":
                 options += ", compare_singletons=True"
+        if legacy_calculation and node[1] == "&":
+            options += ", legacy_concat=True"
         return f"runtime.{helper}({node[1]!r}, lambda: {left}, lambda: {right}{options})"
     if kind == "call":
         name = str(node[1]).upper()
@@ -2844,6 +2851,10 @@ def _emit_node(
                 args[0][1], sheet, owner, tuple(int(arg[1]) for arg in args[1:]),
                 reference_only=worksheet_operand or defer_reference, indexed=defer_reference,
                 **({"criteria": True} if criteria_operand else {}))
+        if not legacy_calculation and (product_plan := reference_sumproduct(name, args)):
+            refs, pairs = product_plan
+            operands = ", ".join(f"lambda: {resolve_aggregate_reference(ref, sheet, owner)}" for ref in refs)
+            return f"runtime.reference_sumproduct({pairs!r}, {operands})"
         error_handler = name in ERROR_HANDLERS
         emitted = [
             emit(arg, logical_operand=name in {"AND", "OR"} or (logical_operand and name == "IF" and i > 0),
@@ -2949,6 +2960,7 @@ def compile_formula_function(
     array_formula: bool = False,
     text_owner: Callable[[], str] | None = None,
     singleton_lookup_name: Callable[[str, str], bool] | None = None,
+    legacy_calculation: bool = False,
 ) -> str:
     """Return Python source for a direct formula expression over named variables.
 
@@ -2986,8 +2998,14 @@ def compile_formula_function(
                             resolve_metadata_column=resolve_metadata_column, resolve_criteria_name=resolve_criteria_name,
                             resolve_geometry_name=resolve_geometry_name,
                             singleton_lookup_name=singleton_lookup_name,
-                            aggregate_operand="array_formula" if array_formula else None, text_owner=text_owner)
-    if node[:2] == ("call", "IF"):
+                            aggregate_operand="array_formula" if array_formula else None, text_owner=text_owner,
+                            legacy_calculation=legacy_calculation)
+    def scalar_name(name):
+        reference = resolve_geometry_name(name, sheet) if resolve_geometry_name is not None else None
+        return reference is not None and reference.single
+
+    if (node[:2] == ("call", "IF") or not legacy_calculation
+            and not array_formula and materializes_scalar_formula(node, scalar_name)):
         expression = f"runtime.if_result({expression})"
     parameters = ", ".join(("values", *index_parameters))
     # A worksheet formula returns values, even when its selected branch is a

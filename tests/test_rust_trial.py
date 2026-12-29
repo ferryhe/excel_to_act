@@ -79,8 +79,8 @@ def test_rust_identifies_unsupported_values_at_the_qualified_source(mutable):
     layout = {'raw_bindings': [{'address': 'model!A1', 'variable_id': 'amount', 'indices': []}],
               'target_bindings': {'Result': 'result'}}
     case = {'id': 'saved', 'trace': {'cells': [{'address': 'Model!A1', 'role': 'source_value',
-                                               'value': 'Standard'}], 'edges': []},
-            'raw_request': {'input_overrides': [{'qualified_address': 'Model!A1', 'value': 'Standard'}]
+                                               'value': ['unsupported']}], 'edges': []},
+            'raw_request': {'input_overrides': [{'qualified_address': 'Model!A1', 'value': ['unsupported']}]
                             if mutable else []},
             'metadata': {'formula_cells': [{'address': 'model!B1', 'role': 'ordinary_formula',
                                             'indices': [], 'variable_id': 'result'}],
