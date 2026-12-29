@@ -6,7 +6,7 @@ import json
 import math
 import sys
 from pathlib import Path
-from statistics import median
+from statistics import fmean, median
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -25,7 +25,13 @@ DOC_93 = REPO + "/blob/432a344dc3eec0a1a3e5371ba92349b8e641a974/tools/research/i
 DOC_94 = REPO + "/blob/417dba616b8360ff8e1856a449542cd9755fe26a/tools/research/issue94/README.md"
 
 # Hashes of reviewed UTF-8 with LF, independent of Git's checkout newline setting.
+EXPANDED = SOURCE_24 + "/expanded/measurements.json"
+PERFORMANCE = SOURCE_24 + "/uniform/results.json"
+LIFE = SOURCE_24 + "/life10k/results.json"
 APPROVED = {
+    LIFE: "816667d5f6ce754b5531865c7c4143ec65c62a08658e57febe8e747180098a8a",
+    PERFORMANCE: "027373bb326e8b36c706571384be68ecdf1d293ad8014fd87868e658c97de6fb",
+    EXPANDED: "3621e5104dde3ee10539738e7484b2a948c8e25125e99d051d8ee21c8656738a",
     f"{SOURCE_24}/report.md": "5ddde9c0de466414a87ebab6cb33a7b7b46a2ca051ff61b88f55e270f31d06c7",
     f"{SOURCE_24}/catalog-export.json": "16874c3b35aa926b3e5bbbb6a997371e326c5232a82a2e0e78f0308e4da4ca89",
     f"{SOURCE_24}/measurements.json": "5abba956e7d46e0a005cd7a472af5900f3934e66d53f550692e767d2570fea10",
@@ -40,7 +46,7 @@ APPROVED = {
     f"{SOURCE_94}/report.md": "cb358b5d47841e6ff45cab3ab65a5d6a31b26122ad764af4905e4ce510a8a535",
     f"{SOURCE_94}/NOTICE": "f5cbde0b600552deed16354d7390db5bfc8e52c84e77ab897fcfc6ed1ff2dad8",
 }
-ASSETS = ("index.html", "style.css", "app.js", "favicon.svg")
+ASSETS = ("index.html", "style.css", "board.js", "app.js", "favicon.svg")
 TITLE_TAG = b'<meta name="application-name" content="Excel benchmark archive">'
 
 
@@ -396,10 +402,172 @@ DATASETS = {RELEASE: initial_dataset, SYNTHETIC_RELEASE: synthetic_dataset,
 DEFAULT_RELEASE = AFTER_118_RELEASE
 
 
+def project_trials(books, common):
+    projects = [s["engines"]["project"] for s in books]
+    exported = [p for p in projects if p["export"]]
+    rust = [p["rust_trial"] for p in projects if "rust_ms" in p["rust_trial"]]
+
+    def total(runs, field):
+        require(all(len(r[field]) == 6 for r in runs), "incomplete runs")
+        return round(median(sum(r[field][i] for r in runs) for i in range(1, 6)), 2)
+
+    return {
+        "graphs": sum(p["local_analysis"]["graphs"] for p in projects),
+        "common_model_ms": total([s["engines"]["project"] for s in common], "model_ms"),
+        "all_ms": total(projects, "ms"), "passed": len(exported),
+        "reload_ms": total(exported, "ms"), "model_ms": total(exported, "model_ms"),
+        "rust_count": len(rust), "rust_ms": total(rust, "rust_ms"), "python_ms": total(rust, "python_ms"),
+        "build_s": round(sum(r["build_ms"] for r in rust) / 1000, 2),
+    }
+
+
+def attach_performance(books, versions, measurements):
+    for book, sample in zip(books, measurements, strict=True):
+        runs = sample["engines"]
+        require(book["input_sha256"] == sample["input_sha256"] and runs.keys() == versions.keys(),
+                "different performance workload")
+        rust = runs["rust"]
+        book["engines"]["rust"] = {"correct": rust.get("correct", 0), "failure": rust.get("reason")}
+        valid = []
+        for name, run in runs.items():
+            book["engines"][name]["performance"] = run
+            if "failure" in run:
+                require("correct" not in run and run.get("reason"), "unexplained failure")
+                continue
+            require(0 <= run["correct"] <= book["checked"] and len(run["run_ns"]) == 6 and
+                    min(run["run_ns"]) > 0 and run["peak_mib"] > 0 and run["convert_ms"] > 0, "invalid timing")
+            run["median_ns"] = median(run["run_ns"][1:])
+            if run["correct"] == book["targets"]:
+                valid.append(run)
+        # Each file has its own baseline. No performance points for failed or partial runs.
+        if valid:
+            fastest = min(r["median_ns"] for r in valid)
+            smallest = min(r["peak_mib"] for r in valid)
+            for r in valid:
+                r["speed_points"] = 15 * fastest / r["median_ns"]
+                r["memory_points"] = 5 * smallest / r["peak_mib"]
+
+
+def file_result(result, targets):
+    perf = result["performance"]
+    item = {"correct": result["correct"]} if "correct" in result else {}
+    status = result.get("failure") or result.get("rejection")
+    if status:
+        item["status"] = status
+    if perf.get("correct") != targets:
+        if "failure" in perf:
+            item["export_error"] = perf["reason"]
+            if perf["failure"].startswith("run"):
+                item["export_stage"] = perf["failure"]
+        else:
+            item["export_correct"] = perf["correct"]
+    return item
+
+
+def leaderboard(raw, previous, performance):
+    samples, versions = raw["samples"], raw["versions"]
+    for sample, old in zip(samples, previous["samples"], strict=True):
+        require(all(sample[key] == old[key] for key in ("sample_id", "name", "targets", "checked"))
+                and sample["engines"].keys() == versions.keys(), "different leaderboard workload")
+        for result in sample["engines"].values():
+            require(0 <= result.get("correct", 0) <= sample["checked"], "invalid cell count")
+            if "export_correct" in result:
+                require(0 <= result["export_correct"] <= sample["checked"] and
+                        result["export"] == (result["export_correct"] == sample["targets"]), "invalid replay")
+    books = [s for s in samples if s["checked"]]
+    timed = [name for name in versions if any("ms" in s["engines"][name] for s in books)]
+    common = [s for s in books if all(s["engines"][name].get("correct") == s["targets"] for name in timed)]
+    require(common and len(books) == 23, "missing comparable files")
+    versions["rust"] = versions["project"]
+    raw["commits"]["rust"] = raw["commits"]["project"]
+    raw["performance_environment"] = performance["environment"]
+    attach_performance(books, versions, performance["samples"])
+    rows = []
+    for name, version in versions.items():
+        runs = [s["engines"][name] for s in books]
+        valid = [r["performance"] for r in runs if "speed_points" in r["performance"]]
+        metrics = {
+            "conversion": median(r["convert_ms"] for r in valid),
+            "time": median(r["median_ns"] for r in valid) / 1000,
+            "ram": max(r["peak_mib"] for r in valid),
+        } if valid else {}
+        passed = sum(r.get("correct") == s["targets"] for r, s in zip(runs, books))
+        accuracy = fmean(r.get("correct", 0) / s["checked"] for r, s in zip(runs, books))
+        points = {"pass": 30 * passed / len(books), "accuracy": 30 * accuracy,
+                  "standalone": 20 * len(valid) / len(books),
+                  "speed": sum(r["speed_points"] for r in valid) / len(books),
+                  "memory": sum(r["memory_points"] for r in valid) / len(books)}
+        rows.append({
+            "name": name, "version": version, "commit": raw["commits"].get(name, "")[:7],
+            "metrics": metrics, "score": sum(points.values()), "points": points,
+            "accuracy": {"pass": passed, "total": len(books), "mean_accuracy": accuracy,
+                         "formula_pass": sum(r.get("correct", 0) for r in runs),
+                         "formula_total": sum(s["checked"] for s in books)},
+            "code": {"edit": sum(r.get("edit", False) for r in runs) if any("edit" in r for r in runs) else None,
+                     "standalone": len(valid)},
+        })
+    details = [{"name": s["name"], "targets": s["targets"], "checked": s["checked"], "common": s in common,
+                "engines": {k: file_result(v, s["targets"]) for k, v in s["engines"].items()}} for s in books]
+    trials = project_trials(books, common)
+    both = [s["engines"] for s in books
+            if all("speed_points" in s["engines"][key]["performance"] for key in ("project", "rust"))]
+    if both:
+        trials["matched"] = {"files": len(both), **{
+            key: median(pair[key]["performance"]["median_ns"] for pair in both) / 1000
+            for key in ("project", "rust")}}
+    trials["previous_ms"] = round(synthetic_metrics(common, "project")["reload"]["median"], 2)
+    raw["ranking"] = sorted(rows, key=lambda row: -row["score"])
+    return {"id": "synthetic24", "expanded": True, "date": raw["date"], "rows": rows, "details": details,
+            "trials": trials, "host": performance["environment"]}, books
+
+
+def life_results(batch, names):
+    require((batch["policies"], batch["scenarios"], batch["fields"], batch["tolerance"]) == (10000, 3, 25, 1e-6),
+            "different lifelib workload")
+    require(batch["excel"]["checked"] == 750000 and 0 <= batch["excel"]["maximum"] <= 1e-6,
+            "Excel reference reconciliation failed")
+    runs = batch["engines"]
+    require(runs.keys() == set(names) | {"lifelib", "excel"}, "incomplete lifelib comparison")
+    for name, run in runs.items():
+        if "seconds" not in run:
+            require(run.get("failure") and "peak_mib" not in run, "unexplained lifelib failure")
+            if "partial_peak_mib" in run:
+                require(run["failure"] == "run_timeout" and 0 < run["partial_peak_mib"] < math.inf,
+                        "invalid partial RSS measurement")
+            continue
+        native = name in ("excel", "lifelib")
+        times, peaks = run.get("samples_s", []), run.get("peaks_mib", [])
+        require(run.get("standalone") is (not native) and not run.get("direct") and not run.get("failure")
+                and run.get("workers") == (1 if native else 12)
+                and len(times) == len(peaks) == 6
+                and all(isinstance(x, (int, float)) and math.isfinite(x) and x > 0 for x in times + peaks)
+                and run["seconds"] == median(times[1:]) and run.get("peak_mib") == max(peaks),
+                "invalid full-batch measurements")
+        require(run["checked"] == 750000 and 0 <= run["maximum"] <= 1e-6, "invalid full-batch results")
+        if name in ("rust", "project"):
+            require(all(math.isfinite(x) and x > 0 for x in
+                        [run.get("convert_s", 0), run.get("convert_peak_mib", 0)]),
+                    "invalid conversion measurements")
+    return {name: {key: run[key] for key in ("seconds", "failure", "workers", "direct", "peak_mib", "partial_peak_mib") if key in run}
+            for name, run in runs.items()}
+
+
 def site_files(root):
     require(DEFAULT_RELEASE in DATASETS, "default release unavailable")
     releases = sorted(DATASETS, reverse=True)
     files = {name: (root / "web/benchmarks" / name).read_bytes().replace(b"\r\n", b"\n") for name in ASSETS}
+    approved = read_approved(root)
+    raw = json.loads(approved[EXPANDED])
+    group, raw["samples"] = leaderboard(raw, json.loads(approved[f"{SOURCE_AFTER_118}/measurements.json"]),
+                                        json.loads(approved[PERFORMANCE]))
+    raw["life10k"] = json.loads(approved[LIFE])
+    group["life"] = life_results(raw["life10k"], raw["versions"])
+    group["life_date"] = raw["life10k"]["date"]
+    files["measurements.json"] = json.dumps(raw, ensure_ascii=False, allow_nan=False, indent=2).encode()
+    for row in group["rows"]:
+        del row["points"]  # The downloadable measurements retain the full score breakdown.
+    files["leaderboard.json"] = json.dumps({"groups": [group]}, ensure_ascii=False, allow_nan=False,
+                                           separators=(",", ":")).encode()
     files["index.html"] = files["index.html"].replace(b"@ARCHIVES@", ",".join(releases).encode()).replace(
         b"@DEFAULT_RELEASE@", DEFAULT_RELEASE.encode()
     )

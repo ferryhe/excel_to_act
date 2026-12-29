@@ -1,0 +1,3231 @@
+{
+  "date": "2026-12-28",
+  "versions": {
+    "project": "0.1.0",
+    "formualizer": "0.18.0",
+    "formulas": "1.3.4",
+    "pycel": "1.0b30",
+    "excel_grapher": "25.5.1",
+    "modelwright": "0.1.0a9",
+    "xl_translator": "0.1.0",
+    "codcel": "0.2.1",
+    "afc": "1.4.0",
+    "excel_to_code": "0.3.19",
+    "excel2py": "0.0.1"
+  },
+  "commits": {
+    "excel_grapher": "6761cd5f88f404e4c8b897f6fc5822843d41003a",
+    "modelwright": "01534c2e7842a420c08ccbbdf121f7fb49582988",
+    "xl_translator": "617ba1ea6b1867213939d8e52ce4fc450cad15d5",
+    "codcel": "039594236bdac7613fe0a3847ca0637f48ed6567",
+    "afc": "b5575752adfd09f026302476ec6ab847edcea427",
+    "excel_to_code": "5ea16cac9b46ef4efac3a16cf5ccbddcbe003e49",
+    "excel2py": "02a7022aff05f6529eaabdbada92b346e8b88421",
+    "project": "1179aef0649f833f08f3318e345c53eaed013a36"
+  },
+  "samples": [
+    {
+      "sample_id": "workbook:b42753d0651e30aea6b0b9e51dec55addfdfa6a8e3f09941ddc649eacb52b5fe",
+      "name": "Other.xlsx",
+      "targets": 1,
+      "checked": 1,
+      "input_sha256": "b42753d0651e30aea6b0b9e51dec55addfdfa6a8e3f09941ddc649eacb52b5fe",
+      "engines": {
+        "project": {
+          "correct": 1,
+          "edit": true,
+          "ms": [
+            4.7133,
+            2.934,
+            2.8617,
+            2.9503,
+            4.0282,
+            4.7338
+          ],
+          "mib": 57.9727,
+          "export": true,
+          "local_analysis": {
+            "inventory": "pass",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 1,
+          "model_ms": [
+            1.6059,
+            0.6669,
+            0.5331,
+            0.5269,
+            0.4868,
+            0.4955
+          ],
+          "rust_trial": {
+            "correct": 1,
+            "build_ms": 1868.25236,
+            "rust_ms": [
+              0.87778,
+              2.01925,
+              0.61373,
+              1.092,
+              0.5931,
+              0.65389
+            ],
+            "python_ms": [
+              44.45167,
+              43.28295,
+              43.54691,
+              45.06552,
+              46.36059,
+              46.6119
+            ]
+          }
+        },
+        "formualizer": {
+          "correct": 1,
+          "edit": true,
+          "ms": [
+            2.6791,
+            0.6738,
+            0.6203,
+            0.5775,
+            0.8602,
+            0.8364
+          ],
+          "mib": 52.0391,
+          "export": true,
+          "export_correct": 1
+        },
+        "formulas": {
+          "correct": 1,
+          "edit": true,
+          "ms": [
+            105.7407,
+            4.3396,
+            4.5617,
+            4.3326,
+            3.3615,
+            4.0738
+          ],
+          "mib": 50.8008,
+          "export": true,
+          "export_correct": 1
+        },
+        "pycel": {
+          "correct": 1,
+          "edit": true,
+          "ms": [
+            35.3265,
+            5.7406,
+            4.6428,
+            4.6665,
+            7.6854,
+            4.7876
+          ],
+          "mib": 61.5195,
+          "export": true,
+          "export_correct": 1
+        },
+        "excel_grapher": {
+          "correct": 1,
+          "edit": true,
+          "ms": [
+            3.5728,
+            3.3355,
+            9.4386,
+            2.7597,
+            3.5328,
+            2.985
+          ],
+          "mib": 90.6406,
+          "export": true
+        },
+        "modelwright": {
+          "correct": 1,
+          "edit": true,
+          "ms": [
+            8.5994,
+            7.9323,
+            8.4924,
+            7.9052,
+            7.8074,
+            8.3083
+          ],
+          "mib": 50.1016,
+          "export": true
+        },
+        "xl_translator": {
+          "correct": 1,
+          "edit": false,
+          "ms": [
+            4.8599,
+            6.7566,
+            2.6747,
+            2.5585,
+            2.5155,
+            2.4386
+          ],
+          "mib": 47.7461,
+          "export": true
+        },
+        "codcel": {
+          "correct": 1,
+          "edit": true,
+          "export": true
+        },
+        "afc": {
+          "failure": "NullPointerException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NullPointerException"
+        },
+        "excel_to_code": {
+          "correct": 0,
+          "edit": false,
+          "export": false,
+          "failure": "NoTargets"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:663bcc42b374588eb540c81c370c107000fbb117e3f80a012db1b92766ee7228",
+      "name": "audit.xlsx",
+      "targets": 18,
+      "checked": 17,
+      "input_sha256": "663bcc42b374588eb540c81c370c107000fbb117e3f80a012db1b92766ee7228",
+      "engines": {
+        "project": {
+          "correct": 11,
+          "ms": [
+            55.473,
+            11.9561,
+            11.6636,
+            10.8082,
+            11.2465,
+            10.5981
+          ],
+          "mib": 61.7812,
+          "export": false,
+          "local_analysis": {
+            "inventory": "partial",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_error": "CalculationBlocked unsupported active function ADDTAX at Calc!B1",
+          "rust_trial": {
+            "error": "CalculationBlocked unsupported active function ADDTAX at Calc!B1"
+          }
+        },
+        "formualizer": {
+          "rejection": "OSError",
+          "mib": 48.62890625,
+          "export": false,
+          "export_stage": "export",
+          "export_error": "Rejected"
+        },
+        "formulas": {
+          "failure": "FormulaError",
+          "mib": 106.49609375,
+          "export": false,
+          "export_stage": "export",
+          "export_error": "FormulaError"
+        },
+        "pycel": {
+          "correct": 4,
+          "ms": [
+            48.4523,
+            25.6513,
+            20.0389,
+            18.0514,
+            18.058,
+            29.7888
+          ],
+          "mib": 63.0625,
+          "export": false,
+          "export_stage": "run",
+          "export_error": "AttributeError"
+        },
+        "excel_grapher": {
+          "failure": "ValueError",
+          "mib": 92.9609375,
+          "export": false,
+          "export_error": "ValueError"
+        },
+        "modelwright": {
+          "failure": "unsupported_dependency_edge",
+          "mib": 50.53125,
+          "export": false,
+          "export_error": "NotImplementedError"
+        },
+        "xl_translator": {
+          "failure": "AttributeError",
+          "mib": 48.8046875,
+          "export": false,
+          "export_error": "AttributeError"
+        },
+        "codcel": {
+          "failure": "T5"
+        },
+        "afc": {
+          "failure": "NullPointerException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NullPointerException"
+        },
+        "excel_to_code": {
+          "failure": "NoMethodError"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:e221b200c5308d90baa2ba88d4c451b9882e7919ebec8b953187eee1c85a1b94",
+      "name": "features.xlsx",
+      "targets": 25,
+      "checked": 23,
+      "input_sha256": "e221b200c5308d90baa2ba88d4c451b9882e7919ebec8b953187eee1c85a1b94",
+      "engines": {
+        "project": {
+          "correct": 23,
+          "ms": [
+            39.8347,
+            10.604,
+            9.9401,
+            10.5187,
+            10.9774,
+            10.2994
+          ],
+          "mib": 60.6719,
+          "export": false,
+          "local_analysis": {
+            "inventory": "partial",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_error": "CalculationBlocked Summary!B4: unsupported or external reference syntax '[1]Rates!B2'",
+          "rust_trial": {
+            "error": "CalculationBlocked Summary!B4: unsupported or external reference syntax '[1]Rates!B2'"
+          }
+        },
+        "formualizer": {
+          "correct": 23,
+          "ms": [
+            8.0778,
+            1.4869,
+            1.3018,
+            1.2862,
+            1.6598,
+            1.41
+          ],
+          "mib": 53.2969,
+          "export": false,
+          "export_stage": "run",
+          "export_error": "ExcelEvaluationError"
+        },
+        "formulas": {
+          "failure": "FormulaError",
+          "mib": 106.8125,
+          "export": false,
+          "export_stage": "export",
+          "export_error": "FormulaError"
+        },
+        "pycel": {
+          "correct": 22,
+          "ms": [
+            60.8085,
+            32.7416,
+            28.6499,
+            28.9985,
+            29.0309,
+            27.8073
+          ],
+          "mib": 62.4883,
+          "export": false,
+          "export_stage": "run",
+          "export_error": "NotImplementedError"
+        },
+        "excel_grapher": {
+          "correct": 21,
+          "ms": [
+            18.0649,
+            14.0512,
+            13.5815,
+            17.2339,
+            13.5658,
+            13.9152
+          ],
+          "mib": 91.75,
+          "export": false,
+          "export_error": "InvertedTreeExportError"
+        },
+        "modelwright": {
+          "failure": "unsupported_dependency_edge",
+          "mib": 49.84375,
+          "export": false,
+          "export_error": "NotImplementedError"
+        },
+        "xl_translator": {
+          "failure": "NameError",
+          "mib": 48.74609375,
+          "export": false,
+          "export_error": "NameError"
+        },
+        "codcel": {
+          "failure": "T4"
+        },
+        "afc": {
+          "failure": "NullPointerException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NullPointerException"
+        },
+        "excel_to_code": {
+          "failure": "NoMethodError"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:f97cf472d32b4539e33bcee32809faaf244f3dc9d729f5b38ffa399033c2ef58",
+      "name": "macros.xlsm",
+      "targets": 16,
+      "checked": 16,
+      "input_sha256": "f97cf472d32b4539e33bcee32809faaf244f3dc9d729f5b38ffa399033c2ef58",
+      "engines": {
+        "project": {
+          "correct": 8,
+          "ms": [
+            186.8897,
+            3.1937,
+            3.2578,
+            2.8073,
+            2.6799,
+            3.528
+          ],
+          "mib": 57.8516,
+          "export": false,
+          "local_analysis": {
+            "inventory": "partial",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_error": "CalculationBlocked unsupported active function MARGIN at Data!F2",
+          "rust_trial": {
+            "error": "CalculationBlocked unsupported active function MARGIN at Data!F2"
+          }
+        },
+        "formualizer": {
+          "correct": 8,
+          "ms": [
+            3.2038,
+            0.7267,
+            0.7054,
+            0.8238,
+            0.7793,
+            1.1336
+          ],
+          "mib": 52.168,
+          "export": false,
+          "export_correct": 8
+        },
+        "formulas": {
+          "correct": 8,
+          "ms": [
+            878.729,
+            18.378,
+            18.4508,
+            17.9682,
+            16.2193,
+            17.8499
+          ],
+          "mib": 107.0273,
+          "export": false,
+          "export_correct": 8
+        },
+        "pycel": {
+          "correct": 8,
+          "ms": [
+            41.1421,
+            12.2445,
+            11.8993,
+            15.04,
+            12.8269,
+            12.1565
+          ],
+          "mib": 61.9531,
+          "export": false,
+          "export_correct": 8
+        },
+        "excel_grapher": {
+          "correct": 8,
+          "ms": [
+            7.5246,
+            5.8152,
+            5.8638,
+            5.6663,
+            6.3226,
+            5.7841
+          ],
+          "mib": 91.2227,
+          "export": false,
+          "export_error": "InvertedTreeExportError"
+        },
+        "modelwright": {
+          "failure": "unsupported_formula",
+          "mib": 49.28515625,
+          "export": false,
+          "export_error": "NotImplementedError"
+        },
+        "xl_translator": {
+          "failure": "AttributeError",
+          "mib": 47.35546875,
+          "export": false,
+          "export_error": "AttributeError"
+        },
+        "codcel": {
+          "correct": 8,
+          "export": false
+        },
+        "afc": {
+          "failure": "UnsupportedFormat",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "UnsupportedFormat"
+        },
+        "excel_to_code": {
+          "correct": 0,
+          "export": false,
+          "failure": "NoTargets"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:04f53bb86b21c268bcb5a8cd6d091677186ce1ea378e36e0e44899362d14c60c",
+      "name": "controls.xlsx",
+      "targets": 8,
+      "checked": 8,
+      "input_sha256": "04f53bb86b21c268bcb5a8cd6d091677186ce1ea378e36e0e44899362d14c60c",
+      "engines": {
+        "project": {
+          "correct": 8,
+          "edit": true,
+          "ms": [
+            33.2312,
+            3.9259,
+            4.3979,
+            3.8262,
+            3.449,
+            3.79
+          ],
+          "mib": 60.5352,
+          "export": true,
+          "local_analysis": {
+            "inventory": "partial",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 8,
+          "model_ms": [
+            1.8545,
+            0.7116,
+            0.6161,
+            0.6671,
+            0.6254,
+            0.5816
+          ],
+          "rust_trial": {
+            "error": "data!D2 at data!D2: unsupported Rust operation MATCH; inspect this calculation in the execution plan"
+          }
+        },
+        "formualizer": {
+          "correct": 8,
+          "edit": true,
+          "ms": [
+            3.3923,
+            0.9277,
+            0.6693,
+            0.8072,
+            0.645,
+            1.1689
+          ],
+          "mib": 47.6641,
+          "export": true,
+          "export_correct": 8
+        },
+        "formulas": {
+          "correct": 8,
+          "edit": true,
+          "ms": [
+            2549.4027,
+            1698.5274,
+            1735.3544,
+            1764.5926,
+            1813.3259,
+            1733.3491
+          ],
+          "mib": 755.5391,
+          "export": true,
+          "export_correct": 8
+        },
+        "pycel": {
+          "correct": 7,
+          "edit": false,
+          "ms": [
+            42.1295,
+            8.8336,
+            7.9239,
+            8.6842,
+            7.8357,
+            7.94
+          ],
+          "mib": 62.3906,
+          "export": false,
+          "export_correct": 7
+        },
+        "excel_grapher": {
+          "correct": 7,
+          "edit": false,
+          "ms": [
+            7.6803,
+            4.9653,
+            4.572,
+            4.9789,
+            5.5235,
+            4.5051
+          ],
+          "mib": 91.0273,
+          "export": true
+        },
+        "modelwright": {
+          "failure": "unsupported_formula",
+          "mib": 49.30078125,
+          "export": false,
+          "export_error": "NotImplementedError"
+        },
+        "xl_translator": {
+          "correct": 7,
+          "edit": false,
+          "ms": [
+            6.1954,
+            3.7136,
+            3.101,
+            2.8459,
+            3.6575,
+            3.5472
+          ],
+          "mib": 47.9609,
+          "export": false
+        },
+        "codcel": {
+          "correct": 8,
+          "edit": true,
+          "export": true
+        },
+        "afc": {
+          "failure": "NullPointerException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NullPointerException"
+        },
+        "excel_to_code": {
+          "correct": 0,
+          "edit": false,
+          "export": false,
+          "failure": "NoTargets"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:af8be8e3cd31b4d098912ca3764e5edb8d3f7ff28beed136a1a6d34f9b39c449",
+      "name": "controls_plain.xlsx",
+      "targets": 8,
+      "checked": 8,
+      "input_sha256": "af8be8e3cd31b4d098912ca3764e5edb8d3f7ff28beed136a1a6d34f9b39c449",
+      "engines": {
+        "project": {
+          "correct": 8,
+          "edit": true,
+          "ms": [
+            38.6865,
+            3.505,
+            2.7572,
+            3.0733,
+            2.7665,
+            4.3256
+          ],
+          "mib": 60.4414,
+          "export": true,
+          "local_analysis": {
+            "inventory": "pass",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 8,
+          "model_ms": [
+            1.6106,
+            0.4951,
+            0.4197,
+            0.4584,
+            0.4157,
+            0.3883
+          ],
+          "rust_trial": {
+            "error": "data!D2 at data!D2: unsupported Rust operation MATCH; inspect this calculation in the execution plan"
+          }
+        },
+        "formualizer": {
+          "correct": 8,
+          "edit": true,
+          "ms": [
+            4.6304,
+            1.0196,
+            0.9876,
+            0.9085,
+            1.2011,
+            1.1483
+          ],
+          "mib": 52.332,
+          "export": true,
+          "export_correct": 8
+        },
+        "formulas": {
+          "correct": 8,
+          "edit": true,
+          "ms": [
+            2644.909,
+            1692.0496,
+            1674.8566,
+            1677.8236,
+            1721.8519,
+            1768.5245
+          ],
+          "mib": 771.4648,
+          "export": true,
+          "export_correct": 8
+        },
+        "pycel": {
+          "correct": 7,
+          "edit": false,
+          "ms": [
+            41.9706,
+            6.9074,
+            13.7424,
+            8.2575,
+            8.5332,
+            8.5802
+          ],
+          "mib": 62.0742,
+          "export": false,
+          "export_correct": 7
+        },
+        "excel_grapher": {
+          "correct": 7,
+          "edit": false,
+          "ms": [
+            5.8974,
+            4.3669,
+            4.288,
+            10.4432,
+            4.3351,
+            4.4092
+          ],
+          "mib": 91.1562,
+          "export": true
+        },
+        "modelwright": {
+          "failure": "unsupported_formula",
+          "mib": 49.19140625,
+          "export": false,
+          "export_error": "NotImplementedError"
+        },
+        "xl_translator": {
+          "correct": 7,
+          "edit": false,
+          "ms": [
+            5.9513,
+            3.5514,
+            3.6581,
+            3.5191,
+            10.4181,
+            3.3647
+          ],
+          "mib": 47.8281,
+          "export": false
+        },
+        "codcel": {
+          "correct": 8,
+          "edit": true,
+          "export": true
+        },
+        "afc": {
+          "failure": "NullPointerException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NullPointerException"
+        },
+        "excel_to_code": {
+          "correct": 0,
+          "edit": false,
+          "export": false,
+          "failure": "NoTargets"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:22f6752cfd1787205c1ea0085471665b47a964a5a3f86213feaba9276228262b",
+      "name": "date1900_x15.xlsx",
+      "targets": 6,
+      "checked": 6,
+      "input_sha256": "22f6752cfd1787205c1ea0085471665b47a964a5a3f86213feaba9276228262b",
+      "engines": {
+        "project": {
+          "correct": 6,
+          "ms": [
+            30.2434,
+            3.2935,
+            3.2609,
+            3.2967,
+            2.3562,
+            2.6981
+          ],
+          "mib": 60.4102,
+          "export": true,
+          "local_analysis": {
+            "inventory": "pass",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 6,
+          "model_ms": [
+            1.7044,
+            0.6501,
+            0.5757,
+            0.9188,
+            0.5888,
+            0.5362
+          ],
+          "rust_trial": {
+            "error": "dates!B1 at dates!B1: unsupported Rust operation YEAR; inspect this calculation in the execution plan"
+          }
+        },
+        "formualizer": {
+          "correct": 6,
+          "ms": [
+            4.3151,
+            0.7583,
+            0.8094,
+            0.8159,
+            0.8178,
+            0.7916
+          ],
+          "mib": 52.2461,
+          "export": true,
+          "export_correct": 6
+        },
+        "formulas": {
+          "correct": 6,
+          "ms": [
+            844.6318,
+            6.5472,
+            6.3156,
+            6.0818,
+            8.0099,
+            8.2707
+          ],
+          "mib": 106.3281,
+          "export": true,
+          "export_correct": 6
+        },
+        "pycel": {
+          "correct": 6,
+          "ms": [
+            32.2888,
+            9.1082,
+            5.2553,
+            5.0265,
+            5.1635,
+            4.9968
+          ],
+          "mib": 61.9141,
+          "export": true,
+          "export_correct": 6
+        },
+        "excel_grapher": {
+          "correct": 0,
+          "ms": [
+            4.7139,
+            4.4604,
+            7.9872,
+            3.6235,
+            3.4503,
+            9.5137
+          ],
+          "mib": 91.2578,
+          "export": false,
+          "export_error": "InvertedTreeExportError"
+        },
+        "modelwright": {
+          "failure": "unsupported_formula",
+          "mib": 49.09375,
+          "export": false,
+          "export_error": "NotImplementedError"
+        },
+        "xl_translator": {
+          "failure": "NameError",
+          "mib": 47.765625,
+          "export": false,
+          "export_error": "NameError"
+        },
+        "codcel": {
+          "correct": 6,
+          "export": true
+        },
+        "afc": {
+          "failure": "NullPointerException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NullPointerException"
+        },
+        "excel_to_code": {
+          "correct": 0,
+          "export": false,
+          "failure": "NoTargets"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:da7083354be5e46a719928720e6808f40e0b0fb384fe9fa070b8f2e344f0232e",
+      "name": "date1904_x15.xlsx",
+      "targets": 6,
+      "checked": 6,
+      "input_sha256": "da7083354be5e46a719928720e6808f40e0b0fb384fe9fa070b8f2e344f0232e",
+      "engines": {
+        "project": {
+          "correct": 6,
+          "ms": [
+            29.5263,
+            3.6356,
+            3.292,
+            3.0057,
+            3.6327,
+            3.0693
+          ],
+          "mib": 60.4023,
+          "export": true,
+          "local_analysis": {
+            "inventory": "pass",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 6,
+          "model_ms": [
+            1.7286,
+            0.6387,
+            0.5708,
+            0.5903,
+            0.5983,
+            0.6333
+          ],
+          "rust_trial": {
+            "error": "dates!B1 at dates!B1: unsupported Rust operation YEAR; inspect this calculation in the execution plan"
+          }
+        },
+        "formualizer": {
+          "correct": 6,
+          "ms": [
+            2.6232,
+            0.7328,
+            0.7343,
+            0.7691,
+            0.7064,
+            0.6888
+          ],
+          "mib": 48.0391,
+          "export": true,
+          "export_correct": 6
+        },
+        "formulas": {
+          "correct": 1,
+          "ms": [
+            854.3094,
+            6.0335,
+            5.8907,
+            7.3703,
+            6.9171,
+            7.1052
+          ],
+          "mib": 106.8477,
+          "export": false,
+          "export_correct": 1
+        },
+        "pycel": {
+          "correct": 1,
+          "ms": [
+            31.6367,
+            6.7884,
+            6.9642,
+            6.3758,
+            6.1104,
+            6.8274
+          ],
+          "mib": 61.7695,
+          "export": false,
+          "export_correct": 1
+        },
+        "excel_grapher": {
+          "correct": 0,
+          "ms": [
+            4.4261,
+            3.7652,
+            3.4285,
+            3.6818,
+            4.0576,
+            3.3868
+          ],
+          "mib": 90.9102,
+          "export": false,
+          "export_error": "InvertedTreeExportError"
+        },
+        "modelwright": {
+          "failure": "unsupported_formula",
+          "mib": 49.02734375,
+          "export": false,
+          "export_error": "NotImplementedError"
+        },
+        "xl_translator": {
+          "failure": "NameError",
+          "mib": 47.59375,
+          "export": false,
+          "export_error": "NameError"
+        },
+        "codcel": {
+          "correct": 5,
+          "export": false
+        },
+        "afc": {
+          "failure": "NullPointerException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NullPointerException"
+        },
+        "excel_to_code": {
+          "correct": 0,
+          "export": false,
+          "failure": "NoTargets"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:7d0c268201e07fc7f2fdd6a6358f79df249f6a22b58bc6cadf7c237b0a5ed8ba",
+      "name": "tables_xr.xlsx",
+      "targets": 2,
+      "checked": 2,
+      "input_sha256": "7d0c268201e07fc7f2fdd6a6358f79df249f6a22b58bc6cadf7c237b0a5ed8ba",
+      "engines": {
+        "project": {
+          "correct": 2,
+          "edit": true,
+          "ms": [
+            21.1178,
+            3.3015,
+            3.7273,
+            3.0008,
+            2.9552,
+            2.6227
+          ],
+          "mib": 57.8789,
+          "export": true,
+          "local_analysis": {
+            "inventory": "pass",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 2,
+          "model_ms": [
+            1.7858,
+            0.6522,
+            0.682,
+            0.5942,
+            0.5262,
+            0.5101
+          ],
+          "rust_trial": {
+            "error": "sales!D2 at sales!D2: unsupported Rust operation SUMPRODUCT; inspect this calculation in the execution plan"
+          }
+        },
+        "formualizer": {
+          "correct": 2,
+          "edit": true,
+          "ms": [
+            3.1853,
+            0.591,
+            0.5359,
+            0.825,
+            0.6062,
+            0.5793
+          ],
+          "mib": 52.0625,
+          "export": true,
+          "export_correct": 2
+        },
+        "formulas": {
+          "failure": "FormulaError",
+          "mib": 105.671875,
+          "export": false,
+          "export_stage": "export",
+          "export_error": "FormulaError"
+        },
+        "pycel": {
+          "correct": 2,
+          "edit": true,
+          "ms": [
+            37.1587,
+            6.564,
+            5.5845,
+            10.0232,
+            5.687,
+            5.832
+          ],
+          "mib": 61.6914,
+          "export": true,
+          "export_correct": 2
+        },
+        "excel_grapher": {
+          "correct": 0,
+          "edit": false,
+          "ms": [
+            5.212,
+            3.2185,
+            3.2524,
+            3.113,
+            3.0026,
+            2.9385
+          ],
+          "mib": 90.918,
+          "export": false,
+          "export_error": "InvertedTreeExportError"
+        },
+        "modelwright": {
+          "failure": "unsupported_formula",
+          "mib": 49.17578125,
+          "export": false,
+          "export_error": "NotImplementedError"
+        },
+        "xl_translator": {
+          "correct": 0,
+          "edit": false,
+          "ms": [
+            6.2254,
+            3.1266,
+            4.9003,
+            2.8828,
+            3.0808,
+            5.558
+          ],
+          "mib": 47.7539,
+          "export": false
+        },
+        "codcel": {
+          "failure": "T4"
+        },
+        "afc": {
+          "failure": "NullPointerException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NullPointerException"
+        },
+        "excel_to_code": {
+          "correct": 0,
+          "edit": false,
+          "export": false,
+          "failure": "NoTargets"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:056935eec1dfc8faccf5640731dd1866b013c9dd0ccd0904832f1f2fa0d09f63",
+      "name": "excel_text_comparison.xlsx",
+      "targets": 761,
+      "checked": 761,
+      "input_sha256": "668e2cfb4a763943144d5e05ca324060463ee19a3f493edd589bb3ce073918c9",
+      "engines": {
+        "project": {
+          "correct": 761,
+          "ms": [
+            101.8146,
+            40.3499,
+            44.5898,
+            41.0794,
+            39.5716,
+            38.8628
+          ],
+          "mib": 66.0703,
+          "export": true,
+          "local_analysis": {
+            "inventory": "pass",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 761,
+          "model_ms": [
+            37.5493,
+            28.3502,
+            27.9714,
+            28.0721,
+            30.3463,
+            27.7408
+          ],
+          "rust_trial": {
+            "error": "pairs!C3 at pairs!C3: Case base, source Pairs!A3: the CPU subset requires a finite number, boolean, blank or Excel error"
+          }
+        },
+        "formualizer": {
+          "correct": 602,
+          "ms": [
+            23.319,
+            5.8347,
+            5.3547,
+            5.4699,
+            5.7783,
+            6.061
+          ],
+          "mib": 55.1797,
+          "export": false,
+          "export_correct": 602
+        },
+        "formulas": {
+          "correct": 690,
+          "ms": [
+            1677.1711,
+            839.4532,
+            862.3966,
+            825.1922,
+            842.3619,
+            847.6337
+          ],
+          "mib": 141.6172,
+          "export": false,
+          "export_correct": 690
+        },
+        "pycel": {
+          "correct": 510,
+          "ms": [
+            376.3361,
+            397.2734,
+            356.0616,
+            349.4178,
+            371.0864,
+            332.4245
+          ],
+          "mib": 81.8477,
+          "export": false,
+          "export_correct": 510
+        },
+        "excel_grapher": {
+          "correct": 610,
+          "ms": [
+            297.0213,
+            258.1701,
+            273.1932,
+            269.6635,
+            257.1871,
+            268.579
+          ],
+          "mib": 101.3281,
+          "export": false,
+          "export_error": "InvertedTreeExportError"
+        },
+        "modelwright": {
+          "failure": "unsupported_formula",
+          "mib": 62.43359375,
+          "export": false,
+          "export_error": "NotImplementedError"
+        },
+        "xl_translator": {
+          "failure": "AttributeError",
+          "mib": 54.109375,
+          "export": false,
+          "export_error": "AttributeError"
+        },
+        "codcel": {
+          "failure": "T6"
+        },
+        "afc": {
+          "failure": "UnsupportedExpression",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "UnsupportedExpression"
+        },
+        "excel_to_code": {
+          "failure": "unsupported"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:35cccc5d931f1c0051503a76142ca85a49437b05ecbbd35727cdb785586b93f4",
+      "name": "repeated_formula_families.xlsx",
+      "targets": 1060,
+      "checked": 1060,
+      "input_sha256": "1a287e368bb34ab973a01370d9ac51660cc5ae7e22f85e415942f824906f2c3c",
+      "engines": {
+        "project": {
+          "correct": 1059,
+          "ms": [
+            217.6477,
+            122.2167,
+            118.1068,
+            119.3471,
+            130.9921,
+            120.2173
+          ],
+          "mib": 72.3242,
+          "export": false,
+          "local_analysis": {
+            "inventory": "pass",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 1059,
+          "model_ms": [
+            140.9565,
+            123.7355,
+            141.1265,
+            131.0956,
+            129.7883,
+            149.002
+          ],
+          "rust_trial": {
+            "error": "only a one-dimensional SUM range is supported: Rent Roll!A2:G41"
+          }
+        },
+        "formualizer": {
+          "correct": 1060,
+          "ms": [
+            18.087,
+            12.0391,
+            12.4514,
+            11.4185,
+            11.1836,
+            12.6287
+          ],
+          "mib": 55.7891,
+          "export": false,
+          "export_correct": 921
+        },
+        "formulas": {
+          "correct": 806,
+          "ms": [
+            3213.7635,
+            2474.4541,
+            2358.3034,
+            2451.6757,
+            2415.0134,
+            2346.5497
+          ],
+          "mib": 189.6445,
+          "export": false,
+          "export_correct": 806
+        },
+        "pycel": {
+          "correct": 326,
+          "ms": [
+            2225.7507,
+            1990.6605,
+            2183.5318,
+            2268.5168,
+            2163.8142,
+            2329.2017
+          ],
+          "mib": 96.3672,
+          "export": false,
+          "export_stage": "run",
+          "export_error": "FormulaEvalError (ROWS)"
+        },
+        "excel_grapher": {
+          "failure": "DynamicRefError",
+          "mib": 106.16015625,
+          "export": false,
+          "export_error": "DynamicRefError"
+        },
+        "modelwright": {
+          "failure": "unsupported_formula",
+          "mib": 103.0390625,
+          "export": false,
+          "export_error": "NotImplementedError"
+        },
+        "xl_translator": {
+          "failure": "SyntaxError",
+          "mib": 66.8828125,
+          "export": false,
+          "export_error": "SyntaxError"
+        },
+        "codcel": {
+          "failure": "T6"
+        },
+        "afc": {
+          "failure": "CellRefParseException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "CellRefParseException"
+        },
+        "excel_to_code": {
+          "failure": "unsupported"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:ba6524cc9d3b220281042c44314ab5a169892e2a494e6eeeed7b592ca929bb5d",
+      "name": "shared_formula_loading.xlsx",
+      "targets": 14501,
+      "checked": 14501,
+      "input_sha256": "65ac3dad65c9e1496010e92d218dd833b691bd2987a795f2494f7cc411883c47",
+      "engines": {
+        "project": {
+          "correct": 14501,
+          "ms": [
+            841.7107,
+            393.02,
+            401.444,
+            387.9413,
+            406.7354,
+            389.1416
+          ],
+          "mib": 105.3711,
+          "export": true,
+          "local_analysis": {
+            "inventory": "fail",
+            "index": "partial",
+            "graphs": 0,
+            "error": "UnboundLocalError: cannot access local variable 'idx' where it is not associated with a value"
+          },
+          "export_correct": 14501,
+          "model_ms": [
+            151.9646,
+            137.478,
+            147.7168,
+            146.6166,
+            149.8414,
+            145.0985
+          ],
+          "rust_trial": {
+            "error": "summary!B3 at summary!B3: unsupported Rust operation SUM; inspect this calculation in the execution plan"
+          }
+        },
+        "formualizer": {
+          "correct": 14501,
+          "ms": [
+            52.7145,
+            58.4983,
+            48.9205,
+            61.7828,
+            42.1061,
+            43.548
+          ],
+          "mib": 63.9766,
+          "export": false,
+          "export_correct": 14345
+        },
+        "formulas": {
+          "failure": "timeout",
+          "mib": 1436.92578125,
+          "export": false,
+          "export_stage": "run",
+          "export_error": "timeout"
+        },
+        "pycel": {
+          "correct": 14315,
+          "ms": [
+            12772.8327,
+            13203.1729,
+            13418.0207,
+            13176.6385,
+            12859.8759,
+            12780.0695
+          ],
+          "mib": 283.125,
+          "export": false,
+          "export_correct": 14311
+        },
+        "excel_grapher": {
+          "failure": "DynamicRefError",
+          "mib": 103.80078125,
+          "export": false,
+          "export_error": "DynamicRefError"
+        },
+        "modelwright": {
+          "failure": "unsupported_dependency_edge",
+          "mib": 123.39453125,
+          "export": false,
+          "export_error": "NotImplementedError"
+        },
+        "xl_translator": {
+          "failure": "SyntaxError",
+          "mib": 79.83203125,
+          "export": false,
+          "export_error": "SyntaxError"
+        },
+        "codcel": {
+          "failure": "T6"
+        },
+        "afc": {
+          "failure": "NullPointerException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NullPointerException"
+        },
+        "excel_to_code": {
+          "failure": "NoMethodError"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:4d2cb83428842bb496e1aded26f21b6544b11c1bba2f450a9757159bc35555ce",
+      "name": "descriptor_unsigned.xlsx",
+      "targets": 7,
+      "checked": 7,
+      "input_sha256": "4d2cb83428842bb496e1aded26f21b6544b11c1bba2f450a9757159bc35555ce",
+      "engines": {
+        "project": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            11.9625,
+            3.2103,
+            4.0124,
+            3.4414,
+            2.416,
+            3.2721
+          ],
+          "mib": 58.1953,
+          "export": true,
+          "local_analysis": {
+            "inventory": "pass",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 7,
+          "model_ms": [
+            1.9082,
+            0.7148,
+            0.5693,
+            0.5586,
+            0.534,
+            0.5214
+          ],
+          "rust_trial": {
+            "error": "summary!A2 at summary!A2: unsupported Rust operation &; inspect this calculation in the execution plan"
+          }
+        },
+        "formualizer": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            2.6838,
+            0.8251,
+            0.5432,
+            0.5937,
+            0.8529,
+            0.7123
+          ],
+          "mib": 53.6406,
+          "export": true,
+          "export_correct": 7
+        },
+        "formulas": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            902.8646,
+            9.9063,
+            9.2432,
+            15.6592,
+            9.2709,
+            9.6626
+          ],
+          "mib": 106.4258,
+          "export": true,
+          "export_correct": 7
+        },
+        "pycel": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            36.6882,
+            7.8614,
+            6.8804,
+            6.8419,
+            7.2556,
+            6.7554
+          ],
+          "mib": 61.6758,
+          "export": true,
+          "export_correct": 7
+        },
+        "excel_grapher": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            5.1969,
+            4.3109,
+            3.8498,
+            4.0722,
+            4.2807,
+            8.7048
+          ],
+          "mib": 90.8789,
+          "export": true
+        },
+        "modelwright": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            10.0865,
+            9.5189,
+            7.9665,
+            8.0566,
+            7.4129,
+            7.4604
+          ],
+          "mib": 50.5391,
+          "export": true
+        },
+        "xl_translator": {
+          "correct": 7,
+          "edit": false,
+          "ms": [
+            5.4927,
+            3.4833,
+            3.5715,
+            3.5347,
+            3.5534,
+            3.2722
+          ],
+          "mib": 48.0039,
+          "export": true
+        },
+        "codcel": {
+          "correct": 7,
+          "edit": true,
+          "export": true
+        },
+        "afc": {
+          "failure": "NullPointerException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NullPointerException"
+        },
+        "excel_to_code": {
+          "correct": 0,
+          "edit": false,
+          "export": false,
+          "failure": "NoTargets"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:2753d370005c977694287fa41a7c018c1b21d42356c2871b4aaf51e9e56f52fe",
+      "name": "excel_growth_hint.xlsx",
+      "targets": 7,
+      "checked": 7,
+      "input_sha256": "2753d370005c977694287fa41a7c018c1b21d42356c2871b4aaf51e9e56f52fe",
+      "engines": {
+        "project": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            5.5522,
+            2.7142,
+            2.5191,
+            3.4584,
+            2.5252,
+            3.7554
+          ],
+          "mib": 58.0234,
+          "export": true,
+          "local_analysis": {
+            "inventory": "pass",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 7,
+          "model_ms": [
+            2.266,
+            0.7613,
+            0.6048,
+            0.5938,
+            0.5819,
+            0.5498
+          ],
+          "rust_trial": {
+            "error": "summary!A2 at summary!A2: unsupported Rust operation &; inspect this calculation in the execution plan"
+          }
+        },
+        "formualizer": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            2.5591,
+            0.6083,
+            0.6197,
+            0.5226,
+            0.591,
+            0.6466
+          ],
+          "mib": 52.0586,
+          "export": true,
+          "export_correct": 7
+        },
+        "formulas": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            913.678,
+            9.307,
+            8.7916,
+            9.0579,
+            8.7945,
+            9.4087
+          ],
+          "mib": 106.8398,
+          "export": true,
+          "export_correct": 7
+        },
+        "pycel": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            39.5601,
+            8.035,
+            6.9268,
+            6.9563,
+            7.1803,
+            6.7621
+          ],
+          "mib": 61.6016,
+          "export": true,
+          "export_correct": 7
+        },
+        "excel_grapher": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            4.9712,
+            4.3164,
+            3.9806,
+            3.8941,
+            3.7859,
+            4.1392
+          ],
+          "mib": 91.0859,
+          "export": true
+        },
+        "modelwright": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            9.8925,
+            8.934,
+            12.9696,
+            8.5158,
+            8.2744,
+            8.1064
+          ],
+          "mib": 50.6094,
+          "export": true
+        },
+        "xl_translator": {
+          "correct": 7,
+          "edit": false,
+          "ms": [
+            5.1942,
+            3.2571,
+            3.18,
+            3.1559,
+            3.0166,
+            3.0557
+          ],
+          "mib": 47.793,
+          "export": true
+        },
+        "codcel": {
+          "correct": 7,
+          "edit": true,
+          "export": true
+        },
+        "afc": {
+          "failure": "NullPointerException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NullPointerException"
+        },
+        "excel_to_code": {
+          "correct": 0,
+          "edit": false,
+          "export": false,
+          "failure": "NoTargets"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:1d607a91f1607e2697224bd858edeb1a39d1b7bb92e30bac412948672f0bae44",
+      "name": "info_zip.xlsx",
+      "targets": 7,
+      "checked": 7,
+      "input_sha256": "1d607a91f1607e2697224bd858edeb1a39d1b7bb92e30bac412948672f0bae44",
+      "engines": {
+        "project": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            5.5511,
+            3.6472,
+            3.2368,
+            3.632,
+            5.1936,
+            3.0791
+          ],
+          "mib": 58.1641,
+          "export": true,
+          "local_analysis": {
+            "inventory": "pass",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 7,
+          "model_ms": [
+            2.2676,
+            1.0653,
+            0.8907,
+            0.7566,
+            0.6141,
+            0.532
+          ],
+          "rust_trial": {
+            "error": "summary!A2 at summary!A2: unsupported Rust operation &; inspect this calculation in the execution plan"
+          }
+        },
+        "formualizer": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            2.7161,
+            0.6456,
+            0.6379,
+            1.3392,
+            0.6527,
+            0.5685
+          ],
+          "mib": 52.1172,
+          "export": true,
+          "export_correct": 7
+        },
+        "formulas": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            870.1067,
+            9.5726,
+            9.8372,
+            8.6558,
+            7.5144,
+            9.0651
+          ],
+          "mib": 106.7461,
+          "export": true,
+          "export_correct": 7
+        },
+        "pycel": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            39.0318,
+            5.8705,
+            5.7349,
+            7.3479,
+            7.2435,
+            6.7724
+          ],
+          "mib": 61.793,
+          "export": true,
+          "export_correct": 7
+        },
+        "excel_grapher": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            5.021,
+            4.0482,
+            4.2022,
+            4.157,
+            4.0433,
+            4.1928
+          ],
+          "mib": 91.1836,
+          "export": true
+        },
+        "modelwright": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            10.3128,
+            9.3214,
+            9.4116,
+            9.0873,
+            9.7853,
+            9.4592
+          ],
+          "mib": 50.4961,
+          "export": true
+        },
+        "xl_translator": {
+          "correct": 7,
+          "edit": false,
+          "ms": [
+            5.5063,
+            3.4677,
+            2.677,
+            2.5154,
+            2.6018,
+            2.9041
+          ],
+          "mib": 47.8789,
+          "export": true
+        },
+        "codcel": {
+          "correct": 7,
+          "edit": true,
+          "export": true
+        },
+        "afc": {
+          "failure": "NullPointerException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NullPointerException"
+        },
+        "excel_to_code": {
+          "correct": 0,
+          "edit": false,
+          "export": false,
+          "failure": "NoTargets"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:3d3ffe2a8d87529464519f6b79ceffda3e6213f4fd86a013aed1bd21fe8d9f6a",
+      "name": "libreoffice.xlsx",
+      "targets": 7,
+      "checked": 7,
+      "input_sha256": "bc13fd1bb790edaff682fb734c511143da33aa299a048c9ed8510e269245eee4",
+      "engines": {
+        "project": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            6.8637,
+            4.3848,
+            3.4191,
+            4.3385,
+            3.2836,
+            4.5209
+          ],
+          "mib": 58.0586,
+          "export": true,
+          "local_analysis": {
+            "inventory": "partial",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 7,
+          "model_ms": [
+            1.9626,
+            0.6952,
+            0.5973,
+            0.5857,
+            0.5442,
+            0.5216
+          ],
+          "rust_trial": {
+            "error": "summary!A2 at summary!A2: unsupported Rust operation &; inspect this calculation in the execution plan"
+          }
+        },
+        "formualizer": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            2.8915,
+            0.8263,
+            0.7463,
+            0.7205,
+            0.7685,
+            0.9692
+          ],
+          "mib": 53.8047,
+          "export": true,
+          "export_correct": 7
+        },
+        "formulas": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            932.6187,
+            16.7506,
+            9.9678,
+            10.3863,
+            10.1413,
+            10.045
+          ],
+          "mib": 106.5664,
+          "export": true,
+          "export_correct": 7
+        },
+        "pycel": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            49.1037,
+            13.7763,
+            9.4142,
+            9.8415,
+            10.2848,
+            12.2407
+          ],
+          "mib": 61.9297,
+          "export": true,
+          "export_correct": 7
+        },
+        "excel_grapher": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            11.4102,
+            5.6037,
+            4.9146,
+            8.8487,
+            5.9123,
+            5.2846
+          ],
+          "mib": 90.9922,
+          "export": true
+        },
+        "modelwright": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            13.3614,
+            11.5477,
+            17.4714,
+            10.3915,
+            13.8848,
+            10.6015
+          ],
+          "mib": 51.5352,
+          "export": true
+        },
+        "xl_translator": {
+          "correct": 7,
+          "edit": false,
+          "ms": [
+            7.1076,
+            4.3226,
+            4.3267,
+            4.195,
+            4.1859,
+            4.2714
+          ],
+          "mib": 47.9141,
+          "export": true
+        },
+        "codcel": {
+          "failure": "T6"
+        },
+        "afc": {
+          "correct": 7,
+          "edit": true,
+          "export": true,
+          "export_correct": 7
+        },
+        "excel_to_code": {
+          "failure": "NoMethodError"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:e1fd96073c473c54f3f9ad3e07988bdb99605088c7f9893b9c6238d8f0631f65",
+      "name": "ntfs_times.xlsx",
+      "targets": 7,
+      "checked": 7,
+      "input_sha256": "e1fd96073c473c54f3f9ad3e07988bdb99605088c7f9893b9c6238d8f0631f65",
+      "engines": {
+        "project": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            5.5965,
+            3.3199,
+            6.6347,
+            3.3656,
+            3.2437,
+            6.835
+          ],
+          "mib": 58.1211,
+          "export": true,
+          "local_analysis": {
+            "inventory": "pass",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 7,
+          "model_ms": [
+            1.6964,
+            0.623,
+            0.5484,
+            0.5899,
+            0.5539,
+            0.5337
+          ],
+          "rust_trial": {
+            "error": "summary!A2 at summary!A2: unsupported Rust operation &; inspect this calculation in the execution plan"
+          }
+        },
+        "formualizer": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            2.6896,
+            0.7959,
+            0.7557,
+            0.6859,
+            0.8194,
+            0.787
+          ],
+          "mib": 52.2891,
+          "export": true,
+          "export_correct": 7
+        },
+        "formulas": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            878.166,
+            7.3942,
+            9.0062,
+            13.3912,
+            7.0959,
+            7.1062
+          ],
+          "mib": 106.6836,
+          "export": true,
+          "export_correct": 7
+        },
+        "pycel": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            33.058,
+            7.1611,
+            7.1858,
+            7.2031,
+            7.2719,
+            7.4362
+          ],
+          "mib": 61.8164,
+          "export": true,
+          "export_correct": 7
+        },
+        "excel_grapher": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            5.1707,
+            4.1118,
+            4.2763,
+            4.1764,
+            3.8073,
+            4.8324
+          ],
+          "mib": 91.125,
+          "export": true
+        },
+        "modelwright": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            10.0841,
+            9.0284,
+            8.9461,
+            10.028,
+            8.339,
+            8.4434
+          ],
+          "mib": 50.4023,
+          "export": true
+        },
+        "xl_translator": {
+          "correct": 7,
+          "edit": false,
+          "ms": [
+            5.1132,
+            3.1087,
+            3.0267,
+            3.1195,
+            3.0784,
+            2.4002
+          ],
+          "mib": 47.9375,
+          "export": true
+        },
+        "codcel": {
+          "correct": 7,
+          "edit": true,
+          "export": true
+        },
+        "afc": {
+          "failure": "NullPointerException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NullPointerException"
+        },
+        "excel_to_code": {
+          "correct": 0,
+          "edit": false,
+          "export": false,
+          "failure": "NoTargets"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:9c511b6175a5ea96c09642626cc60f61703eff7702f8c687e2053693574ce804",
+      "name": "openpyxl.xlsx",
+      "targets": 7,
+      "checked": 7,
+      "input_sha256": "9c511b6175a5ea96c09642626cc60f61703eff7702f8c687e2053693574ce804",
+      "engines": {
+        "project": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            9.1507,
+            3.2235,
+            3.2175,
+            3.286,
+            3.2047,
+            2.9789
+          ],
+          "mib": 57.9727,
+          "export": true,
+          "local_analysis": {
+            "inventory": "pass",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 7,
+          "model_ms": [
+            1.7803,
+            0.6337,
+            0.552,
+            0.575,
+            0.535,
+            0.5246
+          ],
+          "rust_trial": {
+            "error": "summary!A2 at summary!A2: unsupported Rust operation &; inspect this calculation in the execution plan"
+          }
+        },
+        "formualizer": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            2.7336,
+            0.7008,
+            0.686,
+            0.5514,
+            0.6255,
+            0.5129
+          ],
+          "mib": 52.1445,
+          "export": true,
+          "export_correct": 7
+        },
+        "formulas": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            853.3216,
+            10.0044,
+            8.8947,
+            8.6269,
+            8.7966,
+            8.612
+          ],
+          "mib": 106.543,
+          "export": true,
+          "export_correct": 7
+        },
+        "pycel": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            31.2657,
+            7.3596,
+            6.9644,
+            6.8125,
+            7.0932,
+            6.7584
+          ],
+          "mib": 61.7305,
+          "export": true,
+          "export_correct": 7
+        },
+        "excel_grapher": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            10.7876,
+            4.2317,
+            4.0477,
+            4.1514,
+            4.1749,
+            4.3312
+          ],
+          "mib": 91.2734,
+          "export": true
+        },
+        "modelwright": {
+          "correct": 7,
+          "edit": true,
+          "ms": [
+            10.0789,
+            8.6935,
+            8.5977,
+            9.3049,
+            8.6293,
+            8.9152
+          ],
+          "mib": 51.5195,
+          "export": true
+        },
+        "xl_translator": {
+          "correct": 7,
+          "edit": false,
+          "ms": [
+            4.9942,
+            3.3055,
+            3.1849,
+            10.1205,
+            4.8306,
+            3.1947
+          ],
+          "mib": 47.7734,
+          "export": true
+        },
+        "codcel": {
+          "correct": 7,
+          "edit": true,
+          "export": true
+        },
+        "afc": {
+          "failure": "NullPointerException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NullPointerException"
+        },
+        "excel_to_code": {
+          "correct": 0,
+          "edit": false,
+          "export": false,
+          "failure": "NoTargets"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:7a39184fe12d67c086f91e197d7edadbcfd41bc8f71b324e9417c62208b8d550",
+      "name": "mistakes.xlsx",
+      "targets": 17,
+      "checked": 17,
+      "input_sha256": "7951fb4e828b43fd8260938f4e4da1dd403722c11c04d61b01bcab0463948a43",
+      "engines": {
+        "project": {
+          "correct": 17,
+          "ms": [
+            4.8001,
+            2.4638,
+            2.4717,
+            2.5013,
+            2.4125,
+            2.5495
+          ],
+          "mib": 57.9961,
+          "export": true,
+          "local_analysis": {
+            "inventory": "pass",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 17,
+          "model_ms": [
+            1.8882,
+            0.7702,
+            0.6898,
+            0.6829,
+            0.6429,
+            0.6617
+          ],
+          "rust_trial": {
+            "correct": 17,
+            "build_ms": 1868.55528,
+            "rust_ms": [
+              0.71131,
+              1.23363,
+              1.18641,
+              0.66317,
+              0.53794,
+              0.80811
+            ],
+            "python_ms": [
+              49.36638,
+              45.7465,
+              47.22784,
+              48.51269,
+              44.51865,
+              48.0589
+            ]
+          }
+        },
+        "formualizer": {
+          "correct": 17,
+          "ms": [
+            2.7041,
+            0.9273,
+            0.7949,
+            0.7117,
+            0.6978,
+            0.7354
+          ],
+          "mib": 48.0,
+          "export": true,
+          "export_correct": 17
+        },
+        "formulas": {
+          "correct": 17,
+          "ms": [
+            943.8861,
+            17.4728,
+            18.0268,
+            15.3969,
+            13.1832,
+            16.8436
+          ],
+          "mib": 106.7148,
+          "export": true,
+          "export_correct": 17
+        },
+        "pycel": {
+          "correct": 17,
+          "ms": [
+            35.1216,
+            7.5111,
+            19.0565,
+            6.8477,
+            12.4802,
+            6.8147
+          ],
+          "mib": 61.7852,
+          "export": true,
+          "export_correct": 17
+        },
+        "excel_grapher": {
+          "correct": 17,
+          "ms": [
+            6.4281,
+            5.0686,
+            4.9589,
+            4.7222,
+            5.0588,
+            4.6355
+          ],
+          "mib": 90.9141,
+          "export": false,
+          "export_error": "InvertedTreeExportError"
+        },
+        "modelwright": {
+          "correct": 16,
+          "ms": [
+            10.5267,
+            8.6016,
+            6.6561,
+            6.4756,
+            6.5114,
+            6.2955
+          ],
+          "mib": 51.5938,
+          "export": false
+        },
+        "xl_translator": {
+          "failure": "KeyError",
+          "mib": 47.5078125,
+          "export": false,
+          "export_error": "KeyError"
+        },
+        "codcel": {
+          "failure": "T6"
+        },
+        "afc": {
+          "correct": 16,
+          "export": false,
+          "export_correct": 16
+        },
+        "excel_to_code": {
+          "failure": "NoMethodError"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:8c9f18ce5fa2f0b5273293dd3def5af38bc41236adc9931c0712d2bce1a5781f",
+      "name": "backslash.xlsx",
+      "targets": 2,
+      "checked": 2,
+      "input_sha256": "08566f23a738853faa9fef481b617726f850be26d23c4c8cd1267961ecff3fe5",
+      "engines": {
+        "project": {
+          "correct": 2,
+          "ms": [
+            3.0348,
+            1.9715,
+            1.7804,
+            1.8082,
+            1.8382,
+            1.6771
+          ],
+          "mib": 57.9531,
+          "export": true,
+          "local_analysis": {
+            "inventory": "fail",
+            "index": "partial",
+            "graphs": 0,
+            "error": "SourceScanError: _rels/.rels: missing relationship to xl/workbook.xml"
+          },
+          "export_correct": 2,
+          "model_ms": [
+            2.4665,
+            0.6303,
+            0.5337,
+            0.5113,
+            0.4705,
+            0.4583
+          ],
+          "rust_trial": {
+            "correct": 2,
+            "build_ms": 1975.19436,
+            "rust_ms": [
+              0.77243,
+              0.76947,
+              0.53814,
+              0.77849,
+              0.54604,
+              1.23622
+            ],
+            "python_ms": [
+              52.74443,
+              49.33447,
+              50.74911,
+              52.15897,
+              48.06983,
+              48.15806
+            ]
+          }
+        },
+        "formualizer": {
+          "correct": 2,
+          "ms": [
+            2.6939,
+            0.8848,
+            0.6958,
+            0.8275,
+            0.8603,
+            0.7628
+          ],
+          "mib": 51.8516,
+          "export": true,
+          "export_correct": 2
+        },
+        "formulas": {
+          "correct": 2,
+          "ms": [
+            86.4265,
+            3.9373,
+            3.5708,
+            3.6072,
+            4.4624,
+            3.0608
+          ],
+          "mib": 50.832,
+          "export": true,
+          "export_correct": 2
+        },
+        "pycel": {
+          "correct": 2,
+          "ms": [
+            30.7058,
+            4.0797,
+            3.6731,
+            2.7635,
+            2.7535,
+            2.6922
+          ],
+          "mib": 61.6836,
+          "export": true,
+          "export_correct": 2
+        },
+        "excel_grapher": {
+          "correct": 2,
+          "ms": [
+            2.4613,
+            2.0483,
+            1.9144,
+            2.1494,
+            2.0621,
+            1.9345
+          ],
+          "mib": 90.5898,
+          "export": true
+        },
+        "modelwright": {
+          "correct": 2,
+          "ms": [
+            6.5481,
+            5.939,
+            6.1923,
+            6.1142,
+            5.8541,
+            6.156
+          ],
+          "mib": 50.2422,
+          "export": true
+        },
+        "xl_translator": {
+          "correct": 2,
+          "ms": [
+            3.475,
+            2.01,
+            1.7309,
+            1.6612,
+            1.7067,
+            1.5714
+          ],
+          "mib": 47.5273,
+          "export": true
+        },
+        "codcel": {
+          "failure": "L10"
+        },
+        "afc": {
+          "correct": 2,
+          "export": true,
+          "export_correct": 2
+        },
+        "excel_to_code": {
+          "correct": 0,
+          "export": false,
+          "failure": "NoTargets"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:a899fb4496afa7230c378d5be03cf3461990994993110fd2dad3257111081275",
+      "name": "encrypted.xlsx",
+      "targets": 0,
+      "checked": 0,
+      "input_sha256": "a899fb4496afa7230c378d5be03cf3461990994993110fd2dad3257111081275",
+      "engines": {
+        "project": {
+          "rejection": "BadZipFile",
+          "mib": 57.515625
+        },
+        "formualizer": {
+          "rejection": "OSError",
+          "mib": 53.01953125
+        },
+        "formulas": {
+          "rejection": "BadZipFile",
+          "mib": 49.28515625
+        },
+        "pycel": {
+          "rejection": "BadZipFile",
+          "mib": 58.7890625
+        },
+        "excel_grapher": {
+          "rejection": "BadZipFile",
+          "mib": 90.69921875
+        },
+        "modelwright": {
+          "rejection": "BadZipFile",
+          "mib": 48.63671875
+        },
+        "xl_translator": {
+          "rejection": "BadZipFile",
+          "mib": 47.0
+        },
+        "codcel": {
+          "failure": "L10"
+        },
+        "afc": {
+          "failure": "NullPointerException"
+        },
+        "excel_to_code": {
+          "failure": "InvalidArchive"
+        },
+        "excel2py": {
+          "failure": "AttributeError"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:fb6b379a388963c43c37b66792f03bd22bbcb57c971bf0ead72cdaeab3427d67",
+      "name": "prefixed.xlsx",
+      "targets": 1,
+      "checked": 1,
+      "input_sha256": "c1c9242f478ec428b888374637f8a84fa66a7554d78e4d8c7afc7651d6670f3e",
+      "engines": {
+        "project": {
+          "correct": 1,
+          "ms": [
+            4.2385,
+            2.1513,
+            2.1482,
+            2.0352,
+            2.1381,
+            1.9151
+          ],
+          "mib": 57.7539,
+          "export": true,
+          "local_analysis": {
+            "inventory": "fail",
+            "index": "partial",
+            "graphs": 0,
+            "error": "UnboundLocalError: cannot access local variable 'idx' where it is not associated with a value"
+          },
+          "export_correct": 1,
+          "model_ms": [
+            1.7472,
+            0.583,
+            0.4934,
+            0.4997,
+            0.4873,
+            0.4607
+          ],
+          "rust_trial": {
+            "correct": 1,
+            "build_ms": 2082.68949,
+            "rust_ms": [
+              0.91877,
+              0.67555,
+              0.6192,
+              0.73961,
+              0.65103,
+              0.75862
+            ],
+            "python_ms": [
+              53.53104,
+              47.17092,
+              47.86364,
+              50.55402,
+              50.08003,
+              55.65231
+            ]
+          }
+        },
+        "formualizer": {
+          "correct": 1,
+          "ms": [
+            2.1861,
+            0.4783,
+            0.3853,
+            0.3248,
+            0.3584,
+            0.309
+          ],
+          "mib": 51.6719,
+          "export": true,
+          "export_correct": 1
+        },
+        "formulas": {
+          "correct": 1,
+          "ms": [
+            82.1531,
+            2.6936,
+            2.2889,
+            2.3134,
+            2.1734,
+            2.2208
+          ],
+          "mib": 50.5703,
+          "export": true,
+          "export_correct": 1
+        },
+        "pycel": {
+          "correct": 1,
+          "ms": [
+            31.6765,
+            3.9778,
+            3.166,
+            3.5371,
+            3.7381,
+            3.5468
+          ],
+          "mib": 61.5234,
+          "export": true,
+          "export_correct": 1
+        },
+        "excel_grapher": {
+          "correct": 1,
+          "ms": [
+            2.1894,
+            2.1535,
+            3.1075,
+            2.262,
+            1.5998,
+            1.5818
+          ],
+          "mib": 90.9883,
+          "export": true
+        },
+        "modelwright": {
+          "correct": 1,
+          "ms": [
+            9.7704,
+            6.2405,
+            6.8521,
+            6.6732,
+            6.4776,
+            6.4495
+          ],
+          "mib": 50.2148,
+          "export": true
+        },
+        "xl_translator": {
+          "failure": "NameError",
+          "mib": 47.67578125,
+          "export": false,
+          "export_error": "NameError"
+        },
+        "codcel": {
+          "failure": "L10"
+        },
+        "afc": {
+          "failure": "NullPointerException",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NullPointerException"
+        },
+        "excel_to_code": {
+          "correct": 0,
+          "export": false,
+          "failure": "NoTargets"
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:399be98599ee09c8bc1d7f33585f960882646b5c990c9c46dcf26d2bc4ea0d26",
+      "name": "strict.xlsx",
+      "targets": 2,
+      "checked": 2,
+      "input_sha256": "dde957bdebd513252ecc946bca1dc584710d08eef7e0f6283cbda9be06f809d0",
+      "engines": {
+        "project": {
+          "correct": 0,
+          "ms": [
+            3.2049,
+            1.137,
+            1.066,
+            1.1241,
+            1.1235,
+            1.0485
+          ],
+          "mib": 57.7539,
+          "export": false,
+          "local_analysis": {
+            "inventory": "fail",
+            "index": "partial",
+            "graphs": 0,
+            "error": "SourceScanError: xl/workbook.xml: worksheet 'Model' has no readable relationship target"
+          },
+          "export_error": "CalculationBlocked worksheet not found in source workbook: Model",
+          "rust_trial": {
+            "error": "CalculationBlocked worksheet not found in source workbook: Model"
+          }
+        },
+        "formualizer": {
+          "correct": 0,
+          "ms": [
+            2.4473,
+            0.3803,
+            0.3548,
+            0.3735,
+            0.2959,
+            0.2999
+          ],
+          "mib": 51.9961,
+          "export": false,
+          "export_stage": "export",
+          "export_error": "NoFormulas"
+        },
+        "formulas": {
+          "correct": 0,
+          "ms": [
+            81.8014,
+            1.1483,
+            1.0118,
+            1.0017,
+            0.9526,
+            0.9194
+          ],
+          "mib": 49.4102,
+          "export": false,
+          "export_correct": 0
+        },
+        "pycel": {
+          "correct": 0,
+          "ms": [
+            4.0059,
+            2.0581,
+            1.9207,
+            1.9633,
+            1.9954,
+            1.8846
+          ],
+          "mib": 60.4805,
+          "export": false,
+          "export_correct": 0
+        },
+        "excel_grapher": {
+          "failure": "ValueError",
+          "mib": 91.46875,
+          "export": false,
+          "export_error": "ValueError"
+        },
+        "modelwright": {
+          "correct": 0,
+          "ms": [
+            7.2005,
+            4.8227,
+            4.2472,
+            4.2851,
+            4.5995,
+            4.1117
+          ],
+          "mib": 50.5078,
+          "export": false
+        },
+        "xl_translator": {
+          "correct": 0,
+          "ms": [
+            3.2902,
+            1.4902,
+            4.7227,
+            1.1796,
+            1.17,
+            1.078
+          ],
+          "mib": 47.668,
+          "export": false
+        },
+        "codcel": {
+          "failure": "T6"
+        },
+        "afc": {
+          "failure": "LoadError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "LoadError"
+        },
+        "excel_to_code": {
+          "correct": 2,
+          "export": true
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    },
+    {
+      "sample_id": "workbook:b0673363bcfb54e2c91681f0239dc2e0d6632a39169123e4182fd1ba75c638b0",
+      "name": "text_equals.xlsx",
+      "targets": 2,
+      "checked": 2,
+      "input_sha256": "7cf7d4084d2c2e081d33ea3e45941d33314cd06ba99ad5bfff5ea4c085259323",
+      "engines": {
+        "project": {
+          "correct": 2,
+          "ms": [
+            3.4033,
+            1.8897,
+            1.8634,
+            1.7997,
+            2.1117,
+            1.4778
+          ],
+          "mib": 57.7344,
+          "export": true,
+          "local_analysis": {
+            "inventory": "pass",
+            "index": "partial",
+            "graphs": 1
+          },
+          "export_correct": 2,
+          "model_ms": [
+            1.8461,
+            0.7416,
+            0.5851,
+            0.5727,
+            0.5279,
+            0.5066
+          ],
+          "rust_trial": {
+            "correct": 2,
+            "build_ms": 2030.87008,
+            "rust_ms": [
+              0.82643,
+              0.72484,
+              0.80113,
+              2.87794,
+              0.68997,
+              1.19802
+            ],
+            "python_ms": [
+              51.99708,
+              52.70021,
+              52.31819,
+              47.77376,
+              48.65923,
+              48.27107
+            ]
+          }
+        },
+        "formualizer": {
+          "correct": 2,
+          "ms": [
+            2.5345,
+            0.7786,
+            0.7198,
+            0.7069,
+            0.6877,
+            0.7337
+          ],
+          "mib": 51.9805,
+          "export": true,
+          "export_correct": 2
+        },
+        "formulas": {
+          "correct": 2,
+          "ms": [
+            81.1487,
+            4.4102,
+            3.8316,
+            4.3957,
+            3.5492,
+            3.5445
+          ],
+          "mib": 50.5586,
+          "export": true,
+          "export_correct": 2
+        },
+        "pycel": {
+          "correct": 2,
+          "ms": [
+            34.9862,
+            6.2135,
+            2.6514,
+            2.5038,
+            2.4236,
+            2.6588
+          ],
+          "mib": 61.418,
+          "export": true,
+          "export_correct": 2
+        },
+        "excel_grapher": {
+          "correct": 2,
+          "ms": [
+            1.9102,
+            1.6242,
+            1.8032,
+            2.1114,
+            1.5932,
+            1.5878
+          ],
+          "mib": 90.9023,
+          "export": true
+        },
+        "modelwright": {
+          "correct": 2,
+          "ms": [
+            6.8667,
+            6.5768,
+            5.8337,
+            12.5588,
+            11.2495,
+            4.6579
+          ],
+          "mib": 51.2656,
+          "export": true
+        },
+        "xl_translator": {
+          "correct": 2,
+          "ms": [
+            3.64,
+            1.8046,
+            1.6677,
+            1.688,
+            1.7087,
+            1.5338
+          ],
+          "mib": 47.668,
+          "export": true
+        },
+        "codcel": {
+          "failure": "T6"
+        },
+        "afc": {
+          "correct": 2,
+          "export": true,
+          "export_correct": 2
+        },
+        "excel_to_code": {
+          "correct": 2,
+          "export": true
+        },
+        "excel2py": {
+          "failure": "AttributeError",
+          "export": false,
+          "export_stage": "export",
+          "export_error": "AttributeError (ExcelToPy.inputs)"
+        }
+      }
+    }
+  ]
+}

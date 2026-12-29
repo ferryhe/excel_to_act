@@ -1,0 +1,2714 @@
+{
+  "environment": "Intel Core Ultra 7 265KF \u00b7 WSL Ubuntu 24.04 \u00b7 Python 3.12.3 \u00b7 Rust 1.101.0 \u00b7 Java 8 \u00b7 Ruby 3.2.3",
+  "samples": [
+    {
+      "input_sha256": "b42753d0651e30aea6b0b9e51dec55addfdfa6a8e3f09941ddc649eacb52b5fe",
+      "engines": {
+        "project": {
+          "convert_ms": 216.4705,
+          "convert_mib": 57.25390625,
+          "peak_mib": 26.75390625,
+          "correct": 1,
+          "run_ns": [
+            561328,
+            111131,
+            91468,
+            83579,
+            81809,
+            89187
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 117.3888,
+          "convert_mib": 57.03125,
+          "peak_mib": 57.84375,
+          "correct": 1,
+          "run_ns": [
+            5823770,
+            530552,
+            427524,
+            411799,
+            408375,
+            645726
+          ]
+        },
+        "formulas": {
+          "convert_ms": 144.7912,
+          "convert_mib": 46.921875,
+          "peak_mib": 46.19140625,
+          "correct": 1,
+          "run_ns": [
+            374760,
+            217186,
+            216828,
+            262111,
+            185037,
+            191692
+          ]
+        },
+        "pycel": {
+          "convert_ms": 174.9799,
+          "convert_mib": 56.2265625,
+          "peak_mib": 56.1328125,
+          "correct": 1,
+          "run_ns": [
+            4712965,
+            18379,
+            11736,
+            9384,
+            8996,
+            7597
+          ]
+        },
+        "excel_grapher": {
+          "convert_ms": 466.4798,
+          "convert_mib": 83.21484375,
+          "peak_mib": 36.66015625,
+          "correct": 1,
+          "run_ns": [
+            17134,
+            12906,
+            8377,
+            6630,
+            7673,
+            5648
+          ]
+        },
+        "modelwright": {
+          "convert_ms": 126.7743,
+          "convert_mib": 39.91015625,
+          "peak_mib": 14.21875,
+          "correct": 1,
+          "run_ns": [
+            6955,
+            5242,
+            3597,
+            4036,
+            3768,
+            3931
+          ]
+        },
+        "xl_translator": {
+          "convert_ms": 102.346,
+          "convert_mib": 38.25390625,
+          "peak_mib": 27.30859375,
+          "correct": 1,
+          "run_ns": [
+            27411953,
+            4200,
+            3458,
+            18545,
+            3086,
+            2383
+          ]
+        },
+        "codcel": {
+          "convert_ms": 1221.5826,
+          "convert_mib": 172.59765625,
+          "peak_mib": 2.96875,
+          "correct": 1,
+          "run_ns": [
+            142936,
+            6196,
+            4157,
+            3933,
+            2399,
+            3800
+          ]
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "NullPointerException"
+        },
+        "excel_to_code": {
+          "convert_ms": 60.364,
+          "convert_mib": 25.78125,
+          "peak_mib": 20.15625,
+          "correct": 0,
+          "run_ns": [
+            10239,
+            4113,
+            1400,
+            1149,
+            1624,
+            919
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "convert_ms": 713.8472,
+          "convert_mib": 137.40625,
+          "peak_mib": 1.875,
+          "correct": 1,
+          "run_ns": [
+            2235,
+            463,
+            216,
+            141,
+            159,
+            149
+          ]
+        }
+      }
+    },
+    {
+      "input_sha256": "663bcc42b374588eb540c81c370c107000fbb117e3f80a012db1b92766ee7228",
+      "engines": {
+        "project": {
+          "failure": "convert",
+          "reason": "unsupported active function ADDTAX at Calc!B1"
+        },
+        "formualizer": {
+          "failure": "convert",
+          "reason": "Rejected"
+        },
+        "formulas": {
+          "failure": "convert",
+          "reason": "FormulaError"
+        },
+        "pycel": {
+          "convert_ms": 177.067,
+          "convert_mib": 56.68359375,
+          "failure": "run",
+          "reason": "AttributeError"
+        },
+        "excel_grapher": {
+          "failure": "convert",
+          "reason": "ValueError"
+        },
+        "modelwright": {
+          "failure": "convert",
+          "reason": "unsupported_dependency_edge"
+        },
+        "xl_translator": {
+          "failure": "convert",
+          "reason": "AttributeError"
+        },
+        "codcel": {
+          "failure": "convert",
+          "reason": "T5"
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "NullPointerException"
+        },
+        "excel_to_code": {
+          "failure": "convert",
+          "reason": "NoMethodError"
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "unsupported active function ADDTAX at Calc!B1"
+        }
+      }
+    },
+    {
+      "input_sha256": "e221b200c5308d90baa2ba88d4c451b9882e7919ebec8b953187eee1c85a1b94",
+      "engines": {
+        "project": {
+          "failure": "convert",
+          "reason": "Summary!B4: unsupported or external reference syntax '[1]Rates!B2'"
+        },
+        "formualizer": {
+          "convert_ms": 232.9416,
+          "convert_mib": 58.36328125,
+          "failure": "run",
+          "reason": "ExcelEvaluationError"
+        },
+        "formulas": {
+          "failure": "convert",
+          "reason": "FormulaError"
+        },
+        "pycel": {
+          "convert_ms": 195.2119,
+          "convert_mib": 56.75390625,
+          "failure": "run",
+          "reason": "NotImplementedError"
+        },
+        "excel_grapher": {
+          "failure": "convert",
+          "reason": "InvertedTreeExportError"
+        },
+        "modelwright": {
+          "failure": "convert",
+          "reason": "unsupported_dependency_edge"
+        },
+        "xl_translator": {
+          "convert_ms": 118.3967,
+          "convert_mib": 38.4609375,
+          "failure": "run",
+          "reason": "NameError"
+        },
+        "codcel": {
+          "failure": "convert",
+          "reason": "T4"
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "NullPointerException"
+        },
+        "excel_to_code": {
+          "failure": "convert",
+          "reason": "NoMethodError"
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "Summary!B4: unsupported or external reference syntax '[1]Rates!B2'"
+        }
+      }
+    },
+    {
+      "input_sha256": "f97cf472d32b4539e33bcee32809faaf244f3dc9d729f5b38ffa399033c2ef58",
+      "engines": {
+        "project": {
+          "failure": "convert",
+          "reason": "unsupported active function MARGIN at Data!F2"
+        },
+        "formualizer": {
+          "convert_ms": 115.6868,
+          "convert_mib": 56.93359375,
+          "peak_mib": 58.0546875,
+          "correct": 8,
+          "run_ns": [
+            4684485,
+            697686,
+            684088,
+            660880,
+            614354,
+            614168
+          ]
+        },
+        "formulas": {
+          "convert_ms": 468.999,
+          "convert_mib": 108.6796875,
+          "peak_mib": 108.26953125,
+          "correct": 8,
+          "run_ns": [
+            2552002,
+            2322396,
+            2795250,
+            2270538,
+            2335117,
+            2446195
+          ]
+        },
+        "pycel": {
+          "convert_ms": 184.1835,
+          "convert_mib": 56.4453125,
+          "failure": "run",
+          "reason": "Unsupported: MARGIN"
+        },
+        "excel_grapher": {
+          "failure": "convert",
+          "reason": "InvertedTreeExportError"
+        },
+        "modelwright": {
+          "failure": "convert",
+          "reason": "unsupported_formula"
+        },
+        "xl_translator": {
+          "convert_ms": 114.3219,
+          "convert_mib": 38.0625,
+          "failure": "run",
+          "reason": "AttributeError"
+        },
+        "codcel": {
+          "convert_ms": 5521.6948,
+          "convert_mib": 242.46875,
+          "peak_mib": 3.125,
+          "correct": 8,
+          "run_ns": [
+            248427,
+            55115,
+            50393,
+            47970,
+            48989,
+            47503
+          ]
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "UnsupportedFormat"
+        },
+        "excel_to_code": {
+          "convert_ms": 58.8322,
+          "convert_mib": 25.78125,
+          "peak_mib": 20.15625,
+          "correct": 0,
+          "run_ns": [
+            20555,
+            10076,
+            10500,
+            13023,
+            9849,
+            9152
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "unsupported active function MARGIN at Data!F2"
+        }
+      }
+    },
+    {
+      "input_sha256": "04f53bb86b21c268bcb5a8cd6d091677186ce1ea378e36e0e44899362d14c60c",
+      "engines": {
+        "project": {
+          "convert_ms": 219.9365,
+          "convert_mib": 57.328125,
+          "peak_mib": 26.91015625,
+          "correct": 8,
+          "run_ns": [
+            928872,
+            185937,
+            157037,
+            152953,
+            143462,
+            142074
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 112.4906,
+          "convert_mib": 57.234375,
+          "peak_mib": 58.2421875,
+          "correct": 8,
+          "run_ns": [
+            5084354,
+            722272,
+            600116,
+            584365,
+            587313,
+            552294
+          ]
+        },
+        "formulas": {
+          "convert_ms": 2100.4755,
+          "convert_mib": 770.5234375,
+          "peak_mib": 769.625,
+          "correct": 8,
+          "run_ns": [
+            155580178,
+            156918369,
+            153607193,
+            153666414,
+            162705535,
+            154890860
+          ]
+        },
+        "pycel": {
+          "convert_ms": 184.9154,
+          "convert_mib": 56.44140625,
+          "failure": "run",
+          "reason": "Unsupported: ROWS"
+        },
+        "excel_grapher": {
+          "convert_ms": 481.6878,
+          "convert_mib": 83.5234375,
+          "peak_mib": 36.73828125,
+          "correct": 8,
+          "run_ns": [
+            131309,
+            69807,
+            55817,
+            50831,
+            50816,
+            48262
+          ]
+        },
+        "modelwright": {
+          "failure": "convert",
+          "reason": "unsupported_formula"
+        },
+        "xl_translator": {
+          "convert_ms": 109.0382,
+          "convert_mib": 38.3359375,
+          "peak_mib": 37.94921875,
+          "correct": 7,
+          "run_ns": [
+            64676507,
+            23075,
+            15280,
+            14302,
+            14394,
+            13179
+          ]
+        },
+        "codcel": {
+          "convert_ms": 5625.7578,
+          "convert_mib": 989.16015625,
+          "peak_mib": 46.875,
+          "correct": 8,
+          "run_ns": [
+            2323519,
+            46860,
+            33473,
+            31899,
+            31785,
+            31367
+          ]
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "NullPointerException"
+        },
+        "excel_to_code": {
+          "convert_ms": 57.4379,
+          "convert_mib": 25.625,
+          "peak_mib": 20.3125,
+          "correct": 0,
+          "run_ns": [
+            14282,
+            5218,
+            4437,
+            4238,
+            6394,
+            4406
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "data!D2 at data!D2: unsupported Rust operation MATCH"
+        }
+      }
+    },
+    {
+      "input_sha256": "af8be8e3cd31b4d098912ca3764e5edb8d3f7ff28beed136a1a6d34f9b39c449",
+      "engines": {
+        "project": {
+          "convert_ms": 224.3944,
+          "convert_mib": 57.33203125,
+          "peak_mib": 26.75390625,
+          "correct": 8,
+          "run_ns": [
+            879775,
+            187525,
+            166946,
+            157107,
+            167643,
+            153608
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 113.8155,
+          "convert_mib": 57.3046875,
+          "peak_mib": 58.23828125,
+          "correct": 8,
+          "run_ns": [
+            4759972,
+            702835,
+            606951,
+            563003,
+            563173,
+            589975
+          ]
+        },
+        "formulas": {
+          "convert_ms": 2073.4592,
+          "convert_mib": 770.33984375,
+          "peak_mib": 769.92578125,
+          "correct": 8,
+          "run_ns": [
+            154426711,
+            150882080,
+            153548343,
+            155205137,
+            153971750,
+            157410644
+          ]
+        },
+        "pycel": {
+          "convert_ms": 190.2393,
+          "convert_mib": 56.4453125,
+          "failure": "run",
+          "reason": "Unsupported: ROWS"
+        },
+        "excel_grapher": {
+          "convert_ms": 495.8645,
+          "convert_mib": 83.234375,
+          "peak_mib": 36.71484375,
+          "correct": 8,
+          "run_ns": [
+            131045,
+            63894,
+            53475,
+            50089,
+            49608,
+            47083
+          ]
+        },
+        "modelwright": {
+          "failure": "convert",
+          "reason": "unsupported_formula"
+        },
+        "xl_translator": {
+          "convert_ms": 103.9455,
+          "convert_mib": 38.125,
+          "peak_mib": 37.94921875,
+          "correct": 7,
+          "run_ns": [
+            67241750,
+            21682,
+            20082,
+            15846,
+            14113,
+            12948
+          ]
+        },
+        "codcel": {
+          "convert_ms": 5600.7375,
+          "convert_mib": 989.24609375,
+          "peak_mib": 47.1875,
+          "correct": 8,
+          "run_ns": [
+            2059951,
+            40148,
+            30483,
+            29321,
+            29070,
+            26214
+          ]
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "NullPointerException"
+        },
+        "excel_to_code": {
+          "convert_ms": 56.3604,
+          "convert_mib": 25.78125,
+          "peak_mib": 20.3125,
+          "correct": 0,
+          "run_ns": [
+            16742,
+            5193,
+            4484,
+            4356,
+            8429,
+            4307
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "data!D2 at data!D2: unsupported Rust operation MATCH"
+        }
+      }
+    },
+    {
+      "input_sha256": "22f6752cfd1787205c1ea0085471665b47a964a5a3f86213feaba9276228262b",
+      "engines": {
+        "project": {
+          "convert_ms": 221.596,
+          "convert_mib": 57.1796875,
+          "peak_mib": 26.8984375,
+          "correct": 6,
+          "run_ns": [
+            882506,
+            153396,
+            126826,
+            116127,
+            125227,
+            123323
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 112.7772,
+          "convert_mib": 57.21484375,
+          "peak_mib": 58.08984375,
+          "correct": 6,
+          "run_ns": [
+            4634560,
+            659339,
+            614781,
+            597500,
+            562282,
+            567899
+          ]
+        },
+        "formulas": {
+          "convert_ms": 482.9257,
+          "convert_mib": 108.0,
+          "peak_mib": 107.38671875,
+          "correct": 6,
+          "run_ns": [
+            894463,
+            744567,
+            772193,
+            730019,
+            673859,
+            654345
+          ]
+        },
+        "pycel": {
+          "convert_ms": 168.7338,
+          "convert_mib": 56.3046875,
+          "peak_mib": 56.1328125,
+          "correct": 6,
+          "run_ns": [
+            5603981,
+            60535,
+            42271,
+            37150,
+            37257,
+            42705
+          ]
+        },
+        "excel_grapher": {
+          "failure": "convert",
+          "reason": "InvertedTreeExportError"
+        },
+        "modelwright": {
+          "failure": "convert",
+          "reason": "unsupported_formula"
+        },
+        "xl_translator": {
+          "convert_ms": 120.8485,
+          "convert_mib": 37.9375,
+          "failure": "run",
+          "reason": "NameError"
+        },
+        "codcel": {
+          "convert_ms": 2660.8565,
+          "convert_mib": 193.99609375,
+          "peak_mib": 3.125,
+          "correct": 6,
+          "run_ns": [
+            176173,
+            22585,
+            19494,
+            19255,
+            18486,
+            18378
+          ]
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "NullPointerException"
+        },
+        "excel_to_code": {
+          "convert_ms": 53.491,
+          "convert_mib": 25.78125,
+          "peak_mib": 20.3125,
+          "correct": 0,
+          "run_ns": [
+            13978,
+            6226,
+            5246,
+            3540,
+            3914,
+            3740
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "dates!B1 at dates!B1: unsupported Rust operation YEAR"
+        }
+      }
+    },
+    {
+      "input_sha256": "da7083354be5e46a719928720e6808f40e0b0fb384fe9fa070b8f2e344f0232e",
+      "engines": {
+        "project": {
+          "convert_ms": 218.2723,
+          "convert_mib": 57.1796875,
+          "peak_mib": 26.90234375,
+          "correct": 6,
+          "run_ns": [
+            849202,
+            175192,
+            131727,
+            122574,
+            128399,
+            122383
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 115.7781,
+          "convert_mib": 57.22265625,
+          "peak_mib": 58.25,
+          "correct": 6,
+          "run_ns": [
+            6886476,
+            663047,
+            634315,
+            612192,
+            581222,
+            574993
+          ]
+        },
+        "formulas": {
+          "convert_ms": 481.2491,
+          "convert_mib": 108.15234375,
+          "peak_mib": 107.0234375,
+          "correct": 1,
+          "run_ns": [
+            971990,
+            791590,
+            750670,
+            750050,
+            703381,
+            694443
+          ]
+        },
+        "pycel": {
+          "convert_ms": 163.1425,
+          "convert_mib": 56.37890625,
+          "peak_mib": 56.140625,
+          "correct": 1,
+          "run_ns": [
+            6719732,
+            60933,
+            41321,
+            37293,
+            38222,
+            34936
+          ]
+        },
+        "excel_grapher": {
+          "failure": "convert",
+          "reason": "InvertedTreeExportError"
+        },
+        "modelwright": {
+          "failure": "convert",
+          "reason": "unsupported_formula"
+        },
+        "xl_translator": {
+          "convert_ms": 116.6768,
+          "convert_mib": 38.0234375,
+          "failure": "run",
+          "reason": "NameError"
+        },
+        "codcel": {
+          "convert_ms": 2619.0823,
+          "convert_mib": 195.53125,
+          "peak_mib": 3.125,
+          "correct": 5,
+          "run_ns": [
+            186674,
+            22082,
+            19150,
+            21129,
+            23100,
+            18134
+          ]
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "NullPointerException"
+        },
+        "excel_to_code": {
+          "convert_ms": 54.8867,
+          "convert_mib": 25.625,
+          "peak_mib": 20.3125,
+          "correct": 0,
+          "run_ns": [
+            14250,
+            4630,
+            3425,
+            3471,
+            4815,
+            6219
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "dates!B1 at dates!B1: unsupported Rust operation YEAR"
+        }
+      }
+    },
+    {
+      "input_sha256": "7d0c268201e07fc7f2fdd6a6358f79df249f6a22b58bc6cadf7c237b0a5ed8ba",
+      "engines": {
+        "project": {
+          "convert_ms": 229.1056,
+          "convert_mib": 57.1875,
+          "peak_mib": 26.8984375,
+          "correct": 2,
+          "run_ns": [
+            668812,
+            150312,
+            119024,
+            131365,
+            110256,
+            113713
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 112.0299,
+          "convert_mib": 57.53515625,
+          "peak_mib": 58.35546875,
+          "correct": 2,
+          "run_ns": [
+            5199890,
+            695270,
+            612964,
+            576106,
+            578605,
+            582387
+          ]
+        },
+        "formulas": {
+          "failure": "convert",
+          "reason": "FormulaError"
+        },
+        "pycel": {
+          "convert_ms": 172.4948,
+          "convert_mib": 56.42578125,
+          "peak_mib": 56.2890625,
+          "correct": 2,
+          "run_ns": [
+            5504232,
+            78620,
+            51432,
+            45356,
+            44079,
+            49717
+          ]
+        },
+        "excel_grapher": {
+          "failure": "convert",
+          "reason": "InvertedTreeExportError"
+        },
+        "modelwright": {
+          "failure": "convert",
+          "reason": "unsupported_formula"
+        },
+        "xl_translator": {
+          "convert_ms": 96.4126,
+          "convert_mib": 38.109375,
+          "peak_mib": 27.3046875,
+          "correct": 0,
+          "run_ns": [
+            27209953,
+            7057,
+            4610,
+            3942,
+            3075,
+            2448
+          ]
+        },
+        "codcel": {
+          "failure": "convert",
+          "reason": "T4"
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "NullPointerException"
+        },
+        "excel_to_code": {
+          "convert_ms": 55.2585,
+          "convert_mib": 25.625,
+          "peak_mib": 20.3125,
+          "correct": 0,
+          "run_ns": [
+            10243,
+            2495,
+            1661,
+            1702,
+            2417,
+            2590
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "sales!D2 at sales!D2: unsupported Rust operation SUMPRODUCT"
+        }
+      }
+    },
+    {
+      "input_sha256": "668e2cfb4a763943144d5e05ca324060463ee19a3f493edd589bb3ce073918c9",
+      "engines": {
+        "project": {
+          "convert_ms": 458.1932,
+          "convert_mib": 88.03515625,
+          "peak_mib": 83.765625,
+          "correct": 761,
+          "run_ns": [
+            114067509,
+            16552459,
+            16694750,
+            18188695,
+            16905524,
+            21281997
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 140.8102,
+          "convert_mib": 58.75,
+          "peak_mib": 62.1796875,
+          "correct": 602,
+          "run_ns": [
+            9581261,
+            4775723,
+            4513285,
+            4504133,
+            4477644,
+            4449920
+          ]
+        },
+        "formulas": {
+          "convert_ms": 958.0602,
+          "convert_mib": 134.2578125,
+          "failure": "run",
+          "reason": "FormulaError"
+        },
+        "pycel": {
+          "convert_ms": 512.5794,
+          "convert_mib": 67.1171875,
+          "failure": "run",
+          "reason": "Unsupported: EXACT"
+        },
+        "excel_grapher": {
+          "failure": "convert",
+          "reason": "InvertedTreeExportError"
+        },
+        "modelwright": {
+          "failure": "convert",
+          "reason": "unsupported_formula"
+        },
+        "xl_translator": {
+          "convert_ms": 176.2458,
+          "convert_mib": 44.0625,
+          "failure": "run",
+          "reason": "AttributeError"
+        },
+        "codcel": {
+          "failure": "convert",
+          "reason": "T6"
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "UnsupportedExpression"
+        },
+        "excel_to_code": {
+          "failure": "no_artifact",
+          "reason": "Unsupported function"
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "pairs!C3 at pairs!C3: Case base, source Pairs!A3: the CPU subset requires a finite number, boolean, blank or Excel error"
+        }
+      }
+    },
+    {
+      "input_sha256": "1a287e368bb34ab973a01370d9ac51660cc5ae7e22f85e415942f824906f2c3c",
+      "engines": {
+        "project": {
+          "convert_ms": 1303.0487,
+          "convert_mib": 115.1640625,
+          "peak_mib": 86.69140625,
+          "correct": 1059,
+          "run_ns": [
+            206094387,
+            83755031,
+            81822906,
+            83230917,
+            79184624,
+            83288856
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 134.7126,
+          "convert_mib": 60.73046875,
+          "peak_mib": 62.3671875,
+          "correct": 921,
+          "run_ns": [
+            15498499,
+            9928520,
+            10365582,
+            9933594,
+            10307472,
+            9611907
+          ]
+        },
+        "formulas": {
+          "convert_ms": 1923.4264,
+          "convert_mib": 172.36328125,
+          "peak_mib": 197.91796875,
+          "correct": 806,
+          "run_ns": [
+            395894116,
+            532377893,
+            397294168,
+            540569057,
+            391442073,
+            566914034
+          ]
+        },
+        "pycel": {
+          "convert_ms": 1600.5778,
+          "convert_mib": 77.7578125,
+          "failure": "run",
+          "reason": "Unsupported: ROWS"
+        },
+        "excel_grapher": {
+          "failure": "convert",
+          "reason": "DynamicRefError"
+        },
+        "modelwright": {
+          "failure": "convert",
+          "reason": "unsupported_formula"
+        },
+        "xl_translator": {
+          "convert_ms": 317.4814,
+          "convert_mib": 55.15625,
+          "failure": "run",
+          "reason": "SyntaxError"
+        },
+        "codcel": {
+          "failure": "convert",
+          "reason": "T6"
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "CellRefParseException"
+        },
+        "excel_to_code": {
+          "failure": "no_artifact",
+          "reason": "Unsupported function"
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "only a one-dimensional SUM range is supported: Rent Roll!A2:G41"
+        }
+      }
+    },
+    {
+      "input_sha256": "65ac3dad65c9e1496010e92d218dd833b691bd2987a795f2494f7cc411883c47",
+      "engines": {
+        "project": {
+          "convert_ms": 5175.2715,
+          "convert_mib": 369.6875,
+          "peak_mib": 262.80859375,
+          "correct": 14501,
+          "run_ns": [
+            421793922,
+            80590514,
+            92709705,
+            84020439,
+            91197615,
+            85966335
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 203.0276,
+          "convert_mib": 77.8046875,
+          "peak_mib": 81.9296875,
+          "correct": 14345,
+          "run_ns": [
+            40292593,
+            30067407,
+            38448457,
+            31427832,
+            32443163,
+            29761354
+          ]
+        },
+        "formulas": {
+          "convert_ms": 13011.2083,
+          "convert_mib": 1318.7734375,
+          "failure": "run_timeout",
+          "reason": "180 s timeout"
+        },
+        "pycel": {
+          "convert_ms": 10221.7663,
+          "convert_mib": 234.3203125,
+          "failure": "run",
+          "reason": "IndexError"
+        },
+        "excel_grapher": {
+          "failure": "convert",
+          "reason": "DynamicRefError"
+        },
+        "modelwright": {
+          "failure": "convert",
+          "reason": "unsupported_dependency_edge"
+        },
+        "xl_translator": {
+          "convert_ms": 805.4372,
+          "convert_mib": 67.37890625,
+          "failure": "run",
+          "reason": "SyntaxError"
+        },
+        "codcel": {
+          "failure": "convert",
+          "reason": "T6"
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "NullPointerException"
+        },
+        "excel_to_code": {
+          "failure": "convert",
+          "reason": "NoMethodError"
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "summary!B3 at summary!B3: unsupported Rust operation SUM"
+        }
+      }
+    },
+    {
+      "input_sha256": "4d2cb83428842bb496e1aded26f21b6544b11c1bba2f450a9757159bc35555ce",
+      "engines": {
+        "project": {
+          "convert_ms": 210.5156,
+          "convert_mib": 57.171875,
+          "peak_mib": 26.76171875,
+          "correct": 7,
+          "run_ns": [
+            768967,
+            159685,
+            162975,
+            121349,
+            125419,
+            120552
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 119.6865,
+          "convert_mib": 57.2265625,
+          "peak_mib": 58.1484375,
+          "correct": 7,
+          "run_ns": [
+            5002797,
+            703430,
+            662097,
+            653355,
+            558627,
+            558238
+          ]
+        },
+        "formulas": {
+          "convert_ms": 461.7213,
+          "convert_mib": 107.98828125,
+          "peak_mib": 107.25,
+          "correct": 7,
+          "run_ns": [
+            1427130,
+            1126551,
+            1027708,
+            956989,
+            1046817,
+            992828
+          ]
+        },
+        "pycel": {
+          "convert_ms": 171.9523,
+          "convert_mib": 56.37890625,
+          "peak_mib": 56.13671875,
+          "correct": 7,
+          "run_ns": [
+            235232,
+            48691,
+            42140,
+            43915,
+            35595,
+            33712
+          ]
+        },
+        "excel_grapher": {
+          "convert_ms": 474.7781,
+          "convert_mib": 83.36328125,
+          "peak_mib": 36.7421875,
+          "correct": 7,
+          "run_ns": [
+            78479,
+            40874,
+            33028,
+            38047,
+            31898,
+            38498
+          ]
+        },
+        "modelwright": {
+          "convert_ms": 119.236,
+          "convert_mib": 40.078125,
+          "peak_mib": 14.375,
+          "correct": 7,
+          "run_ns": [
+            25521,
+            16702,
+            11212,
+            9844,
+            12333,
+            8609
+          ]
+        },
+        "xl_translator": {
+          "convert_ms": 104.4413,
+          "convert_mib": 38.13671875,
+          "peak_mib": 37.9453125,
+          "correct": 7,
+          "run_ns": [
+            62058704,
+            17718,
+            15214,
+            11361,
+            10732,
+            15263
+          ]
+        },
+        "codcel": {
+          "convert_ms": 3117.5995,
+          "convert_mib": 201.3203125,
+          "peak_mib": 3.125,
+          "correct": 7,
+          "run_ns": [
+            257067,
+            27340,
+            23517,
+            23603,
+            22869,
+            22668
+          ]
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "NullPointerException"
+        },
+        "excel_to_code": {
+          "convert_ms": 57.0925,
+          "convert_mib": 25.78125,
+          "peak_mib": 20.3125,
+          "correct": 0,
+          "run_ns": [
+            15450,
+            4661,
+            5144,
+            5272,
+            3895,
+            5534
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "summary!A2 at summary!A2: unsupported Rust operation &"
+        }
+      }
+    },
+    {
+      "input_sha256": "2753d370005c977694287fa41a7c018c1b21d42356c2871b4aaf51e9e56f52fe",
+      "engines": {
+        "project": {
+          "convert_ms": 214.4584,
+          "convert_mib": 57.1796875,
+          "peak_mib": 26.9140625,
+          "correct": 7,
+          "run_ns": [
+            747752,
+            143586,
+            120151,
+            113076,
+            110031,
+            101364
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 125.7209,
+          "convert_mib": 57.33984375,
+          "peak_mib": 58.2421875,
+          "correct": 7,
+          "run_ns": [
+            5366081,
+            709107,
+            614729,
+            586869,
+            582934,
+            590748
+          ]
+        },
+        "formulas": {
+          "convert_ms": 465.7035,
+          "convert_mib": 108.23828125,
+          "peak_mib": 107.5625,
+          "correct": 7,
+          "run_ns": [
+            1407261,
+            1052140,
+            1079564,
+            1027800,
+            1049008,
+            954828
+          ]
+        },
+        "pycel": {
+          "convert_ms": 167.6231,
+          "convert_mib": 56.37890625,
+          "peak_mib": 56.09375,
+          "correct": 7,
+          "run_ns": [
+            256636,
+            52252,
+            40597,
+            42901,
+            36300,
+            40281
+          ]
+        },
+        "excel_grapher": {
+          "convert_ms": 479.6221,
+          "convert_mib": 83.234375,
+          "peak_mib": 36.7421875,
+          "correct": 7,
+          "run_ns": [
+            87146,
+            42495,
+            95488,
+            45430,
+            33913,
+            31620
+          ]
+        },
+        "modelwright": {
+          "convert_ms": 119.6791,
+          "convert_mib": 40.0,
+          "peak_mib": 14.375,
+          "correct": 7,
+          "run_ns": [
+            24826,
+            15100,
+            13739,
+            13952,
+            10259,
+            12199
+          ]
+        },
+        "xl_translator": {
+          "convert_ms": 99.0732,
+          "convert_mib": 38.26953125,
+          "peak_mib": 38.09765625,
+          "correct": 7,
+          "run_ns": [
+            65102805,
+            19522,
+            162837,
+            146529,
+            74913,
+            65322
+          ]
+        },
+        "codcel": {
+          "convert_ms": 3113.0381,
+          "convert_mib": 202.03125,
+          "peak_mib": 3.125,
+          "correct": 7,
+          "run_ns": [
+            173424,
+            26059,
+            22207,
+            21420,
+            22125,
+            20682
+          ]
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "NullPointerException"
+        },
+        "excel_to_code": {
+          "convert_ms": 58.0152,
+          "convert_mib": 25.78125,
+          "peak_mib": 20.3125,
+          "correct": 0,
+          "run_ns": [
+            14637,
+            4499,
+            4720,
+            4233,
+            3945,
+            3716
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "summary!A2 at summary!A2: unsupported Rust operation &"
+        }
+      }
+    },
+    {
+      "input_sha256": "1d607a91f1607e2697224bd858edeb1a39d1b7bb92e30bac412948672f0bae44",
+      "engines": {
+        "project": {
+          "convert_ms": 213.2271,
+          "convert_mib": 57.16796875,
+          "peak_mib": 26.9140625,
+          "correct": 7,
+          "run_ns": [
+            743144,
+            144070,
+            115171,
+            116199,
+            108908,
+            101718
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 138.0454,
+          "convert_mib": 57.34375,
+          "peak_mib": 58.14453125,
+          "correct": 7,
+          "run_ns": [
+            5021119,
+            649444,
+            802930,
+            679858,
+            601056,
+            597119
+          ]
+        },
+        "formulas": {
+          "convert_ms": 455.8226,
+          "convert_mib": 108.1015625,
+          "peak_mib": 107.43359375,
+          "correct": 7,
+          "run_ns": [
+            1734751,
+            1056521,
+            1084805,
+            1027107,
+            1048342,
+            944275
+          ]
+        },
+        "pycel": {
+          "convert_ms": 173.3762,
+          "convert_mib": 56.375,
+          "peak_mib": 56.13671875,
+          "correct": 7,
+          "run_ns": [
+            223929,
+            56497,
+            40782,
+            39266,
+            36806,
+            44464
+          ]
+        },
+        "excel_grapher": {
+          "convert_ms": 469.1626,
+          "convert_mib": 83.359375,
+          "peak_mib": 36.73046875,
+          "correct": 7,
+          "run_ns": [
+            82479,
+            47173,
+            35280,
+            30712,
+            35954,
+            35277
+          ]
+        },
+        "modelwright": {
+          "convert_ms": 127.0947,
+          "convert_mib": 40.1171875,
+          "peak_mib": 14.375,
+          "correct": 7,
+          "run_ns": [
+            24115,
+            14308,
+            11261,
+            9483,
+            9149,
+            12185
+          ]
+        },
+        "xl_translator": {
+          "convert_ms": 97.2445,
+          "convert_mib": 38.2734375,
+          "peak_mib": 38.10546875,
+          "correct": 7,
+          "run_ns": [
+            66682201,
+            18268,
+            16513,
+            12501,
+            10750,
+            10303
+          ]
+        },
+        "codcel": {
+          "convert_ms": 3147.2293,
+          "convert_mib": 202.3515625,
+          "peak_mib": 2.96875,
+          "correct": 7,
+          "run_ns": [
+            164178,
+            28103,
+            22750,
+            22753,
+            20542,
+            22231
+          ]
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "NullPointerException"
+        },
+        "excel_to_code": {
+          "convert_ms": 56.8995,
+          "convert_mib": 25.78125,
+          "peak_mib": 20.3125,
+          "correct": 0,
+          "run_ns": [
+            15311,
+            5703,
+            4228,
+            7629,
+            6043,
+            6870
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "summary!A2 at summary!A2: unsupported Rust operation &"
+        }
+      }
+    },
+    {
+      "input_sha256": "bc13fd1bb790edaff682fb734c511143da33aa299a048c9ed8510e269245eee4",
+      "engines": {
+        "project": {
+          "convert_ms": 215.0578,
+          "convert_mib": 57.25,
+          "peak_mib": 26.91796875,
+          "correct": 7,
+          "run_ns": [
+            760406,
+            153034,
+            123057,
+            114277,
+            106758,
+            102384
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 117.913,
+          "convert_mib": 57.22265625,
+          "peak_mib": 58.24609375,
+          "correct": 7,
+          "run_ns": [
+            4970731,
+            702247,
+            604192,
+            614317,
+            602259,
+            606459
+          ]
+        },
+        "formulas": {
+          "convert_ms": 453.9154,
+          "convert_mib": 107.9296875,
+          "peak_mib": 107.421875,
+          "correct": 7,
+          "run_ns": [
+            1385223,
+            1085046,
+            1063451,
+            1033102,
+            1048688,
+            1165388
+          ]
+        },
+        "pycel": {
+          "convert_ms": 178.5872,
+          "convert_mib": 56.375,
+          "peak_mib": 56.125,
+          "correct": 7,
+          "run_ns": [
+            225086,
+            48688,
+            43679,
+            38115,
+            40817,
+            36314
+          ]
+        },
+        "excel_grapher": {
+          "convert_ms": 486.3181,
+          "convert_mib": 83.36328125,
+          "peak_mib": 36.73046875,
+          "correct": 7,
+          "run_ns": [
+            81518,
+            42400,
+            36405,
+            43908,
+            42487,
+            40057
+          ]
+        },
+        "modelwright": {
+          "convert_ms": 127.0851,
+          "convert_mib": 40.109375,
+          "peak_mib": 14.21875,
+          "correct": 7,
+          "run_ns": [
+            24483,
+            14922,
+            10856,
+            13321,
+            9965,
+            9244
+          ]
+        },
+        "xl_translator": {
+          "convert_ms": 95.4255,
+          "convert_mib": 38.12890625,
+          "peak_mib": 37.94921875,
+          "correct": 7,
+          "run_ns": [
+            63356666,
+            23332,
+            15638,
+            13085,
+            12346,
+            11641
+          ]
+        },
+        "codcel": {
+          "failure": "convert",
+          "reason": "T6"
+        },
+        "afc": {
+          "convert_ms": 225.1065,
+          "convert_mib": 53.25390625,
+          "peak_mib": 28.28125,
+          "correct": 7,
+          "run_ns": [
+            54145,
+            3154,
+            2815,
+            2644,
+            2645,
+            3435
+          ]
+        },
+        "excel_to_code": {
+          "failure": "convert",
+          "reason": "NoMethodError"
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "summary!A2 at summary!A2: unsupported Rust operation &"
+        }
+      }
+    },
+    {
+      "input_sha256": "e1fd96073c473c54f3f9ad3e07988bdb99605088c7f9893b9c6238d8f0631f65",
+      "engines": {
+        "project": {
+          "convert_ms": 223.177,
+          "convert_mib": 57.17578125,
+          "peak_mib": 26.76171875,
+          "correct": 7,
+          "run_ns": [
+            742962,
+            151297,
+            128034,
+            116093,
+            111806,
+            108681
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 127.1642,
+          "convert_mib": 57.21875,
+          "peak_mib": 58.14453125,
+          "correct": 7,
+          "run_ns": [
+            4498506,
+            2138358,
+            662112,
+            587226,
+            560240,
+            538747
+          ]
+        },
+        "formulas": {
+          "convert_ms": 460.5826,
+          "convert_mib": 107.94140625,
+          "peak_mib": 107.26953125,
+          "correct": 7,
+          "run_ns": [
+            1455370,
+            1042825,
+            1071464,
+            991325,
+            1055133,
+            994161
+          ]
+        },
+        "pycel": {
+          "convert_ms": 173.0325,
+          "convert_mib": 56.37890625,
+          "peak_mib": 56.09765625,
+          "correct": 7,
+          "run_ns": [
+            222359,
+            48874,
+            39518,
+            39451,
+            39795,
+            51640
+          ]
+        },
+        "excel_grapher": {
+          "convert_ms": 505.126,
+          "convert_mib": 83.12109375,
+          "peak_mib": 36.73046875,
+          "correct": 7,
+          "run_ns": [
+            76071,
+            46024,
+            42751,
+            37019,
+            42575,
+            31431
+          ]
+        },
+        "modelwright": {
+          "convert_ms": 121.3315,
+          "convert_mib": 39.921875,
+          "peak_mib": 14.21875,
+          "correct": 7,
+          "run_ns": [
+            26023,
+            17708,
+            11669,
+            14986,
+            15921,
+            10434
+          ]
+        },
+        "xl_translator": {
+          "convert_ms": 102.5989,
+          "convert_mib": 38.27734375,
+          "peak_mib": 37.953125,
+          "correct": 7,
+          "run_ns": [
+            69047705,
+            18619,
+            16123,
+            12366,
+            12060,
+            10363
+          ]
+        },
+        "codcel": {
+          "convert_ms": 3064.5895,
+          "convert_mib": 202.65625,
+          "peak_mib": 3.125,
+          "correct": 7,
+          "run_ns": [
+            173228,
+            27533,
+            22207,
+            20957,
+            21344,
+            20525
+          ]
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "NullPointerException"
+        },
+        "excel_to_code": {
+          "convert_ms": 61.5237,
+          "convert_mib": 25.78125,
+          "peak_mib": 20.3125,
+          "correct": 0,
+          "run_ns": [
+            17510,
+            6436,
+            4002,
+            3936,
+            3768,
+            6088
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "summary!A2 at summary!A2: unsupported Rust operation &"
+        }
+      }
+    },
+    {
+      "input_sha256": "9c511b6175a5ea96c09642626cc60f61703eff7702f8c687e2053693574ce804",
+      "engines": {
+        "project": {
+          "convert_ms": 215.0967,
+          "convert_mib": 57.20703125,
+          "peak_mib": 26.9140625,
+          "correct": 7,
+          "run_ns": [
+            732953,
+            169581,
+            122169,
+            119602,
+            111773,
+            137941
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 111.8826,
+          "convert_mib": 57.2265625,
+          "peak_mib": 58.140625,
+          "correct": 7,
+          "run_ns": [
+            4501911,
+            628835,
+            584501,
+            612123,
+            555333,
+            584114
+          ]
+        },
+        "formulas": {
+          "convert_ms": 447.9488,
+          "convert_mib": 108.1015625,
+          "peak_mib": 107.2578125,
+          "correct": 7,
+          "run_ns": [
+            1998035,
+            1202659,
+            1590093,
+            1269261,
+            1203501,
+            1139620
+          ]
+        },
+        "pycel": {
+          "convert_ms": 179.584,
+          "convert_mib": 56.37109375,
+          "peak_mib": 56.10546875,
+          "correct": 7,
+          "run_ns": [
+            214801,
+            46866,
+            39017,
+            37863,
+            36688,
+            34325
+          ]
+        },
+        "excel_grapher": {
+          "convert_ms": 500.657,
+          "convert_mib": 83.265625,
+          "peak_mib": 36.734375,
+          "correct": 7,
+          "run_ns": [
+            94707,
+            51980,
+            40531,
+            37495,
+            32279,
+            36878
+          ]
+        },
+        "modelwright": {
+          "convert_ms": 134.8069,
+          "convert_mib": 39.95703125,
+          "peak_mib": 14.375,
+          "correct": 7,
+          "run_ns": [
+            25501,
+            15179,
+            11963,
+            13726,
+            9223,
+            9106
+          ]
+        },
+        "xl_translator": {
+          "convert_ms": 97.1257,
+          "convert_mib": 38.265625,
+          "peak_mib": 38.09375,
+          "correct": 7,
+          "run_ns": [
+            61826593,
+            20982,
+            15756,
+            12094,
+            11067,
+            14194
+          ]
+        },
+        "codcel": {
+          "convert_ms": 3101.9358,
+          "convert_mib": 200.42578125,
+          "peak_mib": 3.125,
+          "correct": 7,
+          "run_ns": [
+            207933,
+            32293,
+            23854,
+            23217,
+            19635,
+            23243
+          ]
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "NullPointerException"
+        },
+        "excel_to_code": {
+          "convert_ms": 60.0249,
+          "convert_mib": 25.625,
+          "peak_mib": 20.3125,
+          "correct": 0,
+          "run_ns": [
+            16363,
+            4773,
+            6206,
+            4701,
+            5685,
+            3846
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "summary!A2 at summary!A2: unsupported Rust operation &"
+        }
+      }
+    },
+    {
+      "input_sha256": "7951fb4e828b43fd8260938f4e4da1dd403722c11c04d61b01bcab0463948a43",
+      "engines": {
+        "project": {
+          "convert_ms": 227.4869,
+          "convert_mib": 57.44140625,
+          "peak_mib": 26.90625,
+          "correct": 17,
+          "run_ns": [
+            1127798,
+            204350,
+            182349,
+            163062,
+            171839,
+            154202
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 109.1702,
+          "convert_mib": 57.34375,
+          "peak_mib": 58.3984375,
+          "correct": 17,
+          "run_ns": [
+            4709556,
+            758090,
+            672623,
+            639668,
+            2407150,
+            680477
+          ]
+        },
+        "formulas": {
+          "convert_ms": 471.4955,
+          "convert_mib": 108.42578125,
+          "peak_mib": 107.9921875,
+          "correct": 17,
+          "run_ns": [
+            3099160,
+            3123233,
+            4114307,
+            2565426,
+            2911173,
+            2898210
+          ]
+        },
+        "pycel": {
+          "convert_ms": 172.8087,
+          "convert_mib": 56.53125,
+          "peak_mib": 56.44921875,
+          "correct": 17,
+          "run_ns": [
+            798484,
+            205725,
+            162577,
+            170448,
+            159162,
+            171249
+          ]
+        },
+        "excel_grapher": {
+          "failure": "convert",
+          "reason": "InvertedTreeExportError"
+        },
+        "modelwright": {
+          "convert_ms": 118.1299,
+          "convert_mib": 40.0859375,
+          "peak_mib": 14.53125,
+          "correct": 16,
+          "run_ns": [
+            50726,
+            30839,
+            28807,
+            29976,
+            21874,
+            21999
+          ]
+        },
+        "xl_translator": {
+          "convert_ms": 130.9039,
+          "convert_mib": 38.18359375,
+          "failure": "run",
+          "reason": "KeyError"
+        },
+        "codcel": {
+          "failure": "convert",
+          "reason": "T6"
+        },
+        "afc": {
+          "convert_ms": 215.3192,
+          "convert_mib": 52.375,
+          "peak_mib": 29.84375,
+          "correct": 16,
+          "run_ns": [
+            10172006,
+            21430,
+            23690,
+            70466,
+            13446,
+            12821
+          ]
+        },
+        "excel_to_code": {
+          "failure": "convert",
+          "reason": "NoMethodError"
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "convert_ms": 791.1309,
+          "convert_mib": 139.828125,
+          "peak_mib": 1.875,
+          "correct": 17,
+          "run_ns": [
+            4543,
+            651,
+            398,
+            339,
+            317,
+            1215
+          ]
+        }
+      }
+    },
+    {
+      "input_sha256": "08566f23a738853faa9fef481b617726f850be26d23c4c8cd1267961ecff3fe5",
+      "engines": {
+        "project": {
+          "convert_ms": 203.8126,
+          "convert_mib": 57.03515625,
+          "peak_mib": 26.91796875,
+          "correct": 2,
+          "run_ns": [
+            620285,
+            115215,
+            91935,
+            92335,
+            89126,
+            78850
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 110.9481,
+          "convert_mib": 57.7265625,
+          "peak_mib": 58.015625,
+          "correct": 2,
+          "run_ns": [
+            4784103,
+            533899,
+            455286,
+            423832,
+            418693,
+            656738
+          ]
+        },
+        "formulas": {
+          "convert_ms": 142.8826,
+          "convert_mib": 46.953125,
+          "peak_mib": 46.375,
+          "correct": 2,
+          "run_ns": [
+            560534,
+            381726,
+            395531,
+            344610,
+            380089,
+            331342
+          ]
+        },
+        "pycel": {
+          "convert_ms": 162.6416,
+          "convert_mib": 56.05859375,
+          "peak_mib": 56.1328125,
+          "correct": 2,
+          "run_ns": [
+            4501939,
+            19070,
+            14247,
+            10956,
+            10468,
+            10812
+          ]
+        },
+        "excel_grapher": {
+          "convert_ms": 472.7656,
+          "convert_mib": 83.22265625,
+          "peak_mib": 36.80859375,
+          "correct": 2,
+          "run_ns": [
+            29233,
+            13985,
+            10301,
+            14269,
+            12899,
+            9329
+          ]
+        },
+        "modelwright": {
+          "convert_ms": 116.6668,
+          "convert_mib": 39.859375,
+          "peak_mib": 14.375,
+          "correct": 2,
+          "run_ns": [
+            8359,
+            6178,
+            5390,
+            5181,
+            2917,
+            2656
+          ]
+        },
+        "xl_translator": {
+          "convert_ms": 99.072,
+          "convert_mib": 38.0390625,
+          "peak_mib": 27.3125,
+          "correct": 2,
+          "run_ns": [
+            30725733,
+            3767,
+            2639,
+            2217,
+            1755,
+            2805
+          ]
+        },
+        "codcel": {
+          "failure": "convert",
+          "reason": "L10"
+        },
+        "afc": {
+          "convert_ms": 203.6014,
+          "convert_mib": 50.31640625,
+          "peak_mib": 30.8828125,
+          "correct": 2,
+          "run_ns": [
+            50911,
+            1946,
+            1196,
+            1108,
+            1074,
+            995
+          ]
+        },
+        "excel_to_code": {
+          "convert_ms": 55.6206,
+          "convert_mib": 25.78125,
+          "peak_mib": 20.3125,
+          "correct": 0,
+          "run_ns": [
+            12017,
+            12679,
+            2188,
+            1637,
+            4959,
+            3313
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "convert_ms": 723.5417,
+          "convert_mib": 138.0859375,
+          "peak_mib": 2.03125,
+          "correct": 2,
+          "run_ns": [
+            2237,
+            338,
+            281,
+            235,
+            159,
+            147
+          ]
+        }
+      }
+    },
+    {
+      "input_sha256": "c1c9242f478ec428b888374637f8a84fa66a7554d78e4d8c7afc7651d6670f3e",
+      "engines": {
+        "project": {
+          "convert_ms": 197.1251,
+          "convert_mib": 57.01953125,
+          "peak_mib": 26.75390625,
+          "correct": 1,
+          "run_ns": [
+            566483,
+            107413,
+            109218,
+            80797,
+            76384,
+            72363
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 112.0977,
+          "convert_mib": 57.203125,
+          "peak_mib": 57.5859375,
+          "correct": 1,
+          "run_ns": [
+            4435509,
+            494056,
+            475280,
+            2227554,
+            2087517,
+            2745136
+          ]
+        },
+        "formulas": {
+          "convert_ms": 142.6316,
+          "convert_mib": 46.9453125,
+          "peak_mib": 46.02734375,
+          "correct": 1,
+          "run_ns": [
+            268791,
+            217445,
+            169006,
+            215400,
+            170098,
+            160588
+          ]
+        },
+        "pycel": {
+          "convert_ms": 169.6981,
+          "convert_mib": 56.22265625,
+          "peak_mib": 56.13671875,
+          "correct": 1,
+          "run_ns": [
+            4950044,
+            19552,
+            18221,
+            11378,
+            10494,
+            12007
+          ]
+        },
+        "excel_grapher": {
+          "convert_ms": 464.1413,
+          "convert_mib": 83.17578125,
+          "peak_mib": 36.69921875,
+          "correct": 1,
+          "run_ns": [
+            17810,
+            9671,
+            11958,
+            6882,
+            5832,
+            7836
+          ]
+        },
+        "modelwright": {
+          "convert_ms": 120.1756,
+          "convert_mib": 39.87890625,
+          "peak_mib": 14.21875,
+          "correct": 1,
+          "run_ns": [
+            7942,
+            4851,
+            3478,
+            2823,
+            2497,
+            2368
+          ]
+        },
+        "xl_translator": {
+          "convert_ms": 112.7798,
+          "convert_mib": 38.11328125,
+          "failure": "run",
+          "reason": "NameError"
+        },
+        "codcel": {
+          "failure": "convert",
+          "reason": "L10"
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "NullPointerException"
+        },
+        "excel_to_code": {
+          "convert_ms": 60.1255,
+          "convert_mib": 25.625,
+          "peak_mib": 20.3125,
+          "correct": 0,
+          "run_ns": [
+            9358,
+            3030,
+            2004,
+            1538,
+            1572,
+            828
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "convert_ms": 690.267,
+          "convert_mib": 137.87890625,
+          "peak_mib": 1.875,
+          "correct": 1,
+          "run_ns": [
+            1940,
+            275,
+            170,
+            129,
+            132,
+            127
+          ]
+        }
+      }
+    },
+    {
+      "input_sha256": "dde957bdebd513252ecc946bca1dc584710d08eef7e0f6283cbda9be06f809d0",
+      "engines": {
+        "project": {
+          "failure": "convert",
+          "reason": "worksheet not found in source workbook: Model"
+        },
+        "formualizer": {
+          "failure": "convert",
+          "reason": "NoFormulas"
+        },
+        "formulas": {
+          "convert_ms": 136.0145,
+          "convert_mib": 46.47265625,
+          "peak_mib": 45.27734375,
+          "correct": 0,
+          "run_ns": [
+            33428,
+            27987,
+            23812,
+            27288,
+            19478,
+            17278
+          ]
+        },
+        "pycel": {
+          "convert_ms": 155.5494,
+          "convert_mib": 54.9609375,
+          "peak_mib": 54.87890625,
+          "correct": 0,
+          "run_ns": [
+            62813,
+            7442,
+            4464,
+            4258,
+            5634,
+            3886
+          ]
+        },
+        "excel_grapher": {
+          "failure": "convert",
+          "reason": "ValueError"
+        },
+        "modelwright": {
+          "convert_ms": 120.7522,
+          "convert_mib": 39.84765625,
+          "peak_mib": 14.21875,
+          "correct": 0,
+          "run_ns": [
+            2563,
+            2273,
+            1862,
+            1423,
+            1889,
+            1808
+          ]
+        },
+        "xl_translator": {
+          "convert_ms": 100.4157,
+          "convert_mib": 38.15625,
+          "peak_mib": 27.3046875,
+          "correct": 0,
+          "run_ns": [
+            26990622,
+            3179,
+            1716,
+            1949,
+            1396,
+            1626
+          ]
+        },
+        "codcel": {
+          "failure": "convert",
+          "reason": "T6"
+        },
+        "afc": {
+          "failure": "convert",
+          "reason": "LoadError"
+        },
+        "excel_to_code": {
+          "convert_ms": 61.7031,
+          "convert_mib": 25.78125,
+          "peak_mib": 20.3125,
+          "correct": 2,
+          "run_ns": [
+            4107,
+            1190,
+            499,
+            328,
+            428,
+            357
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "failure": "convert",
+          "reason": "worksheet not found in source workbook: Model"
+        }
+      }
+    },
+    {
+      "input_sha256": "7cf7d4084d2c2e081d33ea3e45941d33314cd06ba99ad5bfff5ea4c085259323",
+      "engines": {
+        "project": {
+          "convert_ms": 201.4147,
+          "convert_mib": 57.02734375,
+          "peak_mib": 26.91796875,
+          "correct": 2,
+          "run_ns": [
+            976960,
+            120182,
+            97254,
+            84632,
+            82726,
+            87590
+          ]
+        },
+        "formualizer": {
+          "convert_ms": 121.4271,
+          "convert_mib": 57.71484375,
+          "peak_mib": 57.80859375,
+          "correct": 2,
+          "run_ns": [
+            4386247,
+            505419,
+            482820,
+            513500,
+            420845,
+            660932
+          ]
+        },
+        "formulas": {
+          "convert_ms": 133.3486,
+          "convert_mib": 47.1015625,
+          "peak_mib": 46.375,
+          "correct": 2,
+          "run_ns": [
+            579526,
+            414679,
+            402051,
+            383400,
+            359796,
+            380849
+          ]
+        },
+        "pycel": {
+          "convert_ms": 178.243,
+          "convert_mib": 56.21875,
+          "peak_mib": 56.1328125,
+          "correct": 2,
+          "run_ns": [
+            4685943,
+            21303,
+            14906,
+            11730,
+            16065,
+            12239
+          ]
+        },
+        "excel_grapher": {
+          "convert_ms": 478.2761,
+          "convert_mib": 83.28515625,
+          "peak_mib": 36.6484375,
+          "correct": 2,
+          "run_ns": [
+            26844,
+            12471,
+            8762,
+            12496,
+            12365,
+            7712
+          ]
+        },
+        "modelwright": {
+          "convert_ms": 128.0742,
+          "convert_mib": 39.859375,
+          "peak_mib": 14.375,
+          "correct": 2,
+          "run_ns": [
+            8667,
+            5501,
+            3943,
+            4063,
+            2499,
+            4301
+          ]
+        },
+        "xl_translator": {
+          "convert_ms": 96.7411,
+          "convert_mib": 38.0390625,
+          "peak_mib": 27.3046875,
+          "correct": 2,
+          "run_ns": [
+            28454743,
+            4977,
+            2675,
+            2019,
+            1646,
+            2820
+          ]
+        },
+        "codcel": {
+          "failure": "convert",
+          "reason": "T6"
+        },
+        "afc": {
+          "convert_ms": 184.9122,
+          "convert_mib": 49.66796875,
+          "peak_mib": 28.125,
+          "correct": 2,
+          "run_ns": [
+            77592,
+            3972,
+            1211,
+            1339,
+            1135,
+            1128
+          ]
+        },
+        "excel_to_code": {
+          "convert_ms": 61.2692,
+          "convert_mib": 25.9375,
+          "peak_mib": 20.3125,
+          "correct": 2,
+          "run_ns": [
+            4852,
+            1410,
+            487,
+            1514,
+            665,
+            1356
+          ]
+        },
+        "excel2py": {
+          "failure": "win32com",
+          "reason": "win32com / ExcelToPy.inputs"
+        },
+        "rust": {
+          "convert_ms": 708.8182,
+          "convert_mib": 138.203125,
+          "peak_mib": 1.875,
+          "correct": 2,
+          "run_ns": [
+            2262,
+            400,
+            186,
+            156,
+            143,
+            134
+          ]
+        }
+      }
+    }
+  ]
+}

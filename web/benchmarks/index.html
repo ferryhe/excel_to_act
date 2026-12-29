@@ -5,25 +5,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="application-name" content="Excel benchmark archive">
   <meta name="dataset-archives" content="@ARCHIVES@" data-default="@DEFAULT_RELEASE@">
-  <meta name="description" data-en="Compare Excel conversion tools and life insurance projections with accuracy, timing, memory and reproducibility data." data-en="Compare Excel conversion tools and life insurance projections with accuracy, timing, memory and reproducibility data." content="查看 Excel 转换工具与寿险投影的基准实测、对账、计时范围与复跑证据。">
-  <title data-en="Excel conversion benchmarks" data-en="Excel conversion benchmarks">Excel 转换与性能实测</title>
+  <meta name="description" data-en="Compare Excel engines by accuracy, standalone execution, conversion time, recalculation and peak memory." content="比较 Excel 引擎的准确率、独立运行、首次转换、复算耗时和峰值内存。">
+  <title data-en="Excel conversion and calculation leaderboard">Excel 转换与计算排行榜</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
-  <script src="app.js" defer></script>
+  <script type="module" src="board.js"></script>
 </head>
 <body>
-  <a class="skip" href="#main" data-en="Skip to results" data-en="Skip to results">跳到实测</a>
+  <a class="skip" href="#main" data-en="Skip to results">跳到实测</a>
   <header class="site-header">
     <div class="wrap header-inner">
-      <a class="brand" href="./"><img src="favicon.svg" alt="" width="32" height="32"><span data-en="Excel Benchmarks" data-en="Excel Benchmarks">Excel 实测档案</span></a>
-      <nav aria-label="相关链接" data-en-label="Related links" data-en-label="Related links">
-        <a href="https://ferryhe.github.io/AI-Actuarial-CaseStudy/excel/" data-en="Tool directory ↗" data-en="Tool directory ↗">原工具目录 ↗</a>
+      <a class="brand" id="home" href="./"><img src="favicon.svg" alt="" width="32" height="32"><span data-en="Excel Benchmarks">Excel 实测</span></a>
+      <nav aria-label="相关链接" data-en-label="Related links">
+        <a id="explore" href="?view=details" data-en="Archive">历史数据</a>
+        <a href="https://ferryhe.github.io/AI-Actuarial-CaseStudy/excel/" data-en="Tool directory ↗">原工具目录 ↗</a>
         <a href="https://github.com/ferryhe/excel_to_act">GitHub ↗</a>
       </nav>
-      <div id="language" role="group" aria-label="语言" data-en-label="Language" hidden>
-        <button type="button" lang="zh-CN" value="zh" aria-pressed="true">中文</button>
-        <button type="button" lang="en" value="en" aria-label="English" aria-pressed="false">EN</button>
-      </div>
       <div id="language" role="group" aria-label="语言" data-en-label="Language" hidden>
         <button type="button" lang="zh-CN" value="zh" aria-pressed="true">中文</button>
         <button type="button" lang="en" value="en" aria-label="English" aria-pressed="false">EN</button>
@@ -31,37 +28,110 @@
     </div>
   </header>
   <main id="main" class="wrap">
-    <header class="intro">
-      <h1 data-en="Excel conversion benchmarks" data-en="Excel conversion benchmarks">Excel 转换与性能实测</h1>
-      <p data-en="Compare accuracy, runtime and memory use, from individual formulas to projections for 10,000 policies." data-en="Compare accuracy, runtime and memory use, from individual formulas to projections for 10,000 policies.">从公式求值到万份保单投影，查看对账、耗时、内存与复跑证据。</p>
-    </header>
-    <noscript><p>交互筛选需要 JavaScript。也可直接<a href="datasets/@DEFAULT_RELEASE@/benchmarks.json" download>下载汇总数据</a>。</p>
+    <noscript><p>交互筛选需要 JavaScript。<a href="leaderboard.json">排行榜数据</a>。也可直接<a href="datasets/@DEFAULT_RELEASE@/benchmarks.json" download>下载汇总数据</a>。</p>
       <p lang="en">Filtering requires JavaScript. <a href="datasets/@DEFAULT_RELEASE@/benchmarks.json" download>Download the data</a>.</p>
     </noscript>
     <p id="load-status" role="status"></p>
+    <section id="board" hidden aria-labelledby="board-title">
+      <dialog id="failures" aria-labelledby="failure-title">
+        <form method="dialog"><button data-en="Close">关闭</button></form>
+        <h2 id="failure-title"></h2>
+        <ul id="failed-files"></ul>
+      </dialog>
+      <div class="headline">
+        <h1 id="board-title" data-en="Excel conversion and calculation leaderboard">Excel 转换与计算排行榜</h1>
+        <span id="tested"></span>
+      </div>
+      <p class="scope" id="scope"></p>
+      <div id="views" hidden>
+        <button value="score" aria-pressed="true" data-en="Conversion ranking">转换综合榜</button>
+        <button value="batch" aria-pressed="false" data-en="10,000 policies · Speed">万单计算速度</button>
+      </div>
+      <div class="sheet">
+        <div class="board-scroll" role="region" tabindex="0" aria-labelledby="board-title">
+          <table id="scores">
+            <thead><tr>
+              <th scope="col">#</th>
+              <th scope="col" data-en="Engine / version">引擎 / 实测版本</th>
+              <th scope="col"><button value="score" data-en="Score">综合分</button></th>
+              <th id="batch-head" scope="col"><button value="batch" data-en="10k policies">万单耗时</button></th>
+              <th scope="col"><button value="pass" data-en="Files passed">整本通过率</button></th>
+              <th scope="col"><button value="accuracy" data-en="Cell accuracy">逐格准确率</button></th>
+              <th id="export-head" scope="col"><button value="standalone" data-en="Standalone">独立运行</button></th>
+              <th id="conversion-head" scope="col"><button value="conversion" data-en="Convert">首次转换</button></th>
+              <th scope="col"><button value="time" data-en="Repeat time">重复耗时</button></th>
+              <th scope="col"><button value="ram" data-en="Peak RAM">峰值内存</button></th>
+              <th scope="col"><button value="edit" data-en="Edit test">改值恢复</button></th>
+              <th scope="col" data-en="Method / language">操作 / 实测语言</th>
+              <th id="fail-head" scope="col" data-en="Not passed">未全对</th>
+            </tr><tr id="speed-head" hidden>
+              <th scope="col">#</th><th scope="col" data-en="Engine">引擎</th>
+              <th scope="col"><button value="batch" data-en="Batch time">整批耗时</button></th>
+              <th scope="col" data-en="Policy scenarios/s">保单情景数/秒</th>
+              <th scope="col"><button value="batchRam" data-en="Peak RAM">运行峰值内存</button></th>
+              <th scope="col" data-en="Calculation path">计算方式</th>
+              <th scope="col" data-en="Result">核对结果或失败原因</th>
+            </tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div id="basis">
+          <p id="timing-basis"></p>
+          <p id="standalone-note" data-en="Standalone requires every target to match without the original workbook. Click a rate or a failure count for details.">独立运行要求不读取原 Excel 文件，且所有目标值都正确。点击通过率或未全对数查看失败明细。</p>
+          <p id="batch-note" hidden data-en="10,000 policies × 3 scenarios × 25 outputs. All 750,000 must match lifelib within 0.000001. Time includes startup, loading and output, excluding conversion. Median of the last 5 of 6 runs. Peak RAM is the highest sampled total RSS. Converters use 12 WSL processes. Native Windows runs use their own parallelism.">1 万份保单 × 3 个情景 × 25 项结果。75 万项与 lifelib 的绝对误差均须 ≤ 0.000001。计时含启动、加载和输出，不含转换，取 6 轮中后 5 轮的中位数。内存取各进程同时采样的 RSS 总和峰值。转换器用 WSL 12 进程，Windows 原生程序按自身方式并行。</p>
+        </div>
+      </div>
+      <p class="scroll-hint" data-en="Swipe for more columns.">左右滑动查看更多指标。</p>
+      <details>
+        <summary data-en="Which workbooks were tested?">测了哪些 Excel 文件？</summary>
+        <p id="samples-note"></p>
+        <ul id="workbooks"></ul>
+      </details>
+      <details>
+        <summary data-en="Which languages and steps did each test use?">各项目用什么语言，具体怎么操作？</summary>
+        <p id="workflow-note"></p>
+        <dl id="calls"></dl>
+        <p id="versions"></p>
+      </details>
+      <details id="project-trials" hidden>
+        <summary data-en="excel_to_act · Python vs Rust and earlier tests">excel_to_act · Python 与 Rust 对比及早期测试</summary>
+        <p id="matched"></p>
+        <p id="python-results"></p>
+        <p id="rust-results"></p>
+        <p id="analysis-results"></p>
+      </details>
+      <details>
+        <summary data-en="How is the score calculated?">综合分怎么算？</summary>
+        <p id="score-note"></p>
+        <p id="timing-note"></p>
+        <p id="host"></p>
+        <p><a href="measurements.json" id="raw" download data-en="Download all runs and scores (JSON)">下载逐文件测量和各项得分（JSON）</a></p>
+      </details>
+    </section>
     <div id="dashboard" hidden>
-      <section aria-label="实测筛选" data-en-label="Benchmark filters" data-en-label="Benchmark filters">
-        <div id="groups" class="group-buttons" aria-label="工作量" data-en-label="Workload" data-en-label="Workload"></div>
+      <h1 class="intro" data-en="Excel conversion benchmarks">Excel 转换与性能实测</h1>
+      <section aria-label="实测筛选" data-en-label="Benchmark filters">
+        <div id="groups" class="group-buttons" aria-label="工作量" data-en-label="Workload"></div>
         <form id="filters" class="filters">
-          <label><span data-en="Data release" data-en="Data release">数据版本</span><select id="release" name="release"></select></label>
-          <label><span data-en="Tool and version" data-en="Tool and version">工具版本</span><select id="tool" name="tool"></select></label>
-          <label><span data-en="Sample type" data-en="Sample type">样本类别</span><select id="sample" name="sample"></select></label>
-          <label><span data-en="Host" data-en="Host">执行环境</span><select id="environment" name="environment"></select></label>
-          <label><span data-en="Device" data-en="Device">执行设备</span><select id="device" name="device"></select></label>
-          <label><span data-en="Timing scope / metric" data-en="Timing scope / metric">计时范围 / 指标</span><select id="metric" name="metric"></select></label>
-          <label><span data-en="Sort by" data-en="Sort by">排序</span><select id="order" name="order">
-            <option value="best" data-en="Best first" data-en="Best first">指标表现优先</option>
-            <option value="reverse" data-en="Worst first" data-en="Worst first">反向指标排序</option>
-            <option value="name" data-en="Tool name" data-en="Tool name">工具名称</option>
+          <label><span data-en="Data release">数据版本</span><select id="release" name="release"></select></label>
+          <label><span data-en="Tool and version">工具版本</span><select id="tool" name="tool"></select></label>
+          <label><span data-en="Sample type">样本类别</span><select id="sample" name="sample"></select></label>
+          <label><span data-en="Host">执行环境</span><select id="environment" name="environment"></select></label>
+          <label><span data-en="Device">执行设备</span><select id="device" name="device"></select></label>
+          <label><span data-en="Timing scope / metric">计时范围 / 指标</span><select id="metric" name="metric"></select></label>
+          <label><span data-en="Sort by">排序</span><select id="order" name="order">
+            <option value="best" data-en="Best first">指标表现优先</option>
+            <option value="reverse" data-en="Worst first">反向指标排序</option>
+            <option value="name" data-en="Tool name">工具名称</option>
           </select></label>
-          <button type="reset" class="reset" data-en="Reset filters" data-en="Reset filters">清空筛选</button>
+          <button type="reset" class="reset" data-en="Reset filters">清空筛选</button>
         </form>
       </section>
 
       <section class="panel" aria-labelledby="ranking-title">
         <div class="panel-heading">
-          <div><h2 id="ranking-title" data-en="Rankings" data-en="Rankings">同口径排行榜</h2><p id="ranking-context"></p></div>
-          <label class="checkbox"><input id="show-observations" type="checkbox"><span data-en="Show other and missing results" data-en="Show other and missing results">查看观察与缺失项</span></label>
+          <div><h2 id="ranking-title" data-en="Rankings">同口径排行榜</h2><p id="ranking-context"></p></div>
+          <label class="checkbox"><input id="show-observations" type="checkbox"><span data-en="Show other and missing results">查看观察与缺失项</span></label>
         </div>
         <p id="summary" class="summary" role="status"></p>
         <p id="chart-key" class="chart-key"></p>
@@ -70,7 +140,7 @@
       </section>
 
       <section id="comparison" class="panel" aria-labelledby="comparison-title" hidden>
-        <h2 id="comparison-title" data-en="Before and after optimization" data-en="Before and after optimization">优化前后对照</h2>
+        <h2 id="comparison-title" data-en="Before and after optimization">优化前后对照</h2>
         <p id="comparison-scope"></p>
         <div id="comparison-quality"></div>
         <p id="comparison-timing-scope"></p>
@@ -78,28 +148,28 @@
       </section>
 
       <section class="panel" aria-labelledby="accuracy-title">
-        <h2 id="accuracy-title" data-en="Accuracy and reconciliation" data-en="Accuracy and reconciliation">求值与对账</h2>
+        <h2 id="accuracy-title" data-en="Accuracy and reconciliation">求值与对账</h2>
         <p id="accuracy-context"></p>
         <div id="accuracy"></div>
         <details id="file-results" hidden>
-          <summary data-en="View accuracy, runtime and memory for all 24 files" data-en="View accuracy, runtime and memory for all 24 files">查看 24 份文件的正确性、耗时和内存</summary>
-          <p data-en="Each entry shows cells passed, median time over the last five runs (ms) and peak working set (MiB). ★ marks files used for ranking. An error type means the run did not finish." data-en="Each entry shows cells passed, median time over the last five runs (ms) and peak working set (MiB). ★ marks files used for ranking. An error type means the run did not finish.">每格依次显示通过格数、后 5 次耗时中位数（ms）、峰值工作集（MiB）。★ 表示进入速度榜。异常类型表示未完成计算。</p>
+          <summary data-en="Results for all 24 files">查看 24 份文件明细</summary>
+          <p id="file-key"></p>
           <div id="files"></div>
         </details>
       </section>
 
       <section class="panel" aria-labelledby="code-title">
-        <h2 id="code-title" data-en="Code generation and maintenance" data-en="Code generation and maintenance">代码生成与维护</h2>
+        <h2 id="code-title" data-en="Code generation and maintenance">代码生成与维护</h2>
         <p id="code-method"></p>
         <div id="code"></div>
       </section>
 
       <section class="panel evidence" aria-labelledby="evidence-title">
-        <div><h2 id="evidence-title" data-en="Sources and reproduction" data-en="Sources and reproduction">数据来源与复跑</h2><dl id="metadata"></dl></div>
+        <div><h2 id="evidence-title" data-en="Sources and reproduction">数据来源与复跑</h2><dl id="metadata"></dl></div>
         <div id="evidence-links" class="evidence-links"></div>
       </section>
     </div>
   </main>
-  <footer class="wrap" data-en="Results are grouped by workload, host and timing scope. Downloads retain full precision." data-en="Results are grouped by workload, host and timing scope. Downloads retain full precision.">按工作量、主机和计时范围分组。下载数据保留原始精度。</footer>
+  <footer class="wrap" id="archive-footer" hidden data-en="Downloads retain full precision.">下载数据保留原始精度。</footer>
 </body>
 </html>

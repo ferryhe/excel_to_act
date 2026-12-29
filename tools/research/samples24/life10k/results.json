@@ -1,0 +1,248 @@
+{
+  "excel": {
+    "source_sha256": "74f317733b89aff1c7267f807bee6adacd0081fa68d45d297383522c7f2cac06",
+    "batch_sha256": "72268c3cdd185f0284794938f4d742032f88e837d2db369f0da25a2bf8d102a8",
+    "excel_version": "16.0",
+    "seconds": 11.406135200057179,
+    "checked": 750000,
+    "maximum": 4.802132025361061e-10,
+    "scenarios": [
+      {
+        "scenario": "base",
+        "checked_values": 250000,
+        "nonfinite": 0,
+        "outside_tolerance": 0,
+        "largest_abs": 4.511093720793724e-10
+      },
+      {
+        "scenario": "lapse50",
+        "checked_values": 250000,
+        "nonfinite": 0,
+        "outside_tolerance": 0,
+        "largest_abs": 4.147295840084553e-10
+      },
+      {
+        "scenario": "mort15",
+        "checked_values": 250000,
+        "nonfinite": 0,
+        "outside_tolerance": 0,
+        "largest_abs": 4.802132025361061e-10
+      }
+    ]
+  },
+  "engines": {
+    "project": {
+      "seconds": 0.701779254944995,
+      "samples_s": [
+        0.6948001419659704,
+        0.701779254944995,
+        0.6793019140604883,
+        0.7178280099760741,
+        0.6937345371115953,
+        0.7123661951627582
+      ],
+      "peak_mib": 641.05859375,
+      "peaks_mib": [
+        638.2890625,
+        641.05859375,
+        639.33984375,
+        638.39453125,
+        638.34765625,
+        638.03515625
+      ],
+      "workers": 12,
+      "checked": 750000,
+      "maximum": 4.729372449219227e-10,
+      "standalone": true,
+      "generated_sha256": "cad842acad1246d0c4736d7cc4ac77ca20e7c96cf8be34ef681a4b3b63bb3fbe",
+      "convert_s": 0.6335308940615505,
+      "convert_peak_mib": 99.6796875
+    },
+    "rust": {
+      "seconds": 0.03745888592675328,
+      "samples_s": [
+        0.03581735398620367,
+        0.03757603489793837,
+        0.0382923549041152,
+        0.030513049801811576,
+        0.03745888592675328,
+        0.03416452999226749
+      ],
+      "peak_mib": 36.40625,
+      "peaks_mib": [
+        36.09375,
+        35.9375,
+        35.9375,
+        36.40625,
+        35.9375,
+        35.9375
+      ],
+      "workers": 12,
+      "checked": 750000,
+      "maximum": 4.729372449219227e-10,
+      "standalone": true,
+      "generated_sha256": "3255803dd43adfbe1a200325e50ff84cd342835816cf16da0539484b7c4c4e86",
+      "convert_s": 4.985061171930283,
+      "convert_peak_mib": 591.84375
+    },
+    "formualizer": {
+      "seconds": 5.0397032531909645,
+      "samples_s": [
+        5.092257090145722,
+        5.024273307994008,
+        5.030202648136765,
+        5.069306450895965,
+        5.062285391846672,
+        5.0397032531909645
+      ],
+      "peak_mib": 937.94921875,
+      "peaks_mib": [
+        925.75,
+        935.64453125,
+        933.94140625,
+        935.16796875,
+        934.1015625,
+        937.94921875
+      ],
+      "workers": 12,
+      "checked": 750000,
+      "maximum": 4.729372449219227e-10,
+      "standalone": true
+    },
+    "pycel": {
+      "seconds": 87.6037086150609,
+      "samples_s": [
+        89.66846206993796,
+        87.16095977183431,
+        86.9475509680342,
+        87.6037086150609,
+        91.15227813483216,
+        94.2947683581151
+      ],
+      "peak_mib": 2273.1171875,
+      "peaks_mib": [
+        2261.609375,
+        2271.4140625,
+        2271.6484375,
+        2273.1171875,
+        2271.4921875,
+        2271.5
+      ],
+      "workers": 12,
+      "checked": 750000,
+      "maximum": 4.511093720793724e-10,
+      "standalone": true
+    },
+    "codcel": {
+      "seconds": 78.14523994596675,
+      "samples_s": [
+        87.49291289877146,
+        76.03736931202002,
+        78.42312958091497,
+        78.50718706799671,
+        76.05509651987813,
+        78.14523994596675
+      ],
+      "peak_mib": 691.4375,
+      "peaks_mib": [
+        671.53515625,
+        688.60546875,
+        691.4375,
+        688.6328125,
+        688.1953125,
+        687.6640625
+      ],
+      "workers": 12,
+      "checked": 750000,
+      "maximum": 4.5838532969355583e-10,
+      "standalone": true
+    },
+    "formulas": {
+      "failure": "run_timeout",
+      "timeout_s": 180,
+      "workers": 12,
+      "partial_peak_mib": 10601.54
+    },
+    "lifelib": {
+      "seconds": 4.525801999960095,
+      "samples_s": [
+        4.873675700044259,
+        4.539177099941298,
+        4.525801999960095,
+        4.46727650007233,
+        4.5356001001782715,
+        4.466190099949017
+      ],
+      "peak_mib": 481.078125,
+      "peaks_mib": [
+        481.078125,
+        481.0,
+        478.7734375,
+        476.2578125,
+        471.70703125,
+        475.6640625
+      ],
+      "workers": 1,
+      "checked": 750000,
+      "maximum": 2.2282620193436742e-11,
+      "standalone": false
+    },
+    "excel": {
+      "seconds": 15.07465389999561,
+      "samples_s": [
+        15.19044499984011,
+        15.07465389999561,
+        15.122987099923193,
+        15.185953699983656,
+        15.068502200068906,
+        14.904611199861392
+      ],
+      "peak_mib": 377.1015625,
+      "peaks_mib": [
+        376.14453125,
+        376.609375,
+        375.484375,
+        376.48046875,
+        377.1015625,
+        376.23046875
+      ],
+      "workers": 1,
+      "checked": 750000,
+      "maximum": 4.802132025361061e-10,
+      "standalone": false
+    },
+    "excel_grapher": {
+      "failure": "MOD",
+      "direct": true
+    },
+    "excel_to_code": {
+      "failure": "INDEX"
+    },
+    "xl_translator": {
+      "failure": "KeyError \u00b7 Monthly!G7"
+    },
+    "modelwright": {
+      "failure": "unsupported_formula"
+    },
+    "excel2py": {
+      "failure": "inputs"
+    },
+    "afc": {
+      "failure": "build_timeout"
+    }
+  },
+  "method": {
+    "rounds": 6,
+    "skip_first": 1,
+    "timeout_s": 180,
+    "timing": "startup_to_output",
+    "memory": "peak_sum_rss_mib",
+    "cpu_set": "0-5,7,9,11,13-15",
+    "reference_sha256": "a8b5591600b5ebc8a9061e9c9eeba4246bd599df0d8156ebd062d5243a039659"
+  },
+  "policies": 10000,
+  "scenarios": 3,
+  "fields": 25,
+  "tolerance": 1e-06,
+  "date": "2026-12-29"
+}

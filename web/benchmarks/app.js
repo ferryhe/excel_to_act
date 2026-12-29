@@ -1,7 +1,5 @@
-"use strict";
+import { $, archive, english, format, groups, load, params, releases } from "./board.js";
 
-const archiveConfig = document.querySelector('meta[name="dataset-archives"]');
-const releases = archiveConfig.content.split(",");
 const metrics = {
   reload: ["再次加载与求值合计", "ms"],
   first_load: ["首次加载与求值合计", "ms"],
@@ -176,9 +174,6 @@ const englishMethods = {
 };
 
 
-const $ = (id) => document.getElementById(id);
-let english = false;
-let format;
 const tr = (text) => english ? (englishLabels[text] ?? text) : text;
 const toolName = (row) => tr(row.name) + " · " + row.version;
 const number = (value) => format.format(value);
@@ -190,10 +185,7 @@ const el = (tag, message, className) => {
   return node;
 };
 
-let groups;
 let selectedGroup;
-let archive;
-const params = new URLSearchParams(location.search);
 
 function populate(id, values, all) {
   const control = $(id);
@@ -349,6 +341,9 @@ function renderAccuracy(group, rows) {
         return [toolName(row), number(a.pass) + " / " + a.total, number(a.formula_pass) + " / " + number(a.formula_total),
           number(100 * a.formula_pass / a.formula_total) + "%", number(a.wrong), number(a.missing), a.rejected ? "是" : "否"];
       }), "合成样本正确性");
+    $("file-key").textContent = english
+      ? "Cells passed · median time over the last five runs (ms) · peak working set (MiB). ★ marks timed files. An error means the run did not finish."
+      : "依次显示通过格数、后 5 次耗时中位数（ms）、峰值工作集（MiB）。★ 表示计时文件。异常类型表示未完成计算。";
     table($("files"), ["文件", "核对 / 目标", ...rows.map((r) => r.name)],
       group.details.map((file) => [file.name + (file.common ? " ★" : ""), file.checked + " / " + file.targets,
         ...rows.map((r) => {
@@ -445,6 +440,7 @@ function render() {
 }
 
 function selectGroup(id, metric) {
+  document.title = document.querySelector("#dashboard h1").textContent;
   selectedGroup = groups.find((group) => group.id === id) ?? groups[0];
   for (const btn of $("groups").children) btn.setAttribute("aria-pressed", String(btn.value === selectedGroup.id));
   const keys = new Set(selectedGroup.rows.flatMap((row) => Object.keys(row.metrics)));
@@ -453,33 +449,6 @@ function selectGroup(id, metric) {
   params.set("group", selectedGroup.id);
   history.replaceState(null, "", `?${params}${location.hash}`);
   render();
-}
-
-function loadStatus(failed) {
-  const status = $("load-status");
-  status.dataset.failed = String(failed);
-  const loading = english ? "Loading published results…" : "正在加载已公开的汇总数据…";
-  const failure = english ? "Could not load the data. Refresh to try again." : "暂时无法读取汇总数据。请刷新页面重试。";
-  status.textContent = failed ? failure : loading;
-}
-
-async function load(release) {
-  archive = `datasets/${release}/`;
-  $("dashboard").hidden = true;
-  $("load-status").hidden = false;
-  loadStatus(false);
-  try {
-    const response = await fetch(archive + "benchmarks.json");
-    if (!response.ok) throw new Error("Unavailable");
-    ({ groups } = await response.json());
-    renderControls();
-    params.set("release", release);
-    selectGroup(params.get("group"));
-    $("load-status").hidden = true;
-    $("dashboard").hidden = false;
-  } catch {
-    loadStatus(true);
-  }
 }
 
 function renderControls() {
@@ -499,47 +468,20 @@ function renderControls() {
   populate("device", allRows.map((row) => [row.device, row.device]), "全部设备");
 }
 
-const staticLabels = [...document.querySelectorAll("[data-en], [data-en-label]")].map((node) => {
-  const property = node.dataset.enLabel ? "ariaLabel" : node.tagName === "META" ? "content" : "textContent";
-  return { node, property, zh: node[property], en: node.dataset.enLabel ?? node.dataset.en };
-});
-
-function setLanguage(lang) {
-  english = lang === "en";
-  const locale = english ? "en" : "zh-CN";
-  document.documentElement.lang = locale;
-  format = new Intl.NumberFormat(locale, { maximumFractionDigits: 3 });
-  for (const { node, property, zh, en } of staticLabels) node[property] = english ? en : zh;
-  for (const button of $("language").children) button.setAttribute("aria-pressed", String(button.value === lang));
-  $("language").hidden = false;
-  if ($("dashboard").hidden) {
-    loadStatus($("load-status").dataset.failed === "true");
-  } else {
-    const filters = ["tool", "sample", "environment", "device"].map((id) => [id, $(id).value]);
-    renderControls();
-    for (const [id, value] of filters) $(id).value = value;
-    selectGroup(selectedGroup.id, $("metric").value);
-  }
+export function show() {
+  populate("release", releases.map((release) => [release, release]));
+  $("release").value = params.get("release");
+  renderControls();
+  selectGroup(params.get("group"));
 }
 
-const storageKey = "excel-benchmarks-language";
-let initialLanguage = params.get("lang");
-if (!["zh", "en"].includes(initialLanguage)) {
-  try { initialLanguage = localStorage.getItem(storageKey); } catch { /* Storage is optional. */ }
+export function translate() {
+  const filters = ["tool", "sample", "environment", "device"].map((id) => [id, $(id).value]);
+  renderControls();
+  for (const [id, value] of filters) $(id).value = value;
+  selectGroup(selectedGroup.id, $("metric").value);
 }
-setLanguage(initialLanguage === "en" ? "en" : "zh");
-$("language").addEventListener("click", (event) => {
-  const lang = event.target.value;
-  if (!lang) return;
-  params.set("lang", lang);
-  if ($("dashboard").hidden) history.replaceState(null, "", `?${params}${location.hash}`);
-  try { localStorage.setItem(storageKey, lang); } catch { /* The URL still stores the choice. */ }
-  setLanguage(lang);
-});
 
-populate("release", releases.map((release) => [release, release]));
-const requestedRelease = params.get("release");
-$("release").value = releases.includes(requestedRelease) ? requestedRelease : archiveConfig.dataset.default;
 $("filters").addEventListener("change", (event) => {
   if (event.target.id === "release") load($("release").value);
   else render();
@@ -553,4 +495,3 @@ $("filters").addEventListener("reset", (event) => {
   render();
 });
 $("show-observations").addEventListener("change", render);
-load($("release").value);

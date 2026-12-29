@@ -48,6 +48,121 @@ def check_page(context, origin, layout, temp, screenshots):
     page.on("request", lambda request: foreign.append(request.url)
             if urlsplit(request.url).netloc != urlsplit(origin).netloc else None)
     page.goto(origin + "excel_to_act/", wait_until="networkidle")
+    expect(page.get_by_role("heading", name="Excel 转换与计算排行榜")).to_be_visible()
+    expect(page.get_by_role("table")).to_have_count(1)
+    expect(page.locator("#language")).to_have_count(1)
+    board = page.locator("#scores tbody tr")
+    expect(board).to_have_count(12)
+    assert [name.splitlines()[0] for name in board.locator("th").all_inner_texts()] == [
+        "excel_to_act · Python", "Formualizer", "Pycel", "formulas", "Excel Grapher", "Modelwright",
+        "Codcel CLI", "xl_translator", "excel_to_act · Rust", "Abacus AFC", "excel_to_code", "excel2py",
+    ]
+    expect(board.locator("td:nth-child(3)")).to_have_text([
+        "71.30", "64.77", "54.77", "51.92", "46.73", "40.01", "38.47", "36.46", "21.74", "12.67", "7.92", "0.00",
+    ])
+    expect(board.first).to_contain_text("18 / 23")
+    expect(board.locator("td:nth-child(12) small")).to_have_text([
+        "Python · 2 步", "Python / Rust · 3 步", "Python · 2 步", "Python · 4 步", "Python · 3 步",
+        "Python · 6 步", "Rust · 3 步", "Python · 5 步", "Rust · 4 步", "Java · 4 步", "Ruby · 3 步", "Python · AttributeError",
+    ])
+    expect(board.locator("td:nth-child(7) small")).to_have_text([
+        "18 / 23", "自建适配 · 16 / 23", "13 / 23", "14 / 23", "12 / 23", "10 / 23",
+        "9 / 23", "9 / 23", "固定输入 · 5 / 23", "3 / 23", "2 / 23", "启动失败 · 0 / 23",
+    ])
+    expect(page.locator('#scores button[value="time"]')).to_have_text("复算耗时")
+    for i, reason in [(1, "NoFormulas"), (3, "timeout"), (9, "NullPointerException"), (11, "ExcelToPy.inputs")]:
+        board.nth(i).locator("td:nth-child(7) button").click()
+        expect(page.locator("#failure-title")).to_contain_text("独立运行未通过")
+        expect(page.locator("#failed-files")).to_contain_text(reason)
+        page.keyboard.press("Escape")
+    expect(page.locator("#basis")).to_contain_text("不读取原 Excel 文件")
+    expect(page.locator("#calls")).to_contain_text("通过 Python 接口调用 Rust 内核")
+    expect(page.locator("#scope")).to_contain_text("23 份合成工作簿等权")
+    board.first.locator("td:last-child button").click()
+    expect(page.locator("#failed-files")).to_contain_text("features.xlsx · 23 / 23 · 缺 2 个参考值")
+    page.keyboard.press("Escape")
+    expect(board.last).to_contain_text("启动失败")
+    board.last.locator("td:last-child button").click()
+    expect(page.locator("#failed-files li")).to_have_count(23)
+    expect(page.locator("#failed-files")).to_contain_text("AttributeError")
+    page.get_by_role("button", name="关闭").click()
+    board.nth(3).locator("td:last-child button").click()
+    expect(page.locator("#failed-files")).to_contain_text("shared_formula_loading.xlsx")
+    page.keyboard.press("Escape")
+    expect(page.locator("#scope")).to_contain_text("未调用 AI")
+    expect(page.locator("#basis")).to_contain_text("单份中位数")
+    assert page.locator("body").evaluate("(body) => body.scrollWidth === innerWidth")
+    initial = transfer(page)
+    page.locator('#views button[value="batch"]').click()
+    expect(board).to_have_count(14)
+    expect(board.filter(has_text="lifelib · modelx")).to_contain_text("75 万项全对")
+    for language in ("Rust", "Python"):
+        row = board.filter(has_text=f"excel_to_act · {language}")
+        expect(row).to_contain_text("独立转换")
+        expect(row).to_contain_text("75 万项全对")
+        expect(row).to_contain_text("MiB")
+    expect(board.filter(has_text="MiB")).to_have_count(7)
+    expect(board.filter(has_text="原生 · Windows")).to_have_count(2)
+    expect(board.filter(has_text="12 进程")).to_have_count(6)
+    expect(board.filter(has_text="formulas")).to_contain_text("超时前峰值")
+    expect(board.filter(has_text="Excel Grapher")).to_contain_text("MOD")
+    expect(page.locator("#batch-note")).to_be_visible()
+    page.get_by_role("button", name="English").click()
+    expect(board.filter(has_text="Microsoft Excel")).to_contain_text("750,000 matched")
+    expect(board.filter(has_text="excel_to_act · Python")).to_contain_text("Standalone")
+    page.locator('#speed-head button[value="batchRam"]').click()
+    ram = [float(text.split()[0]) for text in board.locator('td:nth-child(5)').all_inner_texts()[:7]]
+    assert ram == sorted(ram) and ram[0] > 0
+    page.locator('#speed-head button[value="batch"]').click()
+    page.locator('#speed-head button[value="batch"]').click()
+    expect(board.first.locator("td").first).to_have_text("7")
+    expect(board.last.locator("td").first).to_have_text("—")
+    page.locator('#views button[value="score"]').click()
+    expect(board).to_have_count(12)
+    page.get_by_role("button", name="中文").click()
+    page.locator('#scores button[value="pass"]').click()
+    expect(board.locator("td:first-child")).to_have_text(["1", "1", "3", "4", "5", "6", "7", "7", "9", "10", "11", "12"])
+    page.locator('#scores button[value="accuracy"]').click()
+    expect(board.first).to_contain_text("91.94%")
+    page.get_by_role("button", name="English").click()
+    expect(board.first).to_contain_text("excel_to_act")
+    expect(board.first).to_contain_text("2 steps")
+    for key, winner in [("conversion", "excel_to_code"), ("ram", "excel_to_act · Rust")]:
+        page.locator(f'#scores button[value="{key}"]').click()
+        expect(board.first).to_contain_text(winner)
+        expect(board.last.locator("td").first).to_have_text("—")
+    page.locator('#scores button[value="time"]').click()
+    expect(board.first).to_contain_text("0.16 µs")
+    expect(board.last.locator("td").first).to_have_text("—")
+    page.locator('#scores button[value="time"]').click()
+    expect(board.first).to_contain_text("1.05 ms")
+    expect(board.last.locator("td").first).to_have_text("—")
+    for toggle in page.locator("#board summary").all():
+        toggle.click()
+    expect(page.locator("#workbooks li")).to_have_count(23)
+    expect(page.locator("#workbooks")).not_to_contain_text("encrypted.xlsx")
+    expect(page.locator("#score-note")).to_contain_text("1/23")
+    expect(page.locator('#scores button[value="accuracy"]')).to_have_text("Avg. accuracy")
+    expect(page.locator("#calls")).to_contain_text("evaluate_all")
+    expect(page.locator("#calls code")).to_have_count(12)
+    expect(page.locator("#basis")).to_contain_text("without the original workbook")
+    expect(page.locator("#scores .untested")).to_have_count(0)
+    expect(page.locator("#matched")).to_contain_text("Python 89.19 µs · Rust 0.16 µs")
+    expect(page.locator("#python-results")).to_contain_text("5.27 ms")
+    expect(page.locator("#rust-results")).to_contain_text("5/23")
+    expect(page.locator("#analysis-results")).to_contain_text("19/23")
+    assert not re.search(r"[一-鿿]", page.locator("main").inner_text())
+    assert transfer(page)["bytes"] == initial["bytes"]
+    page.goto(origin + "excel_to_act/?lang=en", wait_until="networkidle")
+    expect(page.get_by_role("heading", name="Excel conversion and calculation leaderboard")).to_be_visible()
+    repeat = transfer(page)
+    assert initial["network"] >= 4 and repeat["network"] < initial["network"]
+    assert 0 < initial["bytes"] < 80_000 and repeat["bytes"] < initial["bytes"]
+    print(json.dumps({"layout": layout, "initial": initial, "repeat": repeat}, ensure_ascii=False))
+    if screenshots:
+        page.screenshot(path=screenshots / f"{layout}-leaderboard.png", full_page=True)
+    page.get_by_role("button", name="中文").click()
+    page.locator("#explore").click()
     expect(page.get_by_role("heading", name="Excel 转换与性能实测")).to_be_visible()
     expect(page.get_by_label("数据版本")).to_have_value(build.DEFAULT_RELEASE)
     rank = page.locator(".rank-item")
@@ -128,10 +243,6 @@ def check_page(context, origin, layout, temp, screenshots):
     expect(rank.first).to_contain_text("formulas")
     expect(rank.first).to_contain_text("7.085 ms")
     expect(rank.first).to_contain_text("1.414×")
-    repeat = transfer(page)
-    assert initial["network"] >= 4 and repeat["network"] < initial["network"]
-    assert 0 < initial["bytes"] < 80_000 and repeat["bytes"] < initial["bytes"]
-    print(json.dumps({"layout": layout, "initial": initial, "repeat": repeat}, ensure_ascii=False))
     assert page.locator("body").evaluate("(body) => body.scrollWidth === innerWidth")
     if screenshots:
         page.screenshot(path=screenshots / f"worker-{layout}.png", full_page=True)
@@ -193,10 +304,10 @@ def check_page(context, origin, layout, temp, screenshots):
     if screenshots:
         page.get_by_role("button", name="清空筛选").click()
         page.screenshot(path=screenshots / f"worker-{layout}-lifelib.png", full_page=True)
-    page.goto(origin + f"excel_to_act/?release={build.AFTER_108_RELEASE}&group=synthetic24", wait_until="networkidle")
+    page.goto(origin + f"excel_to_act/?release={build.AFTER_108_RELEASE}&group=synthetic24&view=details", wait_until="networkidle")
     expect(page.locator("#comparison-quality")).to_contain_text("14,950 / 16,475 → 15,879 / 16,475")
     expect(page.locator("#comparison-timing-scope")).to_contain_text("11 份、65 格")
-    page.goto(origin + f"excel_to_act/?release={build.SYNTHETIC_RELEASE}&group=synthetic24", wait_until="networkidle")
+    page.goto(origin + f"excel_to_act/?release={build.SYNTHETIC_RELEASE}&group=synthetic24&view=details", wait_until="networkidle")
     expect(page.get_by_label("数据版本")).to_have_value(build.SYNTHETIC_RELEASE)
     expect(comparison).to_be_hidden()
     expect(rank).to_have_count(4)
@@ -204,6 +315,9 @@ def check_page(context, origin, layout, temp, screenshots):
         "href", f"datasets/{build.SYNTHETIC_RELEASE}/samples24-measurements.json"
     )
     page.goto(origin + f"excel_to_act/?lang=en&release={build.SYNTHETIC_RELEASE}&group=synthetic24")
+    expect(page.locator("#basis")).to_contain_text("11 files")
+    expect(page.locator("#tested")).to_contain_text(build.SYNTHETIC_RELEASE)
+    page.locator("#explore").click()
     expect(page.get_by_label("Data release")).to_have_value(build.SYNTHETIC_RELEASE)
     expect(page.locator("#ranking-context")).to_contain_text("11 files passed by all")
     page.get_by_role("button", name="English").click()

@@ -19,6 +19,106 @@ finally:
 
 
 class PagesBuildTests(unittest.TestCase):
+    def test_expanded_leaderboard(self):
+        files = build.site_files(build.ROOT)
+        group, = json.loads(files["leaderboard.json"])["groups"]
+        raw = json.loads(files["measurements.json"])
+        self.assertEqual(len(group["rows"]), 12)
+        self.assertEqual([s["name"] for s in group["details"]], [s["name"] for s in raw["samples"]])
+        self.assertTrue(all(s["checked"] > 0 for s in raw["samples"]))
+        common = [s for s in group["details"] if s["common"]]
+        self.assertEqual((len(common), sum(s["targets"] for s in common)), (9, 47))
+        self.assertEqual(sum(bool(r["metrics"]) for r in group["rows"]), 11)
+        for row in group["rows"]:
+            runs = [s["engines"][row["name"]] for s in raw["samples"]]
+            self.assertEqual(len(runs), 23)
+            valid = []
+            score = 0
+            for sample, run in zip(raw["samples"], runs):
+                score += 30 * (run.get("correct") == sample["targets"])
+                score += 30 * run.get("correct", 0) / sample["checked"]
+                perf = run["performance"]
+                if perf.get("correct") != sample["targets"]:
+                    self.assertNotIn("speed_points", perf)
+                    self.assertNotIn("memory_points", perf)
+                    self.assertTrue(perf.get("reason") or "correct" in perf)
+                    continue
+                valid.append(perf)
+                peers = [e["performance"] for e in sample["engines"].values()
+                         if e["performance"].get("correct") == sample["targets"]]
+                best = min(median(r["run_ns"][1:]) for r in peers)
+                score += 20 + 15 * best / median(perf["run_ns"][1:])
+                score += 5 * min(r["peak_mib"] for r in peers) / perf["peak_mib"]
+            self.assertAlmostEqual(row["score"], score / 23)
+            self.assertEqual(row["code"]["standalone"], len(valid))
+            if valid:
+                self.assertEqual(row["metrics"], {
+                    "conversion": median(r["convert_ms"] for r in valid),
+                    "time": median(median(r["run_ns"][1:]) for r in valid) / 1000,
+                    "ram": max(r["peak_mib"] for r in valid),
+                })
+            rates = [r.get("correct", 0) / s["checked"] for r, s in zip(runs, raw["samples"])]
+            self.assertAlmostEqual(row["accuracy"]["mean_accuracy"], sum(rates) / 23)
+            self.assertEqual(row["accuracy"]["total"], 23)
+            self.assertEqual(row["accuracy"]["formula_total"], 16475)
+            self.assertEqual(row["accuracy"]["formula_pass"], sum(r.get("correct", 0) for r in runs))
+        rows = {r["name"]: r for r in group["rows"]}
+        self.assertEqual(rows["rust"]["code"]["standalone"], 5)
+        self.assertEqual(rows["excel_grapher"]["code"]["standalone"], 12)
+        self.assertEqual(rows["codcel"]["code"], {"edit": 8, "standalone": 9})
+        self.assertEqual(rows["excel2py"]["accuracy"]["pass"], 0)
+        self.assertFalse(rows["excel2py"]["metrics"])
+        for name, passes in {"formualizer": 16, "pycel": 13, "formulas": 14, "afc": 3, "excel2py": 0}.items():
+            self.assertEqual(rows[name]["code"]["standalone"], passes)
+            runs = [s["engines"][name] for s in raw["samples"]]
+            self.assertTrue(all("export_correct" in r or r.get("export_error") for r in runs))
+            self.assertEqual(sum(r["export"] for r in runs), passes)
+        self.assertEqual(group["trials"], {
+            "matched": {"files": 5, "project": 89.187, "rust": 0.159},
+            "graphs": 19, "previous_ms": 28.08, "common_model_ms": 5.27, "all_ms": 632.05, "passed": 18,
+            "reload_ms": 482.94, "model_ms": 184.37, "rust_count": 5,
+            "rust_ms": 4.65, "python_ms": 241.71, "build_s": 9.83,
+        })
+        for sample in raw["samples"]:
+            project = sample["engines"]["project"]
+            if "error" not in project["rust_trial"]:
+                self.assertEqual(project["rust_trial"]["correct"], sample["targets"])
+            if not project["local_analysis"]["graphs"]:
+                self.assertIn("error", project["local_analysis"])
+
+    def test_lifelib_speed_requires_the_entire_batch(self):
+        files = build.site_files(build.ROOT)
+        group, = json.loads(files["leaderboard.json"])["groups"]
+        data = json.loads(files["measurements.json"])
+        batch = data["life10k"]
+        self.assertEqual(set(group["life"]), set(data["versions"]) | {"excel", "lifelib"})
+        self.assertEqual(set(data["versions"]), {r["name"] for r in data["ranking"]})
+        self.assertEqual(batch["policies"] * batch["scenarios"] * batch["fields"], 750000)
+        for case in batch["excel"]["scenarios"]:
+            self.assertEqual((case["checked_values"], case["outside_tolerance"], case["nonfinite"]),
+                             (250000, 0, 0))
+        engines = batch["engines"]
+        passed = {k for k, v in group["life"].items() if "seconds" in v}
+        self.assertEqual(passed, {"project", "rust", "formualizer", "pycel", "codcel", "lifelib", "excel"})
+        self.assertGreater(group["life"]["formulas"]["partial_peak_mib"], 0)
+        self.assertNotIn("peak_mib", group["life"]["formulas"])
+        for name in passed:
+            native = name in ("excel", "lifelib")
+            self.assertEqual(engines[name]["standalone"], not native)
+            self.assertEqual(engines[name]["workers"], 1 if native else 12)
+            self.assertEqual(len(engines[name]["peaks_mib"]), 6)
+            self.assertFalse(group["life"][name].get("direct"))
+            self.assertEqual(group["life"][name]["peak_mib"], max(engines[name]["peaks_mib"]))
+            self.assertEqual(group["life"][name]["seconds"], median(engines[name]["samples_s"][1:]))
+        for name, changes in [("codcel", {"workers": 1}), ("pycel", {"peaks_mib": [1]}),
+                              ("excel", {"peak_mib": 0}), ("afc", {"peak_mib": 1})]:
+            with patch.dict(engines[name], changes), self.assertRaises(build.PublishError):
+                build.life_results(batch, data["versions"])
+        for field, bad in [("checked", 749999), ("maximum", 0.00001), ("seconds", 0),
+                           ("peak_mib", 0), ("standalone", False)]:
+            with patch.dict(engines["project"], {field: bad}), self.assertRaises(build.PublishError):
+                build.life_results(batch, data["versions"])
+
     def test_scope_and_exact_values(self):
         files = build.site_files(build.ROOT)
         data = json.loads(files[f"datasets/{build.RELEASE}/benchmarks.json"])
