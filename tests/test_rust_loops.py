@@ -31,10 +31,10 @@ def generate(directory, book, targets, **options):
     return (directory / "rust/src/main.rs").read_text(encoding="utf-8").split("fn run_0()", 1)[1].split("const TARGETS")[0]
 
 
-def execute(directory, expected):
+def execute(directory, expected, *cargo_flags):
     if not shutil.which("cargo"):
         pytest.skip("Requires Cargo to build the generated standalone model")
-    output = subprocess.check_output(["cargo", "run", "--locked", "--quiet", "--", "requests/0.json"],
+    output = subprocess.check_output(["cargo", "run", "--locked", "--quiet", *cargo_flags, "--", "requests/0.json"],
                                      cwd=directory / "rust")
     actual = json.loads(output)["targets"]
     assert actual == expected
@@ -54,7 +54,11 @@ def test_copied_projection_has_one_computation_and_one_loop(tmp_path, years):
     assert f"for i in 0..{years} " in source
     assert "let mut values = vec![" in source
     assert "if " not in source and "match " not in source
-    execute(tmp_path, expected)
+    project = tmp_path / "rust"
+    runtime = (project / "src/main.rs").read_text(encoding="utf-8")
+    assert "fn concatenate(" not in runtime and "fn reference_sumproduct(" not in runtime
+    assert "[features]" not in (project / "Cargo.toml").read_text(encoding="utf-8")
+    execute(tmp_path, expected, "--all-features")
 
 
 def test_snapshot_projection_runs_all_104_periods(tmp_path):

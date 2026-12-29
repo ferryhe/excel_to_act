@@ -67,7 +67,7 @@ def test_scans_all_branches_and_keeps_denominators_separate(book, monkeypatch):
     assert usage["array", "constant"]["count"] == 1
     gaps = {(row["backend"], row["code"], row["operation"]): row for row in report["gaps"]}
     assert gaps["python_modular", "unsupported_operation", "MORE"]["examples"] == ["Model!D1"]
-    assert "Model!D2" in gaps["rust_generic", "unsupported_type", "reference"]["examples"]
+    assert capability_report(book, targets=["Model!D2"])["backends"]["rust_generic"]["selected_targets"]["supported"] == 1
     assert gaps["rust_generic", "unsupported_shape", "SUM"]["examples"] == ["Model!D12"]
     assert gaps["all", "external_reference", "reference"]["examples"] == ["Model!D6"]
     assert gaps["all", "missing_input", "reference"]["examples"] == ["Model!D5"]

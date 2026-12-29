@@ -9,7 +9,9 @@ from openpyxl.utils.cell import coordinate_to_tuple
 
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.steps.step3.calculation import ExcelError
-from excel_to_act.steps.step3.operators import FINITE_BINARY, FINITE_UNARY, finite_scalar_call, reference_sum
+from excel_to_act.steps.step3.operators import (
+    FINITE_BINARY, FINITE_UNARY, finite_scalar_call, materializes_scalar_formula, reference_sum, reference_sumproduct,
+)
 from excel_to_act.steps.step4.exact_case_schedule import checked_cell_order, range_cells, scalar_bindings, scheduled_cells
 from excel_to_act.steps.step4.modular_compiler import _address_key, _ast_skeleton
 
@@ -19,7 +21,7 @@ def _string(value):
                          '\\' + char if char in '\\"' else char for char in value) + '"'
 
 
-def _literal(value):
+def _literal(value, features=None):
     if value is None:
         return 'Blank'
     if isinstance(value, bool):
@@ -30,30 +32,47 @@ def _literal(value):
         return f'Error({_string(value.code)})'
     if isinstance(value, dict) and value.keys() == {'excel_error'}:
         return f'Error({_string(value["excel_error"])})'
-    raise ValueError('the CPU subset requires a finite number, boolean, blank or Excel error')
+    if isinstance(value, str):
+        if features is not None:
+            features.add('text')
+        return f'Text(Rc::from({_string(value)}))'
+    raise ValueError('the CPU subset requires a finite number, boolean, text, blank or Excel error')
 
 
-def _expression(node, read, name):
+def _expression(node, read, name, features=None):
     kind, *args = node
     if kind == 'literal':
-        return _literal(args[0])
+        return _literal(args[0], features)
     if kind == 'name':
         return name(args[0])
     if kind == 'reference' and args[0].single:
         return read(_address_key(args[0].address))
     if kind == 'unary' and args[0] in FINITE_UNARY:
-        return f'unary({_string(args[0])}, {_expression(args[1], read, name)})'
+        return f'unary({_string(args[0])}, {_expression(args[1], read, name, features)})'
     if kind == 'binary' and args[0] in FINITE_BINARY:
         op, left, right = args
-        return f'binary({_string(op)}, {_expression(left, read, name)}, {_expression(right, read, name)})'
+        operands = ', '.join(_expression(child, read, name, features) for child in (left, right))
+        if op == '&':
+            if features is not None:
+                features.add('text')
+            return f'concatenate({operands})'
+        helper = 'comparison' if op in {'=', '<>', '<', '<=', '>', '>='} else 'binary'
+        return f'{helper}({_string(op)}, {operands})'
+    if kind == 'call' and (product := reference_sumproduct(*args[:2])):
+        if features is not None:
+            features.add('sumproduct')
+        refs, pairs = product
+        rectangles = ['&[' + ', '.join(map(read, range_cells(ref, vector_only=False))) + ']' for ref in refs]
+        size = 'None' if pairs is None else f'Some({pairs})'
+        return f'reference_sumproduct({size}, {", ".join(rectangles)})'
     if kind == 'call' and finite_scalar_call(*args[:2]):
         op, children = args[:2]
         if op == 'MOD':
-            left, right = (_expression(child, read, name) for child in children)
+            left, right = (_expression(child, read, name, features) for child in children)
             return f'binary("MOD", {left}, {right})'
         if ref := reference_sum(op, children):
             return 'sum(&[' + ', '.join(map(read, range_cells(ref))) + '])'
-        first, second, *rest = [_expression(child, read, name) for child in children]
+        first, second, *rest = [_expression(child, read, name, features) for child in children]
         if op == 'IF':
             no = rest[0] if rest else 'Boolean(false)'
             return f'match truth({first}) {{ Ok(true) => {second}, Ok(false) => {no}, Err(e) => e }}'
@@ -157,7 +176,7 @@ def _grouped_source(steps, cells, raw, targets, programs, expression, source_lit
     lines = [
         '    const ADDRESSES: &[&str] = &[' + ', '.join(map(_string, ordered)) + '];',
         '    fn load(values: &[Option<Value>], index: usize) -> Result<Value, String> {',
-        '        values[index].map_or_else(|| missing(ADDRESSES[index]), Ok)',
+        '        slot_value!(values[index]).map_or_else(|| missing(ADDRESSES[index]), Ok)',
         '    }',
         f'    let mut values = {storage}[' + ', '.join(data) + '];',
     ]
@@ -215,15 +234,15 @@ def _grouped_source(steps, cells, raw, targets, programs, expression, source_lit
     return lines
 
 
-def _case_source(plan, layout, case, programs, number, *, report=None):
+def _case_source(plan, layout, case, programs, number, *, report=None, features=None):
     steps = case['metadata'].get('calculation_steps')
     cells, slots = _scheduled_cells(plan, case['metadata']['formula_cells'], case['trace']['edges'], steps)
     raw = {_address_key(record['address']): (record['address'], record['value']) for record in case['trace']['cells']
            if record['role'] == 'source_value'}
 
-    def source_literal(address, value):
+    def source_literal(address, value, *, validation_only=False):
         try:
-            return _literal(value)
+            return _literal(value, None if validation_only else features)
         except (ValueError, TypeError, OverflowError) as exc:
             raise ValueError(f'Case {case["id"]}, source {address}: {exc}') from exc
 
@@ -231,7 +250,8 @@ def _case_source(plan, layout, case, programs, number, *, report=None):
         qualified = item['qualified_address']
         address = _address_key(qualified)
         value = item['value']
-        if address in raw and source_literal(*raw[address]) != source_literal(qualified, value):
+        if address in raw and (source_literal(*raw[address], validation_only=True)
+                               != source_literal(qualified, value, validation_only=True)):
             raise ValueError(f'Case {case["id"]}, source {qualified}: approved raw input differs from the case trace')
         raw[address] = (qualified, value)
     bindings = scalar_bindings(layout, case['metadata'], cells)
@@ -257,7 +277,11 @@ def _case_source(plan, layout, case, programs, number, *, report=None):
 
         owner, address = cell['variable_id'], cell['address']
         try:
-            return _expression(programs[address], read, named)
+            program = programs[address]
+            value = _expression(program, read, named, features)
+            if materializes_scalar_formula(program, lambda _: True):
+                return f'materialize_scalar({value})'
+            return value
         except (ValueError, KeyError) as exc:
             raise ValueError(f'{owner} at {address}: {exc}') from exc
 
@@ -291,9 +315,10 @@ def write_project(project, plan, layout, cases, programs):
     """Hash-bound request files select inputs and formula coordinates, never results."""
     sources = []
     report = []
+    features = set()
     for i, case in enumerate(cases):
         try:
-            sources.append(_case_source(plan, layout, case, programs, i, report=report))
+            sources.append(_case_source(plan, layout, case, programs, i, report=report, features=features))
         except (KeyError, ValueError) as exc:
             raise ValueError(f'Case {case["id"]}: {exc}') from exc
     project.mkdir(parents=True)
@@ -317,7 +342,10 @@ def write_project(project, plan, layout, cases, programs):
                 'fn approved(request: &Json) -> Result<(&\'static str, Vec<Value>), String> {',
                 *dispatch, '    Err("Request values do not match an approved frozen case.".into())', '}']
     template = Path(__file__).with_name('rust_runtime.rs').read_text(encoding='utf-8')
-    (project / 'src/main.rs').write_text(template + mod_source() + '\n'.join(sources) + '\n',
+    template = template.replace('/* text */ any()', 'all()' if 'text' in features else 'any()')
+    optional = ''.join(Path(__file__).with_name(f'rust_{feature}.rs').read_text(encoding='utf-8')
+                       for feature in sorted(features))
+    (project / 'src/main.rs').write_text(template + mod_source() + optional + '\n'.join(sources) + '\n',
                                          encoding='utf-8', newline='\n')
     return {path.relative_to(project).as_posix(): workflow.hash_file(path)
             for path in sorted(project.rglob('*')) if path.is_file()}

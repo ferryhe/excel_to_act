@@ -259,7 +259,8 @@ class FormulaEvaluator:
     """Evaluate only cells reached from a requested formula, without loading caches."""
 
     def __init__(self, workbook_path: Path,
-                 external_overrides: dict[str, dict[str, Any]] | None = None, *, track_branch_sites=False):
+                 external_overrides: dict[str, dict[str, Any]] | None = None, *,
+                 track_branch_sites=False, legacy_calculation=False):
         self.workbook_path = workbook_path.resolve()
         try:
             self.workbook = load_formula_workbook(self.workbook_path, date_serials=True, keep_origins=True)
@@ -276,6 +277,7 @@ class FormulaEvaluator:
         self.edges: dict[tuple[str, str], dict[str, Any]] = {}
         self.branches: list[dict[str, Any]] = []
         self._branch_sites = {} if track_branch_sites else None
+        self.legacy_calculation = legacy_calculation
         self.lookups: list[dict[str, Any]] = []
         self.names: dict[str, dict[str, Any]] = {}
         self.dynamic_ranges: list[dict[str, Any]] = []
@@ -424,7 +426,7 @@ class FormulaEvaluator:
         previous_address = self._active_address
         self._active_address = address
         try:
-            result = self.evaluate_formula(formula, sheet, address)
+            result = self.evaluate_formula(formula, sheet, address, worksheet_scalar=array is None)
             if array is not None and isinstance(result, list):
                 self.array_results[key] = result
                 result = result[row - array["min_row"]][col - array["min_col"]]
@@ -455,7 +457,7 @@ class FormulaEvaluator:
                 None if reference is EMPTY_TABLE_COLUMN else qualified_range(reference))
         return reference
 
-    def evaluate_formula(self, formula: str, sheet: str, owner: str) -> Any:
+    def evaluate_formula(self, formula: str, sheet: str, owner: str, *, worksheet_scalar=False) -> Any:
         previous = self._branch_sites
         has_table_syntax = "[" in formula
         try:
@@ -476,7 +478,15 @@ class FormulaEvaluator:
                 scalar = self._scalar(value)
                 return 0 if scalar is None else scalar
             result = self._scalar(value) if isinstance(value, CellRange) else value
-            return 0 if result is None and (isinstance(value, OffsetRange) or tree[:2] == ("call", "IF")) else result
+            if result is None:
+                if isinstance(value, OffsetRange) or tree[:2] == ("call", "IF"):
+                    return 0
+                if worksheet_scalar and not self.legacy_calculation:
+                    from excel_to_act.steps.step3.operators import materializes_scalar_formula
+
+                    if materializes_scalar_formula(tree, lambda _: isinstance(value, CellRange) and value.single):
+                        return 0
+            return result
         finally:
             self._branch_sites = previous
 
@@ -886,8 +896,15 @@ class FormulaEvaluator:
                 return 0.0
             return min(numbers) if name == "MIN" else max(numbers)
         if name == "SUMPRODUCT":
+            from excel_to_act.steps.step3.operators import reference_sumproduct
+            from excel_to_act.steps.step4.modular_runtime import reference_sumproduct_values
+
             values = self._aggregate_arguments(args, sheet, owner, name)
             arrays = [self._matrix(value) for value in values]
+            if not self.legacy_calculation and (product := reference_sumproduct(name, args)):
+                _, pairs = product
+                vectors = [[item for row in array for item in row] for array in arrays]
+                return reference_sumproduct_values(pairs, vectors, ExcelError)
             if not arrays:
                 return 0.0
             if error := next((value for value in values if isinstance(value, ExcelError)), None):
@@ -1242,7 +1259,8 @@ def _excel_compare(left: Any, right: Any) -> int:
     return (left_value > right_value) - (left_value < right_value)
 
 
-def _binary(operator: str, left: Any, right: Any, *, aggregate_operand: bool = False, epoch=None) -> Any:
+def _binary(operator: str, left: Any, right: Any, *, aggregate_operand: bool = False, epoch=None,
+            legacy_concat=False) -> Any:
     if epoch is not None and (
             (isinstance(left, str) and _ISO_DATE_PREFIX.match(left))
             or (isinstance(right, str) and _ISO_DATE_PREFIX.match(right))):
@@ -1257,7 +1275,11 @@ def _binary(operator: str, left: Any, right: Any, *, aggregate_operand: bool = F
     if isinstance(right, ExcelError):
         return right
     if operator == "&":
-        return ("" if left is None else str(left)) + ("" if right is None else str(right))
+        if legacy_concat:
+            return ("" if left is None else str(left)) + ("" if right is None else str(right))
+        from excel_to_act.steps.step4.modular_runtime import _excel_text
+
+        return _excel_text(left) + _excel_text(right)
     if operator in {"=", "<>", "<", ">", "<=", ">="}:
         from excel_to_act.steps.step4.modular_runtime import array_compare
 
@@ -1305,14 +1327,15 @@ def _array_binary(operator: str, left: Any, right: Any, evaluator: FormulaEvalua
     comparison = operator in {"=", "<>", "<", ">", "<=", ">="}
     array_comparison = comparison and (left_multi or right_multi or aggregate_operand == "SUMPRODUCT")
     epoch = evaluator.workbook.epoch if operator in {"+", "-"} else None
+    legacy_concat = operator == "&" and evaluator.legacy_calculation
     if not left_multi and not right_multi and not array_comparison:
         return _binary(operator, evaluator._scalar(left), evaluator._scalar(right),
-                       aggregate_operand=bool(aggregate_operand), epoch=epoch)
+                       aggregate_operand=bool(aggregate_operand), epoch=epoch, legacy_concat=legacy_concat)
 
     from excel_to_act.steps.step4.modular_runtime import array_binary_values, array_compare
 
     apply = (partial(array_compare, error_type=ExcelError, epoch=evaluator.workbook.epoch) if array_comparison
-             else partial(_binary, aggregate_operand=bool(aggregate_operand), epoch=epoch))
+             else partial(_binary, aggregate_operand=bool(aggregate_operand), epoch=epoch, legacy_concat=legacy_concat))
     if not left_multi and not right_multi:
         return apply(operator, evaluator._scalar(left), evaluator._scalar(right))
     return array_binary_values(operator, evaluator._matrix(left), evaluator._matrix(right), apply, ExcelError)

@@ -84,7 +84,7 @@ def _read_result(text, case_id, targets):
     values = result['targets']
 
     def valid(value):
-        return (value is None or isinstance(value, bool)
+        return (value is None or isinstance(value, (bool, str))
                 or type(value) in (int, float) and math.isfinite(value)
                 or isinstance(value, dict) and value.keys() == {'excel_error'}
                 and isinstance(value['excel_error'], str))

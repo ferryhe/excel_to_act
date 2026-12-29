@@ -19,7 +19,7 @@ _FUNCTIONS = {name: op for op, name in CALLS.items()}
 ERROR_HANDLERS = frozenset({"IFERROR", "IFNA"})
 LAZY_CALLS = ERROR_HANDLERS | {"IF"}
 FINITE_UNARY = frozenset({"+", "-", "%"})
-FINITE_BINARY = frozenset({"+", "-", "*", "/", "=", "<>", "<", "<=", ">", ">="})
+FINITE_BINARY = frozenset({"+", "-", "*", "/", "&", "=", "<>", "<", "<=", ">", ">="})
 
 
 def valid_call_arguments(name, count):
@@ -37,9 +37,36 @@ def reference_sum(name, args):
     return None
 
 
+def reference_sumproduct(name, args):
+    """Plan direct rectangles after structured table columns have been resolved.
+
+    Single-cell errors (including blanks) precede errors in larger ranges.
+    Each pass follows argument order, before shape validation and row-ordered reduction.
+    """
+    if name == "SUMPRODUCT" and len(args) == 2 and all(arg[0] == "reference" for arg in args):
+        refs = tuple(arg[1] for arg in args)
+        shapes = tuple((ref.max_row - ref.min_row + 1, ref.max_col - ref.min_col + 1) for ref in refs)
+        pairs = math.prod(shapes[0]) if shapes[0] == shapes[1] else None
+        return refs, pairs
+    return None
+
+
 def finite_scalar_call(name, args):
     return reference_sum(name, args) is not None or (
         (name == "MOD" or name in LAZY_CALLS) and valid_call_arguments(name, len(args)))
+
+
+def materializes_scalar_formula(node, scalar_name=None):
+    kind = node[0]
+    if kind == "reference":
+        return node[1].single
+    if kind == "name":
+        return scalar_name is not None and scalar_name(node[1])
+    if kind == "call":
+        name = node[1].removeprefix("_XLFN.")
+        return name == "IF" or (name in ERROR_HANDLERS and
+                               any(materializes_scalar_formula(arg, scalar_name) for arg in node[2]))
+    return False
 
 
 def formula_program(expression: str, origin: str, *, projection: bool, table_columns=None, resolve_table=None) -> dict:

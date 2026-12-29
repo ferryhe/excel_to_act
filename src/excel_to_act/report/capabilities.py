@@ -20,7 +20,7 @@ from excel_to_act.references import (
 from excel_to_act.schemas.step3_ontology import TEXT_ARITY
 from excel_to_act.steps.step3.calculation import CalculationBlocked, ExcelError, _Parser
 from excel_to_act.steps.step3.operators import (
-    FINITE_BINARY, FINITE_UNARY, finite_scalar_call, reference_sum, valid_call_arguments,
+    FINITE_BINARY, FINITE_UNARY, finite_scalar_call, reference_sum, reference_sumproduct, valid_call_arguments,
 )
 from excel_to_act.steps.step3.workflow import _scc
 from excel_to_act.steps.step4.exact_case_schedule import is_vector
@@ -30,7 +30,7 @@ from excel_to_act.steps.step4.modular_compiler import _CALLS, CONDITIONAL_AGGREG
 
 _LIMITS = {
     "python_modular": "Requires a reviewed design, source bindings, a calculation schedule and approved cases.",
-    "rust_generic": "Requires an approved finite case schedule, bound scalar outputs and finite numeric, logical, blank or Excel error values.",
+    "rust_generic": "Requires an approved finite case schedule and bound scalar outputs. Supports numeric, logical, text, blank and Excel error values, scalar concatenation and SUMPRODUCT of two direct rectangles including table columns. No text-to-number coercion.",
     "python_selector": "Requires a bounded integer selector used by the selected outputs, static numeric tables and finite numeric results.",
     "rust_selector": "Requires a bounded integer selector used by the selected outputs, static numeric tables and finite numeric results.",
     "cuda_device": "Requires FP64, one to eight scalar reads per formula, at least two approved cases with the same active coordinates, and an approved GPU partition. Recurrences must stay on CPU.",
@@ -42,7 +42,7 @@ _BACKENDS = tuple(_LIMITS)[:-1]
 _SELECTORS = (_SELECT_PY, _SELECT_RS)
 _STATUSES = ("supported", "unverified", "unsupported")
 _COMPARISONS = {"=", "<>", "<", ">", "<=", ">="}
-_SCALAR_RUST = {"number", "logical", "blank", "error"}
+_SCALAR_RUST = {"number", "logical", "text", "blank", "error"}
 _EXTERNAL = re.compile(r"^[^!]*\[[^\]]+\][^!]*!")
 _PARSE_ERRORS = (CalculationBlocked, ValueError, IndexError, OverflowError, RecursionError)
 _SPILL_SUFFIX = "[__excel_to_act_spill__]"
@@ -378,7 +378,8 @@ class _Scan:
                     gap((_PY,), "unknown_text_version", op, "Workbook text compatibility version is unsupported.", 1)
                 if op in {"INDIRECT", "OFFSET"}:
                     gap((_PY,), "dynamic_reference", op, "Reference selection requires bound inputs, coordinates and case evidence.", 1)
-                if op == "SUMPRODUCT":
+                product = reference_sumproduct(op, args)
+                if op == "SUMPRODUCT" and product is None:
                     shapes = [s for arg in args if (s := _aggregate_shape(arg)) is not None]
                     if len(set(shapes)) > 1:
                         gap((_PY,), "unsupported_shape", op, "SUMPRODUCT requires equally shaped arrays.")
@@ -386,8 +387,9 @@ class _Scan:
                 sum_reference = reference_sum(op, args)
                 if sum_reference is not None and not is_vector(sum_reference):
                     gap((_RUST, _HYBRID), "unsupported_shape", op, "This SUM implementation requires one row or one column.")
-                if not finite_scalar_call(op, args):
-                    gap((_RUST,), "unsupported_operation", op, "Requires SUM(reference), MOD(2), IF(2–3), IFERROR(2) or IFNA(2).")
+                if product is None and not finite_scalar_call(op, args):
+                    gap((_RUST,), "unsupported_operation", op,
+                        "Requires SUM(reference), SUMPRODUCT(two direct rectangles), MOD(2), IF(2–3), IFERROR(2) or IFNA(2).")
                 gap((_GPU,), "unsupported_operation", op, "Device kernels lower scalar arithmetic without function calls.")
                 if sum_reference is None:
                     gap((_HYBRID,), "unsupported_operation", op, "Hybrid CPU supports arithmetic and SUM of one reference.")
@@ -426,7 +428,11 @@ class _Scan:
                     selector_risk = max(selector_risk, status)
 
                 for i, arg in reversed(list(enumerate(args))):
-                    allow = (_RUST, _HYBRID) if sum_reference is not None else ()
+                    allow = ()
+                    if sum_reference is not None:
+                        allow = (_RUST, _HYBRID)
+                    elif product:
+                        allow = (_RUST,)
                     if range_form and (range_call or i == 0):
                         allow += _SELECTORS
                     use_geometry = op in {"ROW", "ROWS"} or geometry and op == "IF" and i > 0
@@ -580,8 +586,6 @@ class _Scan:
         if kind == "unknown" or kind == "nonfinite":
             gap(("all",), "unknown_type", op, "The source value has no verified Excel scalar type.", 1)
         elif kind != "formula":
-            if _RUST in paths and kind not in _SCALAR_RUST:
-                gap((_RUST,), "unsupported_type", op, "Generic Rust cannot carry text values through the scalar runtime.")
             if kind != "number":
                 for subset in (_SELECTORS, (_GPU, _HYBRID)):
                     if affected := tuple(path for path in subset if path in paths):

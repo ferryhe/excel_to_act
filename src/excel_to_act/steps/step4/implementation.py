@@ -524,7 +524,9 @@ def validate_implementation(workflow_dir: Path, implementation_path: Path) -> di
             observed_formulas=exact_baseline["observed_formulas"] if exact_baseline else None)
         policy = context["stage3"]["design"].get("object_model", {})
         catalog = branch_catalog(model, policy.get("branch_exclusions"), policy.get("exception_tests"))
-    compiled = compile_mapped_families(plan, context["trace"], resolve_name, programs, named_bindings=names)
+    legacy_calculation = bool(exact_baseline and exact_baseline["legacy_calculation"])
+    compiled = compile_mapped_families(plan, context["trace"], resolve_name, programs, named_bindings=names,
+                                       legacy_calculation=legacy_calculation)
     generated_source = render_trace_driver(plan, compiled, context["trace"])
     compile(generated_source, "pricing.py", "exec")
     if compiled["compiled_member_count"] != counts["ordinary_formula_count"]:
@@ -533,7 +535,7 @@ def validate_implementation(workflow_dir: Path, implementation_path: Path) -> di
         raise CalculationBlocked("preflight compiler left active source references or names unresolved")
     return {**context, "projected_plan": plan, "projected_profile": profile,
             "coverage": counts, "compiled": compiled, "driver_source": generated_source,
-            "programs": programs, "branch_catalog": catalog}
+            "programs": programs, "branch_catalog": catalog, "legacy_calculation": legacy_calculation}
 
 
 def _capture_binding(validated: dict[str, Any]) -> dict[str, Any] | None:

@@ -316,7 +316,7 @@ def test_empty_interface_registry_never_silently_drops_exact_cases(
                                    implementation_path, implementation_hash,
                                    {"trace_path": trace_path, "projected_plan": {}, "programs": None,
                                     "projected_profile": {}, "capture": {}, "capture_path": capture_path,
-                                    "capture_file_sha256": capture_hash}))
+                                    "capture_file_sha256": capture_hash, "legacy_calculation": False}))
     monkeypatch.setattr("excel_to_act.steps.step4.generator._saved_scenario_guard",
                         lambda *_: (["saved"], {}))
     monkeypatch.setattr("excel_to_act.steps.step4.generator._path_implementation_evidence",
@@ -495,7 +495,8 @@ def test_exact_case_rechecks_execution_refinement_against_its_own_trace(
                         lambda *_args: (case_plan, {"inventory": None}, {}))
 
     class Replay:
-        def __init__(self, path: Path):
+        def __init__(self, path: Path, *, legacy_calculation: bool):
+            assert legacy_calculation is True
             self.workbook = load_workbook(path)
             self.sheet_names = {"main": "Main"}
             self.external_overrides = {}
