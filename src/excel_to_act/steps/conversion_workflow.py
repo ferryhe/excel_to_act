@@ -676,13 +676,19 @@ def append_stage_artifact(
     return revision
 
 
-def _revision_staleness(root: Path, manifest: dict[str, Any], stage: int, revision: dict[str, Any]) -> list[str]:
+def _revision_input_staleness(revision: dict[str, Any], *, digest, skip=None) -> list[str]:
     reasons: list[str] = []
-    digest = cache(hash_file)
     for key, item in revision.get("input_files", {}).items():
         path = Path(item["path"])
+        if skip is not None and skip(key, path):
+            continue
         if not path.is_file() or digest(path) != item.get("sha256"):
             reasons.append(f"input file changed or missing: {key}")
+    return reasons
+
+
+def _revision_staleness(root: Path, manifest: dict[str, Any], stage: int, revision: dict[str, Any]) -> list[str]:
+    reasons = _revision_input_staleness(revision, digest=cache(hash_file))
     reasons.extend(upstream_revision_changes(manifest, revision))
     if workflow_origin(manifest) == "attached":
         try:

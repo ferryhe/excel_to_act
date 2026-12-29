@@ -167,7 +167,7 @@ def make_server(projects: Path, project: str = "", port: int = 0, *, chat_mcp: b
                             studio.root(params["project"]), stage if stage == "boundary" else int(stage),
                             params["kind"], int(params["revision"]), params.get("sha"), view=view)
                         return self._send(content, "application/json" if view else "text/plain")
-                    data = studio.snapshot(params["project"])
+                    data = studio.snapshot(params["project"], include_batch_order=False)
                     report = stage_report(data, "boundary" if stage == "boundary" else int(stage))
                     return self._send(report_text(report, params["kind"], params.get("sha")), "text/plain")
             if self.command == "POST" and url.path.startswith("/api/"):

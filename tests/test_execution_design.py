@@ -42,24 +42,37 @@ def execution_project(tmp_path):
     book.save(source)
     book.close()
     source_sha = workflow.hash_file(source)
+    promoted = project / "promoted"
+    source_copy = promoted / "source_evidence" / source.name
+    source_copy.parent.mkdir(parents=True)
+    source_copy.write_bytes(source.read_bytes())
+    promotion = Path(put(promoted / "promotion.json", {"files": {f"source_evidence/{source.name}": source_sha}})["path"])
     root, manifest = workflow.create_workflow(project / "workflow", {
         "source_id": "projection", "run_id": "small", "workbook_path": str(source),
-        "step1_source_copy_path": str(source), "workbook_sha256": source_sha,
+        "step1_source_copy_path": str(source_copy), "workbook_sha256": source_sha,
     })
     manifest["mode"] = "synthetic_fixture"
     workflow._write_manifest(root, manifest)
-    stage1 = workflow.append_stage_artifact(root, 1, "source.json", {}, "Synthetic workbook")
+    stage1 = workflow.append_stage_artifact(
+        root, 1, "source.json", {}, "Synthetic workbook",
+        input_files={"source_workbook": source, "promotion.json": promotion,
+                     f"step1:source_evidence/{source.name}": source_copy})
     approve(root, 1)
+    index = Path(put(root / "inputs" / "index.json", {"entries": [{"source_id": "projection"}]})["path"])
     stage2 = workflow.append_stage_artifact(root, 2, "index.json", {}, "Synthetic workbook index",
-                                            input_stages={1: stage1["artifact"]})
+                                            input_files={"step2_index": index},
+                                            input_stages={1: stage1["artifact"]["json_sha256"]})
     approve(root, 2)
     targets = [{"target_id": "total", "result_order": 0, "shape": [], "selector": "Projection!E1",
                 "start_cells": ["Projection!E1"], "value_type": "number"}]
+    catalog = Path(put(root / "inputs" / "catalog.json", {"inputs": ["Projection!A1"]})["path"])
+    shared = Path(put(root / "inputs" / "analysis.json", {"status": "pass"})["path"])
     boundary = workflow.append_stage_artifact(
         root, 3, "input_boundary.json",
         {"schema_version": "step3.input_boundary.v1", "phase": "input_boundary", "boundary_sha256": "b" * 64,
          "source": manifest["source"], "target_selection": {"targets": targets}},
-        "Synthetic input boundary", input_stages={2: stage2["artifact"]}, initialize_input_boundary_policy=True)
+        "Synthetic input boundary", input_files={"catalog_input": catalog, "analysis_json": shared},
+        input_stages={2: stage2["artifact"]}, initialize_input_boundary_policy=True)
     approve(root, 3)
     manifest = workflow.load_workflow(root)[1]
     reference, boundary_json, boundary_md = confirmed_boundary_reference(root, manifest)
@@ -96,9 +109,11 @@ def execution_project(tmp_path):
               "design": design, "object_analysis": ObjectAnalysis(semantic, design).finish(trace),
               "input_boundary_reference": reference}
     report["ontology"] = build_ontology(semantic, trace, report)
+    design_source = Path(put(root / "inputs" / "design.json", design)["path"])
     original = workflow.append_stage_artifact(
         root, 3, "analysis_design.json", report, "Original synthetic design",
-        input_files={"step3_semantic_plan": Path(plan_ref["path"]), "source_workbook": source,
+        input_files={"design_input": design_source, "step3_semantic_plan": Path(plan_ref["path"]),
+                     "source_workbook": source, "step1_source_copy": source_copy, "step3_analysis": shared,
                      "confirmed_input_boundary_json": boundary_json, "confirmed_input_boundary_markdown": boundary_md},
         input_stages={2: stage2["artifact"]})
     approve(root, 3)

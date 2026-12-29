@@ -6335,13 +6335,43 @@ function setupClassificationBrowser() {
     method.onchange = axis.onchange = review.onchange = filterCalculations;
     filterCalculations();
 }
+function batchOrderRecommendation(order) {
+    if (order?.schema_version !== "calculation.batch_order.v1")
+        return "";
+    const reasons = {
+        policy_candidates: t("P/PT 复用候选多于 S/ST。", "There are more P/PT than S/ST reuse candidates."),
+        scenario_candidates: t("S/ST 复用候选多于 P/PT。", "There are more S/ST than P/PT reuse candidates."),
+        tie: t("两组复用候选数量相同。", "The two groups have equal candidate counts."),
+        no_directional_candidates: t("没有已核实的 P/PT 或 S/ST 复用候选。", "No validated P/PT or S/ST reuse candidates."),
+        no_comparable_variation: t("尚未同时确认独立的保单和情景输入维度。", "Independent policy and scenario input axes are not both confirmed."),
+        missing: t("尚未保存第 4 步的分类计划。", "No saved Step 4 classification plan."),
+        stale: t("第 4 步的分类依据已失效。", "The Step 4 classification evidence is stale."),
+        unsupported: t("已保存的计划缺少受支持的复用和输入维度依据。", "The saved plan lacks supported reuse and input-axis evidence."),
+    };
+    const candidates = order.evidence?.candidate_counts;
+    const axes = { policy: t("保单", "Policy"), scenario: t("情景", "Scenario") };
+    const suggestion = order.available
+        ? { policy_first: t("保单优先", "Policy first"), scenario_first: t("情景优先", "Scenario first"),
+            keep_order: t("保留原序", "Keep the input order") }[order.suggestion]
+        : t("暂不可用", "Unavailable");
+    return `<section id="batch-order" aria-labelledby="batch-order-heading">
+    <h3 id="batch-order-heading">${t("批量请求顺序建议", "Batch request order")}</h3>
+    <p><strong>${esc(suggestion)}</strong>
+    ${order.outer && order.inner ? esc(t(` · 外层 ${axes[order.outer]}，内层 ${axes[order.inner]}`, ` · Outer loop ${axes[order.outer]}, inner loop ${axes[order.inner]}`)) : ""}</p>
+    <p>${esc(reasons[order.reason_code] ?? "")}</p>
+    ${candidates ? `<p>${t("复用候选对象", "Reuse-candidate objects")} ·
+      ${["P", "PT", "S", "ST"].map(axis => `${axis} ${esc(candidates[axis])}`).join(" · ")}</p>
+      <p>${t("请核对实际批次是否有重复的保单或情景值，以及另一维度是否变化。候选数只表示潜在复用，提速需实测。单次请求的依赖和时间递推沿用原计算顺序。", "Check repeated policy or scenario values and variation of the other axis in your batch. Candidate counts describe potential reuse. Measure any speedup separately. Each request keeps its dependency and recurrence order.")}</p>` : ""}
+    </section>`;
+}
 function calculationReport(r) {
     const s = r.summary;
+    const order = batchOrderRecommendation(r.batchOrder);
     if (!s && !r.markdown)
-        return `<p>${t("运行后可查看计算分类和优化建议。", "Run this step to see calculation classifications and optimization opportunities.")}</p>`;
+        return `${order}<p>${t("运行后可查看计算分类和优化建议。", "Run this step to see calculation classifications and optimization opportunities.")}</p>`;
     const percent = new Intl.NumberFormat(studioLocale, { style: "percent", maximumFractionDigits: 1 });
     const rate = s?.total > 0 ? `${percent.format(s.previously_classified / s.total)} → ${percent.format(s.classified / s.total)}` : "";
-    return `${s ? `<h3>${t("分类汇总", "Classification summary")}</h3>
+    return `${order}${s ? `<h3>${t("分类汇总", "Classification summary")}</h3>
     ${rate ? `<p>${t("结构识别率", "Structure recognition rate")} <strong>${esc(rate)}</strong></p>` : ""}
     <div class="row">${tag(t(`共 ${s.total} 个计算`, `${s.total} calculations`))}
     ${tag(t(`已分类 ${s.classified} 个`, `${s.classified} classified`))}

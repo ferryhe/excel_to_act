@@ -228,6 +228,46 @@ Native Studio step 4 runs `excel-to-act workflow calculate --workflow DIR` after
 
 The plan counts formula structures separately from policy (P), scenario (S) and period (T) dependencies. A fixed calculation has none of these dependencies. PT can vary across policies and periods. Review unresolved objects before broadening the design. A classification based on observed paths applies only to those paths. Neither a label nor equal output values prove that a calculation can be reused.
 
+### Batch order recommendation
+
+After Step 4 classification, open **Batch request order** in live Studio or a new offline snapshot. The command and Python API read the same recommendation from the saved Step 4 plan. For a configured project MCP server, call the read-only `recommend_batch_order` tool with `{}`.
+
+```text
+excel-to-act workflow recommend-order --workflow DIR
+```
+
+```python
+from pathlib import Path
+from excel_to_act.steps.calculation_plan import recommend_batch_order
+
+recommendation = recommend_batch_order(Path("DIR"))
+```
+
+Each eligible object counts once. P/PT candidates favor a policy outer loop and scenario inner loop so consecutive requests may reuse policy-dependent work. S/ST candidates favor the reverse. The comparison uses the verified reuse candidate list and excludes objects whose method still requires review. Fixed and T candidates are independent of either grouping. PS, PST and uncertain axes provide no directional vote. Path observations from specific cases do not authorize reuse. The larger candidate group wins when the plan confirms independent P/PT and S/ST input axes. Joint PS input axes alone do not show independent variation. A tie, no directional candidates, or insufficient independent axes yields `keep_order`.
+
+The following excerpt uses the aggregate 10,000-policy distribution as a synthetic example. The example adds one confirmed independent input for each axis and treats the directional classes as eligible candidates, so P/PT has 731 objects and S/ST has 3. T 240, PS 25 and PST 2,633 do not enter the comparison.
+
+```json
+{
+  "schema_version": "calculation.batch_order.v1",
+  "status": "pass",
+  "available": true,
+  "suggestion": "policy_first",
+  "outer": "policy",
+  "inner": "scenario",
+  "reason_code": "policy_candidates",
+  "evidence": {
+    "candidate_counts": {"P": 7, "PT": 724, "S": 3, "ST": 0},
+    "confirmed_input_counts": {"P": 1, "PT": 0, "S": 1, "ST": 0},
+    "comparable_structural_variation": true
+  }
+}
+```
+
+The full response includes the plan revision, hashes, reason, rule and limits. A missing, stale or unsupported plan returns `status: "blocked"`, `available: false` and a null suggestion. The CLI exits with code 1 in that case and code 0 for a usable plan, including `keep_order`. The query verifies the saved Step 4 plan, the current design and its upstream report pairs, and their recorded non-workbook inputs. It runs without opening Excel, scanning raw workbook files or writing workflow state.
+
+Confirmed input axes show structural opportunities. Check that outer-axis values repeat with different inner-axis values in your actual batch before using the suggestion. Counts give each candidate the same weight. Measure performance separately and verify the actual dependencies and matching values before reusing calculations. This advice concerns independent requests and preserves the dependency and recurrence order inside each request. The workflow continues to execute and return results in its existing order.
+
 After approval of the generated exact-case model, run `excel-to-act workflow batch --workflow DIR --workers 2` or use the Step 5 CPU trial in Studio. Choose 1–4 processes. The trial compares all approved cases, including their active cells and branch hits, against independent serial calls. The optional local summary is tied to the model and plan. It leaves approvals unchanged. Step 6 still validates each case separately against native Excel.
 
 Run an optional Formualizer numerical batch over the same approved exact-case matrix.

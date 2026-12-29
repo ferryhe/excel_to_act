@@ -11,8 +11,10 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from excel_to_act.steps import conversion_workflow as workflow
-from excel_to_act.views import studio_codex, studio_drafts
+from excel_to_act.steps.calculation_plan import recommend_batch_order
+from excel_to_act.views import studio, studio_codex, studio_drafts
 from excel_to_act.views.studio_live import Studio
+from test_batch_order import save_basis
 from test_studio import studio_workflow  # noqa: F401
 from test_studio_approvals import _project
 from test_studio_live import request_body, wait
@@ -33,6 +35,7 @@ def project(studio_workflow):  # noqa: F811
 
 
 def test_mcp_stdio_read_only_and_verified_paging(project):
+    save_basis(project, ["S", "ST", "P"])
     before = (project / "workflow.json").read_bytes()
 
     async def exercise():
@@ -45,7 +48,7 @@ def test_mcp_stdio_read_only_and_verified_paging(project):
             tools = (await session.list_tools()).tools
             assert {t.name for t in tools} == {"workflow_status", "read_stage_report", "inspect_workbook",
                                                "search_ontology", "trace_dependencies", "read_scenarios",
-                                               "display_artifact", "read_reconciliation"}
+                                               "display_artifact", "read_reconciliation", "recommend_batch_order"}
             assert all(t.annotations.readOnlyHint for t in tools)
             assert all("project" not in t.inputSchema["properties"] for t in tools)
 
@@ -55,6 +58,9 @@ def test_mcp_stdio_read_only_and_verified_paging(project):
                 return reply.structuredContent
 
             status = await call("workflow_status")
+            expected = recommend_batch_order(project)
+            assert expected["suggestion"] == "scenario_first"
+            assert await call("recommend_batch_order") == expected
             assert len(status["stages"]) == 7 and status["reportsOnly"]
             assert [r["approval_stage"] for r in status["steps"]] == [1, 2, 3, None, 4, 5, 6, 7]
             assert (await session.call_tool("read_stage_report", {"stage": "calculation"})).isError
@@ -80,10 +86,31 @@ def test_mcp_stdio_read_only_and_verified_paging(project):
             report = workflow.current_revision(workflow.load_workflow(project)[1], 3)["artifact"]
             (project / report["md"]).write_text("tampered")
             assert (await session.call_tool("read_stage_report", {"stage": 3})).isError
+            assert (await call("recommend_batch_order"))["reason_code"] == "stale"
 
     asyncio.run(exercise())
     assert before == (project / "workflow.json").read_bytes()
     assert not (project.parent / ".studio.sqlite3").exists()
+
+
+def test_existing_mcp_reads_skip_batch_order_checks(project, monkeypatch):
+    save_basis(project, ["P"])
+    server = make_mcp(project.parent.parent, project.parent.name)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("existing report or status request checked batch-order inputs")
+
+    monkeypatch.setattr(studio, "batch_order_upstream_current", unexpected)
+
+    async def exercise():
+        _, status = await server.call_tool("workflow_status", {})
+        assert status["steps"][3]["status"] == "pass"
+        _, report = await server.call_tool("read_stage_report", {"stage": 3})
+        assert report["text"] == "Design example"
+        _, order = await server.call_tool("recommend_batch_order", {})
+        assert order["suggestion"] == "policy_first"
+
+    asyncio.run(exercise())
 
 
 def test_opt_in_suggestion_is_pending_and_bound_to_exact_revision(project):
@@ -121,7 +148,7 @@ def test_chat_mcp_rechecks_granted_manifest_on_each_read(tmp_path):
     asyncio.run(server.call_tool("workflow_status", {}))
     asyncio.run(server.call_tool("inspect_workbook", {}))
     workflow.record_decision(root, 1, "agent", "approve", "Synthetic independent review")
-    for name in ("workflow_status", "inspect_workbook", "search_ontology"):
+    for name in ("workflow_status", "inspect_workbook", "search_ontology", "recommend_batch_order"):
         with pytest.raises(ToolError, match="重新授权"):
             asyncio.run(server.call_tool(name, {}))
 

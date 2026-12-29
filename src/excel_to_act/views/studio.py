@@ -10,7 +10,9 @@ from typing import Any
 
 from excel_to_act.schemas.step3_ontology import ModelOntology
 from excel_to_act.steps import conversion_workflow as conversion
-from excel_to_act.steps.calculation_plan import classified_ontology, plan_status
+from excel_to_act.steps.calculation_plan import (
+    batch_order_from_plan, batch_order_upstream_current, classified_ontology, plan_status,
+)
 from excel_to_act.steps.step3.tools.interface import _artifact_path
 
 
@@ -20,6 +22,7 @@ _SOURCE_KEYS = ("source_id", "run_id", "workbook_sha256")
 
 def _stage_snapshot(
     root: Path, state: dict[str, Any], revision: dict[str, Any] | None,
+    *, verified_pair: dict[str, bytes] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     view = {**state, "markdown": "", "jsonPath": "", "mdPath": "",
             "jsonSha256": "", "mdSha256": "", "schemaVersion": ""}
@@ -30,10 +33,14 @@ def _stage_snapshot(
     for kind in ("json", "md"):
         try:
             path = _artifact_path(root, artifact[kind])
-            content = path.read_bytes()
-            digest = conversion.hash_bytes(content)
-            if digest != artifact[f"{kind}_sha256"]:
-                raise ValueError("digest differs from the saved revision")
+            if verified_pair is None:
+                content = path.read_bytes()
+                digest = conversion.hash_bytes(content)
+                if digest != artifact[f"{kind}_sha256"]:
+                    raise ValueError("digest differs from the saved revision")
+            else:
+                content = verified_pair[kind]
+                digest = artifact[f"{kind}_sha256"]
             if kind == "json":
                 payload = json.loads(content)
                 if not isinstance(payload, dict):
@@ -188,7 +195,7 @@ def _scenario_availability(report):
 
 
 def _snapshot(workflow: Path, ontology: Path | None, *, reports_only: bool = False,
-              live: bool = False) -> dict[str, Any]:
+              live: bool = False, include_batch_order: bool = True) -> dict[str, Any]:
     root = workflow.expanduser().resolve()
     manifest_path = root / conversion.MANIFEST_NAME
     manifest_hash = conversion.hash_file(manifest_path)
@@ -285,17 +292,16 @@ def _snapshot(workflow: Path, ontology: Path | None, *, reports_only: bool = Fal
     source = status["source"] or {}
     workbook_name = Path(source.get("workbook_path") or "").name
     design = _step3_snapshot(report3, stages[2], source, ontology)
-    if conversion.hash_file(manifest_path) != manifest_hash:
-        raise ValueError("Workflow changed while the snapshot was being built")
     data = {"title": workbook_name or root.name, "workflow": str(root), "origin": origin,
             "mode": status["mode"], "source": {key: source.get(key) for key in (*_SOURCE_KEYS, "workbook_path")},
             "stages": stages, "nextPermittedStage": status["next_permitted_stage"],
             "inputBoundary": boundary, "reportsOnly": reports_only,
             "activeDelivery": None if reports_only else status.get("active_delivery") is not None, **design}
     if origin == "native":
-        state = plan_status(root, manifest, stages[2]["status"])
+        pair = {"json": b"", "md": b""}
+        state = plan_status(root, manifest, stages[2]["status"], payloads=pair)
         pointer = manifest.get("calculation_plan") if state["status"] == "pass" else None
-        data["calculation"], plan = _stage_snapshot(root, state, pointer)
+        data["calculation"], plan = _stage_snapshot(root, state, pointer, verified_pair=pair)
         if (data["calculation"]["status"] == "pass" and state["summary"].get("classified_ontology")
                 and (data["ontologyProvenance"] or {}).get("kind") == "embedded"):
             # Reuse the already validated Step 3 graph instead of decoding another large copy.
@@ -306,6 +312,14 @@ def _snapshot(workflow: Path, ontology: Path | None, *, reports_only: bool = Fal
             data["nextPermittedStage"] = 0
     if not live:
         data["fingerprint"] = conversion.hash_bytes(conversion.json_bytes([manifest_hash, data]))
+    if origin == "native" and include_batch_order:
+        calculation = data["calculation"]
+        # Suggestion packets bind the saved snapshot, so derived display data follows the fingerprint.
+        calculation["batchOrder"] = batch_order_from_plan(
+            calculation, pointer, plan, check_upstream=lambda: batch_order_upstream_current(
+                root, manifest, report3, stages=stages, boundary=boundary))
+    if conversion.hash_file(manifest_path) != manifest_hash:
+        raise ValueError("Workflow changed while the snapshot was being built")
 
     for state, report in ((stages[2], report3), (boundary, boundary_report)):
         if state and state.get("jsonSha256") and report:

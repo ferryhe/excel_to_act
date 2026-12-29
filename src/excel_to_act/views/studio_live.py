@@ -249,7 +249,8 @@ class Studio:
             raise ValueError("未找到工作流项目")
         return folder / "workflow"
 
-    def snapshot(self, project, *, verify=False, include_workspace=False):
+    def snapshot(self, project, *, verify=False, include_workspace=False, include_batch_order=True):
+        from excel_to_act.steps.calculation_plan import batch_order_from_plan
         from excel_to_act.views.studio_actions import action_catalog, batch_action
 
         root = self.root(project)
@@ -260,7 +261,7 @@ class Studio:
         verified_at = ""
         if verify:
             stamps = _input_stamps(content)
-        data = _snapshot(root, None, reports_only=quick, live=True)
+        data = _snapshot(root, None, reports_only=quick, live=True, include_batch_order=include_batch_order)
         stage = data["stages"][2]
         if origin == "native" and stage.get("boundaryOnly") and stage["status"] != "stale":
             from excel_to_act.views.studio_design import load_ontology_preview
@@ -278,7 +279,7 @@ class Studio:
         preview = root.parent / "operators" / "report" / "analysis_design.json"
         if not stage.get("boundaryOnly") and not data["ontology"] and data["designDraft"] and preview.is_file():
             try:
-                data = _snapshot(root, preview, reports_only=quick, live=True)
+                data = _snapshot(root, preview, reports_only=quick, live=True, include_batch_order=include_batch_order)
             except ValueError as exc:
                 data["stages"][2]["reasons"].append(str(exc))
         if workflow.hash_file(root / workflow.MANIFEST_NAME) != manifest:
@@ -295,7 +296,16 @@ class Studio:
                     and (data["inputBoundary"] or {}).get("status") != "stale"
                     and cached[2] == _input_stamps(content)
                     and cached[1]["ontologyProvenance"] == data["ontologyProvenance"]):
+                order = (data.get("calculation") or {}).get("batchOrder")
                 data = dict(cached[1])
+                calculation = data.get("calculation") or {}
+                if order and (order["reason_code"] == "stale" or "batchOrder" not in calculation):
+                    # Honor fresh checks even when a restore retained the old size and timestamp.
+                    if order["reason_code"] != "stale" and calculation["status"] != "pass":
+                        order = batch_order_from_plan(calculation, None, {})
+                    data["calculation"] = {**calculation, "batchOrder": order}
+                elif not include_batch_order and "batchOrder" in calculation:
+                    data["calculation"] = {k: v for k, v in calculation.items() if k != "batchOrder"}
                 verified_at = cached[3]
             else:
                 self.verified.pop(root, None)
@@ -597,7 +607,7 @@ class Studio:
     def _excel_conversation(self, body, plans=None):
         project, stage = body["project"], body.get("stage")
         root = self.root(project)
-        data = self.snapshot(project)
+        data = self.snapshot(project, include_batch_order=False)
 
         def binding(data):
             live = data["live"]
@@ -642,7 +652,7 @@ class Studio:
 
         def check_end():
             check_live()
-            current = self.snapshot(project)
+            current = self.snapshot(project, include_batch_order=False)
             if binding(current) != scope or reports(current) != evidence:
                 raise PermissionError("工作流或草稿版本冲突，请刷新后重试")
 
@@ -811,7 +821,7 @@ class Studio:
 
             return read_excel(root, body)
         if operation == "submitted-cases":
-            data = self.snapshot(project)
+            data = self.snapshot(project, include_batch_order=False)
             if body.get("fingerprint") != data["fingerprint"] or body.get("manifest") != data["live"]["manifest"]:
                 raise ValueError("工作流已发生变化，请刷新")
             return submitted_cases(data)
@@ -837,7 +847,7 @@ class Studio:
         with self.lock:
             if root in self.active:
                 raise ValueError("当前项目有任务正在执行")
-            data = self.snapshot(project)
+            data = self.snapshot(project, include_batch_order=False)
             live = data["live"]
             if (body["fingerprint"] != data["fingerprint"] or body["manifest"] != live["manifest"]
                     or body["version"] != live["version"]):
@@ -909,7 +919,7 @@ class Studio:
         if body["action"] == "verify":
             log("正在核验源文件、各步骤依赖和审批。大型模型可能需要几分钟。")
             with workflow.verification_session(log):
-                self.snapshot(live["project"], verify=True)
+                self.snapshot(live["project"], verify=True, include_batch_order=False)
             return {"status": "pass"}
         spec = next((a for a in live["actions"] if a["id"] == body["action"]), None)
         if not spec:

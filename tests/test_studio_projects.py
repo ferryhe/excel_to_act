@@ -209,6 +209,12 @@ def test_internal_mcp_callbacks_bypass_ambient_http_proxy(tmp_path, registry, mo
             assert not forwarded, (forwarded, results)
             assert results[0][1]["cells"][1]["formula"] == "=A1*2"
             assert results[1].structuredContent["items"][0]["title"] == "notes: sample"
+            _, order = asyncio.run(excel.call_tool("recommend_batch_order", {}))
+            assert order["reason_code"] == "missing"
+            studio.post("chat-mcp", {"project": "demo", "manifest": manifest, "enabled": False, "grant": grant})
+            with pytest.raises(ToolError, match="未授权"):
+                asyncio.run(excel.call_tool("recommend_batch_order", {}))
+            assert not forwarded
             upstream = f"http://127.0.0.1:{server.server_port}/fixture-upstream"
             assert asyncio.run(discover({"configured": {"url": upstream, "readOnlyTools": ["search"]}})) == {
                 "configured": None}

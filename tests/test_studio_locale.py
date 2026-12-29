@@ -9,6 +9,7 @@ import pytest
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.views.studio import build_studio
 from excel_to_act.views.studio_server import make_server
+from test_batch_order import save_basis
 from test_studio import studio_reconciliation, studio_workflow  # noqa: F401
 
 
@@ -27,8 +28,9 @@ def test_studio_locale_and_theme(studio_workflow, studio_reconciliation, tmp_pat
     workflow.record_decision(root, 1, "agent", "approve", "独立复核原文")
     workflow.append_stage_artifact(root, 3, "design.json", {**report, "ontology": ontology}, "# 原始设计报告")
     workflow.append_stage_artifact(root, 5, "validation_report.json", studio_reconciliation, "# Validation evidence")
+    plan = save_basis(root, ["P", "PT", "S"])
     snapshot = tmp_path / "studio.html"
-    build_studio(root, snapshot)
+    build_studio(root, snapshot, reports_only=True)
     with make_server(projects, project.name) as server, playwright.sync_playwright() as pw:
         chrome = Path("C:/Program Files/Google/Chrome/Application/chrome.exe")
         binary = chrome if sys.platform == "win32" and chrome.exists() else Path(pw.chromium.executable_path)
@@ -47,6 +49,11 @@ def test_studio_locale_and_theme(studio_workflow, studio_reconciliation, tmp_pat
             page.goto(f"http://127.0.0.1:{server.server_port}")
             second = context.new_page()
             second.goto(page.url)
+            page.locator("#steps [data-value='7']").click()
+            order = page.locator("#batch-order")
+            playwright.expect(order).to_contain_text("保单优先")
+            playwright.expect(order).to_contain_text("外层 保单，内层 情景")
+            playwright.expect(order).to_contain_text("P 1 · PT 1 · S 1 · ST 0")
             page.locator("#steps [data-value='4']").click()
             scope = page.locator("#output-validation-scope")
             playwright.expect(scope).to_contain_text("本次合同的验证范围")
@@ -65,6 +72,9 @@ def test_studio_locale_and_theme(studio_workflow, studio_reconciliation, tmp_pat
             playwright.expect(page.locator(".approvals")).to_contain_text("Approval history")
             playwright.expect(page.locator(".approvals")).to_contain_text("独立复核原文")
             playwright.expect(page.locator("#stage-report")).to_contain_text("原始源报告")
+            page.locator("#steps [data-value='7']").click()
+            playwright.expect(order).to_contain_text("Policy first")
+            playwright.expect(order).to_contain_text("Outer loop Policy, inner loop Scenario")
             page.locator("#steps [data-value='4']").click()
             playwright.expect(scope).to_contain_text("Validation scope for this contract")
             playwright.expect(scope).to_contain_text("Branch outcomes matching between the source formula trace and the Python model 8 / 8")
@@ -88,6 +98,16 @@ def test_studio_locale_and_theme(studio_workflow, studio_reconciliation, tmp_pat
             playwright.expect(page.locator("#codex-input")).to_have_attribute(
                 "placeholder", "Ask a question or say “Show Step 2 JSON”…"
             )
+            (root / plan["json"]).write_text("Changed")
+            page.reload()
+            page.locator("#steps [data-value='7']").click()
+            playwright.expect(order).to_contain_text("The Step 4 classification evidence is stale.")
+            assert "Policy first" not in order.inner_text()
+            offline = context.new_page()
+            offline.goto(snapshot.as_uri())
+            offline.locator("#steps [data-value='7']").click()
+            playwright.expect(offline.locator("#batch-order")).to_contain_text("保单优先")
+            offline.close()
             page.goto(snapshot.as_uri())
             page.get_by_role("button", name="Switch to English").click()
             playwright.expect(page.locator("#main h1")).to_have_text("Ontology graph")

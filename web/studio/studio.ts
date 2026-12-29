@@ -66,6 +66,13 @@ interface StudioReport {
   agent?: Receipt; human?: Receipt; typesafe?: Receipt; delegate?: Receipt; guide?: StageGuide;
 }
 interface CalculationReport extends StudioReport {
+  batchOrder?: {
+    schema_version: "calculation.batch_order.v1"; available: boolean;
+    suggestion: "policy_first" | "scenario_first" | "keep_order" | null;
+    outer: "policy" | "scenario" | null; inner: "policy" | "scenario" | null;
+    reason_code: string;
+    evidence: {candidate_counts: Record<"P" | "PT" | "S" | "ST", number>} | null;
+  };
   summary?: {
     total: number; classified: number; previously_classified: number; methods: Record<string, number>; ready: number;
     observed?: number; axes?: Partial<Record<CalculationAxis, number>>; axes_classified?: number;
