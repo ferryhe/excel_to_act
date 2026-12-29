@@ -43,6 +43,9 @@ def _expression(node, read, name):
         return f'binary({_string(op)}, {_expression(left, read, name)}, {_expression(right, read, name)})'
     if kind == 'call':
         op, children = args[:2]
+        if op == 'MOD' and len(children) == 2:
+            left, right = (_expression(child, read, name) for child in children)
+            return f'binary("MOD", {left}, {right})'
         if op == 'SUM' and len(children) == 1 and children[0][0] == 'reference':
             return 'sum(&[' + ', '.join(map(read, range_cells(children[0][1]))) + '])'
         if op in ('IF', 'IFERROR', 'IFNA'):
@@ -140,7 +143,11 @@ def write_project(project, plan, layout, cases, programs):
                 'fn approved(request: &Json) -> Result<(&\'static str, Vec<Value>), String> {',
                 *dispatch, '    Err("Request values do not match an approved frozen case.".into())', '}']
     template = Path(__file__).with_name('rust_runtime.rs').read_text(encoding='utf-8')
-    (project / 'src/main.rs').write_text(template + '\n'.join(sources) + '\n',
+    (project / 'src/main.rs').write_text(template + mod_source() + '\n'.join(sources) + '\n',
                                          encoding='utf-8', newline='\n')
     return {path.relative_to(project).as_posix(): workflow.hash_file(path)
             for path in sorted(project.rglob('*')) if path.is_file()}
+
+
+def mod_source():
+    return Path(__file__).with_name('rust_mod.rs').read_text(encoding='utf-8')
