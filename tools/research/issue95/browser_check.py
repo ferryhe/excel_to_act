@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -88,6 +89,39 @@ def check_page(context, origin, layout, temp, screenshots):
     if screenshots:
         page.screenshot(path=screenshots / f"{layout}-synthetic.png", full_page=True)
     initial = transfer(page)
+    page.locator("#order").select_option("reverse")
+    page.locator("#tool").select_option("project · 0.1.0")
+    page.locator("#show-observations").check()
+    page.get_by_role("button", name="English").click()
+    expect(page.locator("html")).to_have_attribute("lang", "en")
+    expect(page.get_by_role("heading", name="Excel conversion benchmarks")).to_be_visible()
+    expect(page.get_by_label("Tool and version")).to_have_value("project · 0.1.0")
+    expect(page.get_by_label("Sort by")).to_have_value("reverse")
+    expect(page.locator("#show-observations")).to_be_checked()
+    expect(page.locator("#files tbody tr")).to_have_count(24)
+    expect(page.locator("#file-results")).to_have_attribute("open", "")
+    expect(rank).to_have_count(1)
+    expect(page.locator("#comparison-quality")).to_contain_text("16,458 / 16,475")
+    assert transfer(page)["bytes"] == initial["bytes"]
+    assert page.evaluate("performance.getEntriesByType('resource').filter(r => r.name.endsWith('/benchmarks.json')).length") == 1
+    assert "lang=en" in page.url
+    page.get_by_role("button", name="Reset filters").click()
+    if screenshots:
+        page.screenshot(path=screenshots / f"{layout}-english.png")
+    for group in ("synthetic24", "claims", "lifelib"):
+        page.locator(f'#groups button[value="{group}"]').click()
+        assert not re.search(r"[一-鿿]", page.locator("main").inner_text())
+        assert page.locator("body").evaluate("(body) => body.scrollWidth === innerWidth")
+    page.locator("#tool").select_option(label="Python, 2 cores · python 3.11.9")
+    page.locator("#device").select_option(label="CPU · 2 cores")
+    page.locator("#metric").select_option("warm_rate")
+    expect(rank).to_have_count(1)
+    expect(rank).to_contain_text("outputs/s")
+    page.get_by_role("button", name="中文").click()
+    expect(page.locator("#metric")).to_have_value("warm_rate")
+    expect(rank).to_have_count(1)
+    expect(rank).to_contain_text("Python 双核")
+    expect(rank).to_contain_text("输出值/秒")
     page.goto(origin + "excel_to_act/?group=claims", wait_until="networkidle")
     expect(comparison).to_be_hidden()
     expect(rank).to_have_count(2)
@@ -169,6 +203,13 @@ def check_page(context, origin, layout, temp, screenshots):
     expect(page.get_by_role("link", name="下载逐轮测量（JSON）")).to_have_attribute(
         "href", f"datasets/{build.SYNTHETIC_RELEASE}/samples24-measurements.json"
     )
+    page.goto(origin + f"excel_to_act/?lang=en&release={build.SYNTHETIC_RELEASE}&group=synthetic24")
+    expect(page.get_by_label("Data release")).to_have_value(build.SYNTHETIC_RELEASE)
+    expect(page.locator("#ranking-context")).to_contain_text("11 files passed by all")
+    page.get_by_role("button", name="English").click()
+    page.goto(origin + "excel_to_act/?group=claims")
+    expect(page.get_by_role("button", name="Two-period claims workbook", exact=False)).to_be_visible()
+    page.get_by_role("button", name="中文").click()
     page.goto(origin + f"excel_to_act/?release={NEW_ARCHIVE}", wait_until="networkidle")
     expect(page.get_by_label("数据版本")).to_have_value(NEW_ARCHIVE)
     expect(page.get_by_role("link", name="下载此版汇总数据（JSON）")).to_have_attribute(

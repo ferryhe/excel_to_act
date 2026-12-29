@@ -33,13 +33,159 @@ const statuses = {
   unmeasured: "未测 / 未公开",
   na: "不适用",
 };
+const englishLabels = {
+  "再次加载与求值合计": "Repeat load and evaluation",
+  "首次加载与求值合计": "First load and evaluation",
+  "各文件内存峰值中位数": "Median peak memory per file",
+  "调用方耗时": "Caller time",
+  "全过程耗时": "End-to-end time",
+  "调用方吞吐": "Caller throughput",
+  "案例/秒": "cases/s",
+  "冷启动耗时": "Cold start",
+  "首批耗时": "First batch",
+  "暖态重算耗时": "Warm recalculation",
+  "改值重算耗时": "Recalculation after edit",
+  "恢复后重算耗时": "Recalculation after restore",
+  "暖态吞吐": "Warm throughput",
+  "输出值/秒": "outputs/s",
+  "全过程主机内存峰值": "Peak RAM, full run",
+  "冷启动主机内存峰值": "Peak RAM, cold start",
+  "首批主机内存峰值": "Peak RAM, first batch",
+  "暖态主机内存峰值": "Peak RAM, warm run",
+  "改值主机内存峰值": "Peak RAM, edit",
+  "恢复主机内存峰值": "Peak RAM, restore",
+  "冷启动显存峰值": "Peak VRAM, cold start",
+  "首批显存峰值": "Peak VRAM, first batch",
+  "暖态显存峰值": "Peak VRAM, warm run",
+  "改值显存峰值": "Peak VRAM, edit",
+  "恢复显存峰值": "Peak VRAM, restore",
+  "全部工具": "All tools",
+  "全部类别": "All sample types",
+  "全部主机": "All hosts",
+  "全部设备": "All devices",
+  "可比": "Comparable",
+  "有测量 · 不可比": "Measured, not comparable",
+  "未测 / 未公开": "Unmeasured or unpublished",
+  "不适用": "N/A",
+  "未测": "Not tested",
+  "公开汇总未列": "Not in public results",
+  "未拒绝": "Not rejected",
+  "是": "Yes",
+  "否": "No",
+  "24 份合成样本": "24 synthetic workbooks",
+  "两期赔款工作簿": "Two-period claims workbook",
+  "lifelib 定期寿险投影": "lifelib term life projection",
+  "开源合成工作簿": "Open-source synthetic workbooks",
+  "自建 Excel 合成样本": "Custom Excel fixture",
+  "lifelib 合成在保保单": "Synthetic in-force policies",
+  "4 个工具 · 11 份共同全对 · 65 格": "4 tools · 11 files passed by all · 65 cells",
+  "4 个工具 · 12 份共同全对 · 71 格": "4 tools · 12 files passed by all · 71 cells",
+  "1 份工作簿 · 5 个案例 · 6 个公式目标": "1 workbook · 5 cases · 6 formula targets",
+  "10,000 份保单 × 3 个情景 × 25 项输出 · 750,000 个值/批次": "10,000 policies × 3 scenarios × 25 outputs · 750,000 values per batch",
+  "上游 modelx": "Upstream modelx",
+  "project（excel_to_act 0.1.0）": "project (excel_to_act 0.1.0)",
+  "Python 单核": "Python, 1 core",
+  "Python 双核": "Python, 2 cores",
+  "PyO3 单核": "PyO3, 1 core",
+  "PyO3 双核": "PyO3, 2 cores",
+  "CPU · 单子进程": "CPU · 1 subprocess",
+  "CPU · 单核": "CPU · 1 core",
+  "CPU · 双核": "CPU · 2 cores",
+  "Windows x64 · Intel CPU · 20 逻辑核": "Windows x64 · Intel CPU · 20 logical cores",
+  "Windows · 20 逻辑核 · NVIDIA GeForce RTX 5080": "Windows · 20 logical cores · NVIDIA GeForce RTX 5080",
+  "工具": "Tool",
+  "工具 · 版本": "Tool · version",
+  "状态": "Status",
+  "最小–最大": "Min–max",
+  "次数": "Runs",
+  "计时观察与缺失项": "Other timing observations and missing values",
+  "整份通过": "Files passed",
+  "逐格通过": "Cells passed",
+  "改值与恢复全对": "Edit and restore passed",
+  "独立 Python 包全对": "Standalone Python packages passed",
+  "正确性与代码质量对照": "Accuracy and code quality comparison",
+  "首次合计（ms）": "First run total (ms)",
+  "后 5 次合计中位数（ms）": "Median total, last 5 runs (ms)",
+  "文件内存峰值中位数（MiB）": "Median peak memory per file (MiB)",
+  "耗时与内存对照": "Time and memory comparison",
+  "通过率": "Pass rate",
+  "返回不符": "Mismatches",
+  "无有效值": "No valid result",
+  "拒绝无效文件": "Rejected invalid file",
+  "合成样本正确性": "Synthetic workbook accuracy",
+  "文件": "File",
+  "核对 / 目标": "Checked / targets",
+  "逐份测试结果": "Results by file",
+  "通过 / 案例总数": "Passed / cases",
+  "核对通过 / 公式目标": "Passed / formula targets",
+  "错误": "Failed",
+  "超时": "Timed out",
+  "不支持": "Unsupported",
+  "跳过": "Skipped",
+  "公式求值结果": "Formula results",
+  "实现 · 版本": "Implementation · version",
+  "参考来源": "Reference",
+  "核对值数 / 预期总数": "Checked / expected",
+  "最大绝对差": "Max absolute error",
+  "超容差": "Outside tolerance",
+  "非有限值": "Non-finite",
+  "结构错误": "Structural errors",
+  "上游静态表": "Upstream snapshot",
+  "独立 modelx": "Independent modelx run",
+  "寿险双参考对账": "Life projection reconciliation against both references",
+  "维护与独立运行": "Maintenance and standalone execution",
+  "生成成功 / 本组工作簿": "Generated / workbooks",
+  "维护试验结果": "Maintenance test",
+  "代码生成覆盖": "Code generation coverage",
+  "数据版本": "Data release",
+  "测量日期": "Test date",
+  "样本来源": "Source",
+  "执行环境": "Host",
+  "数值容差": "Tolerance",
+  "计时口径": "Timing method",
+  "运行依赖": "Dependencies",
+  "复跑步骤与方法": "Method and reproduction steps",
+  "实测汇总报告": "Benchmark report",
+  "下载此版汇总数据（JSON）": "Download results (JSON)",
+  "下载 #92 公开来源清单（JSON）": "Download the #92 source catalog (JSON)",
+  "基准 Issue": "Benchmark issue",
+  "下载逐轮测量（JSON）": "Download individual runs (JSON)",
+  "原生测量及复跑验证": "Native measurements and rerun checks",
+  "lifelib 署名与许可证": "lifelib credits and license",
+};
+
+const englishMethods = {
+  synthetic24: {
+    origin: "MIT-licensed samples from SheetGraph, Formualizer and Excel-twin. References come from Excel 16.0 or independent generators.",
+    tolerance: "Relative and absolute tolerances of 1e-9. Text, booleans and error types are checked separately.",
+    notes: "Each tool and file pair runs in a separate process. All six runs reopen, calculate and read the workbook, excluding process startup and imports. Times are summed over files passed by all tools. Memory shows sampled process-tree peaks per file. The common set includes multiple packages of one model and does not predict large-model performance.",
+    code_method: "Ten files are checked before editing, after an edit and after restoring the input. This project reuses generated Python functions. Other tools use model APIs. Standalone packages must run without the workbook and match every target. Untested export paths are unscored.",
+  },
+  claims: {
+    origin: "Custom fixture recalculated in desktop Excel.",
+    tolerance: "Absolute tolerance of 1e-6",
+    notes: "Six fresh processes per tool. Caller time includes input changes, evaluation and output collection. Only project and formulas share this timing scope. Formualizer and Pycel use their own incremental paths. End-to-end time includes launch, initialization, output writes and exit. Throughput uses five cases per run. Cold starts, edits and warm throughput are not reported separately. Peak process-tree memory includes different setup work and is not ranked.",
+    code_method: "Checks cover generated function names and dependencies, reusing the same package after an input edit, then regenerating after a formula edit and checking dependencies and outputs for the same five cases. Individual maintenance results and timings were not published.",
+  },
+  lifelib: {
+    origin: "Pinned lifelib sample, upstream snapshot and an independent run of the original modelx implementation.",
+    tolerance: "Absolute and relative tolerances of 1e-12",
+    notes: "CPU and CUDA process the same batch on one host. A cold start runs from process launch to complete results with the OS file cache retained. Other timings run from input handling to results. Lapse and mortality stresses are changed and restored once. Five warm runs recalculate without reusing projections. Throughput divides outputs per batch by warm time. The range uses the slowest and fastest batches. Sampled peak process-tree RAM may miss short spikes. VRAM is peak PyTorch allocation and does not apply to CPU runs.",
+    code_method: "This workload compares existing projection implementations. Excel code generation and maintenance were not tested.",
+  },
+};
+
+
 const $ = (id) => document.getElementById(id);
-const format = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 3 });
+let english = false;
+let format;
+const tr = (text) => english ? (englishLabels[text] ?? text) : text;
+const toolName = (row) => tr(row.name) + " · " + row.version;
 const number = (value) => format.format(value);
 const tool = (row) => `${row.name} · ${row.version}`;
 const el = (tag, message, className) => {
   const node = document.createElement(tag);
-  if (message != null) node.textContent = message;
+  if (message != null) node.textContent = tr(message);
   if (className) node.className = className;
   return node;
 };
@@ -51,15 +197,15 @@ const params = new URLSearchParams(location.search);
 
 function populate(id, values, all) {
   const control = $(id);
-  const options = [...new Map(values)].map(([value, label]) => new Option(label, value));
-  control.replaceChildren(...(all ? [new Option(all, "")] : []), ...options);
+  const options = [...new Map(values)].map(([value, label]) => new Option(tr(label), value));
+  control.replaceChildren(...(all ? [new Option(tr(all), "")] : []), ...options);
 }
 
 function table(container, headings, rows, label) {
   const scroller = el("div", null, "table-scroll");
   scroller.tabIndex = 0;
   scroller.setAttribute("role", "region");
-  scroller.setAttribute("aria-label", label);
+  scroller.setAttribute("aria-label", tr(label));
   const result = el("table");
   const head = result.createTHead().insertRow();
   for (const heading of headings) {
@@ -75,13 +221,13 @@ function table(container, headings, rows, label) {
     row.append(label, ...values.map((value) => el("td", value, "numeric")));
   }
   scroller.append(result);
-  container.replaceChildren(el("p", "向右滑动表格可查看更多列。", "scroll-hint"), scroller);
+  container.replaceChildren(el("p", english ? "Scroll right for more columns." : "向右滑动表格可查看更多列。", "scroll-hint"), scroller);
 }
 
 function chartRow(row, measure, unit, maximum) {
   const item = el("div", null, "rank-item");
   const name = el("div", null, "rank-name");
-  name.append(el("strong", row.name), el("small", `${row.version} · ${row.device}`));
+  name.append(el("strong", row.name), el("small", `${row.version} · ${tr(row.device)}`));
   const bar = el("div", null, "bar-track");
   bar.setAttribute("aria-hidden", "true");
   const fill = el("span", null, "bar-fill");
@@ -93,10 +239,10 @@ function chartRow(row, measure, unit, maximum) {
   const values = el("div");
   values.append(el("span", `${number(measure.median)} ${unit}`, "median"));
   if (measure.speedup != null) {
-    values.append(el("span", `${number(measure.speedup)}× 加速比`, "ratio"));
+    values.append(el("span", `${number(measure.speedup)}× ${english ? "speedup" : "加速比"}`, "ratio"));
   }
   const details = el("span", `${number(measure.min)}–${number(measure.max)} ${unit} · n=${measure.samples}`, "range-value");
-  details.title = `完整精度：${measure.min} / ${measure.median} / ${measure.max} ${unit}`;
+  details.title = `${english ? "Full precision " : "完整精度："}${measure.min} / ${measure.median} / ${measure.max} ${unit}`;
   values.append(details);
   item.append(name, bar, values);
   return item;
@@ -112,42 +258,45 @@ function sortMeasures(entries, metricKey) {
       const diff = direction * (order === "reverse" ? -1 : 1) * (a.median - b.median);
       if (diff) return diff;
     }
-    return left.name.localeCompare(right.name, "zh-CN");
+    return tr(left.name).localeCompare(tr(right.name), document.documentElement.lang);
   });
 }
 
 function renderRankings(group, rows) {
   const key = $("metric").value;
-  const [label, unit] = metrics[key];
-  $("ranking-context").textContent = `${label} · ${group.workload} · 基准 ${group.baseline}`;
+  const [label, unit] = metrics[key].map(tr);
+  $("ranking-context").textContent = `${label} · ${tr(group.workload)} · ${english ? "Baseline" : "基准"} ${tr(group.baseline)}`;
   const entries = rows.map((row) => [row, row.metrics[key] ?? { status: "unmeasured" }]);
   sortMeasures(entries, key);
   const ranked = entries.filter(([, measure]) => measure.status === "comparable");
   const observations = entries.filter(([, measure]) => measure.status !== "comparable");
   const count = (status) => entries.filter(([, measure]) => measure.status === status).length;
-  const message = rows.length
-    ? `${ranked.length} 可比 · ${count("observed")} 不可比 · ${count("unmeasured")} 未测或未公开 · ${count("na")} 不适用`
+  const totals = english
+    ? `${ranked.length} comparable · ${count("observed")} not comparable · ${count("unmeasured")} unmeasured or unpublished · ${count("na")} N/A`
+    : `${ranked.length} 可比 · ${count("observed")} 不可比 · ${count("unmeasured")} 未测或未公开 · ${count("na")} 不适用`;
+  const empty = english ? "No matching results. Reset the filters or choose a different workload."
     : "没有符合筛选条件的记录。可清空筛选或切换工作量。";
-  $("summary").textContent = message;
-  $("chart-key").textContent = ranked.length
-    ? "条长为中位数，橙线为最小至最大值。" +
-      (ranked.some(([, measure]) => measure.speedup != null) ? "加速比为基准耗时 ÷ 本路径耗时。" : "")
-    : "";
+  $("summary").textContent = rows.length ? totals : empty;
+  let keyText = english ? "Bars show medians. Orange lines show the range." : "条长为中位数，橙线为最小至最大值。";
+  if (ranked.some(([, measure]) => measure.speedup != null)) {
+    keyText += english ? " Speedup is baseline time divided by run time." : "加速比为基准耗时 ÷ 本路径耗时。";
+  }
+  $("chart-key").textContent = ranked.length ? keyText : "";
   const max = Math.max(...ranked.map(([, measure]) => measure.max));
   $("rankings").replaceChildren(...ranked.map(([row, measure]) => chartRow(row, measure, unit, max)));
   if (rows.length && !ranked.length) {
-    $("rankings").append(el("p", "此指标没有可排名的记录。勾选上方选项查看观察与缺失项。"));
+    $("rankings").append(el("p", english ? "No ranked results for this metric. Show other and missing results above." : "此指标没有可排名的记录。勾选上方选项查看观察与缺失项。"));
   }
   const details = $("observations");
   details.hidden = !$("show-observations").checked || !rows.length;
   if (details.hidden) return;
   if (!observations.length) {
-    details.replaceChildren(el("p", "当前筛选没有额外观察或缺失项。"));
+    details.replaceChildren(el("p", english ? "No additional observations or missing results." : "当前筛选没有额外观察或缺失项。"));
     return;
   }
-  table(details, ["工具 · 版本", "状态", `中位数（${unit}）`, "最小–最大", "次数"],
+  table(details, ["工具 · 版本", "状态", english ? `Median (${unit})` : `中位数（${unit}）`, "最小–最大", "次数"],
     observations.map(([row, measure]) => [
-      tool(row), statuses[measure.status], measure.median == null ? "—" : number(measure.median),
+      toolName(row), statuses[measure.status], measure.median == null ? "—" : number(measure.median),
       measure.min == null ? "—" : `${number(measure.min)}–${number(measure.max)}`,
       measure.samples ?? "—",
     ]), "计时观察与缺失项");
@@ -158,7 +307,8 @@ function renderComparison(group, rows) {
   $("comparison").hidden = !comparison || !rows.length;
   if (!comparison || !rows.length) return;
   const pairs = rows.map((row) => [comparison.rows.find((old) => old.name === row.name), row]);
-  $("comparison-scope").textContent = `${comparison.release} → ${$("release").value}。四个工具按相同的样本与参考值核对。`;
+  $("comparison-scope").textContent = `${comparison.release} → ${$("release").value}` +
+    (english ? ". All four tools use the same files and references." : "。四个工具按相同的样本与参考值核对。");
   const change = (before, after) => `${before} → ${after}`;
   const count = (value, total) => `${number(value)} / ${number(total)}`;
   table($("comparison-quality"), ["工具", "整份通过", "逐格通过", "改值与恢复全对", "独立 Python 包全对"],
@@ -171,9 +321,11 @@ function renderComparison(group, rows) {
         after.code.standalone == null ? "未测" :
           change(count(old.code.standalone, a.total), count(after.code.standalone, b.total))];
     }), "正确性与代码质量对照");
-  $("comparison-timing-scope").textContent = `两个版本均由四工具全对的文件共 ${comparison.files} 份、${number(comparison.cells)} 格。加速比为旧版耗时除以新版耗时。`;
+  $("comparison-timing-scope").textContent = english
+    ? `All four tools passed ${comparison.files} files (${number(comparison.cells)} cells) in both releases. Speedup is previous time divided by current time.`
+    : `两个版本均由四工具全对的文件共 ${comparison.files} 份、${number(comparison.cells)} 格。加速比为旧版耗时除以新版耗时。`;
   const timing = (row, key) => change(number(row.before[key]), number(row.after[key])) +
-    `（${number(row.speedup[key])}×）`;
+    (english ? ` (${number(row.speedup[key])}×)` : `（${number(row.speedup[key])}×）`);
   table($("comparison-timing"), ["工具", "首次合计（ms）", "后 5 次合计中位数（ms）", "文件内存峰值中位数（MiB）"],
     pairs.map(([row]) => [row.name, timing(row, "first_load"), timing(row, "reload"),
       change(number(row.before.file_peak), number(row.after.file_peak))]), "耗时与内存对照");
@@ -183,14 +335,18 @@ function renderAccuracy(group, rows) {
   $("file-results").hidden = !rows.length || !group.details;
   if (group.details) {
     const timeout = group.details.some((file) => file.name === "shared_formula_loading.xlsx"
-      && file.engines.formulas.status === "timeout") ? "，formulas 在此超过 180 秒，计入无有效值" : "";
-    $("accuracy-context").textContent = `23 份含公式，其中 2 份缺外链参考值，不能算整份通过。另测 1 份无效文件。最大样本占 14,501 格${timeout}。表格按整份通过数排列。`;
+      && file.engines.formulas.status === "timeout");
+    $("accuracy-context").textContent = english
+      ? "Of 23 formula files, two lack external references and cannot pass in full. One invalid file is tested separately. The largest file has 14,501 cells." +
+        (timeout ? " formulas exceeded 180 seconds on this file and returned no valid results." : "") +
+        " Rows are sorted by files passed."
+      : `23 份含公式，其中 2 份缺外链参考值，不能算整份通过。另测 1 份无效文件。最大样本占 14,501 格${timeout ? "，formulas 在此超过 180 秒，计入无有效值" : ""}。表格按整份通过数排列。`;
     const sorted = [...rows].sort((a, b) => b.accuracy.pass - a.accuracy.pass
       || b.accuracy.formula_pass - a.accuracy.formula_pass);
     table($("accuracy"), ["工具 · 版本", "整份通过", "逐格通过", "通过率", "返回不符", "无有效值", "拒绝无效文件"],
       sorted.map((row) => {
         const a = row.accuracy;
-        return [tool(row), number(a.pass) + " / " + a.total, number(a.formula_pass) + " / " + number(a.formula_total),
+        return [toolName(row), number(a.pass) + " / " + a.total, number(a.formula_pass) + " / " + number(a.formula_total),
           number(100 * a.formula_pass / a.formula_total) + "%", number(a.wrong), number(a.missing), a.rejected ? "是" : "否"];
       }), "合成样本正确性");
     table($("files"), ["文件", "核对 / 目标", ...rows.map((r) => r.name)],
@@ -202,31 +358,39 @@ function renderAccuracy(group, rows) {
     return;
   }
   const isClaims = group.id === "claims";
-  $("accuracy-context").textContent = isClaims
-    ? "逐项对照原生 Excel。公式覆盖率的分母是本样本的 6 个目标。5 个案例中，每轮都吻合才计为通过。"
-    : "静态表与独立上游分别校验保单、情景、字段、顺序和数值。结构错误单列，包含缺失、重复或顺序不符。";
   if (isClaims) {
+    $("accuracy-context").textContent = english
+      ? "All five cases are checked against native Excel on every run. Formula coverage uses six targets."
+      : "逐项对照原生 Excel。公式覆盖率的分母是本样本的 6 个目标。5 个案例中，每轮都吻合才计为通过。";
     table($("accuracy"), ["工具 · 版本", "通过 / 案例总数", "核对通过 / 公式目标", "错误", "超时", "不支持", "跳过"],
       rows.map((row) => {
         const a = row.accuracy;
-        return [tool(row), `${a.pass} / ${a.total}`,
+        return [toolName(row), `${a.pass} / ${a.total}`,
           `${a.formula_pass} / ${a.formula_total} · ${number(100 * a.formula_pass / a.formula_total)}%`,
           a.fail, a.timeout, a.unsupported, a.skipped];
       }), "公式求值结果");
     return;
   }
+  $("accuracy-context").textContent = english
+    ? "Both the upstream snapshot and modelx run check policies, scenarios, fields, order and values. Missing, duplicate and out-of-order entries count as structural errors."
+    : "静态表与独立上游分别校验保单、情景、字段、顺序和数值。结构错误单列，包含缺失、重复或顺序不符。";
   table($("accuracy"), ["实现 · 版本", "参考来源", "核对值数 / 预期总数", "最大绝对差", "超容差", "非有限值", "结构错误"],
     rows.flatMap((row) => [["snapshot", "上游静态表"], ["upstream", "独立 modelx"]].map(([key, label]) => {
       const a = row.accuracy[key];
-      return [tool(row), label, `${number(a.values)} / ${number(a.expected)}`, a.largest_abs.toExponential(3),
+      return [toolName(row), label, `${number(a.values)} / ${number(a.expected)}`, a.largest_abs.toExponential(3),
         number(a.outside_tolerance), number(a.nonfinite), number(a.structural_mismatches)];
     })), "寿险双参考对账");
 }
 
 function renderEvidence(group) {
+  const method = english ? englishMethods[group.id] : group;
+  const version = english ? group.version.replace("合成样本", "Synthetic workbooks") : group.version;
+  const note = english && group.notes.includes("Returns!J4")
+    ? " This project uses Python with tracing. File 11 uses the original generator, whose error type at Returns!J4 differs from Excel. See the reproduction notes for the Excel check."
+    : "";
   const list = [
-    ["数据版本", group.version], ["测量日期", group.date], ["样本来源", group.origin],
-    ["执行环境", group.host], ["数值容差", group.tolerance], ["计时口径", group.notes],
+    ["数据版本", version], ["测量日期", group.date], ["样本来源", method.origin],
+    ["执行环境", group.host], ["数值容差", method.tolerance], ["计时口径", method.notes + note],
   ];
   if (group.runtime) {
     list.push(["运行依赖", Object.entries(group.runtime).map(([name, version]) => `${name} ${version}`).join(" · ")]);
@@ -266,62 +430,112 @@ function render() {
   renderComparison(group, rows);
   $("accuracy").hidden = !rows.length;
   renderAccuracy(group, rows);
-  $("code-method").textContent = group.code_method;
+  $("code-method").textContent = (english ? englishMethods[group.id] : group).code_method;
   $("code").hidden = !rows.length || group.id === "lifelib";
   if (group.details) {
     table($("code"), ["工具 · 版本", "改值与恢复全对", "独立 Python 包全对"],
-      rows.map((row) => [tool(row), row.code.edit + " / 10",
+      rows.map((row) => [toolName(row), row.code.edit + " / 10",
         row.code.standalone == null ? "未测" : row.code.standalone + " / 23"]), "维护与独立运行");
   } else if (!$("code").hidden) {
     table($("code"), ["工具 · 版本", "生成成功 / 本组工作簿", "维护试验结果"],
-      rows.map((row) => [tool(row), row.code ? `${row.code.converted} / ${row.code.total}` : "不适用",
+      rows.map((row) => [toolName(row), row.code ? `${row.code.converted} / ${row.code.total}` : "不适用",
         row.code ? "公开汇总未列" : "不适用"]), "代码生成覆盖");
   }
   renderEvidence(group);
 }
 
-function selectGroup(id) {
+function selectGroup(id, metric) {
   selectedGroup = groups.find((group) => group.id === id) ?? groups[0];
   for (const btn of $("groups").children) btn.setAttribute("aria-pressed", String(btn.value === selectedGroup.id));
   const keys = new Set(selectedGroup.rows.flatMap((row) => Object.keys(row.metrics)));
   populate("metric", Object.entries(metrics).filter(([key]) => keys.has(key)).map(([key, [label]]) => [key, label]));
-  $("metric").value = selectedGroup.primary;
+  $("metric").value = metric ?? selectedGroup.primary;
   params.set("group", selectedGroup.id);
   history.replaceState(null, "", `?${params}${location.hash}`);
   render();
+}
+
+function loadStatus(failed) {
+  const status = $("load-status");
+  status.dataset.failed = String(failed);
+  const loading = english ? "Loading published results…" : "正在加载已公开的汇总数据…";
+  const failure = english ? "Could not load the data. Refresh to try again." : "暂时无法读取汇总数据。请刷新页面重试。";
+  status.textContent = failed ? failure : loading;
 }
 
 async function load(release) {
   archive = `datasets/${release}/`;
   $("dashboard").hidden = true;
   $("load-status").hidden = false;
-  $("load-status").textContent = "正在加载已公开的汇总数据…";
+  loadStatus(false);
   try {
     const response = await fetch(archive + "benchmarks.json");
     if (!response.ok) throw new Error("Unavailable");
     ({ groups } = await response.json());
-    const buttons = groups.map((group) => {
-      const button = el("button");
-      button.type = "button";
-      button.value = group.id;
-      button.append(el("strong", group.title), el("span", group.workload));
-      button.addEventListener("click", () => selectGroup(group.id));
-      return button;
-    });
-    $("groups").replaceChildren(...buttons);
-    const allRows = groups.flatMap((group) => group.rows);
-    populate("tool", allRows.map((row) => [tool(row), tool(row)]), "全部工具");
-    populate("sample", groups.map((group) => [group.sample_class, group.sample_class]), "全部类别");
-    populate("environment", groups.map((group) => [group.host, group.host]), "全部主机");
-    populate("device", allRows.map((row) => [row.device, row.device]), "全部设备");
+    renderControls();
     params.set("release", release);
     selectGroup(params.get("group"));
     $("load-status").hidden = true;
     $("dashboard").hidden = false;
   } catch {
-    $("load-status").textContent = "暂时无法读取汇总数据。请刷新页面重试。";
+    loadStatus(true);
   }
 }
+
+function renderControls() {
+  const buttons = groups.map((group) => {
+    const button = el("button");
+    button.type = "button";
+    button.value = group.id;
+    button.append(el("strong", group.title), el("span", group.workload));
+    button.addEventListener("click", () => selectGroup(group.id));
+    return button;
+  });
+  $("groups").replaceChildren(...buttons);
+  const allRows = groups.flatMap((group) => group.rows);
+  populate("tool", allRows.map((row) => [tool(row), toolName(row)]), "全部工具");
+  populate("sample", groups.map((group) => [group.sample_class, group.sample_class]), "全部类别");
+  populate("environment", groups.map((group) => [group.host, group.host]), "全部主机");
+  populate("device", allRows.map((row) => [row.device, row.device]), "全部设备");
+}
+
+const staticLabels = [...document.querySelectorAll("[data-en], [data-en-label]")].map((node) => {
+  const property = node.dataset.enLabel ? "ariaLabel" : node.tagName === "META" ? "content" : "textContent";
+  return { node, property, zh: node[property], en: node.dataset.enLabel ?? node.dataset.en };
+});
+
+function setLanguage(lang) {
+  english = lang === "en";
+  const locale = english ? "en" : "zh-CN";
+  document.documentElement.lang = locale;
+  format = new Intl.NumberFormat(locale, { maximumFractionDigits: 3 });
+  for (const { node, property, zh, en } of staticLabels) node[property] = english ? en : zh;
+  for (const button of $("language").children) button.setAttribute("aria-pressed", String(button.value === lang));
+  $("language").hidden = false;
+  if ($("dashboard").hidden) {
+    loadStatus($("load-status").dataset.failed === "true");
+  } else {
+    const filters = ["tool", "sample", "environment", "device"].map((id) => [id, $(id).value]);
+    renderControls();
+    for (const [id, value] of filters) $(id).value = value;
+    selectGroup(selectedGroup.id, $("metric").value);
+  }
+}
+
+const storageKey = "excel-benchmarks-language";
+let initialLanguage = params.get("lang");
+if (!["zh", "en"].includes(initialLanguage)) {
+  try { initialLanguage = localStorage.getItem(storageKey); } catch { /* Storage is optional. */ }
+}
+setLanguage(initialLanguage === "en" ? "en" : "zh");
+$("language").addEventListener("click", (event) => {
+  const lang = event.target.value;
+  if (!lang) return;
+  params.set("lang", lang);
+  if ($("dashboard").hidden) history.replaceState(null, "", `?${params}${location.hash}`);
+  try { localStorage.setItem(storageKey, lang); } catch { /* The URL still stores the choice. */ }
+  setLanguage(lang);
+});
 
 populate("release", releases.map((release) => [release, release]));
 const requestedRelease = params.get("release");
