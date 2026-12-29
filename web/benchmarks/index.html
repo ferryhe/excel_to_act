@@ -32,6 +32,7 @@
       <p lang="en">Filtering requires JavaScript. <a href="datasets/@DEFAULT_RELEASE@/benchmarks.json" download>Download the data</a>.</p>
     </noscript>
     <p id="load-status" role="status"></p>
+    <section id="loops" hidden></section>
     <section id="board" hidden aria-labelledby="board-title">
       <dialog id="failures" aria-labelledby="failure-title">
         <form method="dialog"><button data-en="Close">关闭</button></form>
@@ -43,6 +44,7 @@
         <span id="tested"></span>
       </div>
       <p class="scope" id="scope"></p>
+      <p class="scope"><a id="loop-report" href="?view=loops" data-en="Rust · 1,060 cells in one loop · @LOOP_SIZES@ source bytes · See results">Rust · 1,060 格共用一个循环 · 源码 @LOOP_SIZES@ 字节 · 查看实测</a></p>
       <div id="views" hidden>
         <button value="score" aria-pressed="true" data-en="Conversion ranking">转换综合榜</button>
         <button value="batch" aria-pressed="false" data-en="10,000 policies · Speed">万单计算速度</button>

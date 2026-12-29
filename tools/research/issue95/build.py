@@ -28,7 +28,9 @@ DOC_94 = REPO + "/blob/417dba616b8360ff8e1856a449542cd9755fe26a/tools/research/i
 EXPANDED = SOURCE_24 + "/expanded/measurements.json"
 PERFORMANCE = SOURCE_24 + "/uniform/results.json"
 LIFE = SOURCE_24 + "/life10k/results.json"
+LOOPS = SOURCE_24 + "/loops/results.json"
 APPROVED = {
+    LOOPS: "4ee317d4838e33862123116daf95cc32a1f1aac64a71bf7c7559140881c6887b",
     LIFE: "816667d5f6ce754b5531865c7c4143ec65c62a08658e57febe8e747180098a8a",
     PERFORMANCE: "027373bb326e8b36c706571384be68ecdf1d293ad8014fd87868e658c97de6fb",
     EXPANDED: "3621e5104dde3ee10539738e7484b2a948c8e25125e99d051d8ee21c8656738a",
@@ -552,6 +554,76 @@ def life_results(batch, names):
             for name, run in runs.items()}
 
 
+def validate_loops(data, books):
+    def six(values):
+        return len(values) == 6 and all(type(v) in (int, float) and 0 < v < math.inf for v in values)
+
+    require(data["schema_version"] == "issue121.v1" and data["baseline"] != data["candidate"]
+            and len(data["retests"]["samples"]) == len(data["retests"]["selector"]) == 2,
+            "invalid loop comparison")
+    before, after = data["synthetic"]["before"], data["synthetic"]["after"]
+    require(len(before) == len(after) == 2 and after[1]["source_bytes"] < before[1]["source_bytes"],
+            "invalid model size comparison")
+    for old, new, count in zip(before, after, (106, 1060), strict=True):
+        require(old["input_sha256"] == new["input_sha256"] and (old["bodies"], old["loops"]) == (count, 0)
+                and (new["bodies"], new["loops"]) == (1, 1) and not new["fallbacks"], "invalid loop structure")
+        for row in (old, new):
+            require(row["correct"] == row["rows"] == row["members"] == count
+                    and six(row["samples_ms"]) and six(row["peaks_mib"])
+                    and row["source_bytes"] == sum(row["source_files"].values()) > 0
+                    and row["package_bytes"] >= row["source_bytes"] + row["static_bytes"]
+                    and min(row["executable_bytes"], row["convert"]["ms"], row["compile"]["ms"]) > 0,
+                    "invalid synthetic replay")
+    shared = data["shared_formula"]
+    require(shared["targets"] == shared["mapped_formula_members"] == shared["python_correct"] == 14501
+            and not shared["rust_workbook_completed"], "inconsistent shared-formula coverage")
+    for pair in [data["samples"], *data["retests"]["samples"]]:
+        require(len(pair["before"]) == len(pair["after"]) == len(books) == 23, "incomplete loop replay")
+        for book, old, new in zip(books, pair["before"], pair["after"], strict=True):
+            require(all(book[k] == old[k] == new[k] for k in ("name", "input_sha256", "targets", "checked")),
+                    "different loop workload")
+            if book["name"] == "shared_formula_loading.xlsx":
+                require(book["input_sha256"] == shared["input_sha256"]
+                        and new["project"].get("correct") == shared["python_correct"]
+                        and not new["rust"].get("correct"), "wrong shared-formula sample")
+            for key in ("rust", "project"):
+                for run in (old[key], new[key]):
+                    if "correct" in run:
+                        require(0 <= run["correct"] <= book["checked"] and six(run["samples_ns"])
+                                and run["warm_ns"] == median(run["samples_ns"][1:]), "invalid loop replay")
+                    else:
+                        require(any(run.get(stage, {}).get("failure") for stage in ("convert", "compile", "run")),
+                                "unexplained loop failure")
+                historical = book["engines"][key]["performance"].get("correct", 0)
+                require(new[key].get("correct", 0) >= old[key].get("correct", 0) >= historical, "lost formula coverage")
+    exact = data["formal_python"]
+    measured = exact["compared_to_baseline"]
+    sizes = measured["artifacts"]
+    runs = measured["result"]
+    require((exact["rows"], exact["requests"], exact["matched_targets_per_request"]) == (1060, 2, 2)
+            and sizes["baseline"]["metadata_bytes"] == sizes["candidate"]["metadata_bytes"] > 0
+            and len(runs["baseline"]) == len(runs["candidate"]) == 3, "invalid formal Python comparison")
+    for request in ("saved", "increased"):
+        ratios = []
+        for old, new in zip(runs["baseline"], runs["candidate"], strict=True):
+            for run in (old[request], new[request]):
+                calls = run["samples_ns"]
+                require(len(calls) == 75 and all(type(n) is int and n > 0 for n in calls)
+                        and run["warm_ms"] == median(calls[11:]) / 1e6, "invalid formal Python timing")
+            ratios.append(new[request]["warm_ms"] / old[request]["warm_ms"])
+        require(median(ratios) == measured["paired_ratios"][request], "incorrect formal Python ratio")
+    require(data["selector_static_regeneration"], "missing static data regeneration test")
+    for pair in [data["selector"], *data["retests"]["selector"]]:
+        for key in ("rust", "project"):
+            require(pair["before"][key]["generated_sha256"] == pair["after"][key]["generated_sha256"],
+                    "different selector programs")
+            for run in (pair["before"][key], pair["after"][key]):
+                require((run["workers"], run["rows"], run["columns"], run["checked"]) == (12, 30000, 27, 750000)
+                        and six(run["samples_ms"]) and six(run["peaks_mib"]) and run["peak_mib"] == max(run["peaks_mib"])
+                        and 0 <= run["maximum"] <= 1e-6 and run["switch_verified"] and run["invalid_values_refused"],
+                        "invalid selector replay")
+
+
 def site_files(root):
     require(DEFAULT_RELEASE in DATASETS, "default release unavailable")
     releases = sorted(DATASETS, reverse=True)
@@ -560,6 +632,11 @@ def site_files(root):
     raw = json.loads(approved[EXPANDED])
     group, raw["samples"] = leaderboard(raw, json.loads(approved[f"{SOURCE_AFTER_118}/measurements.json"]),
                                         json.loads(approved[PERFORMANCE]))
+    loops = json.loads(approved[LOOPS])
+    validate_loops(loops, raw["samples"])
+    sizes = " → ".join(f'{loops["synthetic"][side][1]["source_bytes"]:,}' for side in ("before", "after"))
+    files["index.html"] = files["index.html"].replace(b"@LOOP_SIZES@", sizes.encode())
+    files["rust-loops.json"] = approved[LOOPS]
     raw["life10k"] = json.loads(approved[LIFE])
     group["life"] = life_results(raw["life10k"], raw["versions"])
     group["life_date"] = raw["life10k"]["date"]

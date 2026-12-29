@@ -19,6 +19,33 @@ finally:
 
 
 class PagesBuildTests(unittest.TestCase):
+    def test_loop_comparison_is_separate_from_the_ranking(self):
+        files = build.site_files(build.ROOT)
+        runs = json.loads(files["rust-loops.json"])
+        self.assertEqual(files["rust-loops.json"], build.read_approved(build.ROOT)[build.LOOPS])
+        self.assertIn(b'?view=loops', files["index.html"])
+        self.assertNotIn(b'issue121', files["leaderboard.json"])
+        books = json.loads(files["measurements.json"])["samples"]
+        for side in ("before", "after"):
+            self.assertEqual(len(runs["samples"][side]), 23)
+            self.assertEqual([s["rows"] for s in runs["synthetic"][side]], [106, 1060])
+        for row in runs["synthetic"]["after"]:
+            self.assertEqual((row["bodies"], row["loops"]), (1, 1))
+        formal = runs["formal_python"]["compared_to_baseline"]
+        for item, field, value in [
+            (formal["paired_ratios"], "saved", 0),
+            (formal["result"]["candidate"][0]["increased"], "samples_ns", [1]),
+            (formal["artifacts"]["candidate"], "metadata_bytes", 755045),
+            (runs["synthetic"]["after"][1], "bodies", 1060),
+            (runs["selector"]["after"]["rust"], "samples_ms", [1]),
+            (runs["samples"]["after"][0], "targets", 0),
+            (runs["retests"], "samples", []),
+            (runs["shared_formula"], "mapped_formula_members", 461),
+            (runs, "selector_static_regeneration", False),
+        ]:
+            with patch.dict(item, {field: value}), self.assertRaises(build.PublishError):
+                build.validate_loops(runs, books)
+
     def test_expanded_leaderboard(self):
         files = build.site_files(build.ROOT)
         group, = json.loads(files["leaderboard.json"])["groups"]

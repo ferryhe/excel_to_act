@@ -1,12 +1,16 @@
 """Lower the reviewed finite CPU plan to a standalone Rust crate."""
 
+from collections import Counter
+import json
 import math
 from pathlib import Path
 
+from openpyxl.utils.cell import coordinate_to_tuple
+
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.steps.step3.calculation import ExcelError
-from excel_to_act.steps.step4.exact_case_schedule import range_cells, scalar_bindings, scheduled_cells
-from excel_to_act.steps.step4.modular_compiler import _address_key
+from excel_to_act.steps.step4.exact_case_schedule import checked_cell_order, range_cells, scalar_bindings, scheduled_cells
+from excel_to_act.steps.step4.modular_compiler import _address_key, _ast_skeleton
 
 
 def _string(value):
@@ -59,12 +63,158 @@ def _expression(node, read, name):
     raise ValueError(f'unsupported Rust operation {detail}; inspect this calculation in the execution plan')
 
 
-def _scheduled_cells(plan, formulas, edges):
-    return scheduled_cells(plan, formulas, edges, backend='Rust')
+def _scheduled_cells(plan, formulas, edges, steps=None):
+    # Formal trials must still satisfy their reviewed owner plan. Research has only the trace schedule.
+    if plan is not None:
+        reviewed = scheduled_cells(plan, formulas, edges, backend='Rust')
+        if steps is None:
+            return reviewed
+    elif steps is None:
+        raise ValueError('missing formula schedule')
+    return checked_cell_order(_step_order(steps, formulas), edges)
 
 
-def _case_source(plan, layout, case, programs, number):
-    cells, slots = _scheduled_cells(plan, case['metadata']['formula_cells'], case['trace']['edges'])
+def _step_order(steps, cells):
+    """Verify a one-to-one transfer from the reviewed coordinates to the grouped driver."""
+    expected = {cell['address']: cell for cell in cells}
+    seen = set()
+    ordered = []
+    for step in steps:
+        members = []
+        for rank, node in enumerate(step['nodes']):
+            for _, calls in node['families']:
+                for call in calls:
+                    address = call['address']
+                    cell = expected.get(address)
+                    if (not cell or address in seen or cell['variable_id'] != call['variable_id']
+                            or tuple(cell['indices']) != tuple(call['indices'])):
+                        raise ValueError(f'{address}: duplicate or mismatched scheduled formula binding')
+                    point = call.get('schedule_point', 0)
+                    if step['loop_axis'] is not None and not (
+                            step['loop_start'] <= point < step['loop_stop']
+                            and tuple(cell['indices']) == (point + call['logical_offset'],)):
+                        raise ValueError(f'{address}: scheduled point is outside its logical segment')
+                    seen.add(address)
+                    members.append((point, rank, cell))
+        ordered.extend(cell for _, _, cell in sorted(members, key=lambda item: item[:2]))
+    if len(seen) != len(cells):
+        raise ValueError(f'{next(iter(expected.keys() - seen), "duplicate")}: incomplete formula schedule')
+    return ordered
+
+
+def _runs(calls, programs, operands, coordinates, scalar_inputs):
+    """A run advances by one physical row/column, with each read fixed or moving in lockstep."""
+    run = []
+    movement = None
+    start = last = 0
+    prior = previous = None
+    for call in sorted(calls, key=lambda item: item.get('schedule_point', 0)):
+        address = call['address']
+        point = call.get('schedule_point', 0)
+        # Scalar input IDs may vary per row. Their actual source positions must still align.
+        bindings = tuple(None if key in scalar_inputs else key for key in call['bindings'])
+        signature = (call['function_name'], bindings, call.get('logical_offset'), _ast_skeleton(programs[address]))
+        positions = [coordinates[a] for a in (address, *operands[address])]
+        if run:
+            delta = [(s == t, y - r, x - c) for (s, y, x), (t, r, c) in zip(positions, previous)]
+            if (signature != prior or point != last + 1 or len(positions) != len(previous)
+                    or delta[0] not in ((True, 1, 0), (True, 0, 1))
+                    or any(d not in (delta[0], (True, 0, 0)) for d in delta)
+                    or movement is not None and movement != delta):
+                yield start, run
+                run = []
+                movement = None
+            else:
+                movement = delta
+        if not run:
+            start = point
+        run.append(address)
+        last, prior, previous = point, signature, positions
+    if run:
+        yield start, run
+
+
+def _grouped_source(steps, cells, raw, targets, programs, expression, source_literal, stats, scalar_inputs):
+    # No prefilled formula results. None is unreadable, including in a pending snapshot.
+    operands = {}
+    for cell in cells:
+        reads = []
+        expression(cell, lambda address: reads.append(address) or '')
+        operands[cell['address']] = reads
+    addresses = set(operands) | set(targets)
+    for reads in operands.values():
+        addresses.update(reads)
+    coordinates = {a: (a.rsplit('!', 1)[0], *coordinate_to_tuple(a.rsplit('!', 1)[1])) for a in addresses}
+    ordered = sorted(addresses, key=lambda a: (coordinates[a][0], coordinates[a][2], coordinates[a][1]))
+    slots = {address: i for i, address in enumerate(ordered)}
+    data = [f'Some({source_literal(*raw[a])})' if a in raw and a not in operands else 'None' for a in ordered]
+    # Bound stack use and output code size while avoiding allocation overhead on small cases.
+    small = max(len(ordered), len(targets)) <= 64
+    storage = '' if small else 'vec!'
+    lines = [
+        '    const ADDRESSES: &[&str] = &[' + ', '.join(map(_string, ordered)) + '];',
+        '    fn load(values: &[Option<Value>], index: usize) -> Result<Value, String> {',
+        '        values[index].map_or_else(|| missing(ADDRESSES[index]), Ok)',
+        '    }',
+        f'    let mut values = {storage}[' + ', '.join(data) + '];',
+    ]
+    by_address = {cell['address']: cell for cell in cells}
+    for step in steps:
+        loop = step['loop_axis'] is not None
+        indent = '        ' if loop else '    '
+        if loop:
+            lo, hi = step['loop_start'], step['loop_stop']
+            lines.append(f'    for i in {lo}..{hi} {{')
+            stats['loops'] += 1
+        for node in step['nodes']:
+            if node['snapshot']:
+                lines.append(f'{indent}let mut pending = Vec::new();')
+            for _family_id, calls in node['families']:
+                for start, run in _runs(calls, programs, operands, coordinates, scalar_inputs):
+                    end = start + len(run)
+                    guard = loop and (start != lo or end != hi)
+                    inner = indent
+                    if guard:
+                        lines.append(f'{indent}if ({start}..{end}).contains(&i) {{')
+                        inner += '    '
+                    if len(run) == 1:
+                        reason = step.get('fallback', 'isolated member or variant' if loop else 'scalar')
+                        stats['fallbacks'][reason] += 1
+                    stats['bodies'] += 1
+
+                    def index(addresses):
+                        indices = [slots[a] for a in addresses]
+                        first = indices[0]
+                        if all(x == first for x in indices):
+                            return str(first)
+                        if all(x == first + n for n, x in enumerate(indices)):
+                            return f'i + {first - start}' if first >= start else f'i - {start - first}'
+                        return f'{indices}[i - {start}]'
+
+                    destination = index(run)
+                    reads = iter(zip(*(operands[a] for a in run), strict=True))
+                    body = expression(by_address[run[0]], lambda _: f'load(&values, {index(next(reads))})?')
+                    if node['snapshot']:
+                        lines.append(f'{inner}pending.push(({destination}, {body}));')
+                    else:
+                        lines.append(f'{inner}values[{destination}] = Some({body});')
+                    if guard:
+                        lines.append(indent + '}')
+            if node['snapshot']:
+                lines.append(indent + 'for (slot, value) in pending.drain(..) { values[slot] = Some(value); }')
+        if loop:
+            lines.append('    }')
+    selections = [slots[address] for address in targets]
+    if small:
+        lines.append('    Ok(vec![' + ', '.join(f'load(&values, {i})?' for i in selections) + '])')
+    else:
+        lines.append(f'    {selections}.into_iter().map(|i| load(&values, i)).collect()')
+    return lines
+
+
+def _case_source(plan, layout, case, programs, number, *, report=None):
+    steps = case['metadata'].get('calculation_steps')
+    cells, slots = _scheduled_cells(plan, case['metadata']['formula_cells'], case['trace']['edges'], steps)
     raw = {_address_key(record['address']): (record['address'], record['value']) for record in case['trace']['cells']
            if record['role'] == 'source_value'}
 
@@ -83,47 +233,68 @@ def _case_source(plan, layout, case, programs, number):
         raw[address] = (qualified, value)
     bindings = scalar_bindings(layout, case['metadata'], cells)
     names = case['metadata']['named_bindings']
-    lines = [f'fn run_{number}() -> Result<Vec<Value>, String> {{', '    let mut values: Vec<Value> = Vec::new();']
-
-    def read(address):
-        if address in slots:
-            return f'read(&values, {slots[address]}, {_string(address)})?'
-        if address in raw:
-            return source_literal(*raw[address])
-        return f'missing({_string(address)})?'
-
-    def named(name):
-        spec = names.get(name.casefold(), {})
-        if spec.get('kind') == 'source_literal':
-            return read(spec['address'])
-        if spec.get('kind') in ('variable', 'coordinate'):
-            address = bindings.get((spec['variable_id'], tuple(spec.get('indices', []))))
-            if address is not None:
-                return read(address)
-        raise ValueError(f'unsupported or unbound scalar name: {name}')
-
-    for cell in cells:
-        owner, address = cell['variable_id'], cell['address']
-        try:
-            expression = _expression(programs[address], read, named)
-        except (ValueError, KeyError) as exc:
-            raise ValueError(f'{owner} at {address}: {exc}') from exc
-        lines.append(f'    values.push({expression});')
     targets = []
     for selector, variable in layout['target_bindings'].items():
         indices = tuple(layout.get('target_indices', {}).get(selector, []))
         address = bindings.get((variable, indices))
-        if address is None or address not in (raw.keys() | slots.keys()):
+        if address is None or address not in raw and address not in slots:
             raise ValueError(f'{variable}: output {selector} has no bound scalar value in case {case["id"]}')
-        targets.append(read(address))
-    lines += ['    Ok(vec![' + ', '.join(targets) + '])', '}']
-    return '\n'.join(lines)
+        targets.append(address)
+
+    def expression(cell, read):
+        def named(name):
+            spec = names.get(name.casefold(), {})
+            if spec.get('kind') == 'source_literal':
+                return read(spec['address'])
+            if spec.get('kind') in ('variable', 'coordinate'):
+                address = bindings.get((spec['variable_id'], tuple(spec.get('indices', []))))
+                if address is not None:
+                    return read(address)
+            raise ValueError(f'unsupported or unbound scalar name: {name}')
+
+        owner, address = cell['variable_id'], cell['address']
+        try:
+            return _expression(programs[address], read, named)
+        except (ValueError, KeyError) as exc:
+            raise ValueError(f'{owner} at {address}: {exc}') from exc
+
+    stats = {'case_id': case['id'], 'members': len(cells), 'bodies': 0, 'loops': 0, 'fallbacks': Counter()}
+    lines = [f'fn run_{number}() -> Result<Vec<Value>, String> {{']
+    if steps and any(step['loop_axis'] is not None for step in steps):
+        scalar_inputs = {variable for (variable, indices), address in bindings.items() if not indices and address in raw}
+        lines.extend(_grouped_source(steps, cells, raw, targets, programs, expression, source_literal, stats,
+                                     scalar_inputs))
+    else:
+        def read(address):
+            if address in slots:
+                return f'read(&values, {slots[address]}, {_string(address)})?'
+            if address in raw:
+                return source_literal(*raw[address])
+            return f'missing({_string(address)})?'
+
+        reason = 'legacy scalar schedule' if steps is None else (
+            'checked cell order' if any('fallback' in step for step in steps) else 'scalar')
+        stats['fallbacks'][reason] = stats['bodies'] = len(cells)
+        lines.append('    let mut values: Vec<Value> = Vec::new();')
+        for cell in cells:
+            lines.append(f'    values.push({expression(cell, read)});')
+        lines.append('    Ok(vec![' + ', '.join(map(read, targets)) + '])')
+    if report is not None:
+        report.append(stats)
+    return '\n'.join([*lines, '}'])
 
 
 def write_project(project, plan, layout, cases, programs):
     """Hash-bound request files select inputs and formula coordinates, never results."""
-    sources = [_case_source(plan, layout, case, programs, i) for i, case in enumerate(cases)]
+    sources = []
+    report = []
+    for i, case in enumerate(cases):
+        try:
+            sources.append(_case_source(plan, layout, case, programs, i, report=report))
+        except (KeyError, ValueError) as exc:
+            raise ValueError(f'Case {case["id"]}: {exc}') from exc
     project.mkdir(parents=True)
+    (project / 'schedule.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8', newline='\n')
     (project / 'src').mkdir()
     (project / 'requests').mkdir()
     (project / 'Cargo.toml').write_text(

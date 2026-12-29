@@ -1,5 +1,4 @@
 """Research-only replay of frozen baseline inputs, separate from workflow approvals."""
-from graphlib import TopologicalSorter
 import hashlib
 import json
 from pathlib import Path
@@ -8,9 +7,11 @@ import subprocess
 import sys
 from time import perf_counter
 
-from excel_to_act.steps.step3.calculation import _parse_reference
 from excel_to_act.steps.step4 import rust_project
-from excel_to_act.steps.step4.modular_compiler import _address_key
+from excel_to_act.steps.step4.modular_bundle import (
+    _formula_cell_bindings, _named_bindings, _raw_bindings, _source_index, _target_bindings,
+)
+from excel_to_act.steps.step4.modular_compiler import _address_key, compile_mapped_families, grouped_execution
 from .benchmark import matches, ROOT
 
 
@@ -29,21 +30,36 @@ def analyze(work, dest):
     return result
 
 
-def rust_probe(trace, programs, targets, out):
-    dependencies = {a: set() for a in programs}
-    for edge in trace["edges"]:
-        key = _address_key(edge["consumer"])
-        if key in dependencies:
-            ref = _parse_reference(edge["prerequisite"], "")
-            if ref and ref.sheet:
-                dependencies[key].update(a for a in rust_project.range_cells(ref) if a in programs)
-    plan = {"order": list(TopologicalSorter(dependencies).static_order()), "recurrences": []}
-    layout = {"raw_bindings": [], "target_bindings": {a: _address_key(a) for a in targets}}
-    cells = [{"address": a, "variable_id": a, "indices": [], "role": "ordinary_formula"} for a in programs]
+def rust_probe(trace, programs, targets, out, *, semantic_plan=None):
+    """Replay the same mapped source groups as Python, without creating approval evidence."""
+    from excel_parity_support import standalone_plan
+
+    # Reject unsupported operations before materializing a large, unusable schedule.
+    for address, program in programs.items():
+        try:
+            rust_project._expression(program, str, str)
+        except ValueError as exc:
+            raise ValueError(f"Case base at {address}: {exc}") from exc
+    raw = {cell["address"]: cell["value"] for cell in trace["cells"] if cell["role"] == "source_value"}
+    semantic = semantic_plan if semantic_plan is not None else standalone_plan(trace, raw)
+    index, variables = _source_index(semantic)
+    names = _named_bindings(semantic, index, {_address_key(a) for a in raw})
+    outputs = _target_bindings(targets, index, variables, names)
+    layout = {"raw_bindings": _raw_bindings(semantic, index, variables),
+              "target_bindings": {key: var for key, (var, _) in outputs.items()},
+              "target_indices": {key: indices for key, (_, indices) in outputs.items()}}
+    cells = _formula_cell_bindings(semantic, trace, index)
+    for cell in cells:
+        if cell["role"] != "ordinary_formula" or len(cell["indices"]) > 1:
+            raise ValueError(f"Case base at {cell['address']}: Rust does not support array formulas")
+    compiled = compile_mapped_families(semantic, trace, lambda name, *_: f"runtime.lookup_name(values, {name.casefold()!r})",
+                                       programs, named_bindings=names)
+    steps = grouped_execution(semantic, compiled, fallback_trace=trace)
     request = {"input_overrides": [], "source_sha256": trace["source_sha256"]}
     case = {"id": "base", "trace": trace, "request": json.dumps(request).encode(), "raw_request": request,
-            "metadata": {"formula_cells": cells, "named_bindings": {}, "fixed_raw_bindings": []}}
-    rust_project.write_project(out, plan, layout, [case], programs)
+            "metadata": {"formula_cells": cells, "named_bindings": names, "fixed_raw_bindings": [],
+                         "criteria_epoch": trace["criteria_epoch"], "calculation_steps": steps}}
+    rust_project.write_project(out, None, layout, [case], programs)
 
 
 REPLAY = """
@@ -73,12 +89,12 @@ def probe(work, folder, book):
     _, trace = read_source(source, targets, complete_arrays=True)
     programs = source_programs(trace)
     result = {"trace_ms": (perf_counter()-started)*1000, "expressions": len(programs)}
-    try:
-        rust_probe(trace, programs, targets, folder / "rust")
-    except (ValueError, KeyError) as error:
-        result["rust_error"] = str(error)[:170]
     raw = {c["address"]: c["value"] for c in trace["cells"] if c["role"] == "source_value"}
     plan = standalone_plan(trace, raw)
+    try:
+        rust_probe(trace, programs, targets, folder / "rust", semantic_plan=plan)
+    except (ValueError, KeyError) as error:
+        result["rust_error"] = str(error)[:170]
     copy = folder / source.name
     shutil.copyfile(source, copy)
     run_standalone(copy, plan, trace, programs, raw, targets, "base", folder)

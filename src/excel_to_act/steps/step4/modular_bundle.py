@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import gzip
 import hashlib
 import json
 import math
@@ -645,6 +646,9 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                  "producer_sha256": case["producer"]["sha256"]}
         if "plan" in artifacts:
             variant_id = f"v{len(variant_sources) + 1:04d}"
+            # Python verifies every bundle file on each request. Only Rust needs to decode these steps.
+            schedule = gzip.compress(json.dumps(compiled["calculation_steps"], ensure_ascii=False,
+                                                separators=(",", ":")).encode("utf-8"), mtime=0)
             metadata = {"source_sha256": source_hash, "driver_sha256": driver_sha,
                         "trace_sha256": case["trace"]["sha256"],
                         "plan_sha256": case["plan"]["sha256"],
@@ -662,9 +666,11 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                         "source_literals": case_literals,
                         "formula_cells": _formula_cell_bindings(case_plan, trace, case_index)}
             proof.update({"variant_id": variant_id, "variant_metadata_sha256": _canonical_hash(metadata),
+                          "schedule_version": "step4.calculation_steps.v1",
+                          "schedule_sha256": hash_bytes(schedule),
                           "driver_sha256": driver_sha})
             variant_sources.append({"variant_id": variant_id, "metadata": metadata,
-                                    "driver": driver, "compiled": compiled})
+                                    "driver": driver, "compiled": compiled, "schedule": schedule})
         proofs.append(proof)
     if (len({(item["input_sha256"], item["dependency_sha256"]) for item in proofs}) != len(proofs)
             or hash_file(source_path) != source_hash):
@@ -1980,7 +1986,12 @@ def _variable_inputs(layout, inputs, external_data, assets=None):
                     or not {f"formula_families_{variant_id}.py", f"pricing_{variant_id}.py",
                             f"variant_{variant_id}.json"} <= files.keys()):
                 raise runtime.CalculationBlocked("selected formula variant is invalid or missing from the bundle")
-            contract = {**contract, "selected_variant": selected}
+''' + ('''            if ("schedule_version" in selected or "schedule_sha256" in selected) and (
+                    selected.get("schedule_version") != "step4.calculation_steps.v1"
+                    or not selected.get("schedule_sha256")
+                    or files.get(f"schedule_{variant_id}.json.gz") != selected["schedule_sha256"]):
+                raise runtime.CalculationBlocked("selected formula schedule is missing or stale")
+''' if variable_contract_sha256 is not None else "") + '''            contract = {**contract, "selected_variant": selected}
     return overrides, external_values, input_digest, dependency_digest, contract
 
 def _checked_source(path, digest):
@@ -2650,6 +2661,7 @@ def build_modular_bundle_files(
     for variant in variant_sources:
         variant_id = variant["variant_id"]
         modules.append((f"_{variant_id}", variant["compiled"]["functions"], variant["driver"]))
+        (bundle / f"schedule_{variant_id}.json.gz").write_bytes(variant["schedule"])
         (bundle / f"variant_{variant_id}.json").write_text(
             json.dumps(variant["metadata"], indent=2, sort_keys=True, ensure_ascii=False) + "\n",
             encoding="utf-8")

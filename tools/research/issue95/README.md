@@ -16,6 +16,8 @@ python -m http.server 8000 --bind 127.0.0.1 --directory output/benchmark-pages
 
 点击「[万单计算速度](https://ferryhe.github.io/excel_to_act/?view=batch&lang=zh)」可切换到万单榜，点击耗时或内存排序。下载的[逐轮记录](../samples24/life10k/results.json)只包含汇总。该项不影响 23 份文件的综合分。
 
+点击「[Rust 公式分组前后对照](https://ferryhe.github.io/excel_to_act/?view=loops&lang=zh)」查看固定输入与万单的独立复测。详情按需加载 [rust-loops.json 的核准数据源](../samples24/loops/results.json)。[复跑步骤](../samples24/loops/README.md)包含提交号、环境与合成样本命令。
+
 - 使用 [lifelib 固定版本](../issue94/NOTICE)的 10000 份合成保单，分别计算基准、退保率乘 1.50 和死亡率乘 1.15。每行核对保单号、情景、20 年净现金流和 5 项现值。每轮须完整返回 750000 个有限数值，逐项绝对误差 ≤ 0.000001。失败、超时和未完成的项目不排名，不显示部分运行内存。
 - 在同一台 Intel Core Ultra 7 265KF 上依次运行。每轮从进程启动计到写出全部结果并退出，包含模型加载，不含转换、编译和外部核对。运行 6 轮，耗时取后 5 轮中位数。每次采样后等待约 1 毫秒，内存取 6 轮各进程同时采样的 RSS 总和峰值。共享页可能重复计入，短峰可能漏采。
 - 转换器使用同一份移除公式缓存的 Excel 模板，转换后移走原表。在 WSL 中限定相同 12 个逻辑 CPU，每轮启动 12 个进程，每个按序处理 2500 个保单情景。excel_to_act 用本地修复版导出带整数序号输入的模型。其余项目沿用综合榜版本。转换或整批运行限时 180 秒。

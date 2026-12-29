@@ -81,6 +81,7 @@ function renderBoard() {
   $("conversion-head").hidden = !group.expanded;
   $("batch-head").hidden = $("views").hidden = !group.life;
   $("project-trials").hidden = !group.expanded;
+  $("loop-report").hidden = !group.expanded;
   const cells = format.format(group.rows[0].accuracy.formula_total);
   const count = group.details.length;
   $("scope").textContent = english
@@ -361,6 +362,12 @@ async function load(release) {
   $("load-status").hidden = false;
   loadStatus(false);
   try {
+    if (params.get("view") === "loops") {
+      details = await import("./app.js");
+      await details.showLoops();
+      $("load-status").hidden = true;
+      return;
+    }
     const group = params.get("group") ?? "synthetic24";
     const latest = group === "synthetic24" && !params.has("release") && params.get("view") !== "details";
     const response = await fetch(latest ? "leaderboard.json" : archive + "benchmarks.json");
@@ -402,7 +409,9 @@ function setLanguage(lang) {
   for (const button of $("language").children) button.setAttribute("aria-pressed", String(button.value === lang));
   $("language").hidden = false;
   $("home").href = "?lang=" + lang;
+  $("loop-report").href = "?view=loops&lang=" + lang;
   if (!$("board").hidden) renderBoard();
+  else if (!$("loops").hidden) details.showLoops();
   else if (!$("dashboard").hidden) details.translate();
   else loadStatus($("load-status").dataset.failed === "true");
 }
