@@ -20,17 +20,21 @@ from excel_to_act.references import (
 from excel_to_act.schemas.step3_ontology import TEXT_ARITY
 from excel_to_act.steps.step3.calculation import CalculationBlocked, ExcelError, _Parser
 from excel_to_act.steps.step3.operators import (
-    FINITE_BINARY, FINITE_UNARY, finite_scalar_call, reference_sum, reference_sumproduct, valid_call_arguments,
+    DATE_FUNCTIONS, ERROR_HANDLERS, FINITE_BINARY, FINITE_UNARY, finite_scalar_call, materializes_scalar_formula,
+    reference_sum, reference_sumproduct, valid_call_arguments,
 )
 from excel_to_act.steps.step3.workflow import _scc
 from excel_to_act.steps.step4.exact_case_schedule import is_vector
 from excel_to_act.steps.step4.gpu_program import _CUDA_ARITHMETIC, _CUDA_UNARY
 from excel_to_act.steps.step4.modular_compiler import _CALLS, CONDITIONAL_AGGREGATES, criteria_range_operand
+from excel_to_act.steps.step4.modular_runtime import (
+    _aggregate_text_number, _excel_text, count_argument, if_condition, iso_date_serial,
+)
 
 
 _LIMITS = {
     "python_modular": "Requires a reviewed design, source bindings, a calculation schedule and approved cases.",
-    "rust_generic": "Requires an approved finite case schedule and bound scalar outputs. Supports numeric, logical, text, blank and Excel error values, scalar concatenation and SUMPRODUCT of two direct rectangles including table columns. No text-to-number coercion.",
+    "rust_generic": "Requires an approved finite case schedule and bound scalar outputs. Supports typed scalars, concatenation, SUMPRODUCT of two direct rectangles, numeric YEAR/DAY/DATE in the workbook's date system, ROWS of direct ranges, and COUNT of direct ranges or scalar values, including sparse columns. MATCH requires explicit mode 0 and a bounded row or column, with plain ASCII for text lookups. Date text, formatted computed text in COUNT, and text-to-number coercion in operators are outside this subset.",
     "python_selector": "Requires a bounded integer selector used by the selected outputs, static numeric tables and finite numeric results.",
     "rust_selector": "Requires a bounded integer selector used by the selected outputs, static numeric tables and finite numeric results.",
     "cuda_device": "Requires FP64, one to eight scalar reads per formula, at least two approved cases with the same active coordinates, and an approved GPU partition. Recurrences must stay on CPU.",
@@ -43,6 +47,9 @@ _SELECTORS = (_SELECT_PY, _SELECT_RS)
 _STATUSES = ("supported", "unverified", "unsupported")
 _COMPARISONS = {"=", "<>", "<", ">", "<=", ">="}
 _SCALAR_RUST = {"number", "logical", "text", "blank", "error"}
+_NON_TEXT_CALLS = DATE_FUNCTIONS | {"COUNT", "MATCH", "MOD", "ROWS", "SUM", "SUMPRODUCT"}
+_NON_TEXT = object()
+_UNKNOWN_VALUE = object()
 _EXTERNAL = re.compile(r"^[^!]*\[[^\]]+\][^!]*!")
 _PARSE_ERRORS = (CalculationBlocked, ValueError, IndexError, OverflowError, RecursionError)
 _SPILL_SUFFIX = "[__excel_to_act_spill__]"
@@ -138,6 +145,29 @@ def _aggregate_shape(node):
     return (1, 1) if kind == "literal" else None
 
 
+def _if_results(args):
+    test, yes, *fallback = args
+    no = fallback[0] if fallback else ("literal", False)
+    if test[0] == "literal":
+        selected = if_condition(test[1], error_type=ExcelError)
+        if isinstance(selected, ExcelError):
+            return (("literal", selected),)
+        return (yes if selected else no,)
+    return yes, no
+
+
+def _plain_decimal_text(text):
+    try:
+        _aggregate_text_number(text)
+    except ValueError:
+        return False
+    return "," not in text
+
+
+def _catches_error(handler, value):
+    return isinstance(value, ExcelError) and (handler == "IFERROR" or value.code == "#N/A")
+
+
 class _Scan:
     def __init__(self, book, selector, bounds):
         self.book = book
@@ -156,6 +186,8 @@ class _Scan:
         self.arrays = defaultdict(dict)
         self.columns = defaultdict(lambda: defaultdict(list))
         self.range_facts = {}
+        self.operand_facts = {}
+        self.arithmetic_checked = set()
         for sheet, ws in self.sheets.items():
             for (row, col), cell in ws._cells.items():
                 if cell.value is not None:
@@ -175,6 +207,146 @@ class _Scan:
         if self.array_owner(key) is not None or cell is not None and cell.data_type == "f":
             return "formula"
         return "error" if cell is not None and cell.data_type == "e" else _type(cell.value if cell else None)
+
+    def static_cell_operand(self, key):
+        sheet = self.sheets.get(key[0])
+        if sheet is None:
+            return _UNKNOWN_VALUE
+        cell = sheet._cells.get(key[1:])
+        if cell is None:
+            return None
+        if cell.data_type == "e":
+            return ExcelError(cell.value)
+        if cell.data_type != "f":
+            return cell.value if _type(cell.value) in _SCALAR_RUST else _UNKNOWN_VALUE
+        if key not in self.operand_facts:
+            self.operand_facts[key] = (None, _UNKNOWN_VALUE)  # A reference may lead back to this formula.
+            if isinstance(cell.value, str):
+                try:
+                    tree = _Parser(cell.value, sheet.title, resolve_table=self.resolve_table).parse()
+                    operand = self.static_operand(tree)
+                    if operand is None and materializes_scalar_formula(tree, lambda _: True):
+                        operand = 0
+                except _PARSE_ERRORS:
+                    pass
+                else:
+                    self.operand_facts[key] = tree, operand
+        return self.operand_facts[key][1]
+
+    def static_operand(self, node):
+        # Screen text coercion without evaluating workbook arithmetic.
+        kind, value = node[:2]
+        if kind == "literal":
+            return value
+        if kind == "reference" and value.single:
+            return self.static_cell_operand(_key(value))
+        if kind == "unary" or kind == "binary" and value != "&":
+            return _NON_TEXT
+        if kind == "binary":
+            left, right = map(self.static_operand, node[2:])
+            for item in (left, right):
+                if isinstance(item, ExcelError):
+                    return item
+                if item in (_UNKNOWN_VALUE, _NON_TEXT):
+                    return _UNKNOWN_VALUE
+            return _excel_text(left) + _excel_text(right)
+        if kind != "call":
+            return _UNKNOWN_VALUE
+        op, args = value.removeprefix("_XLFN."), node[2]
+        if op in _NON_TEXT_CALLS:
+            return _NON_TEXT
+        if op == "IF" and len(args) in (2, 3):
+            choices = tuple(map(self.static_operand, _if_results(args)))
+        elif op in ERROR_HANDLERS and len(args) == 2:
+            first = self.static_operand(args[0])
+            if first in (_UNKNOWN_VALUE, _NON_TEXT):
+                choices = (first, self.static_operand(args[1]))
+            elif _catches_error(op, first):
+                return self.static_operand(args[1])
+            else:
+                return first
+        else:
+            return _UNKNOWN_VALUE
+        if all(type(item) is type(choices[0]) and item == choices[0] for item in choices):
+            return choices[0]
+        if all(not isinstance(item, str) and item is not _UNKNOWN_VALUE for item in choices):
+            return _NON_TEXT
+        return _UNKNOWN_VALUE
+
+    def count_text_status(self, node):
+        if node[0] in {"literal", "reference", "columns"}:
+            return 0
+        if node[:2] == ("call", "IF") and len(node[2]) in (2, 3):
+            return max(map(self.count_text_status, _if_results(node[2])))
+        operand = self.static_operand(node)
+        if operand is _UNKNOWN_VALUE:
+            return 1
+        return 2 if (isinstance(operand, str) and count_argument(operand, epoch=self.book.epoch)
+                     and not _plain_decimal_text(operand)) else 0
+
+    def arithmetic_text_limits(self, arguments=(), range_arguments=()):
+        pending = [iter((node, False) for node in arguments), iter((node, True) for node in range_arguments)]
+        limited = set()
+        sources = set()
+
+        def source_programs(cells):
+            for key in cells:
+                if key in sources or key in self.arithmetic_checked:
+                    continue
+                if key not in self.operand_facts:
+                    sheet = self.sheets.get(key[0])
+                    cell = sheet._cells.get(key[1:]) if sheet is not None else None
+                    if cell is None or cell.data_type != "f":
+                        continue
+                    self.static_cell_operand(key)
+                tree, _ = self.operand_facts[key]
+                if tree is not None:
+                    sources.add(key)
+                    yield tree, False
+
+        while pending and len(limited) < 2:
+            item = next(pending[-1], None)
+            if item is None:
+                pending.pop()
+                continue
+            node, reads_range = item
+            kind, op = node[:2]
+            if kind in {"reference", "columns"}:
+                if op.single:
+                    pending.append(source_programs((_key(op),)))
+                elif reads_range:
+                    pending.append(source_programs(self.populated(op)))
+                continue
+            if kind == "call":
+                op = op.removeprefix("_XLFN.")
+                if op == "IF" and len(node[2]) in (2, 3):
+                    arms = [(branch, reads_range) for branch in _if_results(node[2])]
+                    pending.append(iter([(node[2][0], False), *arms]))
+                elif op in ERROR_HANDLERS and len(node[2]) == 2:
+                    first, fallback = node[2]
+                    value = self.static_operand(first)
+                    may_fall_back = value in (_UNKNOWN_VALUE, _NON_TEXT) or _catches_error(op, value)
+                    selected = (first, fallback) if may_fall_back else (first,)
+                    pending.append(iter((child, False) for child in selected))
+                continue
+            if kind not in {"binary", "unary"}:
+                continue
+            children = node[2:]
+            pending.append(iter((child, False) for child in children))
+            if op not in {"+", "-", "*", "/", "^", "%"}:
+                continue
+            for value in map(self.static_operand, children):
+                if not isinstance(value, str):
+                    continue
+                if _plain_decimal_text(value):
+                    limited.update((_PY, _RUST))
+                elif iso_date_serial(value, self.book.epoch) != value:
+                    limited.add(_RUST)
+                    if kind != "binary" or op not in {"+", "-"}:
+                        limited.add(_PY)
+        if not limited:
+            self.arithmetic_checked.update(sources)
+        return tuple(backend for backend in (_PY, _RUST) if backend in limited)
 
     def array_owner(self, key):
         sheet, row, col = key
@@ -387,9 +559,59 @@ class _Scan:
                 sum_reference = reference_sum(op, args)
                 if sum_reference is not None and not is_vector(sum_reference):
                     gap((_RUST, _HYBRID), "unsupported_shape", op, "This SUM implementation requires one row or one column.")
-                if product is None and not finite_scalar_call(op, args):
-                    gap((_RUST,), "unsupported_operation", op,
-                        "Requires SUM(reference), SUMPRODUCT(two direct rectangles), MOD(2), IF(2–3), IFERROR(2) or IFNA(2).")
+                finite = finite_scalar_call(op, args)
+                if product is None and not finite:
+                    reason = {
+                        "MATCH": "Rust MATCH requires literal mode 0 and a direct bounded row or column.",
+                        "ROWS": "Rust ROWS requires a direct worksheet range.",
+                    }.get(op, "This function or argument form is outside the generic Rust subset.")
+                    gap((_RUST,), "unsupported_operation", op, reason)
+                if op == "MATCH" and finite:
+                    needle = self.static_operand(args[0])
+                    text_status = int(needle is _UNKNOWN_VALUE)
+                    if isinstance(needle, str):
+                        if not needle.isascii() or any(mark in needle for mark in "*?~"):
+                            text_status = 2
+                        else:
+                            for key in self.populated(args[1][1]):
+                                item = self.static_cell_operand(key)
+                                if isinstance(item, str) and not item.isascii():
+                                    text_status = 2
+                                    break
+                                text_status = max(text_status, int(item is _UNKNOWN_VALUE))
+                    if text_status == 2:
+                        gap((_RUST,), "unsupported_context", op,
+                            "Rust exact MATCH supports plain ASCII text. Unicode and wildcard matching are limited to Python.")
+                    elif text_status == 1:
+                        gap((_RUST,), "text_operand_unverified", op,
+                            "Verify the computed lookup value and range fit Rust's plain ASCII text rules.", 1)
+                if op in DATE_FUNCTIONS and finite:
+                    operands = tuple(map(self.static_operand, args))
+                    if any(isinstance(item, str) and ("," in item or iso_date_serial(item, self.book.epoch) != item)
+                           for item in operands):
+                        gap((_RUST,), "unsupported_context", op,
+                            "Rust date functions support numeric inputs and plain decimal text. Formatted date text requires Python.")
+                    elif _UNKNOWN_VALUE in operands:
+                        gap((_RUST,), "text_operand_unverified", op,
+                            "Verify the computed date argument fits Rust's numeric and plain decimal input rules.", 1)
+                if op == "COUNT" and finite:
+                    text_status = max(map(self.count_text_status, args))
+                    if text_status == 2:
+                        gap((_RUST,), "unsupported_context", op, "Rust COUNT only coerces plain decimal text from a computed value.")
+                    elif text_status == 1:
+                        gap((_RUST,), "text_operand_unverified", op,
+                            "Verify the computed COUNT argument fits Rust's plain decimal text rules.", 1)
+                if finite and (op in DATE_FUNCTIONS or op in {"COUNT", "MATCH"}):
+                    if op == "COUNT":
+                        limited = self.arithmetic_text_limits(range_arguments=args)
+                    elif op == "MATCH":
+                        lookup = () if isinstance(needle, ExcelError) else args[1:2]
+                        limited = self.arithmetic_text_limits(args[:1], lookup)
+                    else:
+                        limited = self.arithmetic_text_limits(args)
+                    if limited:
+                        gap(limited, "arithmetic_text_coercion", op,
+                            "This argument depends on text-to-number coercion in scalar arithmetic.")
                 gap((_GPU,), "unsupported_operation", op, "Device kernels lower scalar arithmetic without function calls.")
                 if sum_reference is None:
                     gap((_HYBRID,), "unsupported_operation", op, "Hybrid CPU supports arithmetic and SUM of one reference.")
@@ -431,8 +653,11 @@ class _Scan:
                     allow = ()
                     if sum_reference is not None:
                         allow = (_RUST, _HYBRID)
-                    elif product:
+                    elif product or finite and (op in {"ROWS", "COUNT"} or op == "MATCH" and i == 1
+                                                or op == "IF" and i > 0 and _RUST in accepts_range):
                         allow = (_RUST,)
+                    if finite and (op == "COUNT" or op == "IF" and i > 0 and _PY in accepts_range):
+                        allow += (_PY,)
                     if range_form and (range_call or i == 0):
                         allow += _SELECTORS
                     use_geometry = op in {"ROW", "ROWS"} or geometry and op == "IF" and i > 0
@@ -480,6 +705,8 @@ class _Scan:
                     code = "external_reference" if _EXTERNAL.search(value) else "unresolved_reference"
                     gap(("all",), code, op, "The workbook does not supply a supported local reference binding.", 1)
             elif kind == "name":
+                if parent == "COUNT" or parent == "IF" and _RUST in accepts_range:
+                    gap((_RUST,), "unsupported_context", "COUNT", "Rust COUNT requires directly bound references or scalar value arguments.")
                 definition, _ = static_name_definition(self.book, sheet, value)
                 area = a1_reference(definition.attr_text or "", sheet) if definition else None
                 if area and area[0].sheet.casefold() in self.sheets:
@@ -505,12 +732,12 @@ class _Scan:
                     gpu_reads.add(ref)
                     self.check_type(self.cell_type(ref), op, gap)
                 else:
-                    if kind == "columns" and not (geometry or parent == "COUNT"
+                    if kind == "columns" and not (geometry or _PY in accepts_range
                                                   or parent in CONDITIONAL_AGGREGATES and criteria_range_operand(parent, index)):
                         gap((_PY,), "unsupported_context", op, "Whole columns require a supported worksheet criteria or geometry context.")
                     for backend in (item for item in _BACKENDS[1:] if item not in accepts_range):
                         gap((backend,), "unsupported_shape", op, "A non-scalar reference needs a supported range-consuming argument.")
-                    if accepts_range:
+                    if accepts_range and not geometry:
                         types, _ = self.range_types(value)
                         for item in sorted(types - {"formula", "number"}):
                             self.check_type(item, op, gap, accepts_range)

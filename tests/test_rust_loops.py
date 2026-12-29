@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 from openpyxl import Workbook
+from openpyxl.utils.datetime import MAC_EPOCH, WINDOWS_EPOCH
 from openpyxl.workbook.defined_name import DefinedName
 import pytest
 
@@ -39,6 +40,160 @@ def execute(directory, expected, *cargo_flags):
     actual = json.loads(output)["targets"]
     assert actual == expected
     assert all(type(actual[k]) is bool for k, v in expected.items() if type(v) is bool)
+
+
+@pytest.mark.parametrize(('epoch', 'days', 'modern', 'early'), [
+    (WINDOWS_EPOCH, [28, 29, 1], 45306, 1463),
+    (MAC_EPOCH, [29, 1, 2], 43844, 1),
+])
+def test_numeric_date_functions_in_standalone_rust(tmp_path, epoch, days, modern, early):
+    book = Workbook()
+    book.epoch = epoch
+    source = book.active
+    source.title = 'Inputs'
+    model = book.create_sheet('Model')
+    overflow = 2958466 if epoch == WINDOWS_EPOCH else 2957004
+    num_error = {'excel_error': '#NUM!'}
+    for case, serial in enumerate((59, 61), 1):
+        source['A1'] = serial
+        formulas = [
+            ('=DAY(Inputs!A1)', days[serial - 59]),
+            ('=YEAR(Inputs!A1)', 1900 if epoch == WINDOWS_EPOCH else 1904),
+            ('=DAY(60)', days[1]),
+            ('=DAY(61-0.49/86400)', days[2]),
+            ('=DAY(61-0.51/86400)', days[1]),
+            ('=DATE(2023,13,15)', modern),
+            ('=DATE(1904,1,2)', early),
+            ('=DATE(1900,3,0)', 60 if epoch == WINDOWS_EPOCH else num_error),
+            ('=DATE(2024,0,32)-DATE(2024,1,1)', 0),
+            ('=DATE(2024,1,36525)-DATE(2024,1,32767)', 0),
+            ('=YEAR(-0.5)', num_error),
+            (f'=DAY({overflow}-0.25/86400)', num_error),
+            ('=DATE(2024,32767,1)', num_error),
+            ('=DATE(2024,#N/A,1)', {'excel_error': '#N/A'}),
+            ('=DAY("invalid")', {'excel_error': '#VALUE!'}),
+        ]
+        expected = {f'Model!A{row}': value for row, (_, value) in enumerate(formulas, 1)}
+        for row, (formula, _) in enumerate(formulas, 1):
+            model.cell(row, 1, formula)
+        directory = tmp_path / str(case)
+        directory.mkdir()
+        generate(directory, book, list(expected))
+        execute(directory, expected)
+
+
+def test_text_logical_conditions_in_standalone_rust(tmp_path):
+    book = Workbook()
+    sheet = book.active
+    for row, value in enumerate(('tRuE', 'FaLsE', '="Tr"&"Ue"', 'invalid', '1', ' TRUE '), 1):
+        sheet.cell(row, 1, value)
+    value_error = {'excel_error': '#VALUE!'}
+    formulas = [
+        ('=COUNT(IF("TRUE",1,"no"))', 1),
+        ('=COUNT(IF("FALSE",1,"7"))', 1),
+        ('=DAY(IF("TRUE",60,61))', 29),
+        ('=DAY(IF("fAlSe",60,61))', 1),
+        ('=COUNT(IF(A1,1,"no"))', 1),
+        ('=DAY(IF(A2,60,61))', 1),
+        ('=DAY(IF(A3,60,61))', 29),
+        ('=COUNT(IF(A4,1,"no"))', 0),
+        ('=DAY(IF(A4,60,61))', value_error),
+        ('=DAY(IF(A5,60,61))', value_error),
+        ('=DAY(IF(A6,60,61))', value_error),
+        ('=DAY(IF(#N/A,60,61))', {'excel_error': '#N/A'}),
+        ('=IF(FALSE,1,2)', 2),
+        ('=IF(2,1,2)', 1),
+        ('=IF(A7,1,2)', 2),
+    ]
+    expected = {f'Sheet!B{row}': value for row, (_, value) in enumerate(formulas, 1)}
+    for row, (formula, _) in enumerate(formulas, 1):
+        sheet.cell(row, 2, formula)
+    generate(tmp_path, book, list(expected))
+    execute(tmp_path, expected)
+
+
+def test_exact_match_preserves_positions_and_value_types(tmp_path):
+    book = Workbook()
+    model = book.active
+    model.title = 'Model'
+    inputs = book.create_sheet('Inputs')
+    for row, value in enumerate((None, '#DIV/0!', 'Alpha', 'alpha', '12', 12, True, 0), 1):
+        inputs.cell(row, 1, value)
+    formulas = [
+        ('=MATCH("ALPHA",Inputs!A1:A8,0)', 3),
+        ('=MATCH("12",Inputs!A1:A8,0)', 5),
+        ('=MATCH(12,Inputs!A1:A8,0)', 6),
+        ('=MATCH(TRUE,Inputs!A1:A8,0)', 7),
+        ('=MATCH(Inputs!A1,Inputs!A1:A8,0)', 8),
+        ('=MATCH("missing",Inputs!A1:A8,0)', {'excel_error': '#N/A'}),
+        ('=MATCH(#DIV/0!,Inputs!A1:A8,0)', {'excel_error': '#DIV/0!'}),
+        ('=MATCH(12,Inputs!A6:A6,0)', 1),
+    ]
+    expected = {f'Model!A{row}': value for row, (_, value) in enumerate(formulas, 1)}
+    for row, (formula, _) in enumerate(formulas, 1):
+        model.cell(row, 1, formula)
+    generate(tmp_path, book, list(expected))
+    execute(tmp_path, expected)
+
+
+@pytest.mark.parametrize(('needle', 'first', 'message'), [
+    ('al*', 'alpha', 'ASCII lookup text'),
+    ('ＡLPHA', 'alpha', 'ASCII lookup text'),
+    ('ALPHA', 'Ａlpha', 'ASCII text in the lookup range'),
+])
+def test_exact_match_rejects_unsupported_text_modes(tmp_path, needle, first, message):
+    if not shutil.which('cargo'):
+        pytest.skip('Requires Cargo to build the generated standalone model')
+    book = Workbook()
+    sheet = book.active
+    sheet['A1'], sheet['B1'], sheet['B2'] = needle, first, 'alpha'
+    sheet['C1'] = '=MATCH(A1,B1:B2,0)'
+    generate(tmp_path, book, ['Sheet!C1'])
+    result = subprocess.run(['cargo', 'run', '--locked', '--quiet', '--', 'requests/0.json'],
+                            cwd=tmp_path / 'rust', capture_output=True, text=True, check=False)
+    assert result.returncode == 1 and message in result.stderr
+
+
+def test_sparse_whole_column_count_and_rows_geometry(tmp_path):
+    book = Workbook()
+    model = book.active
+    model.title = 'Model'
+    inputs = book.create_sheet('Inputs')
+    for row, value in enumerate((1, True, '12', '#N/A', None, '=1+1'), 1):
+        inputs.cell(row, 1, value)
+    inputs['A1048576'] = 3
+    formulas = [
+        ('=COUNT(Inputs!A:A)', 3),
+        ('=ROWS(Inputs!A:A)', 1048576),
+        ('=ROWS(Inputs!B2:D8)', 7),
+        ('=COUNT(Inputs!A1:A6,Inputs!A2,Inputs!A3,TRUE,"12","bad",#N/A)', 4),
+        ('=COUNT(Inputs!A5,Inputs!D8)', 0),
+        ('=ROWS(Inputs!A4)', 1),
+        ('=COUNT(IF(TRUE,Inputs!A3,"text"),IF(FALSE,0,TRUE))', 1),
+        ('=COUNT(1&"", " 7 ", "1e2")', 3),
+        ('=COUNT(Inputs!A1:A1048576)', 3),
+        ('=COUNT(IF(TRUE,Inputs!A:A,0))', 3),
+        ('=COUNT(IF(FALSE,0,IF(FALSE,0,Inputs!A:A)))', 3),
+    ]
+    expected = {f'Model!A{row}': value for row, (_, value) in enumerate(formulas, 1)}
+    for row, (formula, _) in enumerate(formulas, 1):
+        model.cell(row, 1, formula)
+    source = generate(tmp_path, book, list(expected))
+    assert len(source) < 5000
+    execute(tmp_path, expected)
+
+
+def test_grouped_rows_distinguishes_moving_and_growing_ranges(tmp_path):
+    book = Workbook()
+    sheet = book.active
+    expected = {}
+    for row in range(1, 6):
+        sheet.cell(row, 1, f'=ROWS($C$1:C{row})')
+        sheet.cell(row, 2, f'=ROWS(D{row}:D{row + 1})')
+        expected[f'Sheet!A{row}'] = row
+        expected[f'Sheet!B{row}'] = 2
+    generate(tmp_path, book, list(expected))
+    execute(tmp_path, expected)
 
 
 @pytest.mark.parametrize("years", [106, 1060])

@@ -102,6 +102,191 @@ def test_selector_bounds_and_python_geometry_context(tmp_path):
     assert geometry["backends"]["python_selector"]["selector_context"] == "selector_and_integer_bounds_missing"
 
 
+def test_rust_reports_numeric_dates_and_direct_reference_modes(tmp_path):
+    path = tmp_path / 'references.xlsx'
+    wb = Workbook()
+    ws = wb.active
+    ws['A1'], ws['A2'], ws['A1048576'] = 'alpha', True, 7
+    for row, formula in enumerate((
+        '=YEAR(DATE(2024,13,1))+DAY(60)', '=MATCH("ALPHA",A1:A2,0)', '=ROWS(A:A)+COUNT(A:A)',
+        '=MATCH("A*",A1:A2,0)', '=MATCH(3,A1:A2,1)', '=MATCH(3,A:A,0)',
+        '=YEAR("2024-01-15")', '=ROWS(IF(TRUE,A:A,B:B))', '=MATCH("Ａ",A1:A2,0)',
+    ), 1):
+        ws.cell(row, 2, formula)
+    wb.save(path)
+    wb.close()
+
+    supported = capability_report(path, targets=['Sheet!B1', 'Sheet!B2', 'Sheet!B3'])
+    assert supported['backends']['rust_generic']['selected_targets']['supported'] == 3
+    assert supported['backends']['rust_selector']['selected_targets']['supported'] == 0
+    limited = capability_report(path, targets=[f'Sheet!B{row}' for row in range(4, 10)])
+    assert limited['backends']['rust_generic']['selected_targets']['unsupported'] == 6
+    gaps = [gap for gap in limited['gaps'] if gap['backend'] == 'rust_generic']
+    assert any(gap['operation'] == 'MATCH' and 'wildcard' in gap['reason'] for gap in gaps)
+    assert any(gap['operation'] == 'YEAR' and 'date text' in gap['reason'] for gap in gaps)
+
+
+@pytest.mark.parametrize(('formula', 'status'), [
+    ('=MATCH("Al"&"*",A1:A3,0)', 'unsupported'),
+    ('=YEAR("2024-01-"&"15")', 'unsupported'),
+    ('=COUNT(C1&"")', 'unsupported'),
+    ('=MATCH("ALPHA",A4:A4,0)', 'unsupported'),
+    ('=COUNT("1,00"&C7)', 'unsupported'),
+    ('=MATCH("BETA",A1:A2,0)', 'unverified'),
+    ('=MATCH(C2&"",A1:A3,0)', 'unverified'),
+    ('=YEAR(C3&"")', 'unverified'),
+    ('=COUNT(C4&"")', 'unverified'),
+    ('=MATCH("Al"&"pha",A1:A1,0)', 'supported'),
+    ('=MATCH(C5,A1:A1,0)', 'supported'),
+    ('=MATCH("BETA",A5:A5,0)', 'supported'),
+    ('=MATCH(60,A1:A3,0)', 'supported'),
+    ('=YEAR(DATE(2024,13,1))+DAY(C6)', 'supported'),
+    ('=COUNT("1,000",C1,"7","1e2",1&"")', 'supported'),
+    ('=COUNT(IF(TRUE,C1,"1,000"),C6+1)', 'supported'),
+])
+def test_rust_capabilities_distinguish_computed_text_modes(tmp_path, formula, status):
+    path = tmp_path / 'computed-text.xlsx'
+    wb = Workbook()
+    ws = wb.active
+    ws['A1'], ws['A2'], ws['A3'] = 'Alpha', '=IF(D1>0,"Beta","Ａlpha")', 60
+    ws['A4'], ws['A5'] = '="Ａlpha"', '="Be"&"ta"'
+    ws['C1'], ws['D1'] = '1,000', 1
+    ws['C2'] = '=IF(D1>0,"Alpha","Al*")'
+    ws['C3'] = '=IF(D1>0,"60","2024-01-15")'
+    ws['C4'] = '=IF(D1>0,"7","1,000")'
+    ws['C5'], ws['C6'] = '="Al"&"pha"', '=DATE(2024,2,29)'
+    ws['C7'] = '=D2'
+    ws['B1'] = formula
+    wb.save(path)
+    wb.close()
+
+    report = capability_report(path, targets=['Sheet!B1'], selector='Sheet!D1', bounds=(1, 2))
+    backends = report['backends']
+    assert backends['rust_generic']['selected_targets'][status] == 1
+    assert ('rust_generic' in report['recommendation']['candidates']) == (status == 'supported')
+    text_gaps = {gap['code']: gap['status'] for gap in report['gaps']
+                 if gap['backend'] == 'rust_generic' and 'Sheet!B1' in gap['examples']}
+    assert text_gaps == {
+        'supported': {},
+        'unsupported': {'unsupported_context': 'unsupported'},
+        'unverified': {'text_operand_unverified': 'unverified'},
+    }[status]
+    assert backends['python_modular']['selected_targets']['supported'] == 1
+    assert all(backends[name]['selected_targets']['unsupported'] == 1
+               for name in ('python_selector', 'rust_selector'))
+
+
+@pytest.mark.parametrize(('formula', 'python_status', 'rust_status'), [
+    ('=YEAR("45292"+0)', 'unsupported', 'unsupported'),
+    ('=COUNT("7"+0)', 'unsupported', 'unsupported'),
+    ('=YEAR(C2)', 'unsupported', 'unsupported'),
+    ('=COUNT(C3)', 'unsupported', 'unsupported'),
+    ('=YEAR(C4)', 'unsupported', 'unsupported'),
+    ('=COUNT(IF("TrUe",C1*1,0))', 'unsupported', 'unsupported'),
+    ('=MATCH(("6"&"0")+0,A1:A2,0)', 'unsupported', 'unsupported'),
+    ('=YEAR("2024-01-15"+0)', 'supported', 'unsupported'),
+    ('=COUNT(7+0)+YEAR(45292+0)', 'supported', 'supported'),
+    ('=COUNT("7")+YEAR("45292")', 'supported', 'supported'),
+    ('=COUNT("bad"+0)', 'supported', 'supported'),
+    ('=COUNT(IF("FaLsE",C1*1,0))', 'supported', 'supported'),
+    ('=YEAR(IFERROR(45292,"45292"+0))', 'supported', 'supported'),
+    ('=YEAR(IFNA(#DIV/0!,"45292"+0))', 'supported', 'supported'),
+    ('=COUNT(IFERROR(#VALUE!,"7"+0))', 'unsupported', 'unsupported'),
+    ('=COUNT(C5)+YEAR(C5)', 'supported', 'supported'),
+    ('=YEAR(C6)', 'unverified', 'unverified'),
+    ('="7"+0', 'supported', 'supported'),
+])
+def test_known_arithmetic_text_limits_in_numeric_formula_arguments(tmp_path, formula, python_status, rust_status):
+    path = tmp_path / 'arithmetic-text.xlsx'
+    wb = Workbook()
+    ws = wb.active
+    ws['A1'], ws['A2'], ws['C1'], ws['B1'] = 60, 61, '7', formula
+    ws['C2'], ws['C3'], ws['C4'], ws['C5'] = '="45292"+0', '="7"+0', '=C2', '=45292+0'
+    ws['C6'], ws['C7'] = '=C7', '=C6'
+    wb.save(path)
+    wb.close()
+
+    report = capability_report(path, targets=['Sheet!B1'])
+    for backend, status in (('python_modular', python_status), ('rust_generic', rust_status)):
+        assert report['backends'][backend]['selected_targets'][status] == 1
+        assert (backend in report['recommendation']['candidates']) == (status == 'supported')
+        assert any(gap['backend'] == backend and gap['code'] == 'arithmetic_text_coercion'
+                   for gap in report['gaps']) == (status == 'unsupported')
+
+
+@pytest.mark.parametrize(('formula', 'status'), [
+    ('=COUNT(IF(TRUE,A:A,0))', 'supported'),
+    ('=COUNT(IF(FALSE,0,IF(FALSE,0,A:A)))', 'supported'),
+    ('=COUNT(IF(A:A,1,0))', 'unsupported'),
+    ('=IF(TRUE,A:A,0)', 'unsupported'),
+    ('=COUNT(A:A+0)', 'unsupported'),
+])
+def test_python_reports_whole_columns_in_count_value_branches(tmp_path, formula, status):
+    path = tmp_path / 'count-columns.xlsx'
+    wb = Workbook()
+    ws = wb.active
+    ws['A1'], ws['A1048576'], ws['B1'] = 4, 3, formula
+    wb.save(path)
+    wb.close()
+
+    report = capability_report(path, targets=['Sheet!B1'])
+    for backend in ('python_modular', 'rust_generic'):
+        assert report['backends'][backend]['selected_targets'][status] == 1
+        assert (backend in report['recommendation']['candidates']) == (status == 'supported')
+
+
+@pytest.mark.parametrize(('formula', 'limited'), [
+    ('=COUNT(A1:A2)', True),
+    ('=MATCH(7,A1:A2,0)', True),
+    ('=COUNT(A:A)', True),
+    ('=COUNT(A1:A1048576)', True),
+    ('=COUNT(IF(TRUE,A:A,0))', True),
+    ('=COUNT(A1048575:A1048576)', True),
+    ('=ROWS(A:A)', False),
+    ('=ROWS(A1:A2)', False),
+    ('=COUNT(A2:A3,B1:B2)', False),
+    ('=COUNT(D:D)', False),
+    ('=MATCH(7,D1:D2,0)', False),
+    ('=MATCH(#N/A,A1:A2,0)', False),
+    ('=COUNT(IF("bad",A:A,0))', False),
+])
+def test_arithmetic_text_limits_in_sparsely_consumed_ranges(tmp_path, formula, limited):
+    path = tmp_path / 'sparse-ranges.xlsx'
+    wb = Workbook()
+    ws = wb.active
+    ws['A1'], ws['A2'], ws['A3'] = '=B1+0', 7, '=4+1'
+    ws['B1'], ws['A1048576'], ws['C1'] = '7', '=B1+0', formula
+    wb.save(path)
+    wb.close()
+
+    report = capability_report(path, targets=['Sheet!C1'])
+    status = 'unsupported' if limited else 'supported'
+    for backend in ('python_modular', 'rust_generic'):
+        assert report['backends'][backend]['selected_targets'][status] == 1
+        assert (backend in report['recommendation']['candidates']) == (not limited)
+        assert any(gap['backend'] == backend and gap['code'] == 'arithmetic_text_coercion'
+                   for gap in report['gaps']) == limited
+
+
+@pytest.mark.parametrize(('condition', 'rust_status'), [
+    ('"bad"', 'supported'),
+    ('#N/A', 'supported'),
+    ('"FALSE"', 'supported'),
+    ('"TRUE"', 'unsupported'),
+])
+def test_count_report_ignores_text_arms_when_if_condition_errors(tmp_path, condition, rust_status):
+    path = tmp_path / 'if-conditions.xlsx'
+    wb = Workbook()
+    wb.active['A1'] = f'=COUNT(IF({condition},"1,000"&"",0))'
+    wb.save(path)
+    wb.close()
+
+    report = capability_report(path, targets=['Sheet!A1'])
+    assert report['backends']['python_modular']['selected_targets']['supported'] == 1
+    assert report['backends']['rust_generic']['selected_targets'][rust_status] == 1
+    assert ('rust_generic' in report['recommendation']['candidates']) == (rust_status == 'supported')
+
+
 def test_spill_reference_keeps_the_other_formula_branches(tmp_path):
     from excel_to_act.steps.step3.calculation import CalculationBlocked, _parse_formula
 

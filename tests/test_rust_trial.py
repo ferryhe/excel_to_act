@@ -40,6 +40,24 @@ def test_rust_lowering_rejects_unsupported_work_and_forward_reads():
         rust_project._scheduled_cells(plan, cells, [{'consumer': 'Sheet!A1', 'prerequisite': 'Sheet!A2'}])
 
 
+@pytest.mark.parametrize('reference', ['Sheet!A:A', 'Sheet!A1:A1048576'])
+def test_whole_column_order_uses_scheduled_cells(monkeypatch, reference):
+    from excel_to_act.steps.step4 import exact_case_schedule
+
+    def expand(*_args, **_kwargs):
+        pytest.fail('whole-column dependencies must stay sparse')
+
+    monkeypatch.setattr(exact_case_schedule, 'range_cells', expand)
+    cells = [
+        {'address': 'sheet!B1', 'variable_id': 'count'},
+        {'address': 'sheet!A1048576', 'variable_id': 'source'},
+    ]
+    edges = [{'consumer': 'Sheet!B1', 'prerequisite': reference}]
+    with pytest.raises(ValueError, match=r'sheet!B1.*sheet!A1048576 before'):
+        exact_case_schedule.checked_cell_order(cells, edges)
+    assert exact_case_schedule.checked_cell_order(cells[::-1], edges)[0] == cells[::-1]
+
+
 def test_rust_lowering_preserves_step3_excel_error_literals():
     program = lower_program(Symbol(op='error', value='#N/A'), 1)
     assert rust_project._expression(program, str, str) == 'Error("#N/A")'

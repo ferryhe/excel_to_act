@@ -20,6 +20,7 @@ ERROR_HANDLERS = frozenset({"IFERROR", "IFNA"})
 LAZY_CALLS = ERROR_HANDLERS | {"IF"}
 FINITE_UNARY = frozenset({"+", "-", "%"})
 FINITE_BINARY = frozenset({"+", "-", "*", "/", "&", "=", "<>", "<", "<=", ">", ">="})
+DATE_FUNCTIONS = frozenset({"YEAR", "DAY", "DATE"})
 
 
 def valid_call_arguments(name, count):
@@ -52,6 +53,14 @@ def reference_sumproduct(name, args):
 
 
 def finite_scalar_call(name, args):
+    if name in DATE_FUNCTIONS or name == "COUNT":
+        return valid_call_arguments(name, len(args))
+    if name == "ROWS":
+        return len(args) == 1 and args[0][0] in {"reference", "columns"}
+    if name == "MATCH":
+        return (len(args) == 3 and args[2][:2] == ("literal", 0) and type(args[2][1]) in (float, int)
+                and args[1][0] == "reference" and args[1][1].max_row - args[1][1].min_row < 1_048_575
+                and (args[1][1].min_row == args[1][1].max_row or args[1][1].min_col == args[1][1].max_col))
     return reference_sum(name, args) is not None or (
         (name == "MOD" or name in LAZY_CALLS) and valid_call_arguments(name, len(args)))
 
