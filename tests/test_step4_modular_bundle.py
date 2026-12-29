@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -511,7 +512,7 @@ def test_exact_case_rechecks_execution_refinement_against_its_own_trace(
     def compile_checked(plan, *_args, **_kwargs):
         if plan["variables"]["projection"]["equation_segments"][0]["execution"] != "vectorized":
             raise CalculationBlocked("same-year dependency inside an atomic recurrence group")
-        return {}
+        return {"calculation_steps": []}
 
     monkeypatch.setattr("excel_to_act.steps.step4.modular_bundle.FormulaEvaluator", Replay)
     # This fixture isolates execution refinement; native sealing has its own focused tests.
@@ -545,6 +546,10 @@ def test_exact_case_rechecks_execution_refinement_against_its_own_trace(
         proof = verify()
         assert proof[0]["trace_sha256"] == refs["trace"]["sha256"]
         assert variants[0]["metadata"]["execution_refinements"][0]["trace_sha256"] == refs["trace"]["sha256"]
+        assert "calculation_steps" not in variants[0]["metadata"]
+        assert _canonical_hash(variants[0]["metadata"]) == proof[0]["variant_metadata_sha256"]
+        assert hashlib.sha256(variants[0]["schedule"]).hexdigest() == proof[0]["schedule_sha256"]
+        assert json.loads(gzip.decompress(variants[0]["schedule"])) == variants[0]["compiled"]["calculation_steps"]
 
 
 def test_fixed_trace_guard_includes_lookup_return_used_by_a_branch() -> None:
@@ -974,6 +979,12 @@ def test_generated_model_selects_only_exact_distinct_formula_variants(
             for value, variant_id in ((1, "v0001"), (2, "v0002"))
         ],
     }
+    # The first case has separately bound Rust evidence. The second is a legacy Python variant.
+    schedule_path = tmp_path / "schedule_v0001.json.gz"
+    schedule_path.write_bytes(gzip.compress(b"[]", mtime=0))
+    schedule_hash = hashlib.sha256(schedule_path.read_bytes()).hexdigest()
+    contract["verified_cases"][0].update(schedule_version="step4.calculation_steps.v1",
+                                         schedule_sha256=schedule_hash)
     contract["support_certificate"] = {
         "verified_cases_sha256": _canonical_hash(contract["verified_cases"]),
         "active_trace_sha256": "t" * 64,
@@ -999,7 +1010,7 @@ def test_generated_model_selects_only_exact_distinct_formula_variants(
     layout = {"source_sha256": source_hash, "variable_contract": contract,
               "target_bindings": {"Answer": "model.answer"},
               "variable_shapes": {"model.answer": [], "model.temp": [1]}, "formula_cells": []}
-    files = {}
+    files = {schedule_path.name: schedule_hash}
     for filename, payload in {
         "model.py": _model_source([], "s" * 64, "m" * 64, _canonical_hash(contract)),
         "input_layout.json": json.dumps(layout), "source_values.json": "{}",
@@ -1023,6 +1034,13 @@ def test_generated_model_selects_only_exact_distinct_formula_variants(
     assert namespace["run_model"](input_records[2], {})["targets"]["Answer"] == 102
     assert namespace["run_model"](input_records[1], {})["cells"] == {"main!B1": 11}
     manifest_path = tmp_path / "model_manifest.json"
+    missing_schedule = json.loads(manifest_path.read_text(encoding="utf-8"))
+    del missing_schedule["files"][schedule_path.name]
+    manifest_path.write_text(json.dumps(missing_schedule), encoding="utf-8")
+    with pytest.raises(runtime.CalculationBlocked, match="missing|schedule"):
+        namespace["run_model"](input_records[1], {})
+    missing_schedule["files"][schedule_path.name] = schedule_hash
+    manifest_path.write_text(json.dumps(missing_schedule), encoding="utf-8")
     missing_driver = json.loads(manifest_path.read_text(encoding="utf-8"))
     del missing_driver["files"]["pricing_v0001.py"]
     manifest_path.write_text(json.dumps(missing_driver), encoding="utf-8")

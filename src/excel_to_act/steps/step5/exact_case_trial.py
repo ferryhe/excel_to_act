@@ -1,5 +1,7 @@
 """Shared evidence for optional trials of an approved exact-case model."""
 
+import gzip
+import json
 import math
 from pathlib import Path
 
@@ -7,7 +9,7 @@ from excel_to_act.schemas.step3_ontology import ModelOntology
 from excel_to_act.steps import calculation_plan, conversion_workflow as workflow
 from excel_to_act.steps.step3.exact_cases import verify_case_semantic_pair
 from excel_to_act.steps.step3.execution_design import execution_context, validate_execution_plan
-from excel_to_act.steps.step4.modular_bundle import _canonical_hash
+from excel_to_act.steps.step4.modular_bundle import _canonical_hash, _formula_cell_bindings, _source_index, _target_bindings
 from excel_to_act.steps.step5 import workflow as comparison
 
 _EVIDENCE_ERRORS = (OSError, ValueError, TypeError, KeyError, RuntimeError)
@@ -42,6 +44,23 @@ def _version(manifest, *, reconcile=False):
                                   revision['artifact']['md_sha256']] if revision else None)
     return {'stages': revisions,
             'classification': (manifest.get('calculation_plan') or {}).get('artifact')}
+
+
+def _calculation_steps(bundle, files, variant, case_id):
+    name = f'schedule_{variant["variant_id"]}.json.gz'
+    if 'schedule_version' not in variant and 'schedule_sha256' not in variant and name not in files:
+        return None  # Legacy scalar bundle.
+    digest = variant.get('schedule_sha256')
+    if (variant.get('schedule_version') != 'step4.calculation_steps.v1'
+            or not digest or files.get(name) != digest):
+        raise ValueError(f'{case_id}: generated calculation schedule is missing or stale.')
+    payload = (bundle / name).read_bytes()
+    if workflow.hash_bytes(payload) != digest:
+        raise ValueError(f'{case_id}: generated calculation schedule changed.')
+    steps = json.loads(gzip.decompress(payload))
+    if not isinstance(steps, list):
+        raise ValueError(f'{case_id}: invalid calculation schedule.')
+    return steps
 
 
 def bound_cases(root, manifest, files, backend, bind):
@@ -116,6 +135,21 @@ def bound_cases(root, manifest, files, backend, bind):
                 or any(metadata[key + '_sha256'] != source[key]['sha256']
                        for key in ('trace', 'profile', 'plan'))):
             raise ValueError(f'{case_id}: generated formula coordinate evidence changed.')
+        steps = _calculation_steps(bundle, model['bundle']['files'], variant, case_id) if backend == 'Rust' else None
+        if backend == 'Rust' and 'calculation_steps' in metadata:
+            raise ValueError(f'{case_id}: unexpected inline calculation schedule.')
+        if steps is not None:
+            if metadata['driver_sha256'] != variant['driver_sha256']:
+                raise ValueError(f'{case_id}: generated calculation schedule is missing or stale.')
+            index, variables = _source_index(case_plan)
+            if metadata['formula_cells'] != _formula_cell_bindings(case_plan, trace, index):
+                raise ValueError(f'{case_id}: formula coordinates differ from the verified case.')
+            for selector, (owner, indices) in _target_bindings(targets, index, variables,
+                                                               metadata['named_bindings']).items():
+                if (layout['target_bindings'][selector] != owner
+                        or tuple(layout.get('target_indices', {}).get(selector, [])) != indices):
+                    raise ValueError(f'{case_id}: output binding changed for {selector}.')
+            metadata['calculation_steps'] = steps
         cases.append({'id': case_id, 'request': Path(source['public_request']['path']).read_bytes(),
                       'variant': variant, 'metadata': metadata, 'trace': trace,
                       'raw_request': workflow.read_json(Path(source['raw_request']['path'])),

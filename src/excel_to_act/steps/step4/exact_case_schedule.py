@@ -28,7 +28,11 @@ def scheduled_cells(plan, formulas, edges, *, backend):
             raise ValueError(f'{owner} at {cell["address"]}: ordered recurrence requires one logical row axis')
         return order[group or owner], indices[0] if indices else 0, order[owner], cell['address']
 
-    cells = sorted(formulas, key=key)
+    return checked_cell_order(sorted(formulas, key=key), edges)
+
+
+def checked_cell_order(cells, edges):
+    """Require each active formula prerequisite to precede its consumer."""
     slots = {cell['address']: index for index, cell in enumerate(cells)}
     for edge in edges:
         consumer = _address_key(edge['consumer'])

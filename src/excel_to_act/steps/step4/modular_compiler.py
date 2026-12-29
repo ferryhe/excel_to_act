@@ -1443,8 +1443,9 @@ def _build_execution_schedule(
     }
 
 
-def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, Any]) -> str:
-    """Render logical-axis loops in trace-proven prerequisite order."""
+def grouped_execution(semantic_plan: dict[str, Any], compilation: dict[str, Any], *,
+                      fallback_trace: dict[str, Any] | None = None) -> list[dict]:
+    """Resolve loop bounds, participating members and atomic commits before rendering either language."""
     variables = semantic_plan.get("variables", {})
     if isinstance(variables, list):
         variables = {item.get("variable_id"): item for item in variables}
@@ -1482,22 +1483,7 @@ def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, 
     }
 
     emitted_schedule: dict[str, Any] = {}
-    lines = [
-        "def run_pricing(values, family_functions):",
-        "    \"\"\"Run named-variable passes with yearly prerequisites in source order.\"\"\"",
-        "    def _store(variable_id, indices, value):",
-        "        target = values[variable_id]",
-        "        if not indices:",
-        "            values[variable_id] = value",
-        "        elif len(indices) == 1:",
-        "            target[indices[0]] = value",
-        "        elif len(indices) == 2:",
-        "            target[indices[0]][indices[1]] = value",
-        "        else:",
-        "            raise ValueError('logical output has more than two axes')",
-        "",
-    ]
-
+    steps = []
     for pass_record in passes:
         pass_id = pass_record.get("pass_id")
         pass_families = [family_id for family_id in pass_record.get("source_family_ids", [])
@@ -1529,41 +1515,82 @@ def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, 
                 prerequisite_cluster = cluster_by_family[prerequisite_family]
                 if prerequisite_cluster != consumer_cluster:
                     cluster_dependencies[consumer_cluster].add(prerequisite_cluster)
-        ordered_clusters = _topological_order(
-            list(clusters), cluster_dependencies, cluster_rank,
-            error_message=f"same-pass execution-cluster cycle in {pass_id}",
-        )
-        pass_lines: list[str] = []
+        cluster_cycle = f"same-pass execution-cluster cycle in {pass_id}"
+        try:
+            ordered_clusters = _topological_order(
+                list(clusters), cluster_dependencies, cluster_rank, error_message=cluster_cycle,
+            )
+        except CalculationBlocked as exc:
+            if fallback_trace is None or str(exc) != cluster_cycle:
+                raise
+            return _cell_ordered_steps(semantic_plan, compilation, fallback_trace, source_index)
         pass_report: list[dict[str, Any]] = []
         for cluster in ordered_clusters:
             family_ids = sorted(clusters[cluster], key=lambda item: ranks.get(item, 0))
             if cluster[0] == "axis":
-                axis_lines, cluster_report = _render_axis_cluster(
+                nodes, cluster_report = _plan_axis_cluster(
                     family_ids, cluster, pass_id, variables, mappings_by_id,
                     contexts, dependencies, same_index_dependencies, ranks,
                     functions, compilation.get("source_family_bindings", {}),
-                    exceptions, source_index, array_instances,
+                    exceptions, source_index,
                 )
             else:
                 family_id = family_ids[0]
-                axis_lines = _render_single_family(
-                    family_id, variables, mappings_by_id, contexts, functions,
-                    compilation.get("source_family_bindings", {}), exceptions,
-                    source_index, array_instances,
-                )
+                calls = _member_calls(family_id, mappings_by_id, contexts, functions,
+                                      compilation.get("source_family_bindings", {}), exceptions, source_index)
+                nodes = [{"snapshot": False, "families": [(family_id, calls)]}]
                 cluster_report = {"families": family_ids, "loop_axis": None, "node_order": family_ids}
-            pass_lines.extend(axis_lines)
+            steps.append({"pass_id": pass_id, **cluster_report, "nodes": nodes})
             pass_report.append(cluster_report)
-        if pass_lines:
-            lines.append(f"    # Pass: {pass_id}")
-            lines.extend("    " + line if line else "" for line in pass_lines)
-            lines.append("")
         emitted_schedule[pass_id] = pass_report
 
+    _validate_emitted_schedule(emitted_schedule, schedule, passes)
     compilation["emitted_schedule"] = emitted_schedule
+    return steps
+
+
+def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, Any]) -> str:
+    steps = grouped_execution(semantic_plan, compilation)
+    compilation["calculation_steps"] = steps
+    variables = semantic_plan.get("variables", {})
+    if isinstance(variables, list):
+        variables = {item["variable_id"]: item for item in variables}
+    arrays = {instance["anchor_source_family_id"]: instance
+              for group in semantic_plan.get("array_mappings", []) for instance in group["instances"]}
+    lines = [
+        "def run_pricing(values, family_functions):",
+        "    \"\"\"Run named-variable passes with yearly prerequisites in source order.\"\"\"",
+        "    def _store(variable_id, indices, value):",
+        "        target = values[variable_id]",
+        "        if not indices:",
+        "            values[variable_id] = value",
+        "        elif len(indices) == 1:",
+        "            target[indices[0]] = value",
+        "        elif len(indices) == 2:",
+        "            target[indices[0]][indices[1]] = value",
+        "        else:",
+        "            raise ValueError('logical output has more than two axes')",
+        "",
+    ]
+
+    last_pass = None
+    for step in steps:
+        if step["pass_id"] != last_pass:
+            if last_pass is not None:
+                lines.append("")
+            last_pass = step["pass_id"]
+            lines.append(f"    # Pass: {last_pass}")
+        if step["loop_axis"] is not None:
+            body = _render_axis_cluster(step)
+        else:
+            family_id, calls = step["nodes"][0]["families"][0]
+            context = compilation["execution_schedule"]["family_contexts"][family_id]
+            body = _render_single_family(family_id, variables, context, calls, arrays)
+        lines.extend("    " + line if line else "" for line in body)
+    if steps:
+        lines.append("")
     rendered = "\n".join(lines + ["    return values", ""])
     compile(rendered, "pricing.py", "exec")
-    _validate_emitted_schedule(emitted_schedule, schedule, passes)
     return rendered
 
 
@@ -1749,7 +1776,7 @@ def _member_calls(
     return result
 
 
-def _render_axis_cluster(
+def _plan_axis_cluster(
     family_ids: list[str], cluster: tuple[Any, ...], pass_id: str,
     variables: dict[str, dict[str, Any]], mappings: dict[str, dict[str, Any]],
     contexts: dict[str, dict[str, Any]], dependencies: dict[str, list[str]],
@@ -1757,22 +1784,19 @@ def _render_axis_cluster(
     functions: dict[str, str], family_bindings: dict[str, list[str]],
     exceptions: dict[tuple[str, str], dict[str, Any]],
     source_index: dict[tuple[str, int, int], list[SourceCell]],
-    arrays: dict[str, dict[str, Any]],
-) -> tuple[list[str], dict[str, Any]]:
+) -> tuple[list[dict], dict[str, Any]]:
     axis_name, dimension = cluster[1], cluster[2]
     if not isinstance(axis_name, str) or not isinstance(dimension, int):
         raise CalculationBlocked(f"invalid logical execution axis in {pass_id}")
-    axis = _python_name(axis_name)
     node_order, node_families = _axis_schedule_nodes(
         family_ids, dependencies, same_index_dependencies, contexts, ranks)
     row_based = all(contexts[family_id].get("source_coordinate") == "row"
                     for family_id in family_ids)
-    row_origin = None
+    calls_by_family = {family_id: _member_calls(family_id, mappings, contexts, functions, family_bindings,
+                                                exceptions, source_index) for family_id in family_ids}
     if row_based:
         formula_rows = [_parse_reference(call["address"], "Main").min_row
-                        for family_id in family_ids
-                        for call in _member_calls(family_id, mappings, contexts, functions,
-                                                  family_bindings, exceptions, source_index)]
+                        for calls in calls_by_family.values() for call in calls]
         if not formula_rows:
             raise CalculationBlocked(f"logical row loop has no formula members: {axis_name}")
         row_origin = min(formula_rows)
@@ -1783,10 +1807,7 @@ def _render_axis_cluster(
     if not isinstance(start, int) or not isinstance(stop, int) or stop <= start:
         raise CalculationBlocked(f"logical loop has invalid bounds: {axis_name}")
 
-    calls_by_family: dict[str, list[dict[str, Any]]] = {}
-    for family_id in family_ids:
-        calls = _member_calls(family_id, mappings, contexts, functions, family_bindings,
-                              exceptions, source_index)
+    for family_id, calls in calls_by_family.items():
         context = contexts[family_id]
         variable = variables[context["variable_id"]]
         shape = variable.get("shape", [])
@@ -1803,18 +1824,29 @@ def _render_axis_cluster(
             else:
                 call["schedule_point"] = point
                 call["logical_offset"] = 0
-        calls_by_family[family_id] = calls
 
+    nodes = [{"snapshot": node[0] == "recurrence",
+              "families": [(family_id, calls_by_family[family_id]) for family_id in node_families[node]]}
+             for node in node_order]
+    family_order = [family_id for node in node_order for family_id in node_families[node]]
+    return nodes, {"families": family_ids, "loop_axis": axis_name,
+                   "loop_cluster_id": cluster[3] if len(cluster) > 3 else None,
+                   "loop_dimension": dimension, "loop_start": start, "loop_stop": stop,
+                   "node_order": [repr(node) for node in node_order],
+                   "family_order": family_order}
+
+
+def _render_axis_cluster(step: dict) -> list[str]:
+    axis = _python_name(step["loop_axis"])
+    start, stop, dimension = step["loop_start"], step["loop_stop"], step["loop_dimension"]
     lines = [f"for {axis} in range({start}, {stop}):"]
-    for node in node_order:
-        family_list = node_families[node]
-        recurrence = node[0] == "recurrence"
+    for node in step["nodes"]:
+        recurrence = node["snapshot"]
         if recurrence:
             lines.append("    _pending = []")
-        for family_id in family_list:
-            context = contexts[family_id]
+        for _family_id, calls in node["families"]:
             point_groups: dict[tuple[Any, ...], set[int]] = {}
-            for call in calls_by_family[family_id]:
+            for call in calls:
                 indices = call["indices"]
                 fixed_indices = tuple(value for index, value in enumerate(indices) if index != dimension)
                 signature = (call["function_name"], call["bindings"], fixed_indices,
@@ -1857,35 +1889,23 @@ def _render_axis_cluster(
             lines.append("    for _variable_id, _indices, _value in _pending:")
             lines.append("        _store(_variable_id, _indices, _value)")
     lines.append("")
-    family_order = [family_id for node in node_order for family_id in node_families[node]]
-    return lines, {"families": family_ids, "loop_axis": axis_name,
-                   "loop_cluster_id": cluster[3] if len(cluster) > 3 else None,
-                   "loop_dimension": dimension, "loop_start": start, "loop_stop": stop,
-                   "node_order": [repr(node) for node in node_order],
-                   "family_order": family_order}
+    return lines
 
 
-def _render_single_family(
-    family_id: str, variables: dict[str, dict[str, Any]], mappings: dict[str, dict[str, Any]],
-    contexts: dict[str, dict[str, Any]], functions: dict[str, str],
-    family_bindings: dict[str, list[str]], exceptions: dict[tuple[str, str], dict[str, Any]],
-    source_index: dict[tuple[str, int, int], list[SourceCell]],
-    arrays: dict[str, dict[str, Any]],
-) -> list[str]:
-    context = contexts[family_id]
+def _render_single_family(family_id: str, variables: dict, context: dict,
+                          calls: list[dict], arrays: dict) -> list[str]:
     variable_id = context["variable_id"]
     variable = variables[variable_id]
-    calls = _member_calls(family_id, mappings, contexts, functions, family_bindings,
-                          exceptions, source_index)
     if family_id in arrays:
         shape = variable.get("shape", [])
         instance = arrays[family_id]
         if instance.get("variable_id") != variable_id:
             raise CalculationBlocked(f"array anchor target differs from its source mapping: {family_id}")
         anchor = _address_key(instance["anchor"])
-        override = exceptions.get((family_id, anchor), {})
-        function_name = override.get("function_name", functions[family_id])
-        bindings = override.get("binding_variables", family_bindings.get(family_id, []))
+        anchor_call = next((call for call in calls if call["address"] == anchor), None)
+        if anchor_call is None:
+            raise CalculationBlocked(f"array anchor missing from source family: {anchor}")
+        function_name, bindings = anchor_call["function_name"], anchor_call["bindings"]
         zero_args = ", ".join("0" for _ in shape)
         call = (f"family_functions[{function_name!r}](values, {list(bindings)!r}"
                 f"{', ' + zero_args if zero_args else ''})")
@@ -1912,23 +1932,16 @@ def render_trace_driver(semantic_plan: dict[str, Any], compilation: dict[str, An
         return render_cell_ordered_driver(semantic_plan, compilation, trace)
 
 
-def render_cell_ordered_driver(semantic_plan: dict[str, Any], compilation: dict[str, Any],
-                               trace: dict[str, Any]) -> str:
+def _cell_ordered_steps(semantic_plan: dict[str, Any], compilation: dict[str, Any],
+                        trace: dict[str, Any], source_index: dict) -> list[dict]:
     """Use checked cell dependencies when a whole-family loop has a false cycle."""
     mappings = {item["source_family_id"]: item for item in semantic_plan.get("source_mappings", [])}
-    variables = semantic_plan.get("variables", {})
-    if isinstance(variables, list):
-        variables = {item["variable_id"]: item for item in variables}
     schedule = compilation["execution_schedule"]
     contexts = schedule["family_contexts"]
     functions = compilation["source_family_to_function"]
     bindings = compilation.get("source_family_bindings", {})
     exceptions = {(item["source_family_id"], _address_key(item["address"])): item
                   for item in compilation.get("member_function_exceptions", [])}
-    arrays = {instance["anchor_source_family_id"]: instance
-              for group in semantic_plan.get("array_mappings", [])
-              for instance in group.get("instances", [])}
-    source_index = build_source_cell_index(semantic_plan)
     calls: dict[str, tuple[str, dict[str, Any]]] = {}
     for family_id, mapping in mappings.items():
         for call in _member_calls(family_id, mappings, contexts, functions,
@@ -2028,10 +2041,26 @@ def render_cell_ordered_driver(semantic_plan: dict[str, Any], compilation: dict[
     if any(priority(left)[0] > priority(right)[0] for left, right in zip(order, order[1:])):
         raise CalculationBlocked("case cell execution crosses an approved pass boundary")
 
+    return [
+        {"pass_id": family_pass[family_id], "loop_axis": None, "fallback": "checked cell order",
+         "nodes": [{"snapshot": False, "families": [(family_id, [call])]}]}
+        for family_id, call in (calls[address] for address in order)
+    ]
+
+
+def render_cell_ordered_driver(semantic_plan: dict[str, Any], compilation: dict[str, Any],
+                               trace: dict[str, Any]) -> str:
+    source_index = build_source_cell_index(semantic_plan)
+    steps = _cell_ordered_steps(semantic_plan, compilation, trace, source_index)
+    compilation["calculation_steps"] = steps
+    arrays = {instance["anchor_source_family_id"]: instance
+              for group in semantic_plan.get("array_mappings", [])
+              for instance in group.get("instances", [])}
     lines = ["import modular_runtime as runtime", "", "def run_pricing(values, family_functions):",
              '    """Run one exact case in its checked source-cell dependency order."""']
-    for address in order:
-        family_id, call = calls[address]
+    for step in steps:
+        family_id, (call,) = step["nodes"][0]["families"][0]
+        address = call["address"]
         if family_id in arrays:
             instance = arrays[family_id]
             anchor = _address_key(instance["anchor"])

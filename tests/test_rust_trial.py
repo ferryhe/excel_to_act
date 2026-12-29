@@ -17,7 +17,7 @@ from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.steps.step3.calculation import CellRange
 from excel_to_act.steps.step3.operators import lower_program
 from excel_to_act.steps.step4 import rust_project
-from excel_to_act.steps.step5 import rust_trial
+from excel_to_act.steps.step5 import exact_case_trial, rust_trial
 from excel_to_act.views import studio_actions, studio_design
 from studio_reconciliation_fixture import create_fixture
 from test_studio_live import reconciliation_client, reconciliation_server, request_body
@@ -42,6 +42,36 @@ def test_rust_lowering_rejects_unsupported_work_and_forward_reads():
 def test_rust_lowering_preserves_step3_excel_error_literals():
     program = lower_program(Symbol(op='error', value='#N/A'), 1)
     assert rust_project._expression(program, str, str) == 'Error("#N/A")'
+
+
+def test_formal_rust_requires_sealed_schedule_only_for_new_variants(tmp_path):
+    import gzip
+
+    variant = {'variant_id': 'v0001', 'driver_sha256': 'a' * 64}
+    files = {}
+
+    def read_steps():
+        return exact_case_trial._calculation_steps(tmp_path, files, variant, 'saved')
+
+    assert read_steps() is None
+    path = tmp_path / 'schedule_v0001.json.gz'
+    data = gzip.compress(b'[{"loop_axis":"row"}]', mtime=0)
+    digest = workflow.hash_bytes(data)
+    variant.update(schedule_version='step4.calculation_steps.v1', schedule_sha256=digest)
+    with pytest.raises(ValueError, match='schedule'):
+        read_steps()
+    files[path.name] = digest
+    path.write_bytes(data)
+    assert read_steps() == [{'loop_axis': 'row'}]
+    path.write_bytes(gzip.compress(b'[]', mtime=0))
+    with pytest.raises(ValueError, match='schedule'):
+        read_steps()
+    files[path.name] = workflow.hash_file(path)
+    with pytest.raises(ValueError, match='schedule'):
+        read_steps()
+    del variant['schedule_sha256']
+    with pytest.raises(ValueError, match='schedule'):
+        read_steps()
 
 
 @pytest.mark.parametrize('mutable', [True, False])
@@ -105,7 +135,8 @@ def test_rust_trial_with_real_excel_rust_and_chromium(tmp_path, monkeypatch):
     sheet = workbook.active
     sheet.title = 'Model'
     for address, value in {'A1': 10, 'A2': 2, 'B2': '=IFERROR(IF(A1>10,A1*A2,#N/A),A1+2)',
-                           'B3': '=B2+$A$1', 'B4': '=B3+$A$1', 'C1': '=SUM(B2:B4)'}.items():
+                           'B3': '=B2+$A$1', 'B4': '=B3+$A$1', 'B5': '=B4+$A$1',
+                           'B6': '=B5+$A$1', 'C1': '=SUM(B2:B6)'}.items():
         sheet[address] = value
     workbook.defined_names.add(DefinedName('Result', attr_text="'Model'!$C$1"))
     source = tmp_path / 'matrix.xlsx'
@@ -163,12 +194,17 @@ def test_rust_trial_with_real_excel_rust_and_chromium(tmp_path, monkeypatch):
     assert result['reconciliation']['mismatch_count'] == 0
     assert {row['case_id']: {out['selector']: out['rust'] for out in row['outputs']}
             for row in result['reconciliation']['cases']} == {
-                'saved': {'Result': 66, 'Model!B4': 32}, 'increased': {'Result': 135, 'Model!B4': 60}}
+                'saved': {'Result': 160, 'Model!B4': 32}, 'increased': {'Result': 300, 'Model!B4': 60}}
     assert all(out['excel_difference'] == out['python_difference'] == 0
                for row in result['reconciliation']['cases'] for out in row['outputs'])
     project = Path(result['trial']) / 'project'
     assert (project / 'Cargo.lock').is_file()
     revision = workflow.read_json(project / 'revision.json')
+    assert revision['artifact_sha256'] == rust_trial._canonical_hash(
+        {k: v for k, v in revision.items() if k != 'artifact_sha256'})
+    assert all(workflow.hash_file(project / name) == digest for name, digest in revision['project_files'].items())
+    schedules = workflow.read_json(project / 'schedule.json')
+    assert len(schedules) == 2 and all(row['loops'] == 1 and row['bodies'] < row['members'] for row in schedules)
     assert {row['target_id'] for row in revision['outputs'].values()} == {
         out['output_id'] for out in result['reconciliation']['cases'][0]['outputs']}
     assert (root / 'workflow.json').read_bytes() == before
@@ -192,8 +228,37 @@ def test_rust_trial_with_real_excel_rust_and_chromium(tmp_path, monkeypatch):
     assert python.returncode == 0, python.stderr
     assert json.loads(rust.stdout)['case_id'] == 'saved'
     assert json.loads(rust.stdout)['targets'] == workflow.read_json(python_output)['targets'] == {
-        'Result': 66, 'Model!B4': 32}
+        'Result': 160, 'Model!B4': 32}
     assert result['run']['cases'][0]['request_sha256'] == workflow.hash_bytes(frozen)
+    books = {source, Path(manifest['source']['workbook_path'])}
+    for path in books:
+        path.rename(path.with_suffix('.removed'))
+    try:
+        for i, row in enumerate(result['run']['cases']):
+            request_path = project / f'requests/{i}.json'
+            assert workflow.hash_file(request_path) == revision['cases'][i]['request_sha256'] == row['request_sha256']
+            output = json.loads(subprocess.check_output([str(executable), str(request_path)], cwd=project))
+            assert (output['case_id'], output['targets']) == (row['case_id'], row['targets'])
+    finally:
+        for path in books:
+            path.with_suffix('.removed').rename(path)
+    assert 'calculation_steps' not in workflow.read_json(bundle / 'variant_v0001.json')
+    evidence = bundle / 'schedule_v0001.json.gz'
+    proof = workflow.read_json(bundle / 'input_layout.json')['variable_contract']['verified_cases'][0]
+    assert proof['schedule_sha256'] == workflow.hash_file(evidence)
+    assert workflow.read_json(bundle / 'model_manifest.json')['files'][evidence.name] == proof['schedule_sha256']
+    original = evidence.read_bytes()
+    try:
+        for payload in (None, b'altered schedule'):
+            if payload is None:
+                evidence.unlink()
+            else:
+                evidence.write_bytes(payload)
+            assert rust_trial.status(root)['status'] == 'stale'
+            with pytest.raises(ValueError, match='changed|stale|hash|differ|missing'):
+                rust_trial.bound_cases(root, workflow.load_workflow(root)[1], {}, 'Rust', rust_trial.bind_ontology)
+    finally:
+        evidence.write_bytes(original)
     changed = tmp_path / 'changed-request.json'
     next(iter(request['inputs'].values()))['values'] += 3
     changed.write_bytes(workflow.json_bytes(request))
