@@ -63,13 +63,14 @@ def check_page(context, origin, layout, temp, screenshots):
     expect(page.locator("#comparison-quality")).to_contain_text("未测")
     project_quality = page.locator("#comparison-quality").get_by_role("row").filter(has_text="project")
     expect(project_quality.get_by_role("cell")).to_have_text(
-        ["11 / 23 → 18 / 23", "14,950 / 16,475 → 15,879 / 16,475", "7 / 10 → 10 / 10", "11 / 23 → 17 / 23"]
+        ["18 / 23 → 18 / 23", "15,879 / 16,475 → 16,458 / 16,475", "10 / 10 → 10 / 10", "17 / 23 → 18 / 23"]
     )
-    expect(page.locator("#comparison-timing-scope")).to_contain_text("11 份、65 格")
+    expect(page.locator("#comparison-scope")).to_contain_text(f"{build.AFTER_108_RELEASE} → {build.AFTER_118_RELEASE}")
+    expect(page.locator("#comparison-timing-scope")).to_contain_text("12 份、71 格")
     expect(page.locator("#ranking-context")).to_contain_text("12 份共同全对 · 71 格")
     page.get_by_label("工具版本").select_option("project · 0.1.0")
     expect(comparison.get_by_role("rowheader")).to_have_text(["project", "project"])
-    expect(page.locator("#comparison-timing-scope")).to_contain_text("11 份、65 格")
+    expect(page.locator("#comparison-timing-scope")).to_contain_text("12 份、71 格")
     page.get_by_label("样本类别").select_option("lifelib 合成在保保单")
     expect(comparison).to_be_hidden()
     page.get_by_role("button", name="清空筛选").click()
@@ -158,6 +159,9 @@ def check_page(context, origin, layout, temp, screenshots):
     if screenshots:
         page.get_by_role("button", name="清空筛选").click()
         page.screenshot(path=screenshots / f"worker-{layout}-lifelib.png", full_page=True)
+    page.goto(origin + f"excel_to_act/?release={build.AFTER_108_RELEASE}&group=synthetic24", wait_until="networkidle")
+    expect(page.locator("#comparison-quality")).to_contain_text("14,950 / 16,475 → 15,879 / 16,475")
+    expect(page.locator("#comparison-timing-scope")).to_contain_text("11 份、65 格")
     page.goto(origin + f"excel_to_act/?release={build.SYNTHETIC_RELEASE}&group=synthetic24", wait_until="networkidle")
     expect(page.get_by_label("数据版本")).to_have_value(build.SYNTHETIC_RELEASE)
     expect(comparison).to_be_hidden()

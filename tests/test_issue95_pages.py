@@ -101,7 +101,7 @@ class PagesBuildTests(unittest.TestCase):
             if name.startswith("datasets/"):
                 self.assertEqual(updated[name], body)
                 self.assertEqual(rolled_back[name], body)
-        self.assertIn(b"2027-01-01.1,2026-12-28.3,2026-12-28.2,2026-12-28.1", rolled_back["index.html"])
+        self.assertIn(b"2027-01-01.1,2026-12-28.4,2026-12-28.3,2026-12-28.2,2026-12-28.1", rolled_back["index.html"])
         self.assertIn(b'<noscript><p>', rolled_back["index.html"])
         self.assertIn(b'href="datasets/2027-01-01.1/benchmarks.json"', updated["index.html"])
         self.assertIn(b'href="datasets/2026-12-28.1/benchmarks.json"', rolled_back["index.html"])
@@ -112,16 +112,19 @@ class PagesBuildTests(unittest.TestCase):
 
     def test_latest_comparison_uses_shared_passing_workbooks(self):
         files = build.site_files(build.ROOT)
-        old_files = f"datasets/{build.SYNTHETIC_RELEASE}/"
-        new_files = f"datasets/{build.AFTER_108_RELEASE}/"
+        old_files = f"datasets/{build.AFTER_108_RELEASE}/"
+        new_files = f"datasets/{build.AFTER_118_RELEASE}/"
         old, *other_groups = json.loads(files[old_files + "benchmarks.json"])["groups"]
         new, *unchanged = json.loads(files[new_files + "benchmarks.json"])["groups"]
         self.assertEqual(other_groups, unchanged)
-        self.assertNotIn("comparison", old)
+        self.assertEqual(old["comparison"]["release"], build.SYNTHETIC_RELEASE)
+        self.assertEqual(new["comparison"]["release"], build.AFTER_108_RELEASE)
+        self.assertEqual(build.DEFAULT_RELEASE, build.AFTER_118_RELEASE)
         self.assertEqual(files[old_files + "catalog-export.json"], files[new_files + "catalog-export.json"])
         for release, digest in (
             (build.RELEASE, "b3e131c46ee5d2e5e4437218ee900ec048176d213004681b5142decb9729c2b1"),
             (build.SYNTHETIC_RELEASE, "c4ba09904b6cc446f1531fa61ef587d19b7605b0471eeb52ca425e09069e61af"),
+            (build.AFTER_108_RELEASE, "a1c4fa77ebd99ab59e5080df1e4aa135861c55f6f0e2e9e9e52b8b1b2783e437"),
         ):
             self.assertEqual(hashlib.sha256(files[f"datasets/{release}/benchmarks.json"]).hexdigest(), digest)
 
@@ -134,6 +137,9 @@ class PagesBuildTests(unittest.TestCase):
         self.assertEqual(comparison["files"], len(shared))
         self.assertEqual(comparison["cells"], sum(s["targets"] for s in old["details"] if s["name"] in shared))
         for row in comparison["rows"]:
+            previous = next(r for r in old["rows"] if r["name"] == row["name"])
+            self.assertEqual(row["accuracy"], previous["accuracy"])
+            self.assertEqual(row["code"], previous["code"])
             for key, run in (("before", before), ("after", after)):
                 engines = [s["engines"][row["name"]] for s in run["samples"] if s["name"] in shared]
                 self.assertEqual(row[key]["first_load"], sum(e["ms"][0] for e in engines))
@@ -145,7 +151,7 @@ class PagesBuildTests(unittest.TestCase):
 
         removed = next(s for s in after["samples"] if s["name"] in shared)
         removed["engines"]["project"]["correct"] = 0
-        reduced = build.synthetic_comparison(before, after, old)
+        reduced = build.synthetic_comparison(before, after, old, build.AFTER_108_RELEASE)
         self.assertEqual(reduced["files"], len(shared) - 1)
         self.assertEqual(reduced["cells"], comparison["cells"] - removed["targets"])
 
