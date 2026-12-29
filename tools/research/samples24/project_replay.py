@@ -34,12 +34,6 @@ def rust_probe(trace, programs, targets, out, *, semantic_plan=None):
     """Replay the same mapped source groups as Python, without creating approval evidence."""
     from excel_parity_support import standalone_plan
 
-    # Reject unsupported operations before materializing a large, unusable schedule.
-    for address, program in programs.items():
-        try:
-            rust_project._expression(program, str, str, epoch=trace['criteria_epoch'])
-        except ValueError as exc:
-            raise ValueError(f"Case base at {address}: {exc}") from exc
     raw = {cell["address"]: cell["value"] for cell in trace["cells"] if cell["role"] == "source_value"}
     semantic = semantic_plan if semantic_plan is not None else standalone_plan(trace, raw)
     index, variables = _source_index(semantic)
@@ -49,15 +43,14 @@ def rust_probe(trace, programs, targets, out, *, semantic_plan=None):
               "target_bindings": {key: var for key, (var, _) in outputs.items()},
               "target_indices": {key: indices for key, (_, indices) in outputs.items()}}
     cells = _formula_cell_bindings(semantic, trace, index)
-    for cell in cells:
-        if cell["role"] != "ordinary_formula" or len(cell["indices"]) > 1:
-            raise ValueError(f"Case base at {cell['address']}: Rust does not support array formulas")
     bound = bind_mapped_families(semantic, trace, programs, named_bindings=names)
     steps = grouped_execution(semantic, bound, fallback_trace=trace)
     request = {"input_overrides": [], "source_sha256": trace["source_sha256"]}
     case = {"id": "base", "trace": trace, "request": json.dumps(request).encode(), "raw_request": request,
             "metadata": {"formula_cells": cells, "named_bindings": names, "fixed_raw_bindings": [],
-                         "criteria_epoch": trace["criteria_epoch"], "calculation_steps": steps}}
+                         "criteria_epoch": trace["criteria_epoch"], "calculation_steps": steps,
+                         "array_instances": [instance for group in semantic.get("array_mappings", [])
+                                             for instance in group["instances"]]}}
     rust_project.write_project(out, None, layout, [case],
                                {address: member["formula"] for address, member in bound["formula_members"].items()})
 

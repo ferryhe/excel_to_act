@@ -11,6 +11,7 @@ from threading import Event
 
 from openpyxl import Workbook
 from openpyxl.workbook.defined_name import DefinedName
+from openpyxl.worksheet.formula import ArrayFormula
 import pytest
 
 from excel_to_act.schemas.step3_ontology import Symbol
@@ -141,6 +142,38 @@ def test_studio_rust_status_distinguishes_active_and_interrupted_trials(tmp_path
             assert code == 200 and json.loads(body)['status'] == 'running'
         finally:
             release.set()
+
+
+@pytest.mark.parametrize(("extent", "selector", "formula"), [
+    ("E9:E10", "E10", "=B2:B3*1"),
+    ("E9:F9", "F9", "=B2:C2*1"),
+    ("E9:F10", "F10", "=B2:C3*1"),
+])
+def test_studio_reports_unbound_array_follower_before_input_approval(tmp_path, extent, selector, formula):
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Model"
+    sheet["A1"], sheet["B2"], sheet["B3"] = 10, "=A1*2", "=B2+1"
+    sheet["C2"], sheet["C3"] = "=B2+1", "=B3+1"
+    sheet["E9"] = ArrayFormula(extent, formula)
+    source = tmp_path / "matrix.xlsx"
+    book.save(source)
+    book.close()
+    root = Path(studio_actions.create_project(source, tmp_path / "project", print)["workflow"])
+    _, manifest = workflow.load_workflow(root)
+    manifest["mode"] = "synthetic_fixture"
+    workflow._write_manifest(root, manifest)
+    _approve(root, 1)
+    _assert_pass(studio_actions.run_action(root, {"origin": "native"}, "step2-index", {}, None, print))
+    _approve(root, 2)
+    with pytest.raises(ValueError, match=rf"(?i)Model!{selector}.*multi-cell array.*Model!{extent}.*no retained binding"):
+        _submit(root, _matrix(), f"Model!{selector}")
+    _assert_pass(_submit(root, _matrix(), "Model!B2"))
+    if selector == "F10":
+        _assert_pass(_submit(root, _matrix(), "Model!E9"))
+        _approve(root, 3)
+        with pytest.raises(ValueError, match=r"multi-cell array Model!E9:F10.*no active follower bindings"):
+            studio_actions.run_action(root, {"origin": "native"}, "step3-semantics", {}, None, print)
 
 
 @pytest.mark.skipif(os.environ.get('EXCEL_TO_ACT_TEST_NATIVE') != '1',

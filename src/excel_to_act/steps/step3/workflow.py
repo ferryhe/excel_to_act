@@ -1116,8 +1116,9 @@ def _build_plan(fields_artifact: dict[str, Any], dependencies: dict[str, Any], b
     unresolved_fields = {item["consumer"] for item in dependencies.get("unresolved", [])}
     vector_buckets: dict[tuple[Any, ...], list[str]] = defaultdict(list)
     for field_id, item in fields.items():
-        if item["role"] == "calculated" and item["physical_shape"] == "1D" and item.get("formula_family"):
-            axis = item.get("axis_candidates", [{}])[0].get("axis")
+        axes = item.get("axis_candidates")
+        if item["role"] == "calculated" and item["physical_shape"] == "1D" and item.get("formula_family") and axes:
+            axis = axes[0].get("axis")
             vector_buckets[(item["sheet"], item["formula_family"], item["member_count"], axis)].append(field_id)
     mutual = {(item["consumer"], item["prerequisite"]) for item in dependencies.get("edges", [])}
     vector_groups = []

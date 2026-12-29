@@ -1563,6 +1563,9 @@ def _validate_array_mappings(value: Any, trace_arrays: dict[tuple[str, str], dic
                 raise ValueError(f"array instance {anchor} needs one logical axis per dimension")
             members = sorted(array_members[key], key=_address_key)
             area = expected_shape[0] * expected_shape[1]
+            if area > 1 and not members:
+                raise ValueError(f"multi-cell array {sheet}!{array_ref} at {anchor} has no active follower "
+                                 "bindings for the current formal target selection")
             if not members or len(members) >= area:
                 raise ValueError(f"active array instance {anchor} has an invalid active follower subset")
             normalized_instances.append({**instance, "anchor": expected_anchor,

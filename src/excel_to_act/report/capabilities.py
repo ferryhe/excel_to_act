@@ -21,20 +21,31 @@ from excel_to_act.schemas.step3_ontology import TEXT_ARITY
 from excel_to_act.steps.step3.calculation import CalculationBlocked, ExcelError, _Parser
 from excel_to_act.steps.step3.operators import (
     DATE_FUNCTIONS, ERROR_HANDLERS, FINITE_BINARY, FINITE_UNARY, finite_scalar_call, materializes_scalar_formula,
-    reference_sum, reference_sumproduct, valid_call_arguments,
+    reference_sum, reference_sumproduct, rust_geometry_form, rust_range_call, valid_call_arguments,
 )
 from excel_to_act.steps.step3.workflow import _scc
 from excel_to_act.steps.step4.exact_case_schedule import is_vector
 from excel_to_act.steps.step4.gpu_program import _CUDA_ARITHMETIC, _CUDA_UNARY
 from excel_to_act.steps.step4.modular_compiler import _CALLS, CONDITIONAL_AGGREGATES, criteria_range_operand
 from excel_to_act.steps.step4.modular_runtime import (
-    _aggregate_text_number, _excel_text, count_argument, if_condition, iso_date_serial,
+    _CRITERION_ERRORS, _aggregate_text_number, _criterion_number, _excel_text, count_argument, if_condition, iso_date_serial,
 )
 
 
 _LIMITS = {
     "python_modular": "Requires a reviewed design, source bindings, a calculation schedule and approved cases.",
-    "rust_generic": "Requires an approved finite case schedule and bound scalar outputs. Supports typed scalars, concatenation, SUMPRODUCT of two direct rectangles, numeric YEAR/DAY/DATE in the workbook's date system, ROWS of direct ranges, and COUNT of direct ranges or scalar values, including sparse columns. MATCH requires explicit mode 0 and a bounded row or column, with plain ASCII for text lookups. Date text, formatted computed text in COUNT, and text-to-number coercion in operators are outside this subset.",
+    "rust_generic": (
+        "Formal trials require an approved finite case schedule and bound scalar outputs. "
+        "Standalone replay also supports single-cell CSE results and mapped multi-cell array results. "
+        "Supports typed scalars, concatenation, SUM of elementwise products or bounded dynamic windows, "
+        "MAX of a bounded range, SUMPRODUCT of two direct rectangles, scalar INDEX of an array constant, "
+        "numeric YEAR/DAY/DATE in the workbook's date system, and ROWS of direct ranges. "
+        "COUNT and COUNTIF can read sparse worksheet columns. COUNT can also read a bound OFFSET window. "
+        "COUNTIF supports typed criteria, numeric "
+        "comparisons and plain ASCII text equality. OFFSET and dynamic range endpoints require bound worksheet coordinates. "
+        "MATCH requires explicit mode 0 and a bounded row or column, with plain ASCII for text lookups. "
+        "Date text, formatted computed text in COUNT, and text-to-number coercion in scalar arithmetic are outside this subset."
+    ),
     "python_selector": "Requires a bounded integer selector used by the selected outputs, static numeric tables and finite numeric results.",
     "rust_selector": "Requires a bounded integer selector used by the selected outputs, static numeric tables and finite numeric results.",
     "cuda_device": "Requires FP64, one to eight scalar reads per formula, at least two approved cases with the same active coordinates, and an approved GPU partition. Recurrences must stay on CPU.",
@@ -47,7 +58,7 @@ _SELECTORS = (_SELECT_PY, _SELECT_RS)
 _STATUSES = ("supported", "unverified", "unsupported")
 _COMPARISONS = {"=", "<>", "<", ">", "<=", ">="}
 _SCALAR_RUST = {"number", "logical", "text", "blank", "error"}
-_NON_TEXT_CALLS = DATE_FUNCTIONS | {"COUNT", "MATCH", "MOD", "ROWS", "SUM", "SUMPRODUCT"}
+_NON_TEXT_CALLS = DATE_FUNCTIONS | {"COUNT", "COUNTIF", "MATCH", "MAX", "MOD", "ROWS", "SUM", "SUMPRODUCT"}
 _NON_TEXT = object()
 _UNKNOWN_VALUE = object()
 _EXTERNAL = re.compile(r"^[^!]*\[[^\]]+\][^!]*!")
@@ -56,6 +67,16 @@ _SPILL_SUFFIX = "[__excel_to_act_spill__]"
 _SPILL = re.compile(r'''"(?:[^"]|"")*"|'(?:[^']|'')*'|\[[^\]]*\]|(?P<cell>(?<![\w.$])\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6})\#(?![\w.])''', re.IGNORECASE)
 _NEGATE_COMPARE = {"<": ">=", "<=": ">", ">": "<=", ">=": "<", "=": "<>", "<>": "="}
 _SWAP_COMPARE = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "=": "=", "<>": "<>"}
+
+
+def _rust_countif_criterion(criterion):
+    prefix = next((op for op in ("<=", ">=", "<>", "<", ">", "=") if criterion.startswith(op)), "")
+    operand = criterion[len(prefix):]
+    if not operand or _criterion_number(operand) is not None or operand.upper() in ("TRUE", "FALSE", *_CRITERION_ERRORS):
+        return "typed"
+    if prefix in ("", "=", "<>") and operand.isascii() and not any(c in operand for c in "*?~"):
+        return "text"
+    return "unsupported"
 
 
 def _key(ref):
@@ -360,6 +381,15 @@ class _Scan:
                 for row in rows[bisect_left(rows, area.min_row):bisect_right(rows, area.max_row)]:
                     yield sheet, row, col
 
+    def ascii_text_range_status(self, area):
+        unknown = False
+        for key in self.populated(area):
+            item = self.static_cell_operand(key)
+            if isinstance(item, str) and not item.isascii():
+                return 2
+            unknown |= item is _UNKNOWN_VALUE
+        return int(unknown)
+
     def range_types(self, area):
         if area not in self.range_facts:
             cells = list(self.populated(area))
@@ -560,12 +590,32 @@ class _Scan:
                 if sum_reference is not None and not is_vector(sum_reference):
                     gap((_RUST, _HYBRID), "unsupported_shape", op, "This SUM implementation requires one row or one column.")
                 finite = finite_scalar_call(op, args)
-                if product is None and not finite:
+                rust_range = rust_range_call(op, args)
+                if product is None and not finite and not rust_range:
                     reason = {
                         "MATCH": "Rust MATCH requires literal mode 0 and a direct bounded row or column.",
                         "ROWS": "Rust ROWS requires a direct worksheet range.",
                     }.get(op, "This function or argument form is outside the generic Rust subset.")
                     gap((_RUST,), "unsupported_operation", op, reason)
+                if op == "OFFSET" and rust_range:
+                    gap((_RUST,), "dynamic_reference", op, "Verify the selected coordinates in the frozen case.", 1)
+                if op == "COUNTIF" and rust_range:
+                    criterion = self.static_operand(args[1])
+                    if criterion is _UNKNOWN_VALUE:
+                        gap((_RUST,), "criteria_unverified", op, "Verify the computed COUNTIF criterion in the frozen case.", 1)
+                    elif isinstance(criterion, str):
+                        mode = _rust_countif_criterion(criterion)
+                        if mode == "unsupported":
+                            gap((_RUST,), "unsupported_context", op,
+                                "Rust COUNTIF requires plain ASCII text equality or a supported typed comparison.")
+                        elif mode == "text":
+                            text_status = self.ascii_text_range_status(args[0][1])
+                            if text_status == 2:
+                                gap((_RUST,), "unsupported_context", op,
+                                    "Rust COUNTIF text criteria require plain ASCII text in the worksheet range.")
+                            elif text_status == 1:
+                                gap((_RUST,), "text_operand_unverified", op,
+                                    "Verify that computed values in the COUNTIF range fit Rust's plain ASCII text rules.", 1)
                 if op == "MATCH" and finite:
                     needle = self.static_operand(args[0])
                     text_status = int(needle is _UNKNOWN_VALUE)
@@ -573,12 +623,7 @@ class _Scan:
                         if not needle.isascii() or any(mark in needle for mark in "*?~"):
                             text_status = 2
                         else:
-                            for key in self.populated(args[1][1]):
-                                item = self.static_cell_operand(key)
-                                if isinstance(item, str) and not item.isascii():
-                                    text_status = 2
-                                    break
-                                text_status = max(text_status, int(item is _UNKNOWN_VALUE))
+                            text_status = self.ascii_text_range_status(args[1][1])
                     if text_status == 2:
                         gap((_RUST,), "unsupported_context", op,
                             "Rust exact MATCH supports plain ASCII text. Unicode and wildcard matching are limited to Python.")
@@ -656,11 +701,14 @@ class _Scan:
                     elif product or finite and (op in {"ROWS", "COUNT"} or op == "MATCH" and i == 1
                                                 or op == "IF" and i > 0 and _RUST in accepts_range):
                         allow = (_RUST,)
+                    elif rust_range and i == 0:
+                        allow = (_RUST,)
                     if finite and (op == "COUNT" or op == "IF" and i > 0 and _PY in accepts_range):
                         allow += (_PY,)
                     if range_form and (range_call or i == 0):
                         allow += _SELECTORS
                     use_geometry = op in {"ROW", "ROWS"} or geometry and op == "IF" and i > 0
+                    use_geometry |= op == "OFFSET" and i == 0 and rust_range
                     arm = op == "IF" and i in (1, 2)
                     active = self.branch_domain(args[0], i == 1, domain) if arm else domain
                     pending.append((arg, op, i, allow, use_geometry, active, guarded or arm))
@@ -693,11 +741,21 @@ class _Scan:
                     gap(_SELECTORS, "unsupported_context", op, "Numeric selector comparisons are supported only directly in an IF condition.")
                 if op not in (_CUDA_UNARY if kind == "unary" else _CUDA_ARITHMETIC):
                     gap((_GPU, _HYBRID), "unsupported_operation", op, "CUDA arithmetic supports unary +/− and binary +, − and ×.")
-                pending.extend((child, "", -1, (), False, domain, guarded) for child in reversed(children))
+                matrix_math = (_RUST in accepts_range and parent in {"SUM", "matrix_arithmetic"}
+                               and kind == "binary" and op in {"+", "-", "*", "/"})
+                allow = (_RUST,) if matrix_math else ()
+                context = "matrix_arithmetic" if matrix_math else ""
+                pending.extend((child, context, -1, allow, False, domain, guarded) for child in reversed(children))
             elif kind in {"range", "array"}:
-                gap((_RUST, *_SELECTORS, _GPU, _HYBRID), "unsupported_shape", op,
+                gap((*_SELECTORS, _GPU, _HYBRID), "unsupported_shape", op,
                     "This path does not lower dynamic ranges or matrix constants.")
-                pending.extend((child, "", -1, (), False, domain, guarded) for child in reversed(_children(node)))
+                dynamic = kind == "range" and rust_geometry_form(node)
+                if dynamic:
+                    gap((_RUST,), "dynamic_reference", op, "Verify the range endpoints and coordinates in the frozen case.", 1)
+                elif kind == "range" or _RUST not in accepts_range:
+                    gap((_RUST,), "unsupported_shape", op, "Rust requires bound range endpoints or an array-consuming operand.")
+                allow = (_RUST,) if dynamic else ()
+                pending.extend((child, "", -1, allow, dynamic, domain, guarded) for child in reversed(_children(node)))
             elif kind == "unsupported_reference":
                 if spill:
                     gap(("all",), "spill_reference", op, "The dynamic spill extent and its values are unverified.", 1)
@@ -722,6 +780,8 @@ class _Scan:
                     gap((_PY, _RUST), "unresolved_name", "name", "The name requires a reviewed source or case binding.", 1)
                 gap((*_SELECTORS, _GPU, _HYBRID), "unsupported_operation", "name", "This path does not lower named operands.")
             elif kind in {"reference", "columns"}:
+                if parent == "matrix_arithmetic" and not rust_geometry_form(node):
+                    accepts_range = tuple(backend for backend in accepts_range if backend != _RUST)
                 ref = _key(value)
                 if ref[0] not in self.sheets:
                     gap(("all",), "missing_input", "reference", "The referenced worksheet is unavailable.", 1)
@@ -749,10 +809,20 @@ class _Scan:
         value = cell.value
         formula = value.text if isinstance(value, ArrayFormula) else value
         self.coverage["formula_cells"] += 1
+        single_cell_cse = False
         if isinstance(value, ArrayFormula):
             self.record(self.operations, ("array", "anchor"), address)
-            gap(_BACKENDS[1:], "unsupported_shape", "array_formula", "This path does not publish array anchors and follower cells.")
-            if (cell.row, cell.column) not in self.arrays[key[0]]:
+            gap((*_SELECTORS, _GPU, _HYBRID), "unsupported_shape", "array_formula", "This path does not publish array anchors and follower cells.")
+            extent = self.arrays[key[0]].get((cell.row, cell.column))
+            single_cell_cse = extent is not None and extent.single
+            if single_cell_cse:
+                gap((_RUST,), "unsupported_shape", "array_formula",
+                    "Formal Rust trials cannot bind the required logical array axes for single-cell CSE targets. "
+                    "Standalone replay can evaluate the array and publish its top-left value.")
+            else:
+                gap((_RUST,), "unsupported_shape", "array_formula",
+                    "Formal Rust trials reject multi-cell array bindings. Standalone replay can publish mapped array members.")
+            if extent is None:
                 gap(("all",), "unknown_array_extent", "array_formula", "Array formula has no valid follower extent.", 1)
         parser = None
         try:
@@ -784,7 +854,8 @@ class _Scan:
                         self.record(self.operations, ("token_operator", token.value), address)
         else:
             self.coverage["parsed_formula_cells"] += 1
-            pending.append((tree, "", -1, (), False, self.selector_domain, False))
+            range_consumers = (_RUST,) if single_cell_cse and tree[0] == "reference" and rust_geometry_form(tree) else ()
+            pending.append((tree, "", -1, range_consumers, False, self.selector_domain, False))
         while pending:
             visit(*pending.pop())
         if expression_count == "expressions" and parser is not None and parser.tokens:
@@ -1006,5 +1077,7 @@ def capability_report(workbook: str | Path, *, targets: list[str] | None = None,
                  for (backend, code, op, reason, status), row in sorted(scan.gaps.items())],
         "backends": backends,
         "recommendation": {"candidates": candidates,
-                           "reason": "Prioritize modular Python, then generic Rust where the selected formulas and static dependencies fit. Consider selector paths only for bound numeric selectors. Confirm CUDA partition, inputs and device separately."},
+                           "reason": "Prioritize modular Python, then a formal Rust trial where the selected formulas, "
+                                     "dependencies and bindings fit. Consider selector paths only for bound numeric "
+                                     "selectors. Confirm CUDA partition, inputs and device separately."},
     }

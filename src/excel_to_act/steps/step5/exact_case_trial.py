@@ -158,7 +158,9 @@ def bound_cases(root, manifest, files, backend, bind):
     for case in cases:
         for item in case['metadata']['formula_cells']:
             if item['role'] == 'array_follower':
-                raise ValueError(f'{item["variable_id"]} at {item["address"]}: {backend} does not support array formulas.')
+                reason = ('The formal Rust trial does not support multi-cell array bindings in approved exact cases.'
+                          if backend == 'Rust' else f'{backend} does not support array formulas.')
+                raise ValueError(f'{item["variable_id"]} at {item["address"]}: {reason}')
             active.add(item['address'])
     programs = bind(ontology, base, semantic['sha256'], observed_formulas=active)
     return plan, layout, cases, programs, model, bundle, targets

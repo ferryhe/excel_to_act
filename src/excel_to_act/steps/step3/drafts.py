@@ -81,8 +81,18 @@ def draft_input_catalog(analysis_dir: Path, targets_path: Path, out: Path) -> di
         fields, _ = workflow._read_stage(analysis, manifest, "fields")
         field_data, field_index = workflow._field_index(fields)
         for start in sorted(starts):
-            field_id = field_index.get(_split_address(start))
+            sheet, local = _split_address(start)
+            field_id = field_index.get((sheet, local))
             if not field_id or field_data[field_id]["role"] != "calculated":
+                col, row, _, _ = range_boundaries(local)
+                for array in fields.get("descriptors", {}).get("array_formulas", []):
+                    if array["sheet"].casefold() != sheet.casefold() or array["physical_dimensions"] == 0:
+                        continue
+                    left, top, right, bottom = range_boundaries(array["address"])
+                    if left <= col <= right and top <= row <= bottom:
+                        extent = f"{array['sheet']}!{array['address']}"
+                        raise ValueError(f"{start}: multi-cell array {extent} has no retained binding "
+                                         "for this target in the formal input draft")
                 raise ValueError(f"target start is not a retained formula cell: {start}")
         candidates = set(probe["raw_candidates"]) - starts
         mapped = set()
