@@ -106,7 +106,7 @@ def expand_shared_formulas(records, sheet, *, only_overrides=False):
     return result
 
 
-def _expanded_sheet(xml: bytes, sheet: str) -> bytes | None:
+def _expanded_sheet(xml: bytes, sheet: str, *, recover_invalid_shared=False) -> bytes | None:
     # Keep unrelated XML exactly as stored, including namespace declarations and ignorable markup.
     if (b'"shared"' not in xml and b"'shared'" not in xml and b"\0" not in xml
             and (b"&#" not in xml or not _ESCAPED_TYPE.search(xml))):
@@ -168,7 +168,25 @@ def _expanded_sheet(xml: bytes, sheet: str) -> bytes | None:
         parser.Parse(xml, True)
     except ExpatError as exc:
         raise ValueError(f"{sheet}: cannot read worksheet XML for shared formulas: {exc}") from exc
-    formulas = expand_shared_formulas(records, sheet, only_overrides=True)
+    try:
+        formulas = expand_shared_formulas(records, sheet, only_overrides=True)
+    except SharedFormulaError:
+        if not recover_invalid_shared:
+            raise
+        groups = defaultdict(list)
+        for record in records:
+            try:
+                index = int(record[1].get("si"))
+            except (TypeError, ValueError):
+                index = None
+            groups[index].append(record)
+        formulas = {}
+        for group in groups.values():
+            try:
+                formulas.update(expand_shared_formulas(group, sheet, only_overrides=True))
+            except SharedFormulaError:
+                # Keep explicit expressions. An empty formula marks an ambiguous follower without using its cache.
+                formulas.update({address: (text, address) for address, _, text in group})
     if not formulas:
         return None
     result = []
@@ -226,11 +244,12 @@ def _part_needs_expansion(stream):
 
 
 class _FormulaArchive:
-    def __init__(self, archive, sheets, read_only, row_limit):
+    def __init__(self, archive, sheets, read_only, row_limit, recover_invalid_shared):
         self.archive = archive
         self.sheets = sheets
         self.read_only = read_only
         self.row_limit = row_limit
+        self.recover_invalid_shared = recover_invalid_shared
         self.expanded = {}
 
     def __getattr__(self, name):
@@ -253,7 +272,7 @@ class _FormulaArchive:
                 return self.archive.open(name, mode, pwd)
             stream.seek(0)
             xml = stream.read()
-        expanded = _expanded_sheet(xml, self.sheets[name])
+        expanded = _expanded_sheet(xml, self.sheets[name], recover_invalid_shared=self.recover_invalid_shared)
         if self.read_only:
             self.expanded[name] = expanded
         return BytesIO(expanded) if expanded is not None else self.archive.open(name, mode, pwd)
@@ -278,7 +297,7 @@ class _FormulaReader(ExcelReader):
             self.wb._date_formats = set()
         sheets = {rel.target: sheet.name for sheet, rel in self.parser.find_sheets()
                   if rel.Type.endswith("/worksheet")}
-        archive = _FormulaArchive(self.archive, sheets, self.read_only, self.row_limit)
+        archive = _FormulaArchive(self.archive, sheets, self.read_only, self.row_limit, self.recover_invalid_shared)
         if not self.read_only:
             self.archive = archive
         super().read_worksheets()
@@ -288,11 +307,12 @@ class _FormulaReader(ExcelReader):
 
 
 def load_formula_workbook(filename, *, read_only=False, keep_vba=False, keep_links=True, row_limit=None,
-                          date_serials=False):
+                          date_serials=False, recover_invalid_shared=False):
     """Open corrected formulas; row_limit bounds a read-only caller's requested viewport."""
     reader = _FormulaReader(filename, read_only, keep_vba, False, keep_links)
     reader.row_limit = row_limit if read_only else None
     reader.date_serials = date_serials
+    reader.recover_invalid_shared = recover_invalid_shared
     try:
         reader.read()
     except Exception as exc:

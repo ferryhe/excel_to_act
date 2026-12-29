@@ -163,6 +163,7 @@ jobs:
       - name: Run the Studio browser regressions
         run: |
           python -m pytest --junitxml="$RUNNER_TEMP/studio-browser.xml" \
+            tests/test_capability_report.py::test_studio_capabilities_loading_report_and_stale_binding \
             tests/test_execution_design.py::test_execution_plan_in_chromium \
             tests/test_gpu_trial.py::test_studio_backend_trial_reenables_visible_pane_in_chromium \
             tests/test_studio_analysis.py \

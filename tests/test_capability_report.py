@@ -1,0 +1,443 @@
+import asyncio
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import sys
+from threading import Thread
+from zipfile import ZipFile
+
+from openpyxl import Workbook
+from openpyxl.worksheet.formula import ArrayFormula
+from openpyxl.worksheet.table import Table
+import pytest
+from typer.testing import CliRunner
+
+from excel_to_act.interfaces.cli import app
+from excel_to_act.report.capabilities import capability_report
+from excel_to_act.steps import conversion_workflow as workflow
+from excel_to_act.views.studio_server import make_server
+
+
+@pytest.fixture
+def book(tmp_path):
+    path = tmp_path / "mixed.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Model"
+    for row in [("Rate", 3, "yes"), (20, 2, "YES"), (30, 1, None)]:
+        ws.append(row)
+    ws.add_table(Table(displayName="Rates", ref="A1:A3"))
+    ws["D1"] = '=IF(TRUE, SUM(Rates[Rate]), MYSTERY(LOWER(C1), MORE(2^3)))'
+    ws["D2"] = '=C1="YES"'
+    ws["D3"] = ArrayFormula("D3:E4", '=TRANSPOSE({1,2;3,4})')
+    ws["D5"] = "=SUM('Missing sheet'!B1,UNKNOWN(2))"
+    ws["D6"] = "=SUM(LooseName,'[other.xlsx]Sheet'!A1)"
+    ws["D7"] = "=SUM(B1) B2"
+    ws["D8"] = '=IF(B1>2,B2+1,B3*4)'
+    ws["D9"] = '=IF(B1>2,2,OTHER(1))'
+    ws["D10"] = '=D2+1'
+    ws["D11"] = '=SUM(B2:B3)'
+    ws["D12"] = '=SUM(B2:C3)'
+    wb.save(path)
+    wb.close()
+    return path
+
+
+def test_scans_all_branches_and_keeps_denominators_separate(book, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("static analysis must not evaluate a workbook")
+
+    from excel_to_act.steps.step3.calculation import FormulaEvaluator
+
+    monkeypatch.setattr(FormulaEvaluator, "__init__", unexpected)
+    targets = ["Model!E4", "Model!D10", "Model!E5", "Model!D8"]
+    report = capability_report(book, targets=targets, selector="Model!B1", bounds=(1, 10))
+    assert report["schema_version"] == "excel.formula_capabilities.v1"
+    assert report["coverage"]["formula_cells"] == 11
+    assert report["coverage"]["parsed_formula_cells"] == 10
+    assert report["coverage"]["recovered_expressions"] == 3
+    assert report["coverage"]["array_anchors"] == 1
+    assert report["coverage"]["array_followers"] == 3
+    assert report["targets"]["counts"] == {"array_follower": 1, "formula": 2, "missing": 1}
+    usage = {(row["kind"], row["operation"]): row for row in report["operations"]}
+    assert usage["function", "LOWER"]["examples"] == ["Model!D1"]
+    assert usage["function", "IF"]["count"] == 3
+    assert usage["table", "structured_reference"]["count"] == 1
+    assert usage["operator", "^"]["examples"] == ["Model!D1"]
+    assert usage["array", "constant"]["count"] == 1
+    gaps = {(row["backend"], row["code"], row["operation"]): row for row in report["gaps"]}
+    assert gaps["python_modular", "unsupported_operation", "MORE"]["examples"] == ["Model!D1"]
+    assert "Model!D2" in gaps["rust_generic", "unsupported_type", "reference"]["examples"]
+    assert gaps["rust_generic", "unsupported_shape", "SUM"]["examples"] == ["Model!D12"]
+    assert gaps["all", "external_reference", "reference"]["examples"] == ["Model!D6"]
+    assert gaps["all", "missing_input", "reference"]["examples"] == ["Model!D5"]
+    assert gaps["all", "parse_error", "formula"]["examples"] == ["Model!D7"]
+    assert gaps["python_selector", "unsupported_context", "structured_reference"]["examples"] == ["Model!D1"]
+    assert report["backends"]["rust_generic"]["selected_targets"]["unsupported"] >= 1
+    assert report["backends"]["ruby"]["independent_run"]["status"] == "not_integrated"
+    for name in ("python_modular", "rust_generic", "python_selector", "rust_selector", "cuda_device", "cuda_hybrid_cpu"):
+        assert report["backends"][name]["independent_run"]["status"] == "unverified"
+        assert report["backends"][name]["reconciliation"] == "unverified"
+        assert sum(report["backends"][name]["formula_cells"].values()) == 11
+    assert capability_report(book, targets=targets, selector="Model!B1", bounds=(1, 10)) == report
+
+
+def test_selector_bounds_and_python_geometry_context(tmp_path):
+    path = tmp_path / "selector.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    for value in (1, 3, 4):
+        ws.append([value])
+    ws["B1"] = "=IF(A1>1,INDEX(A2:A3,A1),0)"
+    ws["B2"] = "=ROWS(IF(A1>1,A:A,B:B))"
+    wb.save(path)
+    wb.close()
+
+    report = capability_report(path, targets=["Sheet!B1"], selector="Sheet!A1", bounds=(1, 2))
+    assert {"python_selector", "rust_selector"} <= set(report["recommendation"]["candidates"])
+    assert report["backends"]["rust_selector"]["code_generation"] == "not_attempted"
+    assert report["backends"]["rust_generic"]["selected_targets"]["unsupported"] == 1
+    geometry = capability_report(path, targets=["Sheet!B2"])
+    assert geometry["backends"]["python_modular"]["selected_targets"]["supported"] == 1
+    assert geometry["backends"]["python_selector"]["selector_context"] == "selector_and_integer_bounds_missing"
+
+
+def test_spill_reference_keeps_the_other_formula_branches(tmp_path):
+    from excel_to_act.steps.step3.calculation import CalculationBlocked, _parse_formula
+
+    path = tmp_path / "spill.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Model"
+    ws["A1"] = 1
+    formula = '=IF(A1>0,SUM(B2#),MYSTERY(LOWER("B2#")))'
+    ws["E1"] = formula
+    wb.save(path)
+    wb.close()
+    with pytest.raises(CalculationBlocked):
+        _parse_formula(formula, "Model", False)
+
+    report = capability_report(path, targets=["Model!E1"])
+    assert report["coverage"]["unparsed_formula_cells"] == 1
+    operations = {(row["kind"], row["operation"]) for row in report["operations"]}
+    assert {("operator", ">"), ("function", "LOWER"), ("function", "MYSTERY")} <= operations
+    gaps = {(row["backend"], row["code"], row["operation"]): row for row in report["gaps"]}
+    assert gaps["all", "spill_reference", "spill_reference"]["status"] == "unverified"
+    assert gaps["python_modular", "unsupported_operation", "MYSTERY"]["examples"] == ["Model!E1"]
+
+
+def test_index_reports_known_selector_bounds_and_preserves_guards(tmp_path):
+    path = tmp_path / "selector.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Model"
+    for value in (1, 10, 20):
+        ws.append([value])
+    ws["B1"] = "=INDEX(A2:A3,A1)"
+    ws["B2"] = "=IF(A1<=2,INDEX(A2:A3,A1),0)"
+    ws["B3"] = "=INDEX(A2:A3,A1+1)"
+    ws["B4"] = "=IF(2<A1,0,INDEX(A2:A3,A1))"
+    ws["B5"] = "=IF(A1<=3,INDEX(A2:A3,A1),0)"
+    ws["B6"] = "=IF(A1+1<=3,INDEX(A2:A3,A1),0)"
+    ws["B7"] = "=IF(A1<1,INDEX(A2:A3,0),A1)"
+    ws["B8"] = "=IF(A1<=2,B1,0)"
+    ws["B9"] = "=B1+1"
+    wb.save(path)
+    wb.close()
+
+    for row, expected in ((1, "unsupported"), (2, "supported"), (3, "unverified"),
+                          (4, "supported"), (5, "unsupported"), (6, "unverified"),
+                          (7, "supported"), (8, "unverified"), (9, "unsupported")):
+        report = capability_report(path, targets=[f"Model!B{row}"], selector="Model!A1", bounds=(1, 3))
+        for backend in ("python_selector", "rust_selector"):
+            assert report["backends"][backend]["selected_targets"][expected] == 1, (row, backend)
+            assert (backend in report["recommendation"]["candidates"]) == (expected == "supported")
+
+
+def test_circular_selector_dependencies_reach_only_dependent_targets(tmp_path):
+    path = tmp_path / "cycles.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Model"
+    ws["A1"] = 1
+    ws["B1"] = "=B1+A1"
+    ws["C1"] = "=D1+A1"
+    ws["D1"] = "=C1+1"
+    ws["E1"] = "=IF(A1>0,C1,0)"
+    ws["F1"] = "=A1+1"
+    ws["F2"] = "=F1+A1"
+    wb.calculation.iterate = True
+    wb.save(path)
+    wb.close()
+
+    options = {"selector": "Model!A1", "bounds": (1, 3)}
+    cycle = capability_report(path, targets=["Model!B1", "Model!E1"], **options)
+    acyclic = capability_report(path, targets=["Model!F2"], **options)
+    unscoped = capability_report(path)
+    for backend in ("python_selector", "rust_selector"):
+        assert cycle["backends"][backend]["selected_targets"]["unsupported"] == 2
+        assert backend not in cycle["recommendation"]["candidates"]
+        assert backend in acyclic["recommendation"]["candidates"]
+        gap = next(row for row in unscoped["gaps"] if (row["backend"], row["code"]) == (backend, "circular_reference"))
+        assert set(gap["examples"]) == {"Model!B1", "Model!C1", "Model!D1"}
+    assert cycle["backends"]["python_modular"]["selected_targets"]["unverified"] == 2
+    gap = next(row for row in cycle["gaps"] if (row["backend"], row["code"]) == ("python_modular", "circular_reference"))
+    assert "iterative calculation" in gap["reason"]
+
+
+def test_selector_reports_fixed_zero_divisors_and_keeps_guards(tmp_path):
+    path = tmp_path / "divisors.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Model"
+    ws["A1"], ws["B1"], ws["B2"] = 0, 0, 2
+    ws["D1"] = "=A1/$B$1"
+    ws["D2"] = "=MOD(A1,$B$1)"
+    ws["D3"] = "=MOD(A1,-0)"
+    ws["D4"] = "=IF(A1<1,A1/B1,A1/B2)"
+    ws["D5"] = "=IF(A1<1,D1,A1)"
+    ws["D6"] = "=MOD(1,A1)"
+    ws["D7"] = "=IF(A1-1,MOD(A1,B1),0)"
+    ws["D8"] = "=A1/(A1+1)"
+    ws["D9"] = "=A1/0"
+    wb.save(path)
+    wb.close()
+
+    for row, status in ((1, "unsupported"), (2, "unsupported"), (3, "unsupported"), (4, "supported"),
+                        (5, "unverified"), (6, "supported"), (7, "unverified"), (8, "unverified"),
+                        (9, "unsupported")):
+        report = capability_report(path, targets=[f"Model!D{row}"], selector="Model!A1", bounds=(1, 2))
+        for backend in ("python_selector", "rust_selector"):
+            assert report["backends"][backend]["selected_targets"][status] == 1, (row, backend)
+            assert (backend in report["recommendation"]["candidates"]) == (status == "supported")
+        assert report["backends"]["python_modular"]["selected_targets"]["supported"] == 1
+        assert report["backends"]["rust_generic"]["selected_targets"]["supported"] == 1
+    zero = {(row["backend"], row["operation"]): set(row["examples"]) for row in report["gaps"]
+            if row["code"] == "zero_divisor"}
+    assert zero == {(backend, op): examples for backend in ("python_selector", "rust_selector")
+                   for op, examples in (("/", {"Model!D1", "Model!D9"}), ("MOD", {"Model!D2", "Model!D3"}))}
+
+
+def test_deleted_reference_is_unverified_even_in_an_unselected_branch(tmp_path):
+    path = tmp_path / "deleted-reference.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Model"
+    ws["A1"] = 1
+    ws["D1"] = "=IF(A1>0,12,#REF!)"
+    ws["D2"] = '=IF(A1>0,12,"#REF!")'
+    ws["D3"] = "=IF(A1>0,12,#DIV/0!)"
+    wb.save(path)
+    wb.close()
+
+    report = capability_report(path, targets=["Model!D1", "Model!D3"])
+    assert report["coverage"]["expressions"] == 18
+    assert {row["operation"]: row["count"] for row in report["operations"] if row["kind"] == "literal"}["error"] == 2
+    gap = next(row for row in report["gaps"] if (row["backend"], row["code"]) == ("all", "unresolved_reference"))
+    assert gap["status"] == "unverified" and gap["examples"] == ["Model!D1"]
+    for backend in ("python_modular", "rust_generic"):
+        assert report["backends"][backend]["selected_targets"] == {"supported": 1, "unverified": 1, "unsupported": 0}
+
+
+def test_selector_power_checks_finite_domain_and_preserves_guards(tmp_path):
+    path = tmp_path / "power.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Model"
+    ws["A1"] = 1
+    formulas = {
+        "B1": ("=(A1-2)^0.5", "unsupported"),
+        "B2": ("=IF(A1>=2,(A1-2)^0.5,0)", "supported"),
+        "B3": ("=(A1-2)^2", "supported"),
+        "B4": ("=A1^0.5", "supported"),
+        "B5": ("=(A1*2)^0.5", "unverified"),
+        "B6": ("=(A1-1)^-1", "unsupported"),
+        "B7": ("=A1^(A1/2)", "unverified"),
+        "B8": ("=IF(A1>=2,B1,0)", "unverified"),
+        "B9": ("=B1+1", "unsupported"),
+        "B10": ("=(A1-2)^A1", "supported"),
+        "B11": ("=(A1+1E200)^2", "unsupported"),
+    }
+    for address, (formula, _) in formulas.items():
+        ws[address] = formula
+    wb.save(path)
+    wb.close()
+
+    for address, (_, status) in formulas.items():
+        report = capability_report(path, targets=[f"Model!{address}"], selector="Model!A1", bounds=(1, 2))
+        for backend in ("python_selector", "rust_selector"):
+            assert report["backends"][backend]["selected_targets"][status] == 1, (address, backend)
+            assert (backend in report["recommendation"]["candidates"]) == (status == "supported")
+        assert report["backends"]["python_modular"]["selected_targets"]["supported"] == 1
+        assert report["backends"]["rust_generic"]["selected_targets"]["unsupported"] == 1
+    gaps = {(row["backend"], row["code"]): row for row in report["gaps"] if row["operation"] == "^"}
+    for backend in ("python_selector", "rust_selector"):
+        assert set(gaps[backend, "power_domain"]["examples"]) == {"Model!B1", "Model!B6", "Model!B11"}
+        assert set(gaps[backend, "power_domain_unverified"]["examples"]) == {"Model!B5", "Model!B7"}
+
+
+def test_a1_range_operators_are_counted_without_extra_ast_nodes(tmp_path):
+    path = tmp_path / "ranges.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Model"
+    ws["B1"], ws["B2"] = "Rate: Basis", 2
+    ws.add_table(Table(displayName="Rates", ref="B1:B2"))
+    for index, formula in enumerate(("SUM(A1:A2)", "SUM(A1)", "ROWS(1:2)", "ROWS(A:B)",
+                                     "SUM(A1:OFFSET(A1,1,0))", "SUM(Rates[Rate: Basis])",
+                                     'LEN(":")', "SUM(A1:A1)"), 1):
+        ws.cell(index, 4, "=" + formula)
+    wb.save(path)
+    wb.close()
+
+    report = capability_report(path)
+    assert report["coverage"]["expressions"] == 21
+    operation = next(row for row in report["operations"] if (row["kind"], row["operation"]) == ("operator", ":"))
+    assert operation["count"] == 5
+    assert set(operation["examples"]) == {"Model!D1", "Model!D3", "Model!D4", "Model!D5", "Model!D8"}
+
+
+def test_cli_validates_strict_bound_text_before_conversion(book):
+    runner = CliRunner()
+    command = ["capabilities", str(book), "--target", "Model!D8", "--selector", "Model!B1"]
+    for lower, upper in (("1.0", "2"), ("1", "2.0"), ("True", "2")):
+        result = runner.invoke(app, [*command, "--selector-min", lower, "--selector-max", upper])
+        assert result.exit_code == 2, (lower, upper, result.output)
+    result = runner.invoke(app, [*command, "--selector-min", "1", "--selector-max", "2"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == capability_report(book, targets=["Model!D8"], selector="Model!B1", bounds=(1, 2))
+
+
+def test_invalid_inputs_and_cli_parity(book, tmp_path):
+    runner = CliRunner()
+    report = runner.invoke(app, ["capabilities", str(book), "--target", "Model!D1"])
+    assert report.exit_code == 0, report.output
+    assert json.loads(report.stdout) == capability_report(book, targets=["Model!D1"])
+    with pytest.raises(ValueError, match="qualified"):
+        capability_report(book, targets=["D1"])
+    for value in (True, 1.0, "1"):
+        with pytest.raises(ValueError, match="integer bounds"):
+            capability_report(book, selector="Model!B1", bounds=(value, 2))
+    for value in ("True", "1.0"):
+        result = runner.invoke(app, ["capabilities", str(book), "--selector", "Model!B1",
+                                     "--selector-min", value, "--selector-max", "2"])
+        assert result.exit_code == 2
+    assert runner.invoke(app, ["capabilities", str(book), "--selector", "Model!B1"]).exit_code == 2
+    bad = tmp_path / "bad.xlsx"
+    bad.write_text("not a workbook", encoding="utf-8")
+    with pytest.raises(ValueError, match="workbook"):
+        capability_report(bad)
+    assert runner.invoke(app, ["capabilities", str(bad)]).exit_code == 2
+
+
+def test_orphan_shared_formula_does_not_hide_other_gaps(book, tmp_path):
+    from excel_to_act.ingest.shared_formulas import SharedFormulaError, load_formula_workbook
+
+    broken = tmp_path / "shared.xlsx"
+    with ZipFile(book) as source, ZipFile(broken, "w") as target:
+        for part in source.namelist():
+            content = source.read(part)
+            if part == "xl/worksheets/sheet1.xml":
+                content = content.replace(b"<f>SUM(B1) B2</f>", b'<f t="shared" si="55"/>')
+                content = content.replace(b"<f>SUM(B2:B3)</f>", b'<f t="shared" si="4" ref="D11:D12">SUM(B2:B3)</f>')
+                content = content.replace(b"<f>SUM(B2:C3)</f>", b'<f t="shared" si="4"/>')
+            target.writestr(part, content)
+    with pytest.raises(SharedFormulaError, match="D7"):
+        load_formula_workbook(broken)
+    report = capability_report(broken)
+    assert report["coverage"]["parsed_formula_cells"] == 10
+    assert next(row for row in report["gaps"] if row["code"] == "parse_error")["examples"] == ["Model!D7"]
+    assert any(row["operation"] == "MYSTERY" and row["backend"] == "python_modular" for row in report["gaps"])
+
+
+@pytest.fixture
+def project(book, tmp_path):
+    source = {"source_id": "model", "run_id": "run", "workbook_sha256": workflow.hash_file(book),
+              "step1_source_copy_path": str(book)}
+    root, _ = workflow.create_workflow(tmp_path / "demo" / "workflow", source)
+    return root
+
+
+def test_project_mcp_same_report_and_expected_manifest(book, project):
+    pytest.importorskip("mcp")
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    from mcp.server.fastmcp.exceptions import ToolError
+    from excel_to_act.interfaces.mcp_server import make_mcp
+
+    before = (project / "workflow.json").read_bytes()
+
+    async def exercise():
+        params = StdioServerParameters(command=sys.executable,
+            args=["-m", "excel_to_act.interfaces.cli", "mcp", "--projects", str(project.parent.parent),
+                  "--project", "demo"], env={"PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")})
+        async with stdio_client(params) as pair, ClientSession(*pair) as session:
+            await session.initialize()
+            tool = next(item for item in (await session.list_tools()).tools if item.name == "read_formula_capabilities")
+            assert tool.annotations.readOnlyHint
+            assert not {"project", "workbook", "path"} & tool.inputSchema["properties"].keys()
+            reply = await session.call_tool(tool.name, {"targets": ["Model!D1"]})
+            assert not reply.isError, reply.content
+            assert reply.structuredContent == capability_report(book, targets=["Model!D1"])
+            assert (await session.call_tool(tool.name, {"targets": ["D1"]})).isError
+            assert (await session.call_tool(tool.name, {"manifest": "stale"})).isError
+            options = {"targets": ["Model!D8"], "selector": "Model!B1"}
+            valid = await session.call_tool(tool.name, {**options, "bounds": [1, 2]})
+            assert not valid.isError
+            assert valid.structuredContent == capability_report(book, **options, bounds=(1, 2))
+            invalid = [await session.call_tool(tool.name, {**options, "bounds": [value, 2]}) for value in (True, 1.0, "1")]
+            assert [reply.isError for reply in invalid] == [True, True, True]
+        server = make_mcp(project.parent.parent, "demo", expected_manifest="stale")
+        with pytest.raises(ToolError, match="版本"):
+            await server.call_tool("read_formula_capabilities", {})
+
+    asyncio.run(exercise())
+    assert (project / "workflow.json").read_bytes() == before
+
+
+@contextmanager
+def studio_server(project):
+    with make_server(project.parent.parent, "demo") as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_studio_capabilities_loading_report_and_stale_binding(book, project):
+    pw = pytest.importorskip("playwright.sync_api")
+    digest = workflow.hash_file(project / "workflow.json")
+    with studio_server(project) as server, pw.sync_playwright() as playwright:
+        chrome = Path("C:/Program Files/Google/Chrome/Application/chrome.exe")
+        browser_path = chrome if sys.platform == "win32" and chrome.exists() else Path(playwright.chromium.executable_path)
+        if not browser_path.is_file():
+            pytest.skip("Chrome or Chromium required")
+        browser = playwright.chromium.launch(executable_path=browser_path)
+        page = browser.new_page(http_credentials={"username": "studio", "password": server.password})
+        page.set_default_timeout(6000)
+        url = f"http://127.0.0.1:{server.server_port}/?project=demo"
+        page.goto(url)
+        route = "**/api/formula-capabilities?*"
+        pending = []
+        page.route(route, lambda request: pending.append(request))
+        button = page.locator("#formula-capabilities")
+        button.click()
+        panel = page.locator("#dialog")
+        pw.expect(panel.get_by_role("status")).to_contain_text("正在")
+        assert len(pending) == 1 and f"manifest={digest}" in pending[0].request.url
+        with page.expect_response(lambda response: "/api/formula-capabilities?" in response.url) as response:
+            pending.pop().continue_()
+        assert response.value.json() == capability_report(book)
+        pw.expect(panel).to_contain_text("MYSTERY")
+        pw.expect(panel).to_contain_text("Model!D1")
+        assert workflow.hash_file(project / "workflow.json") == digest
+        panel.get_by_role("button", name="关闭").click()
+        page.unroute(route)
+        with (project / "workflow.json").open("a", encoding="utf-8") as manifest:
+            manifest.write("\n")
+        button.click()
+        pw.expect(panel.get_by_role("alert")).to_contain_text("刷新")
+        browser.close()

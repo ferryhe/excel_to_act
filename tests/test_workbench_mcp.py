@@ -48,7 +48,8 @@ def test_mcp_stdio_read_only_and_verified_paging(project):
             tools = (await session.list_tools()).tools
             assert {t.name for t in tools} == {"workflow_status", "read_stage_report", "inspect_workbook",
                                                "search_ontology", "trace_dependencies", "read_scenarios",
-                                               "display_artifact", "read_reconciliation", "recommend_batch_order"}
+                                               "display_artifact", "read_reconciliation", "recommend_batch_order",
+                                               "read_formula_capabilities"}
             assert all(t.annotations.readOnlyHint for t in tools)
             assert all("project" not in t.inputSchema["properties"] for t in tools)
 

@@ -12,6 +12,8 @@ Run `excel-to-act views serve --projects output` and open [the local Studio](htt
 
 See [project tools](docs/studio.md#optional-project-tools) for optional MCP access to stage reports, workbook cells, scenarios and ontology dependencies.
 
+Use **Formula capabilities** in Studio or `excel-to-act capabilities model.xlsx` to inspect formula coverage and backend gaps without running the model. [Python, CLI and MCP examples](src/excel_to_act/report/README.md#formula-capabilities)
+
 Studio supports English and Simplified Chinese, light and dark themes, a workbook selector and Codex suggestions for inputs, outputs and test values. In Step 3, generate an editable scenario matrix automatically or pick raw scalar inputs and numeric formulas by name or cell address in Excel first. Check ranges, edit variations and request independent review. Native recalculation requires Windows and Microsoft Excel. Models with external rate vectors require existing scenario-specific evidence.
 
 Run `excel-to-act views studio --workflow WORKFLOW_DIR --out output/studio.html` and open the new local file. Browse all available reports, trace Step 3 objects back to Excel, review agent suggestions and edit business definitions. See the [studio guide](docs/studio.md) for offline drafts, discovery and preview validation.

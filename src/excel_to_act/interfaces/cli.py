@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import json
 from importlib.resources import files
+import re
 
 import typer
 
@@ -81,6 +82,30 @@ app.add_typer(views_app, name="views")
 @app.callback()
 def main() -> None:
     """Excel to actuarial model decomposition toolkit."""
+
+
+@app.command("capabilities")
+def formula_capabilities(
+    workbook: Path = typer.Argument(..., help="Local .xlsx/.xlsm workbook"),
+    target: list[str] = typer.Option(None, "--target", help="Repeat for each qualified output cell"),
+    selector: str | None = typer.Option(None, "--selector", help="Qualified numeric selector cell"),
+    lower: str | None = typer.Option(None, "--selector-min", help="Inclusive integer lower selector bound"),
+    upper: str | None = typer.Option(None, "--selector-max", help="Inclusive integer upper selector bound"),
+) -> None:
+    """Print a read-only JSON report of workbook formula support and gaps."""
+    from excel_to_act.report.capabilities import capability_report
+
+    try:
+        if (lower is None) != (upper is None):
+            raise ValueError("Provide both selector bounds together.")
+        bounds = None
+        if lower is not None and upper is not None:
+            if not all(re.fullmatch(r"[+-]?[0-9]+", value) for value in (lower, upper)):
+                raise ValueError("Selector bounds must be integer text, such as 1 or 30000.")
+            bounds = (int(lower), int(upper))
+        _emit_json(capability_report(workbook, targets=target, selector=selector, bounds=bounds))
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
 
 @app.command()
