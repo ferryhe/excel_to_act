@@ -19,8 +19,12 @@ from excel_to_act.references import (
 )
 from excel_to_act.schemas.step3_ontology import TEXT_ARITY
 from excel_to_act.steps.step3.calculation import CalculationBlocked, ExcelError, _Parser
+from excel_to_act.steps.step3.operators import (
+    FINITE_BINARY, FINITE_UNARY, finite_scalar_call, reference_sum, valid_call_arguments,
+)
 from excel_to_act.steps.step3.workflow import _scc
-from excel_to_act.steps.step4.gpu_program import _CUDA_ARITHMETIC
+from excel_to_act.steps.step4.exact_case_schedule import is_vector
+from excel_to_act.steps.step4.gpu_program import _CUDA_ARITHMETIC, _CUDA_UNARY
 from excel_to_act.steps.step4.modular_compiler import _CALLS, CONDITIONAL_AGGREGATES, criteria_range_operand
 
 
@@ -368,8 +372,7 @@ class _Scan:
                 entry = _CALLS.get(op)
                 if entry is None:
                     gap((_PY,), "unsupported_operation", op, "No modular Python implementation.")
-                elif (not entry[1] <= len(args) <= entry[2] or op in CONDITIONAL_AGGREGATES and
-                      op != "SUMIF" and (len(args) - (op in {"SUMIFS", "AVERAGEIFS"})) % 2):
+                elif not valid_call_arguments(op, len(args)):
                     gap((_PY,), "unsupported_arguments", op, "Argument count is outside the modular Python contract.")
                 if op.lower() in TEXT_ARITY and not op.endswith("B") and self.book.text_compatibility_version not in (1, 2):
                     gap((_PY,), "unknown_text_version", op, "Workbook text compatibility version is unsupported.", 1)
@@ -380,16 +383,13 @@ class _Scan:
                     if len(set(shapes)) > 1:
                         gap((_PY,), "unsupported_shape", op, "SUMPRODUCT requires equally shaped arrays.")
 
-                sum_ref = op == "SUM" and len(args) == 1 and args[0][0] == "reference"
-                matrix = sum_ref and min(_shape(args[0][1])) > 1
-                finite_call = value == op and (sum_ref or op == "IF" and len(args) in (2, 3)
-                              or op in {"MOD", "IFERROR", "IFNA"} and len(args) == 2)
-                if matrix:
+                sum_reference = reference_sum(op, args)
+                if sum_reference is not None and not is_vector(sum_reference):
                     gap((_RUST, _HYBRID), "unsupported_shape", op, "This SUM implementation requires one row or one column.")
-                if not finite_call:
-                    gap((_RUST,), "unsupported_operation", op, "Requires unprefixed SUM(reference), MOD(2), IF(2–3), IFERROR(2) or IFNA(2).")
+                if not finite_scalar_call(op, args):
+                    gap((_RUST,), "unsupported_operation", op, "Requires SUM(reference), MOD(2), IF(2–3), IFERROR(2) or IFNA(2).")
                 gap((_GPU,), "unsupported_operation", op, "Device kernels lower scalar arithmetic without function calls.")
-                if not (sum_ref and value == op):
+                if sum_reference is None:
                     gap((_HYBRID,), "unsupported_operation", op, "Hybrid CPU supports arithmetic and SUM of one reference.")
 
                 range_call = (op, len(args)) in {("SUM", 1), ("SUMPRODUCT", 2)}
@@ -426,7 +426,7 @@ class _Scan:
                     selector_risk = max(selector_risk, status)
 
                 for i, arg in reversed(list(enumerate(args))):
-                    allow = (_RUST, _HYBRID) if sum_ref else ()
+                    allow = (_RUST, _HYBRID) if sum_reference is not None else ()
                     if range_form and (range_call or i == 0):
                         allow += _SELECTORS
                     use_geometry = op in {"ROW", "ROWS"} or geometry and op == "IF" and i > 0
@@ -438,10 +438,10 @@ class _Scan:
             if kind in {"binary", "unary"}:
                 if kind == "unary":
                     children = node[2:]
-                    rust_ops, numeric_ops = {"+", "-", "%"}, {"+", "-"}
+                    rust_ops, numeric_ops = FINITE_UNARY, {"+", "-"}
                 else:
                     children = node[2:]
-                    rust_ops = {"+", "-", "*", "/"} | _COMPARISONS
+                    rust_ops = FINITE_BINARY
                     numeric_ops = {"+", "-", "*", "/", "^"} | _COMPARISONS
                 if op not in rust_ops:
                     gap((_RUST,), "unsupported_operation", op, "Operator is outside the generic Rust scalar subset.")
@@ -460,7 +460,7 @@ class _Scan:
                     selector_risk = max(selector_risk, status)
                 if op in _COMPARISONS and (parent, index) != ("IF", 0):
                     gap(_SELECTORS, "unsupported_context", op, "Numeric selector comparisons are supported only directly in an IF condition.")
-                if op not in ({"+", "-"} if kind == "unary" else _CUDA_ARITHMETIC):
+                if op not in (_CUDA_UNARY if kind == "unary" else _CUDA_ARITHMETIC):
                     gap((_GPU, _HYBRID), "unsupported_operation", op, "CUDA arithmetic supports unary +/− and binary +, − and ×.")
                 pending.extend((child, "", -1, (), False, domain, guarded) for child in reversed(children))
             elif kind in {"range", "array"}:

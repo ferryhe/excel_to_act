@@ -441,3 +441,39 @@ def test_studio_capabilities_loading_report_and_stale_binding(book, project):
         button.click()
         pw.expect(panel.get_by_role("alert")).to_contain_text("刷新")
         browser.close()
+
+
+def test_reference_sum_and_lazy_forms_match_the_finite_emitters(tmp_path):
+    from excel_to_act.schemas.step3_ontology import Formula
+    from excel_to_act.steps.step3.operators import formula_program, lower_program
+    from excel_to_act.steps.step4.gpu_program import _cpu_expression
+    from excel_to_act.steps.step4.rust_project import _expression
+
+    path = tmp_path / "forms.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.append([2, 3, "=_xlfn.SUM(A1:A2)"])
+    ws.append([4, 5, "=SUM(A1:B2)"])
+    ws["C3"] = "=_xlfn.IF(TRUE,SUM(A1:A2),#DIV/0!)"
+    wb.save(path)
+
+    def program(address):
+        formula = ws[address].value
+        rule = Formula(family_id="forms", origin=f"Sheet!{address}", fill=f"Sheet!{address}",
+                       expression=formula, program=formula_program(formula, f"Sheet!{address}", projection=False))
+        return lower_program(rule.program, ws[address].row)
+
+    supported = capability_report(path, targets=["Sheet!C1", "Sheet!C3"])["backends"]
+    assert supported["rust_generic"]["selected_targets"]["supported"] == 2
+    assert supported["cuda_hybrid_cpu"]["selected_targets"]["supported"] == 1
+    assert _expression(program("C1"), str, str) == "sum(&[sheet!A1, sheet!A2])"
+    assert _cpu_expression(program("C1"), str)({"sheet!A1": 2, "sheet!A2": 4}) == 6
+    assert _expression(program("C3"), str, str).startswith("match truth(")
+
+    matrix = capability_report(path, targets=["Sheet!C2"])["backends"]
+    for backend, emitter in (("rust_generic", lambda node: _expression(node, str, str)),
+                             ("cuda_hybrid_cpu", lambda node: _cpu_expression(node, str))):
+        assert matrix[backend]["selected_targets"]["unsupported"] == 1
+        with pytest.raises(ValueError, match="one-dimensional SUM range"):
+            emitter(program("C2"))
+    wb.close()

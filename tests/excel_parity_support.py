@@ -18,7 +18,7 @@ from excel_to_act.steps.step3.calculation import CalculationBlocked, FormulaEval
 from excel_to_act.steps.step3.operators import formula_program, lower_program
 from excel_to_act.steps.step4 import modular_runtime as runtime
 from excel_to_act.steps.step4.modular_bundle import build_modular_bundle_files
-from excel_to_act.steps.step4.modular_compiler import build_source_cell_index, compile_mapped_families, render_grouped_driver
+from excel_to_act.steps.step4.modular_compiler import BoundPrograms, build_source_cell_index, compile_mapped_families, render_grouped_driver
 
 
 def cell(book, address):
@@ -167,7 +167,7 @@ def standalone_plan(trace, raw):
 
 
 def source_programs(trace):
-    programs = {}
+    programs = BoundPrograms()
     for member in trace["cells"]:
         if member["role"] == "calculated_formula":
             address, formula = member["address"], member["formula"]
@@ -176,7 +176,9 @@ def source_programs(trace):
                                                        table_columns=member.get("table_columns"))).program
             sheet, coordinate = address.split("!")
             row, _ = coordinate_to_tuple(coordinate)
-            programs[f"{sheet.casefold()}!{coordinate}"] = lower_program(operator, row)
+            key = f"{sheet.casefold()}!{coordinate}"
+            programs[key] = lower_program(operator, row, keep_anchors=True)
+            programs.origins[key] = (address, member.get("shared_formula_origin"))
     return programs
 
 

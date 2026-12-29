@@ -1,5 +1,6 @@
 """Exercise the Rust trial using isolated workbook and generated-project evidence."""
 
+import gzip
 import json
 import os
 from pathlib import Path
@@ -45,8 +46,6 @@ def test_rust_lowering_preserves_step3_excel_error_literals():
 
 
 def test_formal_rust_requires_sealed_schedule_only_for_new_variants(tmp_path):
-    import gzip
-
     variant = {'variant_id': 'v0001', 'driver_sha256': 'a' * 64}
     files = {}
 
@@ -189,7 +188,12 @@ def test_rust_trial_with_real_excel_rust_and_chromium(tmp_path, monkeypatch):
     formal_sha = workflow.hash_file(root / formal['artifact']['json'])
     before = (root / 'workflow.json').read_bytes()
     assert rust_trial.status(root)['status'] == 'missing'
-    result = rust_trial.run(root, print)
+    def forbid_python_formula(*args, **kwargs):
+        pytest.fail("Formal Rust tried to render Python source instead of reading the sealed groups")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("excel_to_act.steps.step4.modular_compiler.compile_formula_function", forbid_python_formula)
+        result = rust_trial.run(root, print)
     assert result['status'] == 'pass', result
     assert result['reconciliation']['mismatch_count'] == 0
     assert {row['case_id']: {out['selector']: out['rust'] for out in row['outputs']}
@@ -247,7 +251,14 @@ def test_rust_trial_with_real_excel_rust_and_chromium(tmp_path, monkeypatch):
     proof = workflow.read_json(bundle / 'input_layout.json')['variable_contract']['verified_cases'][0]
     assert proof['schedule_sha256'] == workflow.hash_file(evidence)
     assert workflow.read_json(bundle / 'model_manifest.json')['files'][evidence.name] == proof['schedule_sha256']
+    assert proof['schedule_version'] == 'step4.calculation_steps.v2'
     original = evidence.read_bytes()
+    steps = json.loads(gzip.decompress(original))
+    calls = [call for step in steps for node in step['nodes'] for _, group in node['families'] for call in group]
+    assert all('group' in call and 'function_name' not in call for call in calls)
+    groups = {call['address']: call['group'] for call in calls}
+    assert groups['model!B4'] == groups['model!B5'] == groups['model!B6']
+    assert groups['model!B3'] != groups['model!B4']  # The first iteration reads the separate scalar seed.
     try:
         for payload in (None, b'altered schedule'):
             if payload is None:

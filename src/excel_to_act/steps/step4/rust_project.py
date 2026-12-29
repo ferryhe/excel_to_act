@@ -9,6 +9,7 @@ from openpyxl.utils.cell import coordinate_to_tuple
 
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.steps.step3.calculation import ExcelError
+from excel_to_act.steps.step3.operators import FINITE_BINARY, FINITE_UNARY, finite_scalar_call, reference_sum
 from excel_to_act.steps.step4.exact_case_schedule import checked_cell_order, range_cells, scalar_bindings, scheduled_cells
 from excel_to_act.steps.step4.modular_compiler import _address_key, _ast_skeleton
 
@@ -40,25 +41,24 @@ def _expression(node, read, name):
         return name(args[0])
     if kind == 'reference' and args[0].single:
         return read(_address_key(args[0].address))
-    if kind == 'unary' and args[0] in ('+', '-', '%'):
+    if kind == 'unary' and args[0] in FINITE_UNARY:
         return f'unary({_string(args[0])}, {_expression(args[1], read, name)})'
-    if kind == 'binary' and args[0] in ('+', '-', '*', '/', '=', '<>', '<', '<=', '>', '>='):
+    if kind == 'binary' and args[0] in FINITE_BINARY:
         op, left, right = args
         return f'binary({_string(op)}, {_expression(left, read, name)}, {_expression(right, read, name)})'
-    if kind == 'call':
+    if kind == 'call' and finite_scalar_call(*args[:2]):
         op, children = args[:2]
-        if op == 'MOD' and len(children) == 2:
+        if op == 'MOD':
             left, right = (_expression(child, read, name) for child in children)
             return f'binary("MOD", {left}, {right})'
-        if op == 'SUM' and len(children) == 1 and children[0][0] == 'reference':
-            return 'sum(&[' + ', '.join(map(read, range_cells(children[0][1]))) + '])'
-        if op in ('IF', 'IFERROR', 'IFNA'):
-            first, second, *rest = [_expression(child, read, name) for child in children]
-            if op == 'IF':
-                no = rest[0] if rest else 'Boolean(false)'
-                return f'match truth({first}) {{ Ok(true) => {second}, Ok(false) => {no}, Err(e) => e }}'
-            error = 'Error(_)' if op == 'IFERROR' else 'Error("#N/A")'
-            return f'match {first} {{ {error} => {second}, value => value }}'
+        if ref := reference_sum(op, children):
+            return 'sum(&[' + ', '.join(map(read, range_cells(ref))) + '])'
+        first, second, *rest = [_expression(child, read, name) for child in children]
+        if op == 'IF':
+            no = rest[0] if rest else 'Boolean(false)'
+            return f'match truth({first}) {{ Ok(true) => {second}, Ok(false) => {no}, Err(e) => e }}'
+        error = 'Error(_)' if op == 'IFERROR' else 'Error("#N/A")'
+        return f'match {first} {{ {error} => {second}, value => value }}'
     detail = args[0] if kind in ('call', 'binary', 'unary') else kind
     raise ValueError(f'unsupported Rust operation {detail}; inspect this calculation in the execution plan')
 
@@ -111,9 +111,12 @@ def _runs(calls, programs, operands, coordinates, scalar_inputs):
     for call in sorted(calls, key=lambda item: item.get('schedule_point', 0)):
         address = call['address']
         point = call.get('schedule_point', 0)
-        # Scalar input IDs may vary per row. Their actual source positions must still align.
-        bindings = tuple(None if key in scalar_inputs else key for key in call['bindings'])
-        signature = (call['function_name'], bindings, call.get('logical_offset'), _ast_skeleton(programs[address]))
+        if 'group' in call:
+            signature = (call['group'], call.get('logical_offset'), _ast_skeleton(programs[address]))
+        else:
+            # Older sealed schedules store Python function IDs and reference slots.
+            bindings = tuple(None if key in scalar_inputs else key for key in call['bindings'])
+            signature = (call['function_name'], bindings, call.get('logical_offset'), _ast_skeleton(programs[address]))
         positions = [coordinates[a] for a in (address, *operands[address])]
         if run:
             delta = [(s == t, y - r, x - c) for (s, y, x), (t, r, c) in zip(positions, previous)]

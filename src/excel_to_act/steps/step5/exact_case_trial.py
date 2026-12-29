@@ -51,7 +51,7 @@ def _calculation_steps(bundle, files, variant, case_id):
     if 'schedule_version' not in variant and 'schedule_sha256' not in variant and name not in files:
         return None  # Legacy scalar bundle.
     digest = variant.get('schedule_sha256')
-    if (variant.get('schedule_version') != 'step4.calculation_steps.v1'
+    if (variant.get('schedule_version') not in ('step4.calculation_steps.v1', 'step4.calculation_steps.v2')
             or not digest or files.get(name) != digest):
         raise ValueError(f'{case_id}: generated calculation schedule is missing or stale.')
     payload = (bundle / name).read_bytes()

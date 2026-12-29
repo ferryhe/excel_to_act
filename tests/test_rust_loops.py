@@ -221,3 +221,19 @@ def test_active_cycle_or_future_index_cannot_become_a_loop(tmp_path, cycle):
     with pytest.raises(ValueError, match="active formula cycle|future-row formula prerequisite"):
         generate(tmp_path, book, ["Main!B1", "Main!B2"], semantic_plan=plan)
     assert not (tmp_path / "rust").exists()
+
+def test_research_rust_groups_without_rendering_python(tmp_path, monkeypatch):
+    from excel_to_act.steps.step4 import modular_compiler
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Rust tried to render a Python formula")
+
+    monkeypatch.setattr(modular_compiler, "compile_formula_function", unexpected)
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Main"
+    for row in range(1, 4):
+        sheet.append([row, f"=A{row}+1"])
+    source = generate(tmp_path, book, ["Main!B1", "Main!B2", "Main!B3"])
+    assert source.count("for i in ") == source.count("binary(") == 1
+    execute(tmp_path, {f"Main!B{row}": row + 1 for row in range(1, 4)})

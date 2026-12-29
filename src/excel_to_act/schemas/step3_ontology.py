@@ -61,12 +61,14 @@ class Previous(Record):
     op: Literal["previous"]
     sheet: str = Field(min_length=1)
     column: str = Field(pattern="^[A-Z]{1,3}$")
+    column_relative: bool | None = None
 
 
 class Cell(Record):
     op: Literal["cell"]
     sheet: str = Field(min_length=1)
     column: str = Field(pattern="^[A-Z]{1,3}$")
+    column_relative: bool | None = None
     row: int
     relative: bool
 
@@ -76,6 +78,8 @@ class Columns(Record):
     sheet: str = Field(min_length=1)
     first: str = Field(pattern="^[A-Z]{1,3}$")
     last: str = Field(pattern="^[A-Z]{1,3}$")
+    first_relative: bool | None = None
+    last_relative: bool | None = None
 
 
 UNARY = {"positive": "+", "negative": "-", "percent": "%"}
@@ -137,6 +141,7 @@ class Formula(Record):
     fill: str
     expression: str = Field(min_length=2, pattern="^=")
     program: Operation
+    shared_origin: str | None = None
 
 
 class Argument(Record):
