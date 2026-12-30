@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-en="Shared calculation plan · Excel Benchmarks">共享计算计划 · Excel 实测</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="backends.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main" data-en="Skip to results">跳到实测</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" id="home" href="./"><img src="favicon.svg" alt="" width="32" height="32"><span data-en="Excel Benchmarks">Excel 实测</span></a>
+      <nav aria-label="历史实测" data-en-label="Historical benchmarks"><a id="history" href="./?view=details" data-en="Historical archive">历史数据</a></nav>
+      <div id="language" role="group" aria-label="语言" data-en-label="Language">
+        <button type="button" lang="zh-CN" value="zh" aria-pressed="true">中文</button>
+        <button type="button" lang="en" value="en" aria-label="English" aria-pressed="false">EN</button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap" id="main">
+    <div class="intro">
+      <h1 data-en="Shared calculation plan">共享计算计划</h1>
+      <p class="scope" data-en="One set of bound expressions, schedules and targets feeds Python, Rust, Ruby and the eligible CUDA partitions.">Python、Rust、Ruby 与符合条件的 CUDA 分区共用已绑定的表达式、计算顺序和目标。</p>
+    </div>
+    <p class="scope"><a href="backend-comparison.json" download data-en="Download measurements (JSON)">下载测量数据（JSON）</a> · <a href="https://github.com/ferryhe/excel_to_act/tree/main/tools/research/samples24/loops#shared-plan-backend-comparison" data-en="Reproduction and sources">复跑命令与数据来源</a></p>
+    <p id="status" role="status"></p>
+    <div id="results" hidden>
+      <section class="panel" aria-labelledby="coverage-title">
+        <h2 id="coverage-title" data-en="Frozen workbook coverage">冻结工作簿覆盖</h2>
+        <p id="scope" class="summary"></p>
+        <div id="coverage"></div>
+        <p class="summary" data-en="Historical excel_to_code 0.3.19 is a separate third-party Ruby converter. Its original results remain in the historical leaderboard.">历史榜单保留第三方 Ruby 转换器 excel_to_code 0.3.19 的原实测。</p>
+      </section>
+      <section class="panel" aria-labelledby="matched-title">
+        <h2 id="matched-title" data-en="Workbooks passed by all three languages">三种语言共同通过的工作簿</h2>
+        <p id="matched-scope" class="summary"></p>
+        <div id="matched"></div>
+        <p class="summary" data-en="Python reads and parses the model layout in each timed call. Rust parses the already-read request JSON in each timed call. Ruby reads and parses the request file before timing, then matches the case during each call.">Python 每次计时调用都读取并解析模型布局。Rust 预先读取请求，每次计时调用都解析请求 JSON。Ruby 在计时前读取并解析请求文件，调用时匹配情景。</p>
+        <p class="summary" data-en="Conversion includes extraction and generation. Entire-process time includes startup, loading, six calls and writing results. Peak RSS is the largest value across the shared subset.">转换包括抽取与生成。进程总耗时含启动、载入、六次调用和写出结果。峰值内存取共同子集中的最高值。</p>
+      </section>
+      <section class="panel" aria-labelledby="cuda-title">
+        <h2 id="cuda-title" data-en="CUDA SUMPRODUCT · two-array timing">CUDA SUMPRODUCT · 双数组计时</h2>
+        <p id="cuda-scope" class="summary"></p>
+        <div id="cuda"></div>
+        <p class="summary" data-en="CUDA calculates equally shaped numeric rectangles using ordered FP64 products and additions. GPU formulas can read up to eight distinct cells. Each scenario must use the same active coordinates. Recurrences use the CPU. Transfers are synchronized. The CPU fallback ran zero device kernels.">CUDA 对等形数值矩形逐项做 FP64 乘法和加法。设备表达式最多读取八个不同单元格，各情景的活动坐标相同。递推由 CPU 完成，传输计时包含同步，CPU 回退执行了零个设备内核。</p>
+        <p class="summary" id="cuda-three"></p>
+      </section>
+      <section class="panel" aria-labelledby="selector-title">
+        <h2 id="selector-title" data-en="10,000 policies · regression">万单回归</h2>
+        <p class="summary" data-en="Python and Rust each ran six full 30,000 × 27 batches. All 750,000 values matched within 0.000001. Scenario switch, reset and invalid selector checks passed.">Python 和 Rust 各完整跑六批 30,000 × 27，75 万个数值误差均不超过 0.000001，切换、恢复及错误序号检查通过。</p>
+        <div id="selector"></div>
+      </section>
+      <section class="panel" aria-labelledby="limits-title">
+        <h2 id="limits-title" data-en="Scope and remaining gaps">适用边界与剩余差距</h2>
+        <p class="summary" data-en="Ruby supports scalar arithmetic, lazy IF, concatenation, SUM and equal-shaped direct SUMPRODUCT. The frozen sample set also contains external links, VBA, lookups, dates and array formulas. Their conversion failures remain in the coverage totals. Both CUDA tests use separate synthetic workloads.">Ruby 支持标量算术、惰性 IF、拼接、SUM 和等形直接引用的 SUMPRODUCT。冻结样本还包含外链、VBA、查找、日期和数组公式，转换失败计入覆盖统计。两种 CUDA 测试均使用独立合成样本。</p>
+        <p class="summary" id="versions"></p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

@@ -4,12 +4,20 @@ import math
 from time import perf_counter
 
 from excel_to_act.steps.step3.operators import reference_sum
-from excel_to_act.steps.step4.exact_case_schedule import range_cells, scalar_bindings, scheduled_cells
+from excel_to_act.steps.step4.exact_case_schedule import range_cells, scalar_bindings, scheduled_cells, sumproduct_rectangles
 from excel_to_act.steps.step4.modular_compiler import _address_key
 from excel_to_act.steps.step4.modular_runtime import binary_values, excel_sum
 
 _CUDA_UNARY = frozenset({'+', '-'})
 _CUDA_ARITHMETIC = {'+': '__dadd_rn', '-': '__dsub_rn', '*': '__dmul_rn'}
+_MAX_READS = 8
+
+
+def _sumproduct_reads(args):
+    refs, pairs = sumproduct_rectangles(args)
+    if pairs > _MAX_READS:
+        raise ValueError('a CUDA formula requires one to eight scalar read coordinates')
+    return tuple(range_cells(ref, vector_only=False) for ref in refs)
 
 
 def _finite(value):
@@ -21,22 +29,32 @@ def _finite(value):
 def _cuda_source(tree):
     reads = {}
 
+    def read(address):
+        return reads.setdefault(address, f'x{len(reads)}')
+
     def lower(node):
         kind, *args = node
         if kind == 'literal':
             return repr(_finite(args[0]))
         if kind == 'reference' and args[0].single:
-            address = _address_key(args[0].address)
-            return reads.setdefault(address, f'x{len(reads)}')
+            return read(_address_key(args[0].address))
         if kind == 'unary' and args[0] in _CUDA_UNARY:
             return f'({args[0]}({lower(args[1])}))'
         if kind == 'binary' and args[0] in _CUDA_ARITHMETIC:
             return f'{_CUDA_ARITHMETIC[args[0]]}({lower(args[1])}, {lower(args[2])})'
+        if kind == 'call' and args[0] == 'SUMPRODUCT':
+            operands = [list(map(read, rectangle)) for rectangle in _sumproduct_reads(args[1])]
+            total = '0.0'
+            for product, *rest in zip(*operands, strict=True):
+                for value in rest:
+                    product = f'__dmul_rn({product}, {value})'
+                total = f'__dadd_rn({total}, {product})'
+            return total
         detail = args[0] if kind in ('call', 'binary', 'unary') else kind
         raise ValueError(f'unsupported CUDA operation {detail}')
 
     expression = lower(tree)
-    if not 1 <= len(reads) <= 8:
+    if not 1 <= len(reads) <= _MAX_READS:
         raise ValueError('a CUDA formula requires one to eight scalar read coordinates')
     parameters = ', '.join(f'T {name}' for name in reads.values())
     return f'template <typename T> T e2a_scenario({parameters}) {{ return {expression}; }}', tuple(reads)

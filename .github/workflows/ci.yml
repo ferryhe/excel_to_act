@@ -115,6 +115,15 @@ jobs:
           python -m build
           python tools/build_skill.py --wheel dist/*.whl --out dist
 
+      - name: Verify standalone Ruby from the installed wheel
+        if: matrix.python-version == '3.11'
+        run: |
+          ruby --version
+          python -m pip install --no-deps --target "$RUNNER_TEMP/ruby-wheel" dist/*.whl
+          export PYTHONPATH="$RUNNER_TEMP/ruby-wheel:$PWD"
+          python -c "from importlib.metadata import distribution; from pathlib import Path; from excel_to_act.steps.step4 import ruby_project; p = Path(ruby_project.__file__); assert p.is_relative_to(distribution('excel-to-act').locate_file('excel_to_act')); assert p.with_name('ruby_runtime.rb').exists()"
+          pytest -q tests/test_ruby_project.py
+
       - name: Check the Python 3.11 distribution for private sample data
         if: matrix.python-version == '3.11'
         env:

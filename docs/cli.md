@@ -350,6 +350,19 @@ excel-to-act generalize --workflow WORKFLOW_DIR --ontology PREVIEW_DIR/analysis_
 
 The compiler uses the v2 operator programs directly. It checks the input, target and case bindings against the approved base bundle and records a canonical ontology digest in the exploratory manifest. Changes to a valid program affect the exploratory model. Review the original formulas and compare results before relying on it. Check `deferred_bindings` for names and references that would stop a request if selected. Regular `step4 plan` and `step4 generate` automatically use the approved v2 design without an override.
 
+### Standalone Ruby for approved scalar cases
+
+With the project installed and a current approved v2 design, CPU execution plan and generated exact-case bundle, run:
+
+```bash
+excel-to-act step4 generate-ruby --workflow WORKFLOW_DIR --out ruby-model
+ruby ruby-model/model.rb ruby-model/requests/0.json
+```
+
+Choose a new output directory outside the workflow. The generator reads the shared plan, bound operator programs, target bindings and frozen requests. Ruby 3.2 runs the generated source and copied request without the workbook or Python. The response contains `case_id` and `targets`. Numbers, booleans, strings, blanks and `{"excel_error":"#DIV/0!"}` remain distinct in JSON. A request with different values must match another bundled case. To add values, approve the new exact case and regenerate.
+
+The subset covers scalar arithmetic and numeric comparisons, lazy `IF`, concatenation, bounded `SUM`, and `SUMPRODUCT` of equally shaped direct rectangles. A direct reference selected by `IF` retains its reference semantics when passed to `SUM`. Array formulas, external producers, arbitrary named operands, text comparisons and functions beyond the subset are rejected. This is the project's own Ruby writer. `excel_to_code` appears separately in the historical benchmark.
+
 The [example domain](../examples/pricing-domain.json) is bound to one workbook SHA-256. It expands specified numeric fields and preserves the selectors from the input contract. The five added ranges provide 43 numeric literals in the loading table for payment periods 4, 6, 19, 25 and 35. Extra cells must be unmapped entries in a known table. Formulas and blanks are rejected. The compiler merges the name mappings and compiles the static formula set once. Each request resolves only the branches and table cells reached by the requested outputs. A missing mapping or active cycle stops the calculation.
 
 For this Pricing model, issue age is 0–105 and coverage is 1–105 years. Their sum must be at most 106. The payment period must fit within coverage and be one of 1–10, 15, 19, 20, 25, 30, 35 or 40 years. The sum assured is a positive integer. Supply interest as a decimal greater than −1. These limits describe the calculation interface. Product eligibility requires a separate review.

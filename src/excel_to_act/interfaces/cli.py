@@ -59,7 +59,7 @@ activex_app = typer.Typer(help="Identify, convert, and evaluate ActiveX event de
 vba_app = typer.Typer(help="Identify, export, and evaluate VBA source handoff")
 step2_app = typer.Typer(help="Index Step 1 handoffs for downstream agents")
 step3_app = typer.Typer(help="Build static Step 3 analysis and design evidence")
-step4_app = typer.Typer(help="Generate standalone Python from an approved Step 3 design")
+step4_app = typer.Typer(help="Generate standalone models from an approved Step 3 design")
 step5_app = typer.Typer(help="Validate generated Python and reconcile it with native Excel")
 step6_app = typer.Typer(help="Prepare, review, and internally deliver a bound tool package")
 step7_app = typer.Typer(help="Write the final report from accepted delivery evidence")
@@ -916,6 +916,30 @@ def step4_generate(
     _emit_json(result)
     if result.get("status") != "pass":
         raise typer.Exit(code=1)
+
+
+@step4_app.command("generate-ruby")
+def step4_generate_ruby(
+    workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+    output: Path = typer.Option(..., "--out", file_okay=False),
+) -> None:
+    """Generate a standalone Ruby program for approved scalar exact cases."""
+    from excel_to_act.steps.conversion_workflow import load_workflow
+    from excel_to_act.steps.step4.modular_compiler import bind_ontology
+    from excel_to_act.steps.step4.ruby_project import write_model
+    from excel_to_act.steps.step5.exact_case_trial import _EVIDENCE_ERRORS, bound_cases
+
+    try:
+        root, manifest = load_workflow(workflow)
+        output = output.resolve()
+        if output.is_relative_to(root) or output.exists():
+            raise ValueError("Choose a new output directory outside the workflow.")
+        plan, layout, cases, programs, model, _, _ = bound_cases(root, manifest, {}, 'Ruby', bind_ontology)
+        files = write_model(output, plan, layout, cases, programs)
+    except _EVIDENCE_ERRORS as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    _emit_json({"status": "pass", "source_sha256": model['source_sha256'], "files": files})
 
 
 @step4_app.command("plan")

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from threading import Event
 from types import SimpleNamespace
@@ -43,6 +44,39 @@ def test_gpu_device_requires_available_nvidia_cuda(monkeypatch):
     monkeypatch.setitem(sys.modules, 'torch.cuda', cuda)
     with pytest.raises(ValueError, match='No supported NVIDIA CUDA device'):
         gpu_program.cuda_device()
+
+
+def test_gpu_sumproduct_lowers_ordered_fp64_and_counts_distinct_coordinates():
+    def ref(row, column, last_row, last_column):
+        return ('reference', CellRange('Model', row, column, last_row, last_column))
+
+    first, second = ref(1, 1, 2, 2), ref(1, 5, 2, 6)
+    code, reads = gpu_program._cuda_source(('call', 'SUMPRODUCT', (first, second)))
+    assert reads == ('model!A1', 'model!B1', 'model!A2', 'model!B2',
+                     'model!E1', 'model!F1', 'model!E2', 'model!F2')
+    assert ('__dadd_rn(__dadd_rn(__dadd_rn(__dadd_rn(0.0, __dmul_rn(x0, x4)), '
+            '__dmul_rn(x1, x5)), __dmul_rn(x2, x6)), __dmul_rn(x3, x7))') in code
+    _, reads = gpu_program._cuda_source(('call', 'SUMPRODUCT', (ref(1, 1, 8, 1), ref(1, 1, 8, 1))))
+    assert len(reads) == 8
+    for args in ((first, ref(1, 5, 4, 5)), (first, ('literal', 2))):
+        with pytest.raises(ValueError, match='equally shaped direct rectangles'):
+            gpu_program._cuda_source(('call', 'SUMPRODUCT', args))
+    for args in ((ref(1, 1, 9, 1), ref(1, 1, 9, 1)), (ref(1, 1, 5, 1), ref(1, 2, 5, 2))):
+        with pytest.raises(ValueError, match='one to eight scalar read coordinates'):
+            gpu_program._cuda_source(('call', 'SUMPRODUCT', args))
+
+
+def test_gpu_multi_array_sumproduct_lowers_six_and_eight_distinct_reads():
+    arrays = tuple(('reference', CellRange('Model', 1, col, 1, col + 1)) for col in (1, 3, 5, 7, 9))
+    for count in (3, 4):
+        kernel, reads = gpu_program._cuda_source(('call', 'SUMPRODUCT', arrays[:count]))
+        assert len(reads) == count * 2
+        assert '__dmul_rn(__dmul_rn(x0, x2), x4)' in kernel
+        assert '__dmul_rn(__dmul_rn(x1, x3), x5)' in kernel
+    with pytest.raises(ValueError, match='equally shaped direct rectangles'):
+        gpu_program._cuda_source(('call', 'SUMPRODUCT', (*arrays[:2], ('reference', CellRange('Model', 1, 5, 2, 5)))))
+    with pytest.raises(ValueError, match='one to eight scalar read coordinates'):
+        gpu_program._cuda_source(('call', 'SUMPRODUCT', arrays))
 
 
 def test_studio_gpu_route_is_project_bound_and_tracks_active_job(tmp_path, monkeypatch):
@@ -140,13 +174,19 @@ def test_studio_backend_trial_reenables_visible_pane_in_chromium(tmp_path, monke
 
 
 @pytest.fixture
-def approved_gpu_fixture(tmp_path, monkeypatch):
+def approved_gpu_fixture(tmp_path, monkeypatch, request):
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = 'Model'
     for address, value in {'A1': 10, 'A2': 2, 'B1': '=A1*1.25', 'C1': '=B1*A2+1.125',
                            'B3': '=C1+A1', 'B4': '=B3+$A$1', 'B5': '=B4+$A$1', 'D1': '=SUM(B3:B5)'}.items():
         sheet[address] = value
+    product = {'sumproduct': '=SUMPRODUCT(A1:B2,E1:F2)',
+               'sumproduct-three': '=SUMPRODUCT(A1:B1,E1:F1,E2:F2)'}.get(getattr(request, 'param', None))
+    if product:
+        for address, value in {'B2': 5, 'E1': 2, 'F1': 4, 'E2': -3, 'F2': 0.25,
+                               'C1': product}.items():
+            sheet[address] = value
     workbook.defined_names.add(DefinedName('Result', attr_text="'Model'!$D$1"))
     source = tmp_path / 'matrix.xlsx'
     workbook.save(source)
@@ -203,6 +243,52 @@ def approved_gpu_fixture(tmp_path, monkeypatch):
     _approve(root, 4)
     formal = action('step5-variations')
     return root, formal
+
+
+@pytest.mark.parametrize(('approved_gpu_fixture', 'reads', 'expected'), [
+    ('sumproduct', 8, {'saved': (255.75, 95.25), 'increased': (390.75, 145.25)}),
+    ('sumproduct-three', 6, {'saved': (-82.5, -17.5), 'increased': (-123.75, -26.25)}),
+], indirect=['approved_gpu_fixture'])
+@pytest.mark.skipif(os.environ.get('EXCEL_TO_ACT_TEST_GPU') != '1',
+                    reason='Set EXCEL_TO_ACT_TEST_GPU=1 on Windows with Microsoft Excel and CUDA PyTorch')
+def test_gpu_sumproduct_against_approved_python_and_excel(approved_gpu_fixture, reads, expected, tmp_path, monkeypatch):
+    root, formal = approved_gpu_fixture
+    before = (root / 'workflow.json').read_bytes()
+    summary = root / formal['artifact']['json']
+    summary_hash = workflow.hash_file(summary)
+    result = gpu_trial.run(root, print)
+    assert result['status'] == 'pass', result
+    assert result['run']['backend'] == 'cuda' and result['reconciliation']['mismatch_count'] == 0
+    assert {part['id']: part['actual'] for part in result['run']['partitions']} == {
+        'seed': 'cpu', 'scenario': 'cuda', 'recurrence': 'cpu'}
+    assert result['run']['timing']['kernel_count'] == 1
+    assert result['run']['timing']['host_to_device_bytes'] == 2 * reads * 8
+    assert result['run']['timing']['device_to_host_bytes'] == 16
+    assert {case['case_id']: {row['selector']: row['actual'] for row in case['outputs']}
+            for case in result['reconciliation']['cases']} == {
+                case: dict(zip(('Result', 'Model!B5'), values, strict=True)) for case, values in expected.items()}
+    saved = workflow.read_json(summary)['cases'][0]
+    comparison_file = Path(saved['validation']['path'])
+    request = workflow.read_json(comparison_file.parent / 'input_request.json')
+    next(iter(request['inputs'].values()))['values'] = 22
+    third = tmp_path / 'unsigned-request.json'
+    third.write_bytes(workflow.json_bytes(request))
+    revision = workflow.current_revision(workflow.load_workflow(root)[1], 4)
+    bundle = Path(workflow.read_json(root / revision['artifact']['json'])['bundle']['path'])
+    rejected = subprocess.run([sys.executable, '-E', '-B', str(bundle / 'model.py'), '--inputs', str(third),
+                               '--out', str(tmp_path / 'unexpected-result.json')], capture_output=True, text=True)
+    assert rejected.returncode and 'approved' in rejected.stderr and not (tmp_path / 'unexpected-result.json').exists()
+
+    def unavailable():
+        raise ValueError('No supported NVIDIA CUDA device is available.')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gpu_program, 'cuda_device', unavailable)
+        fallback = gpu_trial.run(root, print, fallback=True)
+    assert fallback['status'] == 'fallback' and fallback['run']['backend'] == 'cpu'
+    assert fallback['reconciliation']['mismatch_count'] == 0
+    assert (root / 'workflow.json').read_bytes() == before
+    assert workflow.hash_file(summary) == summary_hash
 
 
 @pytest.mark.skipif(os.environ.get('EXCEL_TO_ACT_TEST_GPU') != '1',
