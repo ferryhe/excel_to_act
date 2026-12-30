@@ -46,7 +46,7 @@ HYBRID_SAME_HOST = ("388c7acd2318f6eeda233d186eabf71433b14161",
                     "b1f37c571a215c72f854fac9a0fb8a5400ef474795670780d5dd768489da72ab")
 MIB = 2 ** 20
 APPROVED = {
-    BATCHES: "7e7fb4a8b50fbd44095a14b3965a98b1fc9ac4a87f46ee12ce0838e20168c296",
+    BATCHES: "f1bb5ad851e5bf929d4ad446139c8d3d48c834d5b1d1e2db1deafff5df2a3379",
     CPU: "040769f92ff1260abe1b014003d67bad00bf66f087fddb7e2245c20d24c1da1b",
     HYBRID: "b1f37c571a215c72f854fac9a0fb8a5400ef474795670780d5dd768489da72ab",
     SELECTOR: "3bf585a56f315d17d6234e8de4005d797845a07a9f17ada7b82b632637eeadd3",
@@ -746,31 +746,36 @@ def deployment(name, run):
 def windows_batches(data):
     engines, sample = data["engines"], data["excel_sample"]
     require((data["policies"], data["scenarios"], data["fields"]) == (100000, 100, 25)
-            and engines.keys() == {"rust", "project", "hybrid", "lifelib"}
+            and engines.keys() == {"rust", "project", "hybrid", "lifelib", "formualizer"}
             and data["environment"]["system"] == "Windows", "different scale workload")
     require(sample["rows"] == 1008 and sample["checked"] == 25200 and 0 <= sample["maximum"] <= 1e-6,
             "invalid Excel sample")
     checked = data["policies"] * data["scenarios"] * data["fields"]
 
-    def row(name, run, expected):
+    def row(name, run, *, large=True):
         times, peaks = run["samples_s"], run["peaks_mib"]
+        rounds = 2 if name == "formualizer" else 6
         require(run["workers"] == (1 if name == "hybrid" else 12)
-                and len(times) == len(peaks) == 6 and all(0 < x < math.inf for x in times + peaks),
+                and len(times) == len(peaks) == rounds and all(0 < x < math.inf for x in times + peaks),
                 "invalid Windows batch measurements")
-        if expected is not None:
+        if large:
+            require(run["identical_outputs"] == rounds, "scale outputs changed")
+        reference = large and name == "lifelib"
+        if not reference:
+            expected = checked if large else 750000
             require(run.get("checked") == expected and 0 <= run.get("maximum", math.inf) <= 1e-6,
                     "incomplete batch reconciliation")
-        return {"first_s": times[0], "seconds": median(times[1:]), "peak_mib": max(peaks),
-                "maximum": run["maximum"] if expected is not None else None, "workers": run["workers"],
+        return {"first_s": times[0], "seconds": fmean(times) if rounds == 2 else median(times[1:]),
+                "rounds": rounds, "peak_mib": max(peaks),
+                "maximum": None if reference else run["maximum"], "workers": run["workers"],
                 "deploy_s": None if name == "lifelib" else deployment(name, run),
                 "vram_mib": run.get("vram_mib", 0), "date": data["date"], "environment": "Windows"}
 
-    small = row("lifelib", data["lifelib_10k"], 750000)
-    require(all(r["identical_outputs"] == 6 for r in engines.values()), "scale outputs changed")
+    small = row("lifelib", data["lifelib_10k"], large=False)
     gpu = engines["hybrid"]
     require(gpu["kernel_counts"] == [2500] * 6 and 0 < gpu["vram_mib"] < math.inf,
             "incomplete scale CUDA execution")
-    life = {name: row(name, run, None if name == "lifelib" else checked) for name, run in engines.items()}
+    life = {name: row(name, run) for name, run in engines.items()}
     life["hybrid"]["gpu"] = data["environment"]["device"]
     return small, {"policies": data["policies"], "scenarios": data["scenarios"], "checked": checked,
                    "excel_checked": sample["checked"], "life": life}
@@ -788,6 +793,9 @@ def current_results(approved):
     comparable = ((cpu["source_tree"], hashlib.sha256(approved[HYBRID]).hexdigest()) == HYBRID_SAME_HOST
                   and all(env[k] == cpu["environment"][k] for k in ("system", "logical_cpu_affinity", "python")))
     validated = life_results(batch, raw["versions"])
+    unavailable = {name: run["failure"] for name, run in validated.items() if "failure" in run}
+    # The project's Ruby backend has no changing-input policy selector yet.
+    unavailable["ruby"] = "no_selector"
     life = {}
     for name, run in validated.items():
         if "seconds" not in run or name == "lifelib":
@@ -846,7 +854,8 @@ def current_results(approved):
                                                            for gpu in device_pairs)}
     return {"date": max(selector["date"], life["lifelib"]["date"]), "reference_date": raw["date"], "scale": scale,
             "rows": sorted(rows, key=lambda row: (not row.get("comparable", True), -row["score"])), "life": life,
-            "policies": batch["policies"], "scenarios": batch["scenarios"], "checked": batch["excel"]["checked"]}
+            "policies": batch["policies"], "scenarios": batch["scenarios"], "checked": batch["excel"]["checked"],
+            "unavailable": unavailable, "timeout_s": batch["method"]["timeout_s"]}
 
 
 def site_files(root):

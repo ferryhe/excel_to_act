@@ -23,7 +23,8 @@
     "modelx": "0.33.0",
     "rust": "1.101.0 x86_64-pc-windows-gnu",
     "cuda_bindings": "13.5.1",
-    "nvrtc": "13.5.79"
+    "nvrtc": "13.5.79",
+    "formualizer": "0.18.0"
   },
   "excel_sample": {
     "native": "16.0",
@@ -156,6 +157,21 @@
         4791.20703125
       ],
       "identical_outputs": 6
+    },
+    "formualizer": {
+      "workers": 12,
+      "samples_s": [
+        1301.5201652001124,
+        1301.1489628998097
+      ],
+      "peaks_mib": [
+        2855.9765625,
+        2867.28125
+      ],
+      "identical_outputs": 2,
+      "checked": 250000000,
+      "maximum": 6.111804395914078e-10,
+      "convert_s": 5.382553499890491
     }
   }
 }

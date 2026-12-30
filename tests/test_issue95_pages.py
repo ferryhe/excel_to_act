@@ -84,6 +84,11 @@ class PagesBuildTests(unittest.TestCase):
         self.assertAlmostEqual(rows["hybrid"]["metrics"]["vram"], 80928 / 2**20)
         self.assertEqual((board["policies"], board["scenarios"], board["checked"]), (10000, 3, 750000))
         self.assertEqual(set(board["life"]), {"hybrid", "rust", "project", "formualizer", "pycel", "codcel", "excel", "lifelib"})
+        failures = {n: r["failure"] for n, r in old_batch["engines"].items() if "failure" in r}
+        self.assertEqual(board["unavailable"], {**failures, "ruby": "no_selector"})
+        self.assertEqual(board["timeout_s"], 180)
+        self.assertEqual(set(board["life"]) | set(board["unavailable"]), set(rows) | {"excel", "lifelib"})
+        self.assertTrue(set(board["life"]).isdisjoint(board["unavailable"]))
         for name in ("project", "rust", "hybrid"):
             runs = selector["engines"][name]["rounds"]
             row = board["life"][name]
@@ -117,11 +122,16 @@ class PagesBuildTests(unittest.TestCase):
         self.assertIsNone(small["deploy_s"])
         self.assertEqual((scale["policies"], scale["scenarios"], scale["checked"], scale["excel_checked"]),
                          (100000, 100, 250000000, 25200))
-        self.assertEqual(set(scale["life"]), {"project", "rust", "hybrid", "lifelib"})
+        self.assertEqual(set(scale["life"]), {"project", "rust", "hybrid", "lifelib", "formualizer"})
         for name, row in scale["life"].items():
             run = data["engines"][name]
             self.assertEqual(row["first_s"], run["samples_s"][0])
-            self.assertEqual(row["seconds"], median(run["samples_s"][1:]))
+            if name == "formualizer":
+                self.assertEqual(row["rounds"], 2)
+                self.assertEqual(row["seconds"], sum(run["samples_s"]) / 2)
+            else:
+                self.assertEqual(row["rounds"], 6)
+                self.assertEqual(row["seconds"], median(run["samples_s"][1:]))
             self.assertEqual(row["peak_mib"], max(run["peaks_mib"]))
             self.assertEqual(row["workers"], 1 if name == "hybrid" else 12)
             self.assertEqual(row["maximum"], run.get("maximum"))
@@ -132,6 +142,8 @@ class PagesBuildTests(unittest.TestCase):
             lambda d: d["lifelib_10k"].update(workers=1),
             lambda d: d["engines"]["project"]["samples_s"].pop(),
             lambda d: d["engines"]["lifelib"].update(identical_outputs=5),
+            lambda d: d["engines"]["formualizer"].update(identical_outputs=1),
+            lambda d: d["engines"]["formualizer"]["samples_s"].pop(),
             lambda d: d["engines"]["rust"].pop("compile_s"),
             lambda d: d["engines"]["hybrid"].update(checked=249999999),
             lambda d: d["engines"]["hybrid"]["kernel_counts"].pop(),

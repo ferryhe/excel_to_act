@@ -37,6 +37,7 @@ button:hover, [aria-sort] { color: var(--green); }
 [aria-sort=ascending] button::after { content: " ↑"; }
 .rank { display: inline-block; width: 2.1em; color: #687c76; font-weight: 500; }
 tbody tr:first-child .rank, td:first-of-type { font-weight: 700; color: var(--green); }
+td.unavailable { color: #795022; text-align: left; font-weight: 400; }
 .bar { display: inline-block; width: 66px; height: 6px; border-radius: 3px; margin: 0 12px 2px 0;
        background: linear-gradient(to right, #26947a var(--score), #e5edeb var(--score)); }
 @media (max-width: 1040px) {
@@ -55,5 +56,6 @@ tbody tr:first-child .rank, td:first-of-type { font-weight: 700; color: var(--gr
   .rank { width: 1.65em; }
   th[scope=row] small { padding-left: 1.9em; }
   th, td { padding: 11px 7px; }
+  .unavailable span { display: block; max-width: max(90px, 100vw - 236px); white-space: normal; overflow-wrap: anywhere; }
   .scroll { border-radius: 8px; }
 }

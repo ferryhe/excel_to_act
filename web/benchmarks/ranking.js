@@ -19,7 +19,7 @@ const replay = n => n.toLocaleString("en-US", {maximumFractionDigits: 4});
 const unit = scale ? " (s)" : " (ms)";
 const duration = seconds => ms(scale ? seconds : seconds * 1000);
 const columns = batch ? [
-  [t("复跑中位数", "Repeat median") + unit, r => r.seconds, duration, true],
+  [(scale ? t("整批耗时", "Batch time") : t("复跑中位数", "Repeat median")) + unit, r => r.seconds, duration, true],
   [t("首轮", "First run") + unit, r => r.first_s, duration, true],
   [t("一次性部署", "One-time deploy") + unit, r => r.deploy_s, duration, true,
     r => ["excel", "lifelib"].includes(r.name) ? t("不适用", "N/A") : t("未记录", "Unrecorded")],
@@ -42,7 +42,8 @@ const columns = batch ? [
 
 function description(row) {
   if (batch) {
-    return `${row.environment} · ${row.date}`;
+    const method = row.rounds === 2 ? t("\n两轮均值", "\n2-run mean") : "";
+    return `${row.environment} · ${row.date}${method}`;
   }
   if (row.device) {
     const {cuda, cpu_only, mixed, failed} = row.device;
@@ -55,6 +56,18 @@ Partial GPU ${mixed} · Failed ${failed}`);
   return "";
 }
 
+function batchFailure(reason, limit) {
+  switch (reason) {
+    case "no_selector": return t("暂不支持批量切换保单和情景", "No batch policy and scenario selector");
+    case "run_timeout": return t(`运行超时（${limit} 秒）`, `Run timed out (${limit} s)`);
+    case "build_timeout": return t(`构建超时（${limit} 秒）`, `Build timed out (${limit} s)`);
+    case "MOD": case "INDEX": return t(`不支持 ${reason}`, `Unsupported ${reason}`);
+    case "unsupported_formula": return t("存在不支持的公式", "Unsupported formula");
+    case "inputs": return t("缺少 inputs 属性", "Missing inputs attribute");
+    default: return reason;
+  }
+}
+
 function render(data) {
   const workload = scale ? data.scale : data;
   const rows = batch ? Object.entries(workload.life).filter(([, r]) => r.seconds != null)
@@ -62,20 +75,28 @@ function render(data) {
   const total = data.rows[0].accuracy.total;
   find("time").textContent = t("更新于 ", "Updated ") + data.date;
   find("#summary").textContent = batch
-    ? t(`${number(workload.policies)} 份保单 × ${workload.scenarios} 个情景 · 每轮 ${number(workload.checked)} 个值 · ${rows.length} 项实测`,
-        `${number(workload.policies)} policies × ${workload.scenarios} scenarios · ${number(workload.checked)} values per run · ${rows.length} configurations`)
+    ? t(`${number(workload.policies)} 份保单 × ${workload.scenarios} 个情景 · 每轮 ${number(workload.checked)} 个值 · ${rows.length} 项上榜`,
+        `${number(workload.policies)} policies × ${workload.scenarios} scenarios · ${number(workload.checked)} values per run · ${rows.length} ranked`)
     : t(`${total} 份工作簿 · ${rows.length} 种配置 · 点击列名排序`,
         `${total} workbooks · ${rows.length} configurations · Select a column to sort`);
   if (batch) {
+    const failures = Object.entries(workload.unavailable || {});
+    if (failures.length) {
+      find("#summary").textContent += t(` · ${failures.length} 项不能运行`, ` · ${failures.length} unavailable`);
+    }
+    for (const [name, failure] of failures) rows.push({name, failure});
     const device = workload.life.hybrid.gpu.split(",")[0];
     const scope = scale ? t(
-      `Windows · 合成保单 · lifelib 使用 12 个进程作为参照。首轮全量核对，后 5 轮比对完整输出摘要。Excel 另抽验 ${number(workload.excel_checked)} 个值。`,
-      `Windows · Synthetic policies · 12-process lifelib reference. All values checked on run one, then full output hashes matched on five repeats. Excel separately checked ${number(workload.excel_checked)} values.`)
+      `Windows · 合成保单 · lifelib 使用 12 个进程作为参照。首轮全量核对，后续轮次比对完整输出摘要。Excel 另抽验 ${number(workload.excel_checked)} 个值。`,
+      `Windows · Synthetic policies · 12-process lifelib reference. All values checked on run one, then full output hashes matched on repeats. Excel separately checked ${number(workload.excel_checked)} values.`)
       : t("WSL 限用 12 个逻辑 CPU。Windows 上 lifelib 用 12 个进程，Excel 用 1 个进程，内部线程数未测。每轮全量核对。",
           "WSL uses 12 logical CPUs. On Windows, lifelib uses 12 processes and Excel uses one with unmeasured internal threads. All values checked on every run.");
-    find("#notes").textContent = [scope, t(
-      `复跑取后 5 轮中位数，内存取 6 轮峰值，绝对误差上限为 0.000001。显存只计 ${device} 的工作区和缓冲区。`,
-      `Repeat time is the median of the last five runs. Memory is the peak of six runs. Absolute error limit is 0.000001. GPU memory covers ${device} workspace and buffers only.`),
+    const timing = scale
+      ? t("Formualizer 取两轮均值（含首轮），其余取后 5 轮中位数。", "Formualizer averages both runs including the first. Others use the median of the last five of six.")
+      : t("复跑取后 5 轮中位数。", "Repeat time is the median of the last five of six runs.");
+    find("#notes").textContent = [scope, timing + t(
+      `内存取各自实测峰值，绝对误差上限为 0.000001。显存只计 ${device} 的工作区和缓冲区。`,
+      ` Memory shows the peak across measured runs. Absolute error limit is 0.000001. GPU memory covers ${device} workspace and buffers only.`),
       t("一次性部署含模型导出和 Rust 编译。每轮另计新进程启动、加载、计算和整批写出，含 CUDA 初始化及即时编译。",
         "One-time deployment includes model export and Rust compilation. Each timed run includes startup, loading, computation and full output, including CUDA initialization and JIT compilation.")
     ].join("\n");
@@ -118,6 +139,7 @@ CPU + CUDA ran in a separate environment. Its forced CPU control on GPU-passed w
     active = th;
     th.setAttribute("aria-sort", ascending ? "ascending" : "descending");
     const sorted = [...rows].sort((a, b) => {
+      if (a.failure || b.failure) return Number(!!a.failure) - Number(!!b.failure);
       if (a.comparable === false || b.comparable === false) {
         return Number(a.comparable === false) - Number(b.comparable === false);
       }
@@ -135,13 +157,22 @@ CPU + CUDA ran in a separate environment. Its forced CPU control on GPU-passed w
       rank.className = "rank";
       rank.textContent = value(row) == null || row.comparable === false ? "–" : i + 1;
       label.append(rank, names[row.name] || row.name);
-      const detail = description(row);
+      const detail = row.failure ? "" : description(row);
       if (detail) {
         const meta = document.createElement("small");
         meta.textContent = detail;
         label.append(meta);
       }
       tr.append(label);
+      if (row.failure) {
+        const cell = tr.insertCell();
+        cell.className = "unavailable";
+        cell.colSpan = columns.length;
+        const reason = document.createElement("span");
+        reason.textContent = t("不能运行 · ", "Unavailable · ") + batchFailure(row.failure, workload.timeout_s);
+        cell.append(reason);
+        return;
+      }
       columns.forEach(([, get, format, , missing], j) => {
         const cell = tr.insertCell();
         if (!batch && j === 0) {
