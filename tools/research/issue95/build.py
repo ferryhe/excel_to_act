@@ -37,6 +37,7 @@ BACKENDS = SOURCE_24 + "/loops/backend-comparison.json"
 CPU = SOURCE_93 + "/cpu-workbooks.json"
 HYBRID = SOURCE_24 + "/loops/hybrid-results.json"
 SELECTOR = SOURCE_24 + "/life10k/hybrid-results.json"
+BATCHES = SOURCE_93 + "/policy-batches.json"
 CPU_NAMES = ("project", "rust", "ruby")
 HYBRID_DATE = "2026-12-30"
 HYBRID_COMMIT = "3b378c6d369f57ed10000e5e4f53d73d786832bf"
@@ -45,6 +46,7 @@ HYBRID_SAME_HOST = ("388c7acd2318f6eeda233d186eabf71433b14161",
                     "b1f37c571a215c72f854fac9a0fb8a5400ef474795670780d5dd768489da72ab")
 MIB = 2 ** 20
 APPROVED = {
+    BATCHES: "7e7fb4a8b50fbd44095a14b3965a98b1fc9ac4a87f46ee12ce0838e20168c296",
     CPU: "040769f92ff1260abe1b014003d67bad00bf66f087fddb7e2245c20d24c1da1b",
     HYBRID: "b1f37c571a215c72f854fac9a0fb8a5400ef474795670780d5dd768489da72ab",
     SELECTOR: "3bf585a56f315d17d6234e8de4005d797845a07a9f17ada7b82b632637eeadd3",
@@ -733,6 +735,47 @@ def hybrid_performance(run, conversion, *, comparable=True):
             "reserved_peak_bytes": max(r["reserved_peak_bytes"] for r in rounds), "comparable": comparable}
 
 
+def deployment(name, run):
+    export = run.get("convert_s", 0)
+    compile_s = run.get("compile_s", 0) if name == "rust" else 0
+    require(0 < export < math.inf and (name != "rust" or 0 < compile_s < math.inf),
+            "missing export or compilation time")
+    return export + compile_s
+
+
+def windows_batches(data):
+    engines, sample = data["engines"], data["excel_sample"]
+    require((data["policies"], data["scenarios"], data["fields"]) == (100000, 100, 25)
+            and engines.keys() == {"rust", "project", "hybrid", "lifelib"}
+            and data["environment"]["system"] == "Windows", "different scale workload")
+    require(sample["rows"] == 1008 and sample["checked"] == 25200 and 0 <= sample["maximum"] <= 1e-6,
+            "invalid Excel sample")
+    checked = data["policies"] * data["scenarios"] * data["fields"]
+
+    def row(name, run, expected):
+        times, peaks = run["samples_s"], run["peaks_mib"]
+        require(run["workers"] == (1 if name == "hybrid" else 12)
+                and len(times) == len(peaks) == 6 and all(0 < x < math.inf for x in times + peaks),
+                "invalid Windows batch measurements")
+        if expected is not None:
+            require(run.get("checked") == expected and 0 <= run.get("maximum", math.inf) <= 1e-6,
+                    "incomplete batch reconciliation")
+        return {"first_s": times[0], "seconds": median(times[1:]), "peak_mib": max(peaks),
+                "maximum": run["maximum"] if expected is not None else None, "workers": run["workers"],
+                "deploy_s": None if name == "lifelib" else deployment(name, run),
+                "vram_mib": run.get("vram_mib", 0), "date": data["date"], "environment": "Windows"}
+
+    small = row("lifelib", data["lifelib_10k"], 750000)
+    require(all(r["identical_outputs"] == 6 for r in engines.values()), "scale outputs changed")
+    gpu = engines["hybrid"]
+    require(gpu["kernel_counts"] == [2500] * 6 and 0 < gpu["vram_mib"] < math.inf,
+            "incomplete scale CUDA execution")
+    life = {name: row(name, run, None if name == "lifelib" else checked) for name, run in engines.items()}
+    life["hybrid"]["gpu"] = data["environment"]["device"]
+    return small, {"policies": data["policies"], "scenarios": data["scenarios"], "checked": checked,
+                   "excel_checked": sample["checked"], "life": life}
+
+
 def current_results(approved):
     cpu, hybrid, selector, raw, batch = (json.loads(approved[path])
                                         for path in (CPU, HYBRID, SELECTOR, EXPANDED, LIFE))
@@ -747,17 +790,19 @@ def current_results(approved):
     validated = life_results(batch, raw["versions"])
     life = {}
     for name, run in validated.items():
-        if "seconds" not in run:
+        if "seconds" not in run or name == "lifelib":
             continue
         old = batch["engines"][name]
         life[name] = {**run, "date": batch["date"], "first_s": old["samples_s"][0],
                       "maximum": old["maximum"], "vram_mib": 0,
-                      "environment": "Windows" if name in ("excel", "lifelib") else "WSL"}
+                      "deploy_s": None, "environment": "Windows" if name == "excel" else "WSL"}
     for name, run in selector["engines"].items():
         life[name] = {key: run[key] for key in ("first_s", "seconds", "maximum", "peak_mib", "workers")}
-        life[name].update(vram_mib=run["reserved_peak_bytes"] / MIB, date=selector["date"], environment="WSL")
+        life[name].update(vram_mib=run["reserved_peak_bytes"] / MIB, date=selector["date"], environment="WSL",
+                          deploy_s=deployment(name, run))
 
     life["hybrid"]["gpu"] = selector["environment"]["device"]
+    life["lifelib"], scale = windows_batches(json.loads(approved[BATCHES]))
 
     # Replace the previous project runs before setting per-workbook performance baselines.
     versions, commits = raw["versions"], raw["commits"]
@@ -799,7 +844,7 @@ def current_results(approved):
                                      "rss_mib": max(gpu["cpu"]["runtime_peak_mib"] for gpu in device_pairs),
                                      "direct_targets": sum(min(r["direct_targets"] for r in gpu["auto"]["rounds"])
                                                            for gpu in device_pairs)}
-    return {"date": selector["date"], "reference_date": raw["date"],
+    return {"date": max(selector["date"], life["lifelib"]["date"]), "reference_date": raw["date"], "scale": scale,
             "rows": sorted(rows, key=lambda row: (not row.get("comparable", True), -row["score"])), "life": life,
             "policies": batch["policies"], "scenarios": batch["scenarios"], "checked": batch["excel"]["checked"]}
 

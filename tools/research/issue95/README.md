@@ -1,6 +1,6 @@
 # Excel 实测榜
 
-[综合榜单](https://ferryhe.github.io/excel_to_act/)与[万单计算](https://ferryhe.github.io/excel_to_act/?view=batch&lang=zh)共用一份汇总。Pages 仅发布 index.html、board.js、style.css、favicon.svg 和 leaderboard.json。历史档案、过程报告和原始测量留在仓库。
+[综合榜单](https://ferryhe.github.io/excel_to_act/)、[万单计算](https://ferryhe.github.io/excel_to_act/?view=batch&lang=zh)和[10 万单计算](https://ferryhe.github.io/excel_to_act/?view=scale&lang=zh)共用一份汇总。Pages 仅发布 index.html、board.js、style.css、favicon.svg 和 leaderboard.json。历史档案、过程报告和原始测量留在仓库。
 
 ## 离线预览
 
@@ -22,11 +22,20 @@ Python、Rust、Ruby 采用 [#142](https://github.com/ferryhe/excel_to_act/issue
 
 ## 万单计算
 
-Python、Rust 和 CPU + CUDA 采用 [#144 的六轮整批实测](../samples24/life10k/hybrid-results.json)。第三方、原生 Excel 和 lifelib 沿用 [原有整批测试](../samples24/life10k/results.json) 的结果、环境和日期。万单单独按后五轮耗时中位数排名。
+Python、Rust 和 CPU + CUDA 采用 [#144 的六轮整批实测](../samples24/life10k/hybrid-results.json)。第三方和原生 Excel 沿用 [原有整批测试](../samples24/life10k/results.json) 的结果、环境和日期。万单单独按后五轮耗时中位数排名。
 
 - 同一份去缓存模板使用 10,000 份合成保单和三个情景。每轮新启动计算进程，从启动计至 30,000 行完整写出并退出。按原顺序核对保单号、情景和 750,000 个有限值，逐项绝对误差须 ≤ 0.000001。
 - 在相同的 WSL 12 个逻辑 CPU 预算内，Python 和 Rust 各启动 12 个计算进程。混合路径启动 1 个 CPU 进程，设备部分每条记录使用 1 个 CUDA 线程，计时含设备初始化、编译、同步和传输。每轮都须证明 CUDA 输出已进入整批结果。
-- 表中主机内存是每轮同时采样的 RSS 总和中六轮的最大值。共享页可能重复计入，短峰可能漏采。设备保留峰值含工作区、输入输出缓冲和常量。原生 Excel 和 lifelib 在 Windows 下各用 1 个计算进程；Excel 的 RSS 包含控制程序，内部线程数未测。
+- 表中主机内存是每轮同时采样的 RSS 总和中六轮的最大值。共享页可能重复计入，短峰可能漏采。设备保留峰值含工作区、输入输出缓冲和常量。原生 Excel 在 Windows 下使用 1 个计算进程，RSS 包含控制程序，内部线程数未测。
+- lifelib 使用 [Windows 六轮复测](approved/policy-batches.json)。每个情景拆成 4 组，每组 2,500 单，3 个情景用 12 个进程并行。旧的单进程记录保留在历史汇总。
+
+## 10 万单计算
+
+[扩容实测](approved/policy-batches.json)使用相同的定期寿险模型。保留原始合成组并增加 9 组，每组保额依次增加 1,000 至 9,000。退保率倍数从 0.8 到 1.7，步长 0.1。死亡率倍数从 0.8 到 1.25，步长 0.05。交叉组合共 100 个情景，包含原先的 3 个。
+
+- 在 Windows 同一组 12 个逻辑 CPU 上依次运行。Python、Rust 和 lifelib 各用 12 个进程。混合路径用一个宿主进程，按情景流式处理，每轮共执行 2,500 次 CUDA 内核。每项启动 6 轮，写完每轮 1,000 万行 JSON 并退出，排名取后 5 轮中位数。两张批量榜的操作系统和规模不同。
+- 以独立 lifelib 为参照，首轮核对保单、情景与 2.5 亿个值，绝对误差上限为 0.000001。其余各轮完整输出分片的 SHA-256 与各自首轮相同。Excel 单独抽验 1,008 条记录、25,200 个值，覆盖全部情景和保单组。
+- 两张批量榜均单列一次性导出和 Rust 编译的合计时间。模型、内嵌保单或假设变化后需要重新导出。CUDA 初始化和即时编译计入每轮运行。原生工具无需导出，第三方缺失的部署时间按未记录显示。
 
 独立复验公开汇总使用仓库根目录和标准库。真实复跑需要既有授权输入，按[工作簿](../samples24/loops/README.md#用已有私有输入复跑)、[CPU + CUDA](../samples24/loops/hybrid.md#复核)和[选择器](../samples24/life10k/README.md#私有复跑)的说明运行。
 
@@ -54,8 +63,8 @@ python -m tools.research.issue95.browser_check
 
 [独立发布工作流](../../../.github/workflows/pages.yml)验证影响站点的 PR。仅 `main` 上的通过构建才会上传并部署 Pages 工件。需要手动重新发布当前 `main` 时，从 Actions 运行 **Benchmark Pages**。部署前校验失败时，现有线上版本继续服务。
 
-发布后确认 Pages 部署指向预期提交，核对两张榜单、切换语言并检查旧过程文件不再对外提供。
+发布后确认 Pages 部署指向预期提交，核对三张榜单、切换语言并检查旧过程文件不再对外提供。
 
-回滚时通过 PR 恢复上次成功的构建代码与批准数据，部署后重新核对两张表。
+回滚时通过 PR 恢复上次成功的构建代码与批准数据，部署后重新核对三张表。
 
 首次部署没有上一版。若需撤回，由仓库管理员在 Settings → Pages 的站点地址菜单选择 **Unpublish site**。后续成功运行 Pages 工作流会重新发布；重新对外提供站点前请先修复问题。原工具目录由另一仓库提供。[GitHub Pages 撤回说明](https://docs.github.com/en/pages/getting-started-with-github-pages/unpublishing-a-github-pages-site)

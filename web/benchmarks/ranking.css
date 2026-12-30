@@ -15,7 +15,7 @@ a { color: var(--green); text-decoration: none; }
 a:hover { text-decoration: underline; }
 section { flex-wrap: wrap; margin: 30px 0 16px; }
 h1 { margin: 0; font-size: clamp(25px, 4vw, 34px); letter-spacing: -.04em; }
-nav { gap: 26px; border-bottom: 1px solid var(--line); }
+nav { gap: 0 26px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
 nav a { padding: 8px 0 11px; font-size: 16px; font-weight: 600; color: #536862; }
 nav [aria-current] { color: var(--green); box-shadow: inset 0 -3px; }
 time, p { color: #506861; font-size: 14px; }
@@ -46,6 +46,8 @@ tbody tr:first-child .rank, td:first-of-type { font-weight: 700; color: var(--gr
 @media (max-width: 640px) {
   body { padding: 0 12px 1rem; }
   header { padding: 14px 0; }
+  nav { column-gap: 14px; }
+  nav a { font-size: 14px; }
   section { margin: 18px 0 8px; }
   time, p, table { font-size: 13px; }
   #summary::after { content: " · 左滑查看更多"; }
