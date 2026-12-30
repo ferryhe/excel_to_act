@@ -12,27 +12,52 @@ def cell_value(value)
   value
 end
 
+def trace_access(values)
+  def values.fetch(address)
+    value = super
+    warn "read #{address}"
+    value
+  end
+
+  def values.[]=(address, value)
+    warn "eval #{address}"
+    super
+  end
+end
+
+def value_kind(value)
+  case value
+  when Numeric then 'number'
+  when true, false then 'logical'
+  when nil then 'blank'
+  when String then 'text'
+  when Hash then 'error'
+  end
+end
+
 def number(value)
   case value
-  when Numeric then value.to_f
-  when true then 1.0
-  when false, nil then 0.0
-  when String then numeric_text(value)
+  # @NUMBER_ACTIONS@
   else excel_error('#VALUE!')
   end
 end
 
 def numeric_text(value)
-  source = value.strip
+  source = value.gsub(/\A[[:space:]\u001c-\u001f]+|[[:space:]\u001c-\u001f]+\z/, '')
+  plain = /\A@PLAIN_NUMBER_TEXT@\z/.match(source)
+  source = value.gsub(/\A +| +\z/, '') unless plain
+  outer_currency = source.match?(/\A\$ *\(/)
+  source = source.sub(/\A\$ */, '') if outer_currency
   accounting = source.start_with?('(') && source.end_with?(')')
-  source = source[1...-1].strip if accounting
+  source = source[1...-1].gsub(/\A +| +\z/, '') if accounting
   match = /\A@NUMBER_TEXT@\z/.match(source)
   return excel_error('#VALUE!') unless match
 
   prefix, digits, suffix = match.captures
   prefix = prefix.to_s
   percent = suffix == '%'
-  return excel_error('#VALUE!') if percent && prefix.include?('$')
+  currency = prefix.include?('$')
+  return excel_error('#VALUE!') if percent && (currency || outer_currency) || outer_currency && currency
   return excel_error('#VALUE!') if accounting && prefix.match?(/[+-]/)
 
   digits = digits.delete(',').sub(/(?<=[0-9])\.(?=[Ee]|\z)/, '.0')
@@ -45,16 +70,16 @@ end
 
 def text(value)
   case value
-  when nil then ''
-  when true then 'TRUE'
-  when false then 'FALSE'
+  when nil then FORMAT_BLANK
+  when true then FORMAT_LOGICAL[1]
+  when false then FORMAT_LOGICAL[0]
   when Numeric
     return '0' if value.zero?
 
-    formatted = format('%.15G', value)
+    formatted = format("%.#{TEXT_PRECISION}G", value)
     if formatted.include?('E')
       fixed = BigDecimal(formatted).to_s('F').delete_suffix('.0')
-      return fixed if fixed.delete_prefix('-').length <= 20
+      return fixed if fixed.delete_prefix('-').length <= TEXT_FIXED_LIMIT
     end
     formatted
   else value
@@ -63,104 +88,130 @@ end
 
 def unary(op, value)
   return value if value.is_a?(Hash)
-  return value if op == '+'
+  rule = UNARY_RULES.fetch(op)
+  return value if rule == 'identity'
 
   x = number(value)
   return x if x.is_a?(Hash)
 
-  case op
-  when '-' then -x
-  when '%' then x / 100.0
+  case rule
+  when 'negative' then -x
+  when 'percent' then x / 100.0
   end
 end
 
-def compare(left, right)
-  left = right.is_a?(String) ? '' : (right == true || right == false ? false : 0.0) if left.nil?
-  right = left.is_a?(String) ? '' : (left == true || left == false ? false : 0.0) if right.nil?
-  if left.is_a?(String) && right.is_a?(String)
-    raise ArgumentError, 'Ruby does not support Excel text comparisons.'
+def folded_text(text)
+  return text.downcase if text.ascii_only?
+
+  text.each_char.flat_map { |char| WIDE_TEXT.fetch(char, char.ascii_only? ? char.downcase : char).chars }
+      .chunk { |char| COMBINING.key?(char) }
+      .flat_map { |marks, chars| marks ? chars.each_with_index.sort_by { |char, i| [COMBINING[char], i] }.map(&:first) : chars }
+      .join
+end
+
+def text_order(text)
+  primary, accents, punctuation = [], [], []
+  folded_text(text).each_char.with_index do |char, index|
+    if char == "'" || char == '-'
+      punctuation << [index, char]
+    elsif COMBINING.key?(char) && !accents.empty?
+      accents.last << TEXT_ACCENTS.fetch(char, char.ord)
+    else
+      digit = SUPERSCRIPT_DIGITS.fetch(char, char)
+      primary << (TEXT_RANK.index(digit) || (char < ' ' ? char.ord - 32 : 100 + char.ord))
+      accents << (digit == char ? [] : [char.ord])
+    end
   end
-  rank = ->(value) { value.is_a?(Numeric) ? 0 : (value.is_a?(String) ? 1 : 2) }
-  first, second = rank.call(left), rank.call(right)
+  [primary, accents, punctuation]
+end
+
+def compare(op, left, right)
+  left = COMPARISON_BLANK.fetch(value_kind(right)) if left.nil?
+  right = COMPARISON_BLANK.fetch(value_kind(left)) if right.nil?
+  left_kind, right_kind = value_kind(left), value_kind(right)
+  if left_kind == 'text' && right_kind == 'text'
+    return folded_text(left) <=> folded_text(right) if op == '=' || op == '<>'
+
+    return text_order(left) <=> text_order(right)
+  end
+  first, second = COMPARISON_RANK.fetch(left_kind), COMPARISON_RANK.fetch(right_kind)
   return first <=> second if first != second
 
-  first.zero? ? left <=> right : number(left) <=> number(right)
+  left_kind == 'number' ? left <=> right : number(left) <=> number(right)
 end
 
 def binary(op, left, right)
-  return left if left.is_a?(Hash)
-  return right if right.is_a?(Hash)
-  return text(left) + text(right) if op == '&'
+  if op == '&' || COMPARE_ORDERS.key?(op)
+    # @OPERAND_ERRORS@
+    return text(left) + text(right) if op == '&'
 
-  case op
-  when '=' then return compare(left, right).zero?
-  when '<>' then return !compare(left, right).zero?
-  when '<' then return compare(left, right).negative?
-  when '<=' then return compare(left, right) <= 0
-  when '>' then return compare(left, right).positive?
-  when '>=' then return compare(left, right) >= 0
+    return COMPARE_ORDERS.fetch(op).include?(compare(op, left, right))
   end
 
-  x, y = number(left), number(right)
-  return x if x.is_a?(Hash)
-  return y if y.is_a?(Hash)
-
+  # @NUMERIC_OPERANDS@
   case op
-  when '+' then cell_value(x + y)
-  when '-' then cell_value(x - y)
-  when '*' then cell_value(x * y)
-  when '/' then y.zero? ? excel_error('#DIV/0!') : cell_value(x / y)
-  when '^'
-    return excel_error('#NUM!') if x.zero? && y.zero?
-    return excel_error('#DIV/0!') if x.zero? && y.negative?
-
-    cell_value(x**y)
+  # @NUMERIC_BINARY@
   end
 end
 
 def excel_if(test, yes, no)
   return test if test.is_a?(Hash)
   if test.is_a?(String)
-    return yes.call if test.casecmp?('true')
-    return no.call if test.casecmp?('false')
+    return excel_error('#VALUE!') unless CONDITION_TEXT.key?(test.downcase)
 
-    return excel_error('#VALUE!')
+    test = CONDITION_TEXT[test.downcase]
   end
 
   test.nil? || test == false || test == 0 ? no.call : yes.call
 end
 
-def excel_sum(*operands)
-  total = 0.0
-  range_error = nil
-  operands.each do |operand|
-    if operand.is_a?(Array)
-      operand.each do |item|
-        range_error ||= item if item.is_a?(Hash)
-        total += item if item.is_a?(Numeric)
-      end
-    else
-      item = operand.is_a?(String) ? numeric_text(operand) : operand
-      return item if item.is_a?(Hash)
-
-      total += number(item)
-    end
-  end
-  range_error || cell_value(total)
+def excel_error_handler(value, fallback, code)
+  value.is_a?(Hash) && (code.nil? || value['excel_error'] == code) ? fallback.call : value
 end
 
-def sumproduct(*ranges)
-  ranges.each do |range|
-    return excel_error('#VALUE!') if range.length == 1 && range.first.nil?
-    return range.first if range.length == 1 && range.first.is_a?(Hash)
+def excel_sum(*operands)
+  total = 0.0
+  errors = {}
+  operands.each do |operand|
+    reference = operand.is_a?(Array)
+    terms = reference ? operand : [operand]
+    actions = SUM_ACTIONS[reference ? 1 : 0]
+    terms.each do |item|
+      # @SUM_NUMBER@
+      next if actions[value_kind(item)] == 'ignore'
+
+      value = number(item)
+      if value.is_a?(Hash)
+        errors[reference] ||= value
+        break
+      end
+      total += value
+    end
   end
-  ranges.each do |range|
-    error = range.find { |value| value.is_a?(Hash) }
-    return error if error
+  SUM_ERROR_ORDER.each { |origin| return errors[origin] if errors.key?(origin) }
+  cell_value(total)
+end
+
+def sumproduct(size, *ranges)
+  PRODUCT_ERROR_ORDER.each do |scan|
+    case scan
+    when 'singleton'
+      ranges.each do |range|
+        return excel_error('#VALUE!') if range.length == 1 && range.first.nil?
+        return range.first if range.length == 1 && range.first.is_a?(Hash)
+      end
+    when 'reference'
+      ranges.each do |range|
+        error = range.find { |value| value.is_a?(Hash) }
+        return error if error
+      end
+    when 'shape'
+      return excel_error('#VALUE!') if size.nil?
+    end
   end
 
   total = 0.0
-  ranges.first.each_index do |index|
+  size.times do |index|
     product = 1.0
     ranges.each do |range|
       value = range[index]

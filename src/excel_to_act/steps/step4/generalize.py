@@ -331,7 +331,7 @@ def write_model(out, functions, deferred, layout, source_values, assets, metadat
         for filename in ("adapter_metadata.json", "external_values.json"):
             if filename in assets:
                 dump(filename, assets[filename])
-        write("modular_runtime.py", Path(__file__).with_name("modular_runtime.py").read_text(encoding="utf-8"))
+        write("modular_runtime.py", bundle._runtime_source())
         write("input_adapter.py", bundle._adapter_source() + "\nimport math\n" + bundle._value_checks_source())
         write("formula_families.py", "import modular_runtime as runtime\n\n" + "\n".join(functions.values()))
         metadata["files"] = {p.name: hash_file(p) for p in sorted(model.iterdir())}

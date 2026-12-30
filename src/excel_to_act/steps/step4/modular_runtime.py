@@ -16,6 +16,19 @@ import sys
 from typing import Any, Callable, Iterable
 from unicodedata import combining, decomposition, normalize
 
+from excel_to_act.steps.scalar_arithmetic import (
+    NUMBER_ACTIONS as NUMBER_ACTIONS,
+    NUMERIC_BINARY as NUMERIC_BINARY,
+    OPERAND_ORDER as OPERAND_ORDER,
+    POWER_ZERO_ERROR as POWER_ZERO_ERROR,
+    UNARY_RULES as UNARY_RULES,
+    VALUE_KINDS,
+    ZERO_DIVISOR_ERROR as ZERO_DIVISOR_ERROR,
+    _AGGREGATE_NUMBER_TEXT as _AGGREGATE_NUMBER_TEXT,
+    _CRITERION_FORMATTED_NUMBER as _CRITERION_FORMATTED_NUMBER,
+    _aggregate_text_number, _criterion_number, numeric_binary, numeric_unary, operand_error, operator_number, value_kind,
+)
+
 
 class CalculationBlocked(RuntimeError):
     """A source-bound model reached an input or feature it cannot represent."""
@@ -749,27 +762,37 @@ def _flatten(value: Any) -> list[Any]:
     return [literal(value)]
 
 
-_NUMBER_BODY = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]*)(?:\.[0-9]*)?(?:[Ee][+-]?[0-9]+)?"
-_AGGREGATE_NUMBER_TEXT = re.compile(rf"[+-]?{_NUMBER_BODY}%?")
-
-
-def _aggregate_text_number(value: str) -> float:
-    text = value.strip()
-    if not _AGGREGATE_NUMBER_TEXT.fullmatch(text):
-        raise ValueError(value)
-    number = float(text.removesuffix("%").replace(",", ""))
-    if not math.isfinite(number):
-        raise ValueError(value)
-    return number / 100 if text.endswith("%") else number
-
-
 CONDITIONAL_AGGREGATES = frozenset({"COUNTIF", "COUNTIFS", "SUMIF", "SUMIFS", "AVERAGEIFS"})
 _CRITERION_OPERATORS = {"=": op.eq, "<>": op.ne, "<": op.lt, ">": op.gt, "<=": op.le, ">=": op.ge}
 _CRITERION_ERRORS = ("#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#GETTING_DATA")
-_CRITERION_FORMATTED_NUMBER = re.compile(
-    rf"(?P<prefix>[+-](?: *\$)?|\$ *(?:[+-])?)? *(?P<number>{_NUMBER_BODY}) *(?P<percent>%?)")
 _CRITERION_TEXT_RANK = {ch: index for index, ch in enumerate(
     " !\"#$%&()*,./:;?@[\\]^_`{|}~+<=>0123456789abcdefghijklmnopqrstuvwxyz")}
+
+# These rules are also emitted into the standalone Rust and Ruby runtimes.
+SUM_ACTIONS = (
+    dict(zip(VALUE_KINDS, ("ignore", "number", "numeric_text", "logical", "error"), strict=True)),
+    dict(zip(VALUE_KINDS, ("ignore", "number", "ignore", "ignore", "error"), strict=True)),
+)
+# Direct argument errors precede errors from cells in a SUM reference.
+SUM_ERROR_ORDER = (False, True)
+# SUMPRODUCT scans singleton blanks and errors before larger reference errors and shape errors.
+PRODUCT_ERROR_ORDER = ("singleton", "reference", "shape")
+COMPARISON_BLANK = {"blank": 0, "number": 0, "text": "", "logical": False}
+COMPARISON_RANK = {kind: rank for rank, kind in enumerate(("number", "text", "logical"))}
+COMPARE_ORDERS = {"=": (0,), "<>": (-1, 1), "<": (-1,), "<=": (-1, 0), ">": (1,), ">=": (0, 1)}
+FORMAT_BLANK = ""
+FORMAT_LOGICAL = ("FALSE", "TRUE")
+CONDITION_TEXT = {"true": True, "false": False}
+ERROR_HANDLING = {"IFERROR": None, "IFNA": "#N/A"}
+TEXT_PRECISION = 15
+TEXT_FIXED_LIMIT = 20
+TEXT_ACCENTS = {"\u0301": 1, "\u0300": 2, "\u0302": 3}
+SUPERSCRIPT_DIGITS = dict(zip("¹²³", "123", strict=True))
+
+
+def caught_error(name, value, error_type=ExcelError):
+    code = ERROR_HANDLING[name]
+    return isinstance(value, error_type) and (code is None or code == value.code)
 
 
 @dataclass(frozen=True)
@@ -853,35 +876,6 @@ def count(*operands, epoch=None):
 def criteria_range_operand(name, index):
     return index % 2 == (1 if name in {"SUMIFS", "AVERAGEIFS"} else 0) or (
         index == 0 and name in {"SUMIFS", "AVERAGEIFS"})
-
-
-@lru_cache(maxsize=2048)
-def _criterion_number(text):
-    try:
-        return _aggregate_text_number(text)
-    except ValueError:
-        pass
-    value = text.strip(" ")
-    outer_currency = value.startswith("$") and value[1:].lstrip(" ").startswith("(")
-    if outer_currency:
-        value = value[1:].lstrip(" ")
-    accounting = value.startswith("(") and value.endswith(")")
-    if accounting:
-        value = value[1:-1].strip(" ")
-    match = _CRITERION_FORMATTED_NUMBER.fullmatch(value)
-    if not match:
-        return None
-    prefix, digits, percent = match.groups()
-    prefix = prefix or ""
-    currency = "$" in prefix
-    if (accounting and ("+" in prefix or "-" in prefix) or outer_currency and currency
-            or percent and (currency or outer_currency)):
-        return None
-    try:
-        number = _aggregate_text_number(digits + percent)
-    except ValueError:
-        return None
-    return -number if accounting or "-" in prefix else number
 
 
 def _argument_number(value):
@@ -1027,13 +1021,13 @@ def _text_order(text):
         if char in "'-":
             punctuation.append((index, char))
         elif combining(char) and accents:
-            accents[-1].append({"\u0301": 1, "\u0300": 2, "\u0302": 3}.get(char, ord(char)))
+            accents[-1].append(TEXT_ACCENTS.get(char, ord(char)))
         else:
             rank = _CRITERION_TEXT_RANK.get(char, ord(char) - 32 if char < " " else 100 + ord(char))
-            if char in "¹²³":
-                rank = _CRITERION_TEXT_RANK[str("¹²³".index(char) + 1)]
+            if char in SUPERSCRIPT_DIGITS:
+                rank = _CRITERION_TEXT_RANK[SUPERSCRIPT_DIGITS[char]]
             primary.append(rank)
-            accents.append([ord(char)] if char in "¹²³" else [])
+            accents.append([ord(char)] if char in SUPERSCRIPT_DIGITS else [])
     return primary, accents, punctuation
 
 
@@ -1246,25 +1240,19 @@ def array_binary_values(operator, left, right, apply, error_type=ExcelError):
 
 
 def array_compare(operator, a, b, error_type=ExcelError, *, epoch=None):
-    if isinstance(a, error_type):
-        return a
-    if isinstance(b, error_type):
-        return b
+    if (error := operand_error(a, b, error_type)) is not None:
+        return error
     if epoch is not None and (isinstance(a, (date, time, dict)) or isinstance(b, (date, time, dict))):
         calendar = datetime.fromisoformat(epoch) if isinstance(epoch, str) else epoch
         a, b = excel_serial(a, calendar), excel_serial(b, calendar)
     if a is None:
-        a = "" if isinstance(b, str) else False if isinstance(b, bool) else 0
+        a = COMPARISON_BLANK.get(value_kind(b, error_type), 0)
     if b is None:
-        b = "" if isinstance(a, str) else False if isinstance(a, bool) else 0
+        b = COMPARISON_BLANK.get(value_kind(a, error_type), 0)
 
     def key(value):
-        if isinstance(value, bool):
-            return 2, value
-        if isinstance(value, str):
-            return 1, value
-        if isinstance(value, (int, float)):
-            return 0, value
+        if (rank := COMPARISON_RANK.get(value_kind(value, error_type))) is not None:
+            return rank, value
         if isinstance(value, date):
             return 3, value.isoformat()
         if isinstance(value, dict) and "excel_datetime" in value:
@@ -1279,9 +1267,7 @@ def array_compare(operator, a, b, error_type=ExcelError, *, epoch=None):
 
 def _aggregate_arithmetic_operand(value: Any, *, numeric: bool, epoch=None) -> Any:
     if numeric and isinstance(value, str):
-        value = iso_date_serial(value, epoch)
-        if isinstance(value, str):
-            return _numeric_text_value(value)
+        return iso_date_serial(value, epoch)
     return value
 
 
@@ -1292,13 +1278,15 @@ def _numeric_text_value(value: str) -> Any:
         return ExcelError("#VALUE!")
 
 
-_COMPARISONS = {"=": op.eq, "<>": op.ne, "<": op.lt, ">": op.gt, "<=": op.le, ">=": op.ge}
+_ORDER_TEST = {(0,): op.eq, (-1, 1): op.ne, (-1,): op.lt, (-1, 0): op.le, (1,): op.gt, (0, 1): op.ge}
+_COMPARISONS = {operator: _ORDER_TEST[orders] for operator, orders in COMPARE_ORDERS.items()}
 
 
-def binary(operator: str, left: Callable[[], Any], right: Callable[[], Any], *, epoch=None, legacy_concat=False) -> Any:
+def binary(operator: str, left: Callable[[], Any], right: Callable[[], Any], *, epoch=None, legacy_concat=False,
+           legacy_coercion=False) -> Any:
     # Both operands are precedents, even when IFERROR will handle the left error.
     return binary_values(operator, _error_handler_value(force(left)), _error_handler_value(force(right)),
-                         epoch=epoch, legacy_concat=legacy_concat)
+                         epoch=epoch, legacy_concat=legacy_concat, legacy_coercion=legacy_coercion)
 
 
 def aggregate_binary(operator: str, left: Callable[[], Any], right: Callable[[], Any], *,
@@ -1323,38 +1311,26 @@ def aggregate_binary(operator: str, left: Callable[[], Any], right: Callable[[],
     return apply(operator, _error_handler_value(a), _error_handler_value(b))
 
 
-def binary_values(operator: str, a: Any, b: Any, *, epoch=None, legacy_concat=False) -> Any:
-    if isinstance(a, ExcelError):
-        return a
-    if isinstance(b, ExcelError):
-        return b
+def binary_values(operator: str, a: Any, b: Any, *, epoch=None, legacy_concat=False, legacy_coercion=False,
+                  error_type=ExcelError) -> Any:
+    if legacy_coercion or operator == "&":
+        if (error := operand_error(a, b, error_type)) is not None:
+            return error
     if operator == "&":
         if legacy_concat:
             return ("" if a is None else str(a)) + ("" if b is None else str(b))
         return _excel_text(a) + _excel_text(b)
     try:
         if operator in _COMPARISONS:
-            return array_compare(operator, a, b)
+            return array_compare(operator, a, b, error_type)
         if epoch is not None and operator in {"+", "-"}:
             a = iso_date_serial(a, epoch) if isinstance(a, str) else a
             b = iso_date_serial(b, epoch) if isinstance(b, str) else b
-        x, y = _number(a), _number(b)
-        if operator == "+":
-            return x + y
-        if operator == "-":
-            return x - y
-        if operator == "*":
-            return x * y
-        if operator == "/":
-            return ExcelError("#DIV/0!") if y == 0 else x / y
-        if operator == "^":
-            try:
-                return x ** y
-            except (OverflowError, ValueError):
-                return ExcelError("#NUM!")
+        return numeric_binary(operator, a, b, error_type, legacy_number=_number if legacy_coercion else None)
     except ExcelError as exc:
-        return exc
-    return ExcelError("#VALUE!")
+        return error_type(exc.code)
+    except (OverflowError, ValueError):
+        return error_type("#NUM!")
 
 
 def once(cache, key, compute):
@@ -1367,29 +1343,23 @@ def once(cache, key, compute):
     return cache[key]
 
 
-def unary(operator: str, value: Callable[[], Any]) -> Any:
-    value = reference_value(force(value))
-    if _error(value):
-        return value
+def unary_value(operator, value, *, legacy_coercion=False, error_type=ExcelError):
     try:
-        number = _number(value)
-        if operator == "+":
-            return number
-        if operator == "-":
-            return -number
-        if operator == "%":
-            return number / 100
+        return numeric_unary(operator, value, error_type, legacy_number=_number if legacy_coercion else None)
     except ExcelError as exc:
-        return exc
-    return ExcelError("#VALUE!")
+        return error_type(exc.code)
 
 
-def aggregate_unary(operator: str, value: Callable[[], Any]) -> Any:
+def unary(operator: str, value: Callable[[], Any], *, legacy_coercion=False) -> Any:
+    return unary_value(operator, _error_handler_value(force(value)), legacy_coercion=legacy_coercion)
+
+
+def aggregate_unary(operator: str, value: Callable[[], Any], *, preserve_blank=False) -> Any:
     item = force(value)
 
     def apply(value):
         if operator == "+" and not isinstance(value, (list, tuple, TableView, ColumnOverlayTable)):
-            return 0 if value is None else value
+            return 0 if value is None and not preserve_blank else value
         coerced = _aggregate_arithmetic_operand(value, numeric=operator != "+")
         return unary(operator, lambda: coerced)
 
@@ -1728,8 +1698,9 @@ def pv(rate, periods, payment):
 
 def if_condition(value, error_type=ExcelError):
     if isinstance(value, str):
-        return {"true": True, "false": False}.get(value.casefold(), error_type("#VALUE!"))
-    return value if isinstance(value, error_type) else bool(value)
+        return CONDITION_TEXT.get(value.casefold(), error_type("#VALUE!"))
+    number = operator_number(value, error_type)
+    return number if isinstance(number, error_type) else number != 0
 
 
 def if_result(value):
@@ -1816,14 +1787,15 @@ def _match_branch_value(value, array):
 
 
 def excel_iferror(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=None, site=None,
-                  aggregate_operand=False, match_vector=False) -> Any:
+                  aggregate_operand=False, match_vector=False, preserve_blank=False) -> Any:
     array = False
     try:
         result = force(value)
         array = match_vector and is_singleton_matrix(result)
-        tested = (result[0][0] if array else _aggregate_branch_value(result) if aggregate_operand
-                  else _error_handler_value(result))
-        failed = isinstance(tested, ExcelError)
+        tested = (result[0][0] if array else
+                  _aggregate_branch_value(result, preserve_blank=preserve_blank) if aggregate_operand else
+                  _error_handler_value(result))
+        failed = caught_error("IFERROR", tested)
     except ExcelError:
         failed = True
     if hits is not None:
@@ -1831,35 +1803,36 @@ def excel_iferror(value: Callable[[], Any], fallback: Callable[[], Any], *, hits
     if failed:
         result = force(fallback)
         if aggregate_operand:
-            return _aggregate_branch_value(result)
+            return _aggregate_branch_value(result, preserve_blank=preserve_blank)
     elif aggregate_operand:
         return tested
     return _match_branch_value(result, array) if match_vector else result
 
 
 def excel_ifna(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=None, site=None,
-               aggregate_operand=False, match_vector=False) -> Any:
+               aggregate_operand=False, match_vector=False, preserve_blank=False) -> Any:
     array = False
     try:
         result = force(value)
         array = match_vector and is_singleton_matrix(result)
-        tested = (result[0][0] if array else _aggregate_branch_value(result) if aggregate_operand
-                  else _error_handler_value(result))
+        tested = (result[0][0] if array else
+                  _aggregate_branch_value(result, preserve_blank=preserve_blank) if aggregate_operand else
+                  _error_handler_value(result))
     except ExcelError as exc:
         result = tested = exc
-    failed = isinstance(tested, ExcelError) and tested.code == "#N/A"
+    failed = caught_error("IFNA", tested)
     if hits is not None:
         hits[site] = hits.get(site, 0) | (2 if failed else 1)
     if failed:
         result = force(fallback)
         if aggregate_operand:
-            return _aggregate_branch_value(result)
+            return _aggregate_branch_value(result, preserve_blank=preserve_blank)
     elif aggregate_operand:
         return tested
     return _match_branch_value(result, array) if match_vector else result
 
 
-def _aggregate_branch_value(value: Any) -> Any:
+def _aggregate_branch_value(value: Any, *, preserve_blank=False) -> Any:
     if isinstance(value, LogicalReference) and (not value.shape or math.prod(value.shape) == 1):
         item = _error_handler_value(value)
     elif isinstance(value, ColumnOverlayTable) and value.row_count == value.column_count == 1:
@@ -1870,12 +1843,12 @@ def _aggregate_branch_value(value: Any) -> Any:
                 and isinstance(rows[0], (tuple, list)) and len(rows[0]) == 1):
             return value
         item = rows[0][0]
-    return 0 if item is None else item
+    return 0 if item is None and not preserve_blank else item
 
 
 def array_error_values(name, rows, fallback, error_type=ExcelError, *, consumer):
     def catches(item):
-        return isinstance(item, error_type) and (name == "IFERROR" or item.code == "#N/A")
+        return caught_error(name, item, error_type)
 
     caught = next((item for row in rows for item in row if catches(item)), None)
     replacement = fallback() if caught is not None else None
@@ -1953,6 +1926,30 @@ def _aggregate(reducer, values: Iterable[Callable[[], Any]], *, empty=0) -> Any:
     return direct_error or reference_error or (reducer(numbers) if numbers else empty)
 
 
+def sum_values(arguments, error_type=ExcelError):
+    total = 0.0
+    errors = {}
+    for reference, items in arguments:
+        if False in errors:
+            continue
+        for item in items:
+            if type(item) in (int, float):
+                total += item
+                continue
+            action = SUM_ACTIONS[reference].get(value_kind(item, error_type))
+            if action == "ignore":
+                continue
+            value = operator_number(item, error_type)
+            if isinstance(value, error_type):
+                errors.setdefault(reference, value)
+                break
+            total += value
+    for origin in SUM_ERROR_ORDER:
+        if origin in errors:
+            return errors[origin]
+    return total if math.isfinite(total) else error_type("#NUM!")
+
+
 def minimum(*values: Callable[[], Any]) -> Any:
     return _aggregate(min, values)
 
@@ -1961,8 +1958,21 @@ def maximum(*values: Callable[[], Any]) -> Any:
     return _aggregate(max, values)
 
 
-def excel_sum(*values: Callable[[], Any]) -> Any:
-    return _aggregate(sum, values)
+def excel_sum(*values: Callable[[], Any], legacy=False) -> Any:
+    if legacy:
+        return _aggregate(sum, values)
+
+    def arguments():
+        for value in map(force, values):
+            if type(value) in (float, int):
+                yield False, (value,)
+            elif isinstance(value, LogicalReference) and not value.shape:
+                yield True, (reference_value(value),)
+            else:
+                reference = isinstance(value, (LogicalReference, TableView, ColumnOverlayTable, list, tuple))
+                yield reference, _aggregate_items(value) if reference else (value,)
+
+    return sum_values(arguments())
 
 
 def average(*values):
@@ -1986,7 +1996,7 @@ def _aggregate_shape(value: Any, size: int) -> tuple[int, int]:
     return size, 1
 
 
-def sumproduct(*values: Callable[[], Any]) -> Any:
+def sumproduct(*values: Callable[[], Any], legacy=False) -> Any:
     vectors, shapes = [], []
     direct_error = None
     blank_single = False
@@ -2000,10 +2010,12 @@ def sumproduct(*values: Callable[[], Any]) -> Any:
             direct_error = direct_error or value
     if not vectors:
         return 0
-    if direct_error is not None:
-        return direct_error
     matching = all(shape == shapes[0] and math.prod(shape) == len(vector)
                    for shape, vector in zip(shapes, vectors, strict=True))
+    if not legacy:
+        return reference_sumproduct_values(math.prod(shapes[0]) if matching else None, vectors)
+    if direct_error is not None:
+        return direct_error
     return _sumproduct_vectors(vectors, matching, blank_single)
 
 
@@ -2012,19 +2024,22 @@ def reference_sumproduct(pairs, *values):
 
 
 def reference_sumproduct_values(pairs, vectors, error_type=ExcelError):
-    for vector in vectors:
-        if len(vector) == 1:
-            item = vector[0]
-            if item is None:
-                return error_type("#VALUE!")
-            if isinstance(item, error_type):
-                return item
-    for vector in vectors:
-        for item in vector:
-            if isinstance(item, error_type):
-                return item
-    if pairs is None or any(len(vector) != pairs for vector in vectors):
-        return error_type("#VALUE!")
+    for scan in PRODUCT_ERROR_ORDER:
+        if scan == "singleton":
+            for vector in vectors:
+                if len(vector) == 1:
+                    item = vector[0]
+                    if item is None:
+                        return error_type("#VALUE!")
+                    if isinstance(item, error_type):
+                        return item
+        elif scan == "reference":
+            for vector in vectors:
+                for item in vector:
+                    if isinstance(item, error_type):
+                        return item
+        elif pairs is None or any(len(vector) != pairs for vector in vectors):
+            return error_type("#VALUE!")
     result = _sumproduct_vectors(vectors, True, False)
     return result if math.isfinite(result) else error_type("#NUM!")
 
@@ -2095,14 +2110,14 @@ def _lookup_units(text):
 
 def _excel_text(value):
     if value is None:
-        return ""
+        return FORMAT_BLANK
     if isinstance(value, bool):
-        return "TRUE" if value else "FALSE"
+        return FORMAT_LOGICAL[value]
     if type(value) in (int, float):
-        text = format(value, ".15g").upper()
+        text = format(value, f".{TEXT_PRECISION}g").upper()
         if "E" in text:
             fixed = format(Decimal(text), "f")
-            return fixed if len(fixed.removeprefix("-")) <= 20 else text
+            return fixed if len(fixed.removeprefix("-")) <= TEXT_FIXED_LIMIT else text
         return "0" if text == "-0" else text
     return str(value)
 

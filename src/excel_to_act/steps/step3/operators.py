@@ -72,6 +72,21 @@ def sumproduct_rectangles(args, *, require_matching=True):
     return product
 
 
+def finite_sumproduct(args):
+    """Size for scalar operands and bounded rectangles, with mismatch reported by the reducer."""
+    if not valid_call_arguments("SUMPRODUCT", len(args)):
+        raise ValueError("SUMPRODUCT requires one to 255 arguments")
+    shapes = []
+    for arg in args:
+        if arg[0] in {"array", "columns", "range"}:
+            raise ValueError("SUMPRODUCT requires scalar values or bounded reference rectangles")
+        shape = arg[1].shape if arg[0] == "reference" else (1, 1)
+        if shape[0] >= 1_048_576:
+            raise ValueError("SUMPRODUCT requires scalar values or bounded reference rectangles")
+        shapes.append(shape)
+    return math.prod(shapes[0]) if all(item == shapes[0] for item in shapes) else None
+
+
 def finite_scalar_call(name, args):
     if name in RUST_TEXT_FUNCTIONS:
         return (valid_call_arguments(name, len(args))
@@ -85,8 +100,7 @@ def finite_scalar_call(name, args):
         return (len(args) == 3 and args[2][:2] == ("literal", 0) and type(args[2][1]) in (float, int)
                 and args[1][0] == "reference" and args[1][1].max_row - args[1][1].min_row < 1_048_575
                 and (args[1][1].min_row == args[1][1].max_row or args[1][1].min_col == args[1][1].max_col))
-    return reference_sum(name, args) is not None or (
-        (name == "MOD" or name in LAZY_CALLS) and valid_call_arguments(name, len(args)))
+    return (name in {"MOD", "SUM"} or name in LAZY_CALLS) and valid_call_arguments(name, len(args))
 
 
 def rust_geometry_form(node):
@@ -124,6 +138,8 @@ def rust_range_call(name, args):
 
 def materializes_scalar_formula(node, scalar_name=None):
     kind = node[0]
+    if node[:2] == ("unary", "+"):
+        return materializes_scalar_formula(node[2], scalar_name)
     if kind == "reference":
         return node[1].single
     if kind == "name":

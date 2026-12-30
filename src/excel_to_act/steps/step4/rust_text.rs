@@ -111,14 +111,13 @@ fn wildcard_match(mut pattern: &[Wildcard], mut units: &[u16], whole: bool) -> b
 
 fn excel_text(value: &Value) -> String {
     match value {
-        Blank => String::new(),
-        Boolean(true) => "TRUE".into(),
-        Boolean(false) => "FALSE".into(),
+        Blank => VALUE_FORMAT_BLANK.into(),
+        Boolean(value) => VALUE_FORMAT_LOGICAL[usize::from(*value)].into(),
         Text(value) => value.to_string(),
         Number(value) if *value == 0.0 => "0".into(),
         Number(value) => {
             // Match the Python runtime's 15-significant-digit decimal conversion.
-            let scientific = format!("{:.14e}", value.abs());
+            let scientific = format!("{:.*e}", VALUE_TEXT_PRECISION - 1, value.abs());
             let (coefficient, exponent) = scientific.split_once('e').unwrap();
             let exponent: i32 = exponent.parse().unwrap();
             let sign = if value.is_sign_negative() { "-" } else { "" };
@@ -128,7 +127,7 @@ fn excel_text(value: &Value) -> String {
             let length = digits.len() as i32;
             let decimal_length = if point <= 0 { 2 - point + length }
                                  else if point < length { length + 1 } else { point };
-            if decimal_length > 20 {
+            if decimal_length > VALUE_TEXT_FIXED_LIMIT {
                 format!("{sign}{coefficient}E{exponent:+03}")
             } else if point <= 0 {
                 format!("{sign}0.{}{digits}", "0".repeat((-point) as usize))
@@ -144,7 +143,6 @@ fn excel_text(value: &Value) -> String {
 }
 
 fn concatenate(left: Value, right: Value) -> Value {
-    if matches!(left, Error(_)) { return left; }
-    if matches!(right, Error(_)) { return right; }
+    // @OPERAND_ERRORS@
     Text(Rc::from(excel_text(&left) + &excel_text(&right)))
 }

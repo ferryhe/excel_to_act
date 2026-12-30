@@ -18,7 +18,7 @@ def tool_catalog() -> dict[str, Any]:
         *review_tool_entries(4),
     ], "limits": ["External capture, discovery, implementation planning, and generation require current Stage 3 approval.",
                    "Python generation emits modular bundles only and requires a passing current semantic plan/check and implementation preflight; preflight does not approve or advance Stage 4.",
-                   "Ruby reads the same approved plan and bindings. It supports scalar arithmetic, IF, concatenation, SUM, and equally shaped direct SUMPRODUCT.",
+                   "Ruby reads the same approved plan and bindings. It supports scalar arithmetic, comparisons, concatenation, lazy IF, IFERROR and IFNA, bounded SUM, and SUMPRODUCT of scalars and bounded direct rectangles.",
                    "Normally omit --trace; if supplied, it must name the exact latest passing Stage 4 discovery trace bound by the current implementation preflight. Stage 3 traces and older discovery revisions are rejected.",
                    "External capture derives vector IDs, finite ranges, shapes, and the shared key axis from the confirmed catalog and semantic cut; callers cannot override ranges.",
                    "For a saved scenario with no external inputs, start with step4 discover and set binding.external_capture_sha256 to null. The confirmed catalog, static candidate trace and semantic plan must agree.",
