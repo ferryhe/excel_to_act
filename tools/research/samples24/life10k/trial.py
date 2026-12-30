@@ -21,12 +21,7 @@ def stage(home, empty_value=b""):
     gate = json.loads((home / "excel.json").read_bytes())
     assert gate["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
     assert gate["checked"] == 750000 and gate["maximum"] <= 1e-6
-    with ZipFile(source) as src, ZipFile("model.xlsx", "w") as dest:
-        for part in src.infolist():
-            data = src.read(part)
-            if "/worksheets/" in part.filename and part.filename.endswith(".xml"):
-                data = CELL.sub(lambda m: CACHE.sub(empty_value, m[0]) if FORMULA.search(m[0]) else m[0], data)
-            dest.writestr(part, data)
+    strip_cache(source, "model.xlsx", empty_value)
     Path("bindings.tsv").write_text(INPUT + "\t1\t2\n" + "\n".join("number\t" + t for t in TARGETS))
     Path("targets.json").write_text(json.dumps(TARGETS))
     Path("types.json").write_text(json.dumps(["float"] * len(TARGETS)))
@@ -41,6 +36,15 @@ def stage(home, empty_value=b""):
             if kind == "Input":
                 f.write('field_option = "Required"\n')
             f.write("\n")
+
+
+def strip_cache(source, output, empty_value=b""):
+    with ZipFile(source) as src, ZipFile(output, "w") as dest:
+        for part in src.infolist():
+            data = src.read(part)
+            if "/worksheets/" in part.filename and part.filename.endswith(".xml"):
+                data = CELL.sub(lambda m: CACHE.sub(empty_value, m[0]) if FORMULA.search(m[0]) else m[0], data)
+            dest.writestr(part, data)
 
 
 def build(name):
