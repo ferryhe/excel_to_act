@@ -8,6 +8,7 @@ from typer.testing import CliRunner
 
 from excel_parity_support import read_source, source_programs
 from excel_to_act.interfaces.cli import app
+from excel_to_act.report.capabilities import capability_report
 from excel_to_act.schemas.step3_ontology import Formula
 from excel_to_act.steps.step3.calculation import ExcelError
 from excel_to_act.steps.step3.operators import formula_program, lower_program
@@ -75,6 +76,120 @@ def test_ruby_unsupported_input_is_rejected_before_writing(tmp_path, formula, re
     with pytest.raises(ValueError, match=reason):
         write_model(output, None, *model)
     assert not output.exists()
+
+
+@pytest.mark.skipif(not shutil.which('ruby'), reason='Ruby is required to run the generated program')
+@pytest.mark.parametrize(('condition', 'outer_guard', 'status', 'expected'), [
+    pytest.param('A1="Preferred"', None, 'unsupported', None, id='text'),
+    pytest.param('B1=1', None, 'supported', 63, id='number'),
+    pytest.param('A2="Preferred"', None, 'unsupported', None, id='blank-left'),
+    pytest.param('"Preferred"=A2', None, 'unsupported', None, id='blank-right'),
+    pytest.param('A3="Preferred"', None, 'supported', {'excel_error': '#N/A'}, id='error'),
+    pytest.param('A1>B1', None, 'supported', 63, id='mixed'),
+    pytest.param('A1="Preferred"', 'FALSE', 'supported', 0, id='inactive'),
+    pytest.param('A1="Preferred"', 'TRUE', 'unsupported', None, id='active'),
+    pytest.param('A1="Preferred"', '#N/A', 'supported', {'excel_error': '#N/A'}, id='guard-error'),
+    pytest.param('A1="Preferred"', 'A4', 'unverified', 0, id='guarded'),
+    pytest.param('IF(A4,A1,B1)="Preferred"', None, 'unverified', 0, id='computed-type'),
+    pytest.param('IF(A4,"Preferred","Standard")="Preferred"', None, 'unsupported', None, id='different-text-false'),
+    pytest.param('IF(A9,"Preferred","Standard")="Preferred"', None, 'unsupported', None, id='different-text-true'),
+    pytest.param('IF(A3,"Preferred","Standard")="Preferred"', None, 'supported', {'excel_error': '#N/A'},
+                 id='computed-text-with-error-guard'),
+    pytest.param('IF(IF(A9,A1,B1),"Preferred","Standard")="Preferred"', None, 'unverified',
+                 {'excel_error': '#VALUE!'}, id='computed-text-with-unknown-guard'),
+    pytest.param('(IF(A4,"Pre","Stand")&"ferred")="Preferred"', None, 'unsupported', None, id='dynamic-concatenation'),
+    pytest.param('IF(A4,"Preferred",#N/A)="Preferred"', None, 'unverified', {'excel_error': '#N/A'},
+                 id='text-or-error'),
+    pytest.param('IF(A4,A2,B1)="Preferred"', None, 'unverified', 0, id='possible-blank'),
+    pytest.param('IF(A4,A1,B1)=1', None, 'supported', 63, id='one-known-numeric'),
+    pytest.param('+A7="10"', None, 'unsupported', None, id='unary-plus'),
+    pytest.param('A5="10"', None, 'unsupported', None, id='computed-text'),
+    pytest.param('A8="Preferred"', None, 'unsupported', None, id='concatenated-text'),
+    pytest.param('A6="Preferred"', None, 'supported', 0, id='computed-blank'),
+])
+def test_ruby_report_matches_comparison_runtime(tmp_path, condition, outer_guard, status, expected):
+    source = tmp_path / 'source.xlsx'
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = 'Model'
+    sheet.append(['Preferred', 1, 3, 5])
+    sheet.append([None, 2, 4, 6])
+    sheet['A3'], sheet['A4'], sheet['A5'], sheet['A6'], sheet['A7'] = '#N/A', False, '=+A7', '=A2', '10'
+    sheet['A8'] = '="Pre"&"ferred"'
+    sheet['A9'] = True
+    inner = f'IF({condition},SUMPRODUCT(B1:B2,C1:C2,D1:D2),0)'
+    sheet['F1'] = f'=IF({outer_guard},{inner},0)' if outer_guard else f'={inner}'
+    workbook.save(source)
+    workbook.close()
+    targets = ['Model!F1']
+    report = capability_report(source, targets=targets)
+    ruby = report['backends']['ruby']
+    assert ruby['selected_targets'] == {key: int(key == status) for key in ('supported', 'unverified', 'unsupported')}
+    assert ruby['code_generation'] == 'not_attempted'
+    assert ruby['independent_run']['status'] == ruby['reconciliation'] == 'unverified'
+    gaps = [gap for gap in report['gaps'] if gap['backend'] == 'ruby' and 'Model!F1' in gap['examples']]
+    assert {gap['status'] for gap in gaps} == ({status} if status != 'supported' else set())
+
+    _, trace = read_source(source, targets, complete_arrays=True)
+    output = tmp_path / 'ruby'
+    write_model(output, None, *bound_projection(trace, source_programs(trace), targets))
+    source.unlink()
+    run = subprocess.run(['ruby', 'model.rb', 'requests/0.json'], cwd=output, capture_output=True, text=True)
+    if expected is None:
+        assert run.returncode == 1 and 'Ruby does not support Excel text comparisons.' in run.stderr
+    else:
+        assert run.returncode == 0, run.stderr
+        assert json.loads(run.stdout)['targets'] == {'Model!F1': expected}
+
+
+@pytest.mark.skipif(not shutil.which('ruby'), reason='Ruby is required to run the generated program')
+@pytest.mark.parametrize('problem', ['text', 'rectangle'])
+@pytest.mark.parametrize(('guard', 'status'), [('FALSE', 'supported'), ('TRUE', 'unsupported'), ('A2', 'unverified')])
+def test_ruby_limits_follow_reference_guard(tmp_path, guard, status, problem):
+    source = tmp_path / 'source.xlsx'
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(['Preferred', 1, 3, 5])
+    sheet.append([False, 2, 4, 6])
+    product = 'SUMPRODUCT(B1:B2,C1:C2,D1:D2)'
+    sheet['E1'] = f'=IF({guard},F1,{product})'
+    sheet['F1'] = (f'=IF(A1="Preferred",{product},0)' if problem == 'text'
+                   else '=SUMPRODUCT(B1:B2,C1:D1,D1:D2)')
+    workbook.save(source)
+    workbook.close()
+    targets = ['Sheet!E1']
+    report = capability_report(source, targets=targets)
+    ruby = report['backends']['ruby']
+    assert ruby['selected_targets'] == {key: int(key == status) for key in ('supported', 'unverified', 'unsupported')}
+    code = 'unsupported_type' if problem == 'text' else 'unsupported_shape'
+    assert any(gap['backend'] == 'ruby' and gap['code'] == code
+               and gap['examples'] == ['Sheet!F1'] for gap in report['gaps'])
+
+    _, trace = read_source(source, targets, complete_arrays=True)
+    model = bound_projection(trace, source_programs(trace), targets)
+    output = tmp_path / 'ruby'
+    if guard == 'TRUE' and problem == 'rectangle':
+        with pytest.raises(ValueError, match='equally shaped direct rectangles'):
+            write_model(output, None, *model)
+        assert not output.exists()
+        return
+    write_model(output, None, *model)
+    source.unlink()
+    run = subprocess.run(['ruby', 'model.rb', 'requests/0.json'], cwd=output, capture_output=True, text=True)
+    if guard == 'TRUE':
+        assert run.returncode == 1 and 'Ruby does not support Excel text comparisons.' in run.stderr
+    else:
+        assert run.returncode == 0, run.stderr
+        assert json.loads(run.stdout)['targets'] == {'Sheet!E1': 63}
+
+
+def test_ruby_lowers_both_if_arms_in_the_same_formula(tmp_path):
+    source = tmp_path / 'source.xlsx'
+    model = _model(source, {'D1': '=IF(FALSE,SUMPRODUCT(A1:A2,A1:B1,A1:A2),63)'})
+    report = capability_report(source, targets=['Quoted Inputs!D1'])
+    assert report['backends']['ruby']['selected_targets']['unsupported'] == 1
+    with pytest.raises(ValueError, match='equally shaped direct rectangles'):
+        write_model(tmp_path / 'ruby', None, *model)
 
 
 def test_ruby_generator_command_is_installed():

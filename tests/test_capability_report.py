@@ -119,6 +119,13 @@ def test_capability_report_uses_cuda_sumproduct_geometry_and_read_limit(tmp_path
 
     report = capability_report(path, targets=[f'Sheet!D{row}' for row in range(1, 7)])
     assert report['backends']['cuda_device']['selected_targets'] == {'supported': 3, 'unverified': 0, 'unsupported': 3}
+    assert report['backends']['rust_generic']['selected_targets']['supported'] == 6
+    ruby = report['backends']['ruby']
+    assert ruby['selected_targets'] == {'supported': 5, 'unverified': 0, 'unsupported': 1}
+    assert ruby['code_generation'] == 'not_attempted'
+    assert ruby['reconciliation'] == 'unverified'
+    assert any(gap['backend'] == 'ruby' and gap['code'] == 'unsupported_shape'
+               and gap['examples'] == ['Sheet!D2'] for gap in report['gaps'])
     gaps = [row for row in report['gaps'] if row['backend'] == 'cuda_device']
     assert any('equally shaped' in gap['reason'] for gap in gaps)
     assert any('one to eight' in gap['reason'] for gap in gaps)

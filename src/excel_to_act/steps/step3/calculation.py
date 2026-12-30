@@ -772,9 +772,10 @@ class FormulaEvaluator:
             except (OverflowError, ValueError):
                 return ExcelError("#NUM!")
         if name == "IF":
+            from excel_to_act.steps.step3.operators import valid_call_arguments
             from excel_to_act.steps.step4.modular_runtime import array_if, if_condition, LogicalReference
 
-            if len(args) not in {2, 3}:
+            if not valid_call_arguments(name, len(args)):
                 raise CalculationBlocked(f"IF requires two or three arguments at {owner}")
 
             def branch(selected):
@@ -930,9 +931,11 @@ class FormulaEvaluator:
                 return 0.0
             return min(numbers) if name == "MIN" else max(numbers)
         if name == "SUMPRODUCT":
-            from excel_to_act.steps.step3.operators import reference_sumproduct
+            from excel_to_act.steps.step3.operators import reference_sumproduct, valid_call_arguments
             from excel_to_act.steps.step4.modular_runtime import reference_sumproduct_values
 
+            if not self.legacy_calculation and not valid_call_arguments(name, len(args)):
+                raise CalculationBlocked(f"invalid active {name} argument count at {owner}")
             values = self._aggregate_arguments(args, sheet, owner, name)
             arrays = [self._matrix(value) for value in values]
             if not self.legacy_calculation and (product := reference_sumproduct(name, args)):

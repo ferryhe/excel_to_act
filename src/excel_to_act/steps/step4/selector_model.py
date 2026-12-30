@@ -2,11 +2,68 @@
 
 import json
 import math
+from operator import add, mul, sub, truediv
 from pathlib import Path
+import re
 
 from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps.step3.calculation import _parse_formula, _parse_reference
+from excel_to_act.steps.step3.operators import (
+    ARITHMETIC_BINARY, COMPARISONS, SIGNED_UNARY, reference_sum, sumproduct_rectangles,
+)
+from excel_to_act.steps.step4.modular_runtime import _COMPARISONS as _NUMERIC_COMPARISONS
 from excel_to_act.steps.step4.rust_project import mod_source
+
+
+_NUMERIC_ARITHMETIC = {"+": add, "-": sub, "*": mul, "/": truediv}
+_NUMBER_FORMULA = re.compile(r"=\s*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)\s*")
+
+
+def selector_if(name, args):
+    # The numeric subset needs both result arms.
+    return name == "IF" and len(args) == 3
+
+
+def selector_formula_number(formula):
+    """Read a numeric literal formula without following any references."""
+    if isinstance(formula, str) and (match := _NUMBER_FORMULA.fullmatch(formula)):
+        value = float(match[1])
+        if math.isfinite(value):
+            return value
+    return None
+
+
+def _fixed_leaf(node, fixed_cell_value):
+    sign = 1
+    while node[0] == "unary" and node[1] in SIGNED_UNARY:
+        if node[1] == "-":
+            sign = -sign
+        node = node[2]
+    kind, value = node[:2]
+    if kind == "reference" and value.single:
+        value = fixed_cell_value(value)
+    elif kind != "literal":
+        return None
+    return sign * float(value) if type(value) in (int, float) and math.isfinite(value) else None
+
+
+def _fixed_operand(node, fixed_cell_value):
+    if node[0] == "binary" and node[1] in _NUMERIC_ARITHMETIC:
+        left, right = (_fixed_leaf(child, fixed_cell_value) for child in node[2:])
+        if left is None or right is None or (node[1] == "/" and right == 0):
+            return None
+        value = _NUMERIC_ARITHMETIC[node[1]](left, right)
+        return value if math.isfinite(value) else None
+    return _fixed_leaf(node, fixed_cell_value)
+
+
+def selector_fixed_condition(node, fixed_cell_value):
+    """Recognize known numeric IF tests without evaluating worksheet formulas."""
+    if node[0] == "binary" and node[1] in COMPARISONS:
+        left, right = (_fixed_operand(child, fixed_cell_value) for child in node[2:])
+        return _NUMERIC_COMPARISONS[node[1]](left, right) if left is not None and right is not None else None
+    value = _fixed_operand(node, fixed_cell_value)
+    return bool(value) if value is not None else None
 
 
 def write_selector_model(source, output, selector, targets, lower, upper):
@@ -41,6 +98,12 @@ def write_selector_model(source, output, selector, targets, lower, upper):
     number(input_cell.value)
     used = False
     branch_depth = 0
+
+    def fixed_cell_value(ref):
+        cell = next(cells(ref))[0]
+        if cell is input_cell:
+            return None
+        return selector_formula_number(cell.value) if cell.data_type == "f" else cell.value
 
     def read(cell):
         nonlocal used
@@ -82,13 +145,13 @@ def write_selector_model(source, output, selector, targets, lower, upper):
         return f"{name}[idx({row}, {len(data)})][{col}]"
 
     def emit(node, *, condition=False):
-        nonlocal branch_depth
+        nonlocal branch_depth, used
         kind, op, *args = node
         if kind == "literal":
             return repr(number(op))
         if kind == "reference" and op.single:
             return read(next(cells(op))[0])
-        if kind == "unary" and op in ("+", "-"):
+        if kind == "unary" and op in SIGNED_UNARY:
             expr = emit(args[0])
             return f"(-{expr})" if op == "-" else expr
         if kind == "binary":
@@ -98,9 +161,9 @@ def write_selector_model(source, output, selector, targets, lower, upper):
             if op == "/" and rust and not (args[1][0] == "literal" and args[1][1] != 0):
                 # A later MIN or MAX could otherwise hide an infinite quotient.
                 return f'({a} / {{ let d = {b}; assert!(d != 0.0, "#DIV/0!"); d }})'
-            if op in ("+", "-", "*", "/"):
+            if op in ARITHMETIC_BINARY:
                 return f"({a} {op} {b})"
-            if op in ("=", "<>", "<", ">", "<=", ">="):
+            if op in COMPARISONS:
                 if not condition:
                     raise ValueError("numeric selector models support comparisons only as IF conditions")
                 sign = {"=": "==", "<>": "!="}.get(op, op)
@@ -109,17 +172,24 @@ def write_selector_model(source, output, selector, targets, lower, upper):
             children = args[0]
             if op == "INDEX" and len(children) in (2, 3) and children[0][0] == "reference":
                 return lookup(children)
-            if (op, len(children)) in (("SUM", 1), ("SUMPRODUCT", 2)) and all(
-                    child[0] == "reference" for child in children):
-                refs = [child[1] for child in children]
-                if len({(r.max_row - r.min_row, r.max_col - r.min_col) for r in refs}) != 1:
-                    raise ValueError("mismatched SUMPRODUCT ranges")
+            if (ref := reference_sum(op, children)) is not None:
+                return "(" + " + ".join(read(c) for row in cells(ref) for c in row) + ")"
+            if op == "SUMPRODUCT":
+                refs, _ = sumproduct_rectangles(children)
                 columns = [[read(c) for row in cells(ref) for c in row] for ref in refs]
-                return "(" + " + ".join(" * ".join(term) for term in zip(*columns)) + ")"
-            if op == "IF" and len(children) == 3:
+                expression = "0.0 + " + " + ".join(" * ".join(term) for term in zip(*columns, strict=True))
+                return f"finite_sumproduct({expression})"
+            if selector_if(op, children):
                 test = emit(children[0], condition=True)
+                selected = selector_fixed_condition(children[0], fixed_cell_value)
                 branch_depth += 1
-                yes, no = map(emit, children[1:])
+                # Both arms must lower, even when one cannot establish an input dependency.
+                used_before = used
+                yes = emit(children[1])
+                yes_used = used
+                used = used_before
+                no = emit(children[2])
+                used = used_before or (selected is not False and yes_used) or (selected is not True and used)
                 branch_depth -= 1
                 if rust:
                     return f"(if ({test}) != 0.0 {{ {yes} }} else {{ {no} }})"
@@ -135,9 +205,9 @@ def write_selector_model(source, output, selector, targets, lower, upper):
         raise ValueError(f"unsupported selector expression {kind} {op}")
 
     outputs = [read(single(target)) for target in targets]
+    book.close()
     if not used:
         raise ValueError("no output depends on the selector")
-    book.close()
     lines = []
     if rust:
         for name, data in tables.values():
@@ -157,6 +227,11 @@ def write_selector_model(source, output, selector, targets, lower, upper):
 
 _PYTHON = """import json, math, sys
 from decimal import Decimal, ROUND_HALF_UP
+
+def finite_sumproduct(value):
+    if not math.isfinite(value):
+        raise ValueError('SUMPRODUCT requires a finite numeric result')
+    return value
 
 def idx(value, size):
     if not 1 <= value < size + 1:
@@ -183,6 +258,10 @@ if __name__ == '__main__':
 
 _RUST = """
 use std::io::{self, BufRead, Write};
+fn finite_sumproduct(value: f64) -> f64 {
+    assert!(value.is_finite(), "SUMPRODUCT requires a finite numeric result");
+    value
+}
 fn idx(value: f64, size: usize) -> usize {
     assert!(value >= 1.0 && value < (size + 1) as f64);
     value as usize - 1

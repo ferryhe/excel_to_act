@@ -18,8 +18,12 @@ _FUNCTIONS = {name: op for op, name in CALLS.items()}
 
 ERROR_HANDLERS = frozenset({"IFERROR", "IFNA"})
 LAZY_CALLS = ERROR_HANDLERS | {"IF"}
-FINITE_UNARY = frozenset({"+", "-", "%"})
-FINITE_BINARY = frozenset({"+", "-", "*", "/", "&", "=", "<>", "<", "<=", ">", ">="})
+ARRAY_AGGREGATES = frozenset({"SUM", "SUMPRODUCT", "MIN", "MAX", "AVERAGE"})
+SIGNED_UNARY = frozenset({UNARY["positive"], UNARY["negative"]})
+ARITHMETIC_BINARY = frozenset(BINARY[op] for op in ("add", "subtract", "multiply", "divide"))
+COMPARISONS = frozenset(BINARY[op] for op in ("eq", "ne", "lt", "le", "gt", "ge"))
+FINITE_UNARY = frozenset(UNARY.values())
+FINITE_BINARY = ARITHMETIC_BINARY | COMPARISONS | {BINARY["concat"]}
 DATE_FUNCTIONS = frozenset({"YEAR", "DAY", "DATE"})
 RUST_TEXT_FUNCTIONS = frozenset({"EXACT", "LEN", "LENB", "SEARCH", "SEARCHB", "UPPER", "LOWER"})
 VERSIONED_TEXT_FUNCTIONS = frozenset({"LEN", "SEARCH", "FIND"})
@@ -48,14 +52,24 @@ def reference_sumproduct(name, args):
     """Plan direct rectangles after structured table columns have been resolved.
 
     Single-cell errors (including blanks) precede errors in larger ranges.
-    Each pass follows argument order, before shape validation and row-ordered reduction.
+    Both passes follow argument order. A mismatched shape has no reduction size.
+    Otherwise multiply arguments at each position, then sum in worksheet row order.
     """
-    if name == "SUMPRODUCT" and len(args) == 2 and all(arg[0] == "reference" for arg in args):
+    if name == "SUMPRODUCT" and valid_call_arguments(name, len(args)) and all(arg[0] == "reference" for arg in args):
         refs = tuple(arg[1] for arg in args)
-        shapes = tuple((ref.max_row - ref.min_row + 1, ref.max_col - ref.min_col + 1) for ref in refs)
-        pairs = math.prod(shapes[0]) if shapes[0] == shapes[1] else None
-        return refs, pairs
+        shape = refs[0].shape
+        return refs, math.prod(shape) if all(ref.shape == shape for ref in refs[1:]) else None
     return None
+
+
+def sumproduct_rectangles(args, *, require_matching=True):
+    if not valid_call_arguments("SUMPRODUCT", len(args)):
+        raise ValueError("SUMPRODUCT requires one to 255 arguments")
+    product = reference_sumproduct("SUMPRODUCT", args)
+    if product is None or require_matching and product[1] is None:
+        shape = "equally shaped " if require_matching else ""
+        raise ValueError(f"SUMPRODUCT requires {shape}direct rectangles")
+    return product
 
 
 def finite_scalar_call(name, args):

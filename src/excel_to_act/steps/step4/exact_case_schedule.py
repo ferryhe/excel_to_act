@@ -3,7 +3,6 @@
 from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter
 
 from excel_to_act.references import static_range
-from excel_to_act.steps.step3.operators import valid_call_arguments
 from excel_to_act.steps.step4.modular_compiler import _address_key
 
 
@@ -17,16 +16,6 @@ def range_cells(ref, *, vector_only=True):
     return [f'{ref.sheet.casefold()}!{get_column_letter(col)}{row}'
             for row in range(ref.min_row, ref.max_row + 1)
             for col in range(ref.min_col, ref.max_col + 1)]
-
-
-def sumproduct_rectangles(args):
-    if valid_call_arguments('SUMPRODUCT', len(args)) and all(arg[0] == 'reference' for arg in args):
-        refs = tuple(arg[1] for arg in args)
-        shapes = {(ref.max_row - ref.min_row + 1, ref.max_col - ref.min_col + 1) for ref in refs}
-        if len(shapes) == 1:
-            (rows, columns), = shapes
-            return refs, rows * columns
-    raise ValueError('SUMPRODUCT requires equally shaped direct rectangles')
 
 
 def scheduled_cells(plan, formulas, edges, *, backend):

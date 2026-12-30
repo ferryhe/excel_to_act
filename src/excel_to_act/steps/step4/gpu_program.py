@@ -3,20 +3,20 @@
 import math
 from time import perf_counter
 
-from excel_to_act.steps.step3.operators import reference_sum
-from excel_to_act.steps.step4.exact_case_schedule import range_cells, scalar_bindings, scheduled_cells, sumproduct_rectangles
+from excel_to_act.steps.step3.operators import SIGNED_UNARY, reference_sum, sumproduct_rectangles
+from excel_to_act.steps.step4.exact_case_schedule import range_cells, scalar_bindings, scheduled_cells
 from excel_to_act.steps.step4.modular_compiler import _address_key
 from excel_to_act.steps.step4.modular_runtime import binary_values, excel_sum
 
-_CUDA_UNARY = frozenset({'+', '-'})
 _CUDA_ARITHMETIC = {'+': '__dadd_rn', '-': '__dsub_rn', '*': '__dmul_rn'}
 _MAX_READS = 8
+_READ_LIMIT = 'a CUDA formula requires one to eight scalar read coordinates'
 
 
 def _sumproduct_reads(args):
     refs, pairs = sumproduct_rectangles(args)
     if pairs > _MAX_READS:
-        raise ValueError('a CUDA formula requires one to eight scalar read coordinates')
+        raise ValueError(_READ_LIMIT)
     return tuple(range_cells(ref, vector_only=False) for ref in refs)
 
 
@@ -38,7 +38,7 @@ def _cuda_source(tree):
             return repr(_finite(args[0]))
         if kind == 'reference' and args[0].single:
             return read(_address_key(args[0].address))
-        if kind == 'unary' and args[0] in _CUDA_UNARY:
+        if kind == 'unary' and args[0] in SIGNED_UNARY:
             return f'({args[0]}({lower(args[1])}))'
         if kind == 'binary' and args[0] in _CUDA_ARITHMETIC:
             return f'{_CUDA_ARITHMETIC[args[0]]}({lower(args[1])}, {lower(args[2])})'
@@ -55,7 +55,7 @@ def _cuda_source(tree):
 
     expression = lower(tree)
     if not 1 <= len(reads) <= _MAX_READS:
-        raise ValueError('a CUDA formula requires one to eight scalar read coordinates')
+        raise ValueError(_READ_LIMIT)
     parameters = ', '.join(f'T {name}' for name in reads.values())
     return f'template <typename T> T e2a_scenario({parameters}) {{ return {expression}; }}', tuple(reads)
 
@@ -68,7 +68,7 @@ def _cpu_expression(node, validate_read):
     if kind == 'reference' and args[0].single:
         address = validate_read(_address_key(args[0].address))
         return lambda values: values[address]
-    if kind == 'unary' and args[0] in _CUDA_UNARY:
+    if kind == 'unary' and args[0] in SIGNED_UNARY:
         child = _cpu_expression(args[1], validate_read)
         return child if args[0] == '+' else lambda values: -child(values)
     if kind == 'binary' and args[0] in _CUDA_ARITHMETIC:

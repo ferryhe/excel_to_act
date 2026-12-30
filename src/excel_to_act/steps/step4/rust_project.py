@@ -16,8 +16,9 @@ from excel_to_act.references import static_range
 from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.steps.step3.calculation import ExcelError
 from excel_to_act.steps.step3.operators import (
-    DATE_FUNCTIONS, FINITE_BINARY, FINITE_UNARY, RUST_TEXT_FUNCTIONS, array_offset_error_handler, finite_scalar_call,
-    materializes_scalar_formula, reference_sum, reference_sumproduct, rust_geometry_form, rust_range_call,
+    ARITHMETIC_BINARY, COMPARISONS, DATE_FUNCTIONS, FINITE_BINARY, FINITE_UNARY, RUST_TEXT_FUNCTIONS,
+    array_offset_error_handler, finite_scalar_call,
+    materializes_scalar_formula, reference_sum, rust_geometry_form, rust_range_call, sumproduct_rectangles,
 )
 from excel_to_act.steps.step4.exact_case_schedule import checked_cell_order, grouped_cell_order as _step_order
 from excel_to_act.steps.step4.exact_case_schedule import range_cells, scalar_bindings, scheduled_cells
@@ -26,7 +27,6 @@ from excel_to_act.steps.step4 import modular_runtime as runtime
 
 
 _DATE_SYSTEMS = {WINDOWS_EPOCH.isoformat(): 'false', MAC_EPOCH.isoformat(): 'true'}
-_COMPARISONS = {'=', '<>', '<', '<=', '>', '>='}
 _INLINE_RANGE_LIMIT = 16
 
 
@@ -170,7 +170,7 @@ def _matrix(node, read, emit, locate, features):
             features.add('geometry')
         geom = _geometry(node, emit, locate)
         return f'window({geom}, COORDS.len(), |coordinate| load_coordinate(&values, coordinate))?'
-    if kind == 'binary' and node[1] in {'+', '-', '*', '/'} | _COMPARISONS:
+    if kind == 'binary' and node[1] in ARITHMETIC_BINARY | COMPARISONS:
         if features is not None:
             features.add('numeric_text')
         left, right = (_matrix(child, read, emit, locate, features) for child in node[2:])
@@ -215,15 +215,15 @@ def _expression(node, read, name, features=None, *, epoch=None, text_version=1, 
             if features is not None:
                 features.add('text')
             return f'concatenate({operands})'
-        helper = 'comparison' if op in _COMPARISONS else 'binary'
+        helper = 'comparison' if op in COMPARISONS else 'binary'
         return f'{helper}({_string(op)}, {operands})'
-    if kind == 'call' and (product := reference_sumproduct(*args[:2])):
+    if kind == 'call' and args[0] == 'SUMPRODUCT':
+        refs, size = sumproduct_rectangles(args[1], require_matching=False)
         if features is not None:
             features.add('sumproduct')
-        refs, pairs = product
         rectangles = ['&[' + ', '.join(map(read, range_cells(ref, vector_only=False))) + ']' for ref in refs]
-        size = 'None' if pairs is None else f'Some({pairs})'
-        return f'reference_sumproduct({size}, {", ".join(rectangles)})'
+        count = 'None' if size is None else f'Some({size})'
+        return f'reference_sumproduct({count}, &[{", ".join(rectangles)}])'
     if kind == 'call' and rust_range_call(*args[:2]):
         op, children = args[:2]
         if op == 'MAX':
