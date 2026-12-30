@@ -1,0 +1,198 @@
+"""Export independent selector lanes. Each lane follows the original ordered bound cells."""
+
+from hashlib import sha256
+import json
+from pathlib import Path
+import shutil
+
+from excel_to_act.steps.step4.selector_model import _bind, _expression, _source
+
+
+def _digest(value):
+    return sha256(json.dumps(value, allow_nan=False).encode()).hexdigest()
+
+
+def _walk(node):
+    yield node
+    for child in node[1:]:
+        if isinstance(child, tuple):
+            yield from _walk(child)
+
+
+def _slots(node):
+    return {item[1] for item in _walk(node) if item[0] == "slot"}
+
+
+def _partition(steps, outputs):
+    dependencies = [_slots(expr) for _, expr in steps]
+
+    def closure(roots):
+        needed, pending = set(), list(roots)
+        while pending:
+            slot = pending.pop()
+            if slot not in needed:
+                needed.add(slot)
+                pending.extend(dependencies[slot])
+        return needed
+
+    # Keep exact decimal rounding and unguarded table routing with their prerequisites.
+    # An INDEX inside IF stays inline, including any error from an active branch.
+    host = closure(i for i, (_, expr) in enumerate(steps)
+                   if expr[0] in ("INDEX", "input", "literal")
+                   or any(node[0] == "ROUND" for node in _walk(expr)))
+    for i, (_, expr) in enumerate(steps):
+        if expr[0] == "slot" and expr[1] in host:
+            host.add(i)
+    direct, links = [], []
+    for ordinal, output in enumerate(outputs):
+        ancestors = closure(_slots(output))
+        if ancestors - host:
+            direct.append(ordinal)
+        links.append(dict(cpu_steps=len(ancestors & host), device_steps=len(ancestors - host),
+                          closure_sha256=_digest([output, sorted(ancestors)])))
+    inputs = sorted({dep for i, deps in enumerate(dependencies) if i not in host for dep in deps & host})
+    return host, inputs, direct, links
+
+
+def _route(plan, host, inputs, direct):
+    tables, steps, outputs = plan
+    lines = ["def route(n):", f"    v = [0.0] * {max(host, default=-1) + 1}"]
+    for i in sorted(host):
+        lines.append(f"    v[{i}] = {_expression(steps[i][1], tables)}")
+    row = ["None" if i in direct else _expression(o, tables) for i, o in enumerate(outputs)]
+    values = ["n", *(f"v[{i}]" for i in inputs)]
+    lines.append(f"    return [{', '.join(row)}], [{', '.join(values)}]")
+    return "\n".join(lines) + "\n"
+
+
+def _kernel(plan, host, inputs, direct, tile):
+    tables, steps, outputs = plan
+    static, offsets, code, templates = [], {}, [], {}
+
+    def emit(node):
+        op, *args = node
+        if op == "input":
+            return "row[0]"
+        if op in ("literal", "slot"):
+            k = len(operands)
+            operands.append(args[0])
+            return f"p[{k}]" if op == "literal" else f"v[(int)p[{k}]]"
+        if op == "INDEX":
+            name, row, *col = args
+            data = tables[name]
+            if name not in offsets:
+                offsets[name] = len(static)
+                static.extend(n for values in data for n in values)
+            width = len(data[0])
+            j = f"index_of({emit(col[0])},{width},bad)" if col else "0"
+            return f"x[{offsets[name]}+index_of({emit(row)},{len(data)},bad)*{width}+{j}]"
+        if op == "negate":
+            return f"(-{emit(args[0])})"
+        if op == "compare":
+            return f"({emit(args[1])} {args[0]} {emit(args[2])})"
+        if op == "IF":
+            test, yes, no = map(emit, args)
+            return f"({test} ? {yes} : {no})"
+        if op == "SUM":
+            return "(" + "+".join(map(emit, args)) + ")"
+        if op == "product":
+            return "(" + "*".join(map(emit, args)) + ")"
+        if op == "SUMPRODUCT":
+            # Long direct ranges need a loop, not hundreds of unrolled indexed loads.
+            if all(child[0] == "slot" for term in args for child in term[1:]):
+                start = len(operands)
+                operands.extend(child[1] for term in args for child in term[1:])
+                return f"dot(v,p+{start},{len(args)},{len(args[0])-1},bad)"
+            return "checked(0.0+" + "+".join(map(emit, args)) + ",bad)"
+        a, b = map(emit, args)
+        if op == "^":
+            return f"checked(pow({a},{b}),bad)"
+        if op == "MOD":
+            return f"excel_mod({a},{b},bad)"
+        if op in ("MIN", "MAX"):
+            return f"f{op.lower()}({a},{b})"
+        if op == "checked_div":
+            return f"checked({a}/{b},bad)"
+        if op in ("+", "-", "*", "/"):
+            return f"({a}{op}{b})"
+        raise ValueError(f"unsupported CUDA expression {op}")
+
+    for i, (_, expr) in enumerate(steps):
+        if i not in host:
+            operands = []
+            body = emit(expr)
+            opcode = templates.setdefault((body, len(operands)), len(templates))
+            code.extend([i, opcode, *operands])
+    lines = [f'extern "C" {{ __device__ double workspace[{max(len(steps), 1)}][{tile}]; }}',
+             _CUDA, f"    if (lane >= x[{len(static)+len(code)}]) return;",
+             f"    const double *row = x + {len(static)+len(code)+1} + lane * {len(inputs)+1};",
+             "    Row v{lane};", "    bool bad = false;"]
+    lines.extend(f"    v[{slot}] = row[{j}];" for j, slot in enumerate(inputs, 1))
+    lines += [f"    const double *p = x + {len(static)};", f"    for (int i=0; i<{len(steps)-len(host)}; ++i) {{",
+              "        const int dst = (int)*p++;", "        switch ((int)*p++) {"]
+    for (body, count), opcode in templates.items():
+        lines.append(f"        case {opcode}: v[dst] = {body}; p += {count}; break;")
+    lines += ["        }", "        bad |= !isfinite(v[dst]);", "    }",
+              f"    out += lane * {len(direct)+1};"]
+    lines.extend(f"    out[{j}] = v[{outputs[i][1]}];" for j, i in enumerate(direct))
+    lines += [f"    out[{len(direct)}] = bad;", "}"]
+    return "\n".join(lines) + "\n", static + code, len(templates)
+
+
+def write_selector_hybrid(source, output, selector, targets, lower, upper):
+    """Write a new self-contained selector package, with optional CUDA bindings at run time."""
+    if not targets or len(set(targets)) != len(targets):
+        raise ValueError("expected distinct outputs")
+    plan = _bind(source, selector, targets, lower, upper)
+    tables, steps, _ = plan
+    host, inputs, direct, links = _partition(steps, plan[2])
+    # Explicitly bound the shared workspace instead of reserving a large local array per thread.
+    tile = min(4096, max(128, upper - lower + 1))
+    kernel, constants, shapes = _kernel(plan, host, inputs, direct, tile)
+    output = Path(output)
+    output.mkdir()
+    python = _source(plan, selector, targets, lower, upper) + _route(plan, host, inputs, direct)
+    (output / "model.py").write_text(python, encoding="utf-8")
+    (output / "kernel.cu").write_text(kernel, encoding="utf-8")
+    (output / "constants.json").write_text(json.dumps(constants, allow_nan=False), encoding="utf-8")
+    shutil.copyfile(Path(__file__).with_name("hybrid_runtime.py"), output / "device.py")
+    shutil.copyfile(Path(__file__).with_name("selector_runtime.py"), output / "batch.py")
+    metadata = dict(source_sha256=sha256(Path(source).read_bytes()).hexdigest(), selector=selector,
+                    targets=targets, bounds=[lower, upper], ordered_sha256=_digest(plan), tables_sha256=_digest(tables),
+                    cpu_steps=len(host), device_steps=len(steps)-len(host), device_targets=direct,
+                    dependencies=links, inputs=len(inputs)+1, cached=len(constants), templates=shapes,
+                    tile=tile, workspace_bytes=8*tile*len(steps),
+                    files={p.name: sha256(p.read_bytes()).hexdigest() for p in sorted(output.iterdir())})
+    (output / "plan.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+
+
+_CUDA = """
+struct Row {
+    int lane;
+    __device__ double &operator[](int slot) const { return workspace[slot][lane]; }
+};
+__device__ double checked(double value, bool &bad) {
+    bad |= !isfinite(value);
+    return value;
+}
+__device__ int index_of(double value, int size, bool &bad) {
+    if (value >= 1.0 && value < size + 1.0) return (int)value - 1;
+    bad = true;
+    return 0;
+}
+__device__ double excel_mod(double left, double right, bool &bad) {
+    double rem = checked(fmod(left, right), bad);
+    return rem != 0.0 && (rem < 0.0) != (right < 0.0) ? rem + right : rem;
+}
+__device__ double dot(Row v, const double *p, int terms, int width, bool &bad) {
+    double sum = 0.0;
+    #pragma unroll 1
+    for (int i=0; i<terms; ++i) {
+        double product = v[(int)*p++];
+        for (int j=1; j<width; ++j) product *= v[(int)*p++];
+        sum += product;
+    }
+    return checked(sum, bad);
+}
+extern "C" __global__ void calculate(const double *x, double *out) {
+    int lane = blockIdx.x * blockDim.x + threadIdx.x;"""

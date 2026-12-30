@@ -71,9 +71,14 @@ def write_selector_model(source, output, selector, targets, lower, upper):
     output = Path(output)
     if output.suffix not in (".py", ".rs") or not targets or len(set(targets)) != len(targets):
         raise ValueError("expected .py or .rs and distinct outputs")
+    plan = _bind(source, selector, targets, lower, upper)
+    output.write_text(_source(plan, selector, targets, lower, upper, output.suffix == ".rs"), encoding="utf-8")
+
+
+def _bind(source, selector, targets, lower, upper):
+    """Bind once, retaining guarded expressions inline and all other cells in dependency order."""
     if type(lower) is not int or type(upper) is not int or not 1 <= lower <= upper < 2**53:
         raise ValueError("invalid selector bounds")
-    rust = output.suffix == ".rs"
     book = load_formula_workbook(source, date_serials=True)
     sheets = {ws.title.casefold(): ws for ws in book}
     tables, computed, active, steps = {}, {}, set(), []
@@ -109,11 +114,11 @@ def write_selector_model(source, output, selector, targets, lower, upper):
         nonlocal used
         if cell is input_cell:
             used = True
-            return "n"
+            return ("input",)
         if cell in computed:
             return computed[cell]
         if cell.data_type != "f":
-            return repr(number(cell.value))
+            return ("literal", number(cell.value))
         if cell in active:
             raise ValueError(f"circular reference at {cell}")
         active.add(cell)
@@ -123,8 +128,8 @@ def write_selector_model(source, output, selector, targets, lower, upper):
         # A guarded dependency can be invalid for inputs that skip this branch.
         if branch_depth:
             return expr
-        slot = f"v[{len(steps)}]"
-        steps.append(f"    {slot} = {expr}" + (";" if rust else ""))
+        slot = ("slot", len(steps))
+        steps.append((f"{cell.parent.title}!{cell.coordinate}", expr))
         computed[cell] = slot
         return slot
 
@@ -140,45 +145,39 @@ def write_selector_model(source, output, selector, targets, lower, upper):
         name, data = tables[ref]
         if len(args) == 2 and len(data[0]) != 1:
             raise ValueError("INDEX requires a column")
-        row = emit(args[1])
-        col = f"idx({emit(args[2])}, {len(data[0])})" if len(args) == 3 else "0"
-        return f"{name}[idx({row}, {len(data)})][{col}]"
+        return ("INDEX", name, *map(emit, args[1:]))
 
     def emit(node, *, condition=False):
         nonlocal branch_depth, used
         kind, op, *args = node
         if kind == "literal":
-            return repr(number(op))
+            return ("literal", number(op))
         if kind == "reference" and op.single:
             return read(next(cells(op))[0])
         if kind == "unary" and op in SIGNED_UNARY:
             expr = emit(args[0])
-            return f"(-{expr})" if op == "-" else expr
+            return ("negate", expr) if op == "-" else expr
         if kind == "binary":
             a, b = map(emit, args)
-            if op == "^":
-                return f"f64::powf({a}, {b})" if rust else f"({a} ** {b})"
-            if op == "/" and rust and not (args[1][0] == "literal" and args[1][1] != 0):
-                # A later MIN or MAX could otherwise hide an infinite quotient.
-                return f'({a} / {{ let d = {b}; assert!(d != 0.0, "#DIV/0!"); d }})'
-            if op in ARITHMETIC_BINARY:
-                return f"({a} {op} {b})"
+            if op == "^" or op in ARITHMETIC_BINARY:
+                if op == "/" and not (args[1][0] == "literal" and args[1][1] != 0):
+                    op = "checked_div"
+                return (op, a, b)
             if op in COMPARISONS:
                 if not condition:
                     raise ValueError("numeric selector models support comparisons only as IF conditions")
                 sign = {"=": "==", "<>": "!="}.get(op, op)
-                return f"(if {a} {sign} {b} {{1.0}} else {{0.0}})" if rust else f"float({a} {sign} {b})"
+                return ("compare", sign, a, b)
         if kind == "call":
             children = args[0]
             if op == "INDEX" and len(children) in (2, 3) and children[0][0] == "reference":
                 return lookup(children)
             if (ref := reference_sum(op, children)) is not None:
-                return "(" + " + ".join(read(c) for row in cells(ref) for c in row) + ")"
+                return ("SUM", *(read(c) for row in cells(ref) for c in row))
             if op == "SUMPRODUCT":
                 refs, _ = sumproduct_rectangles(children)
                 columns = [[read(c) for row in cells(ref) for c in row] for ref in refs]
-                expression = "0.0 + " + " + ".join(" * ".join(term) for term in zip(*columns, strict=True))
-                return f"finite_sumproduct({expression})"
+                return ("SUMPRODUCT", *(("product", *term) for term in zip(*columns, strict=True)))
             if selector_if(op, children):
                 test = emit(children[0], condition=True)
                 selected = selector_fixed_condition(children[0], fixed_cell_value)
@@ -191,38 +190,91 @@ def write_selector_model(source, output, selector, targets, lower, upper):
                 no = emit(children[2])
                 used = used_before or (selected is not False and yes_used) or (selected is not True and used)
                 branch_depth -= 1
-                if rust:
-                    return f"(if ({test}) != 0.0 {{ {yes} }} else {{ {no} }})"
-                return f"({yes} if {test} else {no})"
+                return ("IF", test, yes, no)
             if len(children) == 2:
                 a, b = map(emit, children)
-                if op == "MOD":
-                    return f"excel_mod({a}, {b})" if rust else f"({a} % {b})"
-                if op in ("MIN", "MAX"):
-                    return ("f64::" if rust else "") + f"{op.lower()}({a}, {b})"
-                if op == "ROUND" and children[1][0] == "literal" and float(b).is_integer():
-                    return f"rounded({a}, {int(float(b))})"
+                if op in ("MIN", "MAX", "MOD"):
+                    return (op, a, b)
+                if op == "ROUND" and children[1][0] == "literal" and b[1].is_integer():
+                    return ("ROUND", a, int(b[1]))
         raise ValueError(f"unsupported selector expression {kind} {op}")
 
     outputs = [read(single(target)) for target in targets]
     book.close()
     if not used:
         raise ValueError("no output depends on the selector")
+    return dict(tables.values()), steps, outputs
+
+
+def _expression(node, tables, rust=False):
+    op, *args = node
+    if op == "literal":
+        return repr(args[0])
+    if op == "input":
+        return "n"
+    if op == "slot":
+        return f"v[{args[0]}]"
+
+    def render(child):
+        return _expression(child, tables, rust)
+
+    if op == "INDEX":
+        name, row, *column = args
+        data = tables[name]
+        col = f"idx({render(column[0])}, {len(data[0])})" if column else "0"
+        return f"{name}[idx({render(row)}, {len(data)})][{col}]"
+    if op == "compare":
+        sign, a, b = args
+        test = f"{render(a)} {sign} {render(b)}"
+        return f"(if {test} {{1.0}} else {{0.0}})" if rust else f"float({test})"
+    if op == "negate":
+        return f"(-{render(args[0])})"
+    if op == "ROUND":
+        return f"rounded({render(args[0])}, {args[1]})"
+    if op == "IF":
+        test, yes, no = map(render, args)
+        if rust:
+            return f"(if ({test}) != 0.0 {{ {yes} }} else {{ {no} }})"
+        return f"({yes} if {test} else {no})"
+    if op == "SUM":
+        return "(" + " + ".join(map(render, args)) + ")"
+    if op == "product":
+        return " * ".join(map(render, args))
+    if op == "SUMPRODUCT":
+        return "finite_sumproduct(0.0 + " + " + ".join(map(render, args)) + ")"
+    a, b = map(render, args)
+    if op == "^":
+        return f"f64::powf({a}, {b})" if rust else f"({a} ** {b})"
+    if op == "checked_div":
+        # A later MIN or MAX could otherwise hide an infinite quotient.
+        return f'({a} / {{ let d = {b}; assert!(d != 0.0, "#DIV/0!"); d }})' if rust else f"({a} / {b})"
+    if op == "MOD":
+        return f"excel_mod({a}, {b})" if rust else f"({a} % {b})"
+    if op in ("MIN", "MAX"):
+        return ("f64::" if rust else "") + f"{op.lower()}({a}, {b})"
+    return f"({a} {op} {b})"
+
+
+def _source(plan, selector, targets, lower, upper, rust=False):
+    tables, bound, targets_expr = plan
+    steps = [f"    v[{i}] = {_expression(node, tables, rust)}" + (";" if rust else "")
+             for i, (_, node) in enumerate(bound)]
+    outputs = [_expression(node, tables, rust) for node in targets_expr]
     lines = []
     if rust:
-        for name, data in tables.values():
+        for name, data in tables.items():
             lines.append(f"static {name}: [[f64; {len(data[0])}]; {len(data)}] = {data};")
         lines += [mod_source(), _RUST, f"fn calculate(input: u64) -> [f64; {len(outputs)}] {{",
                   f"    assert!(({lower}..={upper}).contains(&input));", "    let n = input as f64;",
                   f"    let mut v = [0.0_f64; {len(steps)}];", *steps, f"    [{', '.join(outputs)}]", "}"]
     else:
         lines += [_PYTHON, f"SELECTOR = {selector!r}", f"TARGETS = {tuple(targets)!r}"]
-        for name, data in tables.values():
+        for name, data in tables.items():
             lines.append(f"{name} = json.loads({json.dumps(data)!r})")
         lines += ["def calculate(n):", f"    if type(n) is not int or not {lower} <= n <= {upper}:",
                   "        raise ValueError('invalid selector')", f"    v = [0.0] * {len(steps)}",
                   *steps, f"    return [{', '.join(outputs)}]", _ENTRY]
-    output.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return "\n".join(lines) + "\n"
 
 
 _PYTHON = """import json, math, sys
