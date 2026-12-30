@@ -1,0 +1,90 @@
+{
+  "starting_revision": "eac9a797411efc39236ace1651ae4bf8344eb188",
+  "historical_L1_modular": {
+    "ledger": {
+      "path": "tools/research/issue71_cpu/measurements.json",
+      "sha256": "9fc031129047328ad0e8a42d28696b26c9502e8b4ff4158ff86ec35c3ebfd98c"
+    },
+    "reported_full_evidence_peak_mib": {
+      "batch": 497.4,
+      "period": 576.79
+    },
+    "historical_decision": "stop: period memory growth exceeded the historical 10 percent cap"
+  },
+  "historical_B_10k": {
+    "ledger": {
+      "path": "tools/research/samples24/life10k/hybrid-results.json",
+      "sha256": "3bf585a56f315d17d6234e8de4005d797845a07a9f17ada7b82b632637eeadd3"
+    },
+    "command": "python -I -B -S tools/research/samples24/life10k/hybrid_replay.py validate tools/research/samples24/life10k/hybrid-results.json",
+    "dimensions": {
+      "policies": 10000,
+      "scenarios": 3,
+      "metrics": 25,
+      "compared_per_round": 750000
+    }
+  },
+  "historical_B_100k": {
+    "ledger": {
+      "path": "tools/research/issue95/approved/policy-batches.json",
+      "sha256": "f1bb5ad851e5bf929d4ad446139c8d3d48c834d5b1d1e2db1deafff5df2a3379"
+    },
+    "dimensions": {
+      "policies": 100000,
+      "scenarios": 100,
+      "metrics": 25,
+      "compared_per_round": 250000000
+    },
+    "rust_wall_seconds": [
+      44.55758100003004,
+      46.958516699960455,
+      44.915045800153166,
+      44.00220469990745,
+      45.79111179988831,
+      45.49373959982768
+    ],
+    "hybrid_wall_seconds": [
+      145.80109550012276,
+      150.0401430001948,
+      149.41508030006662,
+      146.88299529999495,
+      147.48149110004306,
+      147.52325089997612
+    ],
+    "reported_kernel_and_sync_seconds": 15.51,
+    "kernel_and_sync_binding": "unverified: raw per-round stage evidence for this quoted figure was unavailable",
+    "scope": "historical public summary"
+  },
+  "current_public_experiment": {
+    "fixture_command": "python -B -m tools.research.issue153.fixtures OUT",
+    "run_command": "python -B -m tools.research.issue153.measure run OUT CASE RUN",
+    "verify_command": "python -B -m tools.research.issue153.measure verify OUT CASE RUN",
+    "rounds_per_side": 6,
+    "independent_checked_per_round": {
+      "A_cells": 6264,
+      "B_metrics": 150,
+      "C_metrics": 20
+    },
+    "targeted_baseline": {
+      "passed": 44,
+      "skipped": 6
+    },
+    "reference_level": "independent hand calculation"
+  },
+  "reliability": {
+    "probe": {
+      "path": "tools/research/actuarial-series/reliability.py",
+      "sha256": "b8f25125497e08b77f43ab833a23492895be8a2eb207cb89df5f9a8eabf21c02"
+    },
+    "historical_142_ledger": {
+      "path": "tools/research/issue95/approved/cpu-workbooks.json",
+      "sha256": "040769f92ff1260abe1b014003d67bad00bf66f087fddb7e2245c20d24c1da1b"
+    },
+    "historical_142_per_cell": "unverified",
+    "starting_observations": {
+      "path": "tools/research/issue153/starting-probe.json",
+      "sha256": "f5feea13f9d047a8f6c0de3bbfcb23c950cdc94df0b4dc130e95f12f14c0a659"
+    }
+  },
+  "repository_text_hash_format": "SHA-256 of repository text with LF line endings"
+}
