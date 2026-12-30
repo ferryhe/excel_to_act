@@ -1,0 +1,10 @@
+01|n*q
+02|(n-death)*(1-lapse)
+03|cash/(1+rate)**(period-1)
+04|prem if period<=12 else 0
+05|round_excel(money,2)
+06|0 if n==0 else death/n
+07|min(cap,claim)
+08|prem-claim-expense
+09|n*(1-q)*lapse
+10|max(0,n-death)
