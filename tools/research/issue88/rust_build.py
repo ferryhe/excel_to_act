@@ -20,8 +20,8 @@ def generation_inputs(root):
     prepared = ['term-life-issue71.xlsx', 'trace.json', 'generated/bundle/input_layout.json']
     generators = [Path(__file__), HERE / 'rust_batch.rs', HERE.parent / 'issue71_cpu/design.py',
                   ROOT / 'tests/excel_parity_support.py', ENGINE.parent / 'step3/operators.py',
-                  *(ENGINE / name for name in ('rust_project.py', 'rust_runtime.rs', 'rust_Cargo.lock',
-                                               'exact_case_schedule.py'))]
+                  *(ENGINE / name for name in ('rust_project.py', 'rust_runtime.rs', 'modular_runtime.py',
+                                               'rust_Cargo.lock', 'exact_case_schedule.py'))]
     return {'prepared': {name: digest(root / name) for name in prepared},
             'generators': {path.relative_to(ROOT).as_posix(): digest(path) for path in generators}}
 
@@ -70,13 +70,11 @@ def source(root):
             raise ValueError('Rust power adapter expects the frozen present-value formula')
         return f'binary("/", {lower(cash)}, binary("^", {lower(rate)}, {lower(period)}))'
 
-    # Keep runtime helpers and extend only the numeric operator used by the positive rate vectors.
-    template = (ENGINE / 'rust_runtime.rs').read_text(encoding='utf-8')
+    template = rust_project._value_runtime((ENGINE / 'rust_runtime.rs').read_text(encoding='utf-8'))
     entry = 'fn execute() -> Result<(), String> {'
-    division = '"/" => finite(left / right),'
-    if template.count(entry) != 1 or template.count(division) != 1:
+    if template.count(entry) != 1:
         raise ValueError('The #59 runtime changed. Check the research adapter.')
-    runtime = template.split(entry)[0].replace(division, division + '\n        "^" => finite(left.powf(right)),')
+    runtime = template.split(entry)[0]
     selectors = ', '.join(map(rust_project._string, sorted(TARGETS)))
     inputs = ', '.join(map(rust_project._string, keys))
     outputs = ', '.join(read(bindings[layout['target_bindings'][name], ()]) for name in sorted(TARGETS))

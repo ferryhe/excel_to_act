@@ -607,8 +607,9 @@ class FormulaEvaluator:
             value = self._evaluate(node[2], sheet, owner, aggregate_operand=aggregate_operand,
                                    match_vector=match_vector, array_formula=array_formula)
             if isinstance(value, list) or isinstance(value, CellRange) and not value.single:
-                return [[_unary(node[1], item, aggregate_operand) for item in row] for row in self._matrix(value)]
-            return _unary(node[1], self._scalar(value), aggregate_operand)
+                return [[_unary(node[1], item, aggregate_operand, self.legacy_calculation) for item in row]
+                        for row in self._matrix(value)]
+            return _unary(node[1], self._scalar(value), aggregate_operand, self.legacy_calculation)
         if kind == "binary":
             left = self._evaluate(node[2], sheet, owner, aggregate_operand=aggregate_operand,
                                   match_vector=match_vector, array_formula=array_formula)
@@ -620,14 +621,14 @@ class FormulaEvaluator:
     def _aggregate_arguments(self, args: list[Any], sheet: str, owner: str, name: str) -> list[Any]:
         return [self._evaluate(arg, sheet, owner, aggregate_operand=name) for arg in args]
 
-    def _aggregate_branch_value(self, value: Any) -> Any:
+    def _aggregate_branch_value(self, value: Any, *, preserve_blank=False) -> Any:
         if isinstance(value, CellRange) and value.single:
             item = self._scalar(value)
         elif isinstance(value, list) and len(value) == 1 and isinstance(value[0], list) and len(value[0]) == 1:
             item = value[0][0]
         else:
             return value
-        return 0 if item is None else item
+        return 0 if item is None and not preserve_blank else item
 
     def _record_branch(self, owner, name, args, selected, **detail):
         record = {"formula_cell": owner, "function": name, "selected_argument": selected, **detail}
@@ -856,14 +857,17 @@ class FormulaEvaluator:
 
                 array = is_singleton_matrix(value)
             collapse = (aggregate_operand or criteria_operand == "COUNT") and not match_vector
+            preserve_blank = aggregate_operand == "SUMPRODUCT" and not self.legacy_calculation
             if array:
                 tested = value[0][0]
             elif collapse:
-                tested = self._aggregate_branch_value(value)
+                tested = self._aggregate_branch_value(value, preserve_blank=preserve_blank)
             else:
                 tested = self._scalar(value) if isinstance(value, CellRange) and value.single else value
+            from excel_to_act.steps.step4.modular_runtime import caught_error
+
             caught = tested.code if isinstance(tested, ExcelError) else None
-            failed = caught is not None and (name == "IFERROR" or caught == "#N/A")
+            failed = caught_error(name, tested, ExcelError)
             self._record_branch(owner, name, args, 2 if failed else 1, caught_error=caught)
             if failed:
                 value = self._evaluate(args[1], sheet, owner, aggregate_operand=aggregate_operand,
@@ -871,7 +875,7 @@ class FormulaEvaluator:
                 if lookup_column:
                     return self._scalar(value)
                 if collapse:
-                    return self._aggregate_branch_value(value)
+                    return self._aggregate_branch_value(value, preserve_blank=preserve_blank)
             elif collapse or lookup_column:
                 return tested
             if match_vector and isinstance(value, CellRange) and value.single:
@@ -898,6 +902,11 @@ class FormulaEvaluator:
             return all(truth) if name == "AND" else any(truth)
         if name in {"SUM", "MIN", "MAX", "AVERAGE"}:
             values = self._aggregate_arguments(args, sheet, owner, name)
+            if name == "SUM" and not self.legacy_calculation:
+                from excel_to_act.steps.step4.modular_runtime import sum_values
+
+                return sum_values(((isinstance(value, (CellRange, list)), self._flatten(value)) for value in values),
+                                  ExcelError)
             numbers: list[float] = []
             direct_error = None
             reference_error = None
@@ -938,8 +947,10 @@ class FormulaEvaluator:
                 raise CalculationBlocked(f"invalid active {name} argument count at {owner}")
             values = self._aggregate_arguments(args, sheet, owner, name)
             arrays = [self._matrix(value) for value in values]
-            if not self.legacy_calculation and (product := reference_sumproduct(name, args)):
-                _, pairs = product
+            if not self.legacy_calculation:
+                product = reference_sumproduct(name, args)
+                shapes = [(len(array), len(array[0]) if array else 0) for array in arrays]
+                pairs = product[1] if product else (math.prod(shapes[0]) if len(set(shapes)) == 1 else None)
                 vectors = [[item for row in array for item in row] for array in arrays]
                 return reference_sumproduct_values(pairs, vectors, ExcelError)
             if not arrays:
@@ -1313,7 +1324,7 @@ def _excel_compare(left: Any, right: Any) -> int:
 
 
 def _binary(operator: str, left: Any, right: Any, *, aggregate_operand: bool = False, epoch=None,
-            legacy_concat=False) -> Any:
+            legacy_concat=False, legacy_coercion=False) -> Any:
     if epoch is not None and (
             (isinstance(left, str) and _ISO_DATE_PREFIX.match(left))
             or (isinstance(right, str) and _ISO_DATE_PREFIX.match(right))):
@@ -1321,6 +1332,10 @@ def _binary(operator: str, left: Any, right: Any, *, aggregate_operand: bool = F
 
         left = iso_date_serial(left, epoch) if isinstance(left, str) else left
         right = iso_date_serial(right, epoch) if isinstance(right, str) else right
+    if not legacy_coercion:
+        from excel_to_act.steps.step4.modular_runtime import binary_values
+
+        return binary_values(operator, left, right, error_type=ExcelError)
     if aggregate_operand and operator in {"+", "-", "*", "/", "^"}:
         left, right = _numeric_text_value(left), _numeric_text_value(right)
     if isinstance(left, ExcelError):
@@ -1358,7 +1373,13 @@ def _binary(operator: str, left: Any, right: Any, *, aggregate_operand: bool = F
     raise CalculationBlocked(f"unsupported operator {operator!r}")
 
 
-def _unary(operator, value, aggregate_operand):
+def _unary(operator, value, aggregate_operand, legacy_calculation=False):
+    if not legacy_calculation:
+        from excel_to_act.steps.step4.modular_runtime import unary_value
+
+        if aggregate_operand and aggregate_operand != "SUMPRODUCT" and value is None:
+            value = 0
+        return unary_value(operator, value, error_type=ExcelError)
     if isinstance(value, ExcelError):
         return value
     if aggregate_operand:
@@ -1383,12 +1404,14 @@ def _array_binary(operator: str, left: Any, right: Any, evaluator: FormulaEvalua
     legacy_concat = operator == "&" and evaluator.legacy_calculation
     if not left_multi and not right_multi and not array_comparison:
         return _binary(operator, evaluator._scalar(left), evaluator._scalar(right),
-                       aggregate_operand=bool(aggregate_operand), epoch=epoch, legacy_concat=legacy_concat)
+                       aggregate_operand=bool(aggregate_operand), epoch=epoch, legacy_concat=legacy_concat,
+                       legacy_coercion=evaluator.legacy_calculation)
 
     from excel_to_act.steps.step4.modular_runtime import array_binary_values, array_compare
 
     apply = (partial(array_compare, error_type=ExcelError, epoch=evaluator.workbook.epoch) if array_comparison
-             else partial(_binary, aggregate_operand=bool(aggregate_operand), epoch=epoch, legacy_concat=legacy_concat))
+             else partial(_binary, aggregate_operand=bool(aggregate_operand), epoch=epoch, legacy_concat=legacy_concat,
+                          legacy_coercion=evaluator.legacy_calculation))
     if not left_multi and not right_multi:
         return apply(operator, evaluator._scalar(left), evaluator._scalar(right))
     return array_binary_values(operator, evaluator._matrix(left), evaluator._matrix(right), apply, ExcelError)

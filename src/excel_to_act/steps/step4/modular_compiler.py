@@ -2825,7 +2825,10 @@ def _emit_node(
     if kind == "unary":
         expression = emit(node[2], aggregate_operand=aggregate_operand, match_vector=match_vector)
         helper = "aggregate_unary" if aggregate_operand else "unary"
-        return f"runtime.{helper}({node[1]!r}, lambda: {expression})"
+        options = ", legacy_coercion=True" if legacy_calculation and not aggregate_operand else ""
+        if not legacy_calculation and aggregate_operand == "SUMPRODUCT":
+            options = ", preserve_blank=True"
+        return f"runtime.{helper}({node[1]!r}, lambda: {expression}{options})"
     if kind == "binary":
         left = emit(node[2], aggregate_operand=aggregate_operand, match_vector=match_vector)
         right = emit(node[3], aggregate_operand=aggregate_operand, match_vector=match_vector)
@@ -2839,6 +2842,8 @@ def _emit_node(
                 options += ", compare_singletons=True"
         if legacy_calculation and node[1] == "&":
             options += ", legacy_concat=True"
+        if legacy_calculation and not aggregate_operand:
+            options += ", legacy_coercion=True"
         return f"runtime.{helper}({node[1]!r}, lambda: {left}, lambda: {right}{options})"
     if kind == "call":
         name = str(node[1]).upper()
@@ -2976,6 +2981,10 @@ def _emit_node(
         elif (error_handler and (aggregate_operand or criteria_operand == "COUNT" or lookup_column)
               or aggregate_operand and name == "TRANSPOSE"):
             call_args += ", aggregate_operand=True"
+            if error_handler and not legacy_calculation and aggregate_operand == "SUMPRODUCT":
+                call_args += ", preserve_blank=True"
+        if legacy_calculation and name in {"SUM", "SUMPRODUCT"}:
+            call_args += ", legacy=True"
         return f"runtime.{helper}({call_args})"
     raise CalculationBlocked(f"formula node is not supported at {owner}: {kind}")
 

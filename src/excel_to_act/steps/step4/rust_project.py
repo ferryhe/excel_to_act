@@ -17,8 +17,8 @@ from excel_to_act.steps import conversion_workflow as workflow
 from excel_to_act.steps.step3.calculation import ExcelError
 from excel_to_act.steps.step3.operators import (
     ARITHMETIC_BINARY, COMPARISONS, DATE_FUNCTIONS, FINITE_BINARY, FINITE_UNARY, RUST_TEXT_FUNCTIONS,
-    array_offset_error_handler, finite_scalar_call,
-    materializes_scalar_formula, reference_sum, rust_geometry_form, rust_range_call, sumproduct_rectangles,
+    array_offset_error_handler, finite_scalar_call, finite_sumproduct,
+    materializes_scalar_formula, reference_sum, rust_geometry_form, rust_range_call,
 )
 from excel_to_act.steps.step4.exact_case_schedule import checked_cell_order, grouped_cell_order as _step_order
 from excel_to_act.steps.step4.exact_case_schedule import range_cells, scalar_bindings, scheduled_cells
@@ -33,6 +33,107 @@ _INLINE_RANGE_LIMIT = 16
 def _string(value):
     return '"' + ''.join(f'\\u{{{ord(char):x}}}' if not char.isprintable() else
                          '\\' + char if char in '\\"' else char for char in value) + '"'
+
+
+def _value_runtime(template):
+    patterns = dict(blank='Blank', number='Number(value)', text='Text(value)', logical='Boolean(value)', error='Error(code)')
+
+    def arms(actions, emit, *, bindings=True):
+        return '\n        '.join(('#[cfg(/* text */ any())]\n        ' if kind == 'text' else '')
+                                 + f'{patterns[kind] if bindings else patterns[kind].replace("(value)", "(_)")} '
+                                   f'=> {emit(kind, action)},' for kind, action in actions.items())
+
+    numeric = dict(zero='Ok(0.0)', number='Ok(value)', logical='Ok(u8::from(value) as f64)',
+                   numeric_text='criterion_number(&value).ok_or(Error("#VALUE!"))', error='Err(Error(code))')
+    aggregate = dict(number='Ok(value)', ignore='Ok(0.0)', logical=numeric['logical'],
+                     numeric_text=numeric['numeric_text'], error=numeric['error'])
+    direct, referenced = (arms(actions, lambda k, a: aggregate[a]) for actions in runtime.SUM_ACTIONS)
+    range_sum = dict(ignore='()', number='total += value', error='return Error(code)')
+    sum_errors = ' '.join(f'if let Some(error) = errors[{int(origin)}] {{ return Error(error); }}'
+                          for origin in runtime.SUM_ERROR_ORDER)
+    helpers = f'''const VALUE_FORMAT_BLANK: &str = {_string(runtime.FORMAT_BLANK)};
+const VALUE_FORMAT_LOGICAL: &[&str] = &[{', '.join(map(_string, runtime.FORMAT_LOGICAL))}];
+const VALUE_TEXT_PRECISION: usize = {runtime.TEXT_PRECISION};
+const VALUE_TEXT_FIXED_LIMIT: i32 = {runtime.TEXT_FIXED_LIMIT};
+
+#[allow(unused_variables)]
+fn operator_number(value: Value) -> Result<f64, Value> {{
+    match value {{
+        {arms(runtime.NUMBER_ACTIONS, lambda k, a: numeric[a])}
+    }}
+}}
+
+#[allow(unused_variables)]
+fn sum_arguments(values: &[(bool, Vec<Value>)]) -> Value {{
+    let mut total = 0.0;
+    let mut errors = [None, None];
+    for (reference, items) in values {{
+        for value in items {{
+            let result = if *reference {{ match slot_value!(*value) {{
+                {referenced}
+            }} }} else {{ match slot_value!(*value) {{
+                {direct}
+            }} }};
+            match result {{
+                Ok(number) => total += number,
+                Err(Error(code)) => {{ errors[usize::from(*reference)].get_or_insert(code); break; }},
+                Err(_) => unreachable!(),
+            }}
+        }}
+    }}
+    {sum_errors}
+    finite(total)
+}}
+'''
+    order = {-1: 'Ordering::Less', 0: 'Ordering::Equal', 1: 'Ordering::Greater'}
+    primitives = dict(add='left + right', subtract='left - right', multiply='left * right',
+                      divide='left / right', power='left.powf(right)')
+    binary = [f'{_string(symbol)} if right == 0.0 => Error({_string(code)}),'
+              for symbol, code in runtime.ZERO_DIVISOR_ERROR.items()]
+    power = next(symbol for symbol, primitive in runtime.NUMERIC_BINARY.items() if primitive == 'power')
+    binary.extend(f'{_string(power)} if left == 0.0 && right {test} 0.0 => Error({_string(code)}),'
+                  for test, code in zip(('<', '=='), runtime.POWER_ZERO_ERROR, strict=True))
+    binary.extend(f'{_string(symbol)} => finite({primitives[primitive]}),'
+                  for symbol, primitive in runtime.NUMERIC_BINARY.items())
+    blank = runtime.COMPARISON_BLANK
+    product = dict(
+        singleton='for &values in ranges { match values { [Blank] => return Error("#VALUE!"), '
+                  '[Error(code)] => return Error(code), _ => () } }',
+        reference='if let Some(Error(code)) = ranges.iter().flat_map(|values| values.iter())'
+                  '.find(|value| matches!(value, Error(_))) { return Error(code); }',
+        shape='let Some(size) = size else { return Error("#VALUE!"); };',
+    )
+    operands = ('left', 'right')
+    unary = dict(negative='-value', percent='value / 100.0')
+    settings = {
+        'VALUE_HELPERS': helpers,
+        'PRODUCT_ERRORS': '\n    '.join(product[scan] for scan in runtime.PRODUCT_ERROR_ORDER),
+        'CONDITION_TEXT': '\n        '.join(f'if text.eq_ignore_ascii_case({_string(word)}) {{ return Ok({str(test).lower()}); }}'
+                                           for word, test in runtime.CONDITION_TEXT.items()),
+        'COMPARISON_RANK': arms(runtime.COMPARISON_RANK, lambda k, a: str(a), bindings=False),
+        'COMPARISON_BLANK': (
+            f'(Blank, Number(b)) => {float(blank["number"])}_f64.partial_cmp(b).unwrap(),\n'
+            f'        (Blank, Boolean(b)) => {str(blank["logical"]).lower()}.cmp(b),\n'
+            '        #[cfg(/* text */ any())]\n'
+            f'        (Blank, Text(b)) => compare_text(op, {_string(blank["text"])}, b),'),
+        'COMPARE_ORDERS': '\n        '.join(f'{_string(symbol)} => matches!(order, {" | ".join(order[x] for x in accepted)}),'
+                                           for symbol, accepted in runtime.COMPARE_ORDERS.items()),
+        'UNARY_IDENTITY': ' '.join(f'if op == {_string(symbol)} {{ return value; }}'
+                                   for symbol, rule in runtime.UNARY_RULES.items() if rule == 'identity'),
+        'UNARY_NUMERIC': '\n        '.join(f'{_string(symbol)} => Number({unary[rule]}),'
+                                           for symbol, rule in runtime.UNARY_RULES.items() if rule in unary),
+        'NUMERIC_OPERANDS': '\n    '.join(f'let {name} = match operator_number({name}) '
+                                          '{ Ok(value) => value, Err(error) => return error };'
+                                          for pos in runtime.OPERAND_ORDER for name in (operands[pos],)),
+        'OPERAND_ERRORS': '\n    '.join(f'if matches!({name}, Error(_)) {{ return {name}; }}'
+                                         for pos in runtime.OPERAND_ORDER for name in (operands[pos],)),
+        'NUMERIC_BINARY': '\n        '.join(binary),
+        'SUM_REFERENCE': arms(runtime.SUM_ACTIONS[True], lambda k, a: range_sum[a]).replace(
+            'Boolean(value)', 'Boolean(_)').replace('Text(value)', 'Text(_)'),
+    }
+    for name, source in settings.items():
+        template = template.replace(f'// @{name}@', source)
+    return template
 
 
 @lru_cache(maxsize=4)
@@ -135,6 +236,54 @@ def _dynamic_reference(node):
     return node[0] == 'range' or node[:2] == ('call', 'OFFSET')
 
 
+def _literal_selector(node):
+    if node[0] == 'literal':
+        return node[1]
+    if node[0] == 'unary' and node[1] in {'+', '-'}:
+        value = _literal_selector(node[2])
+        if type(value) in (int, float):
+            return -value if node[1] == '-' else value
+
+
+def _check_aggregate_value(node, *, sum_argument=False):
+    kind, value = node[:2]
+    if kind == 'reference' and (sum_argument or value.single):
+        return
+    if kind in {'reference', 'columns', 'range', 'array'}:
+        raise ValueError(f'Rust scalar aggregate argument cannot lower this {kind} shape')
+    if kind in {'binary', 'unary'}:
+        for child in node[2:]:
+            _check_aggregate_value(child)
+    if kind != 'call':
+        return
+    name, operands = value.removeprefix('_XLFN.'), node[2]
+    if name == 'IF' or name in runtime.ERROR_HANDLING:
+        for i, child in enumerate(operands):
+            _check_aggregate_value(child, sum_argument=sum_argument and name == 'IF' and i > 0)
+    elif name == 'INDEX' and rust_range_call(name, operands):
+        rows = operands[0][1]
+        for selector in operands[1:]:
+            _check_aggregate_value(selector)
+        # An unknown selector can be zero and select its entire axis.
+        positions = list(map(_literal_selector, operands[1:]))
+        if any(isinstance(position, ExcelError) for position in positions):
+            return
+        selection = runtime.index_window((len(rows), len(rows[0])), positions[0], positions[1:])
+        if not isinstance(selection, runtime.ExcelError) and (selection[1] != (1, 1) or selection[2]):
+            raise ValueError('Rust aggregate requires a scalar INDEX selection')
+    elif name == 'OFFSET':
+        raise ValueError('Rust scalar aggregate argument cannot lower an OFFSET reference')
+
+
+def check_aggregate_arguments(name, operands):
+    """Check the shapes the finite aggregate emitter can pass without scalarizing a range."""
+    if name == 'SUM' and rust_range_call(name, operands):
+        return
+    for operand in operands:
+        if operand[0] != 'reference':
+            _check_aggregate_value(operand, sum_argument=name == 'SUM')
+
+
 def _geometry(node, emit, locate):
     if node[0] == 'reference' and rust_geometry_form(node):
         ref = node[1]
@@ -186,10 +335,19 @@ def _matrix(node, read, emit, locate, features):
 
 
 def _expression(node, read, name, features=None, *, epoch=None, text_version=1, owner='"formula"',
-                count_cells=None, locate=str, matrix=False, batch_reads=False, lookup_column=False):
+                count_cells=None, locate=str, matrix=False, batch_reads=False, lookup_column=False,
+                sum_argument=False):
     kind, *args = node
     emit = partial(_expression, read=read, name=name, features=features, epoch=epoch, text_version=text_version,
                    owner=owner, count_cells=count_cells, locate=locate, batch_reads=batch_reads)
+    if sum_argument and node[:2] != ('call', 'IF'):
+        if kind == 'reference':
+            return '(true, vec![' + ', '.join(map(read, range_cells(args[0], vector_only=False))) + '])'
+        if kind == 'name':
+            if features is not None:
+                features.add('array')
+            return f'(true, {name(args[0], matrix=True)}.values)'
+        return f'(false, vec![{emit(node)}])'
     if lookup_column and node[:2] != ('call', 'IF'):
         reference = kind == 'name' or kind == 'reference' and args[0].single
         return f'({emit(node)}, {str(reference).lower()})'
@@ -208,7 +366,7 @@ def _expression(node, read, name, features=None, *, epoch=None, text_version=1, 
                 '|coordinate| load_coordinate(&values, coordinate))?')
     if kind == 'unary' and args[0] in FINITE_UNARY:
         return f'unary({_string(args[0])}, {emit(args[1])})'
-    if kind == 'binary' and args[0] in FINITE_BINARY:
+    if kind == 'binary' and (args[0] in FINITE_BINARY or args[0] in runtime.NUMERIC_BINARY):
         op, left, right = args
         operands = f'{emit(left)}, {emit(right)}'
         if op == '&':
@@ -218,10 +376,12 @@ def _expression(node, read, name, features=None, *, epoch=None, text_version=1, 
         helper = 'comparison' if op in COMPARISONS else 'binary'
         return f'{helper}({_string(op)}, {operands})'
     if kind == 'call' and args[0] == 'SUMPRODUCT':
-        refs, size = sumproduct_rectangles(args[1], require_matching=False)
+        size = finite_sumproduct(args[1])
+        check_aggregate_arguments(args[0], args[1])
         if features is not None:
             features.add('sumproduct')
-        rectangles = ['&[' + ', '.join(map(read, range_cells(ref, vector_only=False))) + ']' for ref in refs]
+        rectangles = ['&[' + (', '.join(map(read, range_cells(arg[1], vector_only=False)))
+                               if arg[0] == 'reference' else emit(arg)) + ']' for arg in args[1]]
         count = 'None' if size is None else f'Some({size})'
         return f'reference_sumproduct({count}, &[{", ".join(rectangles)}])'
     if kind == 'call' and rust_range_call(*args[:2]):
@@ -303,21 +463,28 @@ def _expression(node, read, name, features=None, *, epoch=None, text_version=1, 
             left, right = map(emit, children)
             return f'binary("MOD", {left}, {right})'
         if ref := reference_sum(op, children):
-            return 'sum(&[' + ', '.join(map(read, range_cells(ref))) + '])'
+            return 'sum(&[' + ', '.join(map(read, range_cells(ref, vector_only=False))) + '])'
+        if op == 'SUM':
+            check_aggregate_arguments(op, children)
+            terms = ', '.join(emit(arg, sum_argument=True) for arg in children)
+            return f'sum_arguments(&[{terms}])'
         if matrix and array_offset_error_handler(op, children):
             source, replacement = (_matrix(child, read, emit, locate, features) for child in children)
-            only_na = 'true' if op == 'IFNA' else 'false'
-            return f'array_error_handler({source}, || Ok({replacement}), {only_na})?'
+            code = runtime.ERROR_HANDLING[op]
+            wanted = 'None' if code is None else f'Some({_string(code)})'
+            return f'array_error_handler({source}, || Ok({replacement}), {wanted})?'
         if op == 'IF':
             first = emit(children[0])
             branch = (partial(_matrix, read=read, emit=emit, locate=locate, features=features) if matrix
-                      else partial(emit, lookup_column=True) if lookup_column else emit)
+                      else partial(emit, lookup_column=lookup_column, sum_argument=sum_argument))
             yes = branch(children[1])
             no = branch(children[2] if len(children) == 3 else ('literal', False))
-            error = 'Matrix::new((1, 1), vec![e])' if matrix else '(e, false)' if lookup_column else 'e'
+            error = ('Matrix::new((1, 1), vec![e])' if matrix else '(e, false)' if lookup_column
+                     else '(false, vec![e])' if sum_argument else 'e')
             return f'match truth({first}) {{ Ok(true) => {yes}, Ok(false) => {no}, Err(e) => {error} }}'
         first, second = map(emit, children)
-        error = 'Error(_)' if op == 'IFERROR' else 'Error("#N/A")'
+        code = runtime.ERROR_HANDLING[op]
+        error = 'Error(_)' if code is None else f'Error({_string(code)})'
         return f'match {first} {{ {error} => {second}, value => value }}'
     detail = args[0] if kind in ('call', 'binary', 'unary') else kind
     raise ValueError(f'unsupported Rust operation {detail}; inspect this calculation in the execution plan')
@@ -449,6 +616,7 @@ def _grouped_source(steps, cells, raw, targets, programs, expression, source_lit
         lines.append('    #[inline(never)]')
     lines.extend([
         '    fn load(values: &[Option<Value>], index: usize) -> Result<Value, String> {',
+        '        trace_access("read", ADDRESSES[index]);',
         '        slot_value!(values[index]).map_or_else(|| missing(ADDRESSES[index]), Ok)',
         '    }',
     ])
@@ -516,6 +684,7 @@ def _grouped_source(steps, cells, raw, targets, programs, expression, source_lit
                     destination = index(run)
                     reads = iter(zip(*(operands[a] for a in run), strict=True))
                     anchor = run[0]
+                    lines.append(f'{inner}trace_access("eval", ADDRESSES[{destination}]);')
                     body = expression(by_address[anchor], lambda _: f'load(&values, {index(next(reads))})?',
                                       lambda _: index(next(reads)), f'ADDRESSES[{destination}]', batch_reads)
                     if anchor in arrays:
@@ -701,12 +870,13 @@ def _case_source(plan, layout, case, programs, number, *, report=None, features=
             if address in slots:
                 return f'read(&values, {slots[address]}, {_string(address)})?'
             if address in raw:
-                return source_literal(*raw[address])
+                return f'{{ trace_access("read", {_string(address)}); {source_literal(*raw[address])} }}'
             if address in structural_blanks:
-                return 'Blank'
+                return f'{{ trace_access("read", {_string(address)}); Blank }}'
             return f'missing({_string(address)})?'
 
-        bodies = [f'    values.push({expression(cell, read)});' for cell in cells]
+        bodies = [f'    trace_access("eval", {_string(cell["address"])});\n    values.push({expression(cell, read)});'
+                  for cell in cells]
         grouped = bool({'geometry', 'lookup'} & case_features) or {'batch_ranges', 'text'} <= case_features
         if not grouped:
             reason = 'legacy scalar schedule' if steps is None else (
@@ -744,7 +914,8 @@ def write_project(project, plan, layout, cases, programs):
     (project / 'requests').mkdir()
     (project / 'Cargo.toml').write_text(
         '[package]\nname = "excel-to-act-model"\nversion = "0.1.0"\nedition = "2021"\n\n'
-        '[dependencies]\nserde_json = { version = "=1.0.145", features = ["raw_value"] }\n',
+        '[features]\ntrace-reads = []\n\n[dependencies]\n'
+        'serde_json = { version = "=1.0.145", features = ["raw_value"] }\n',
         encoding='utf-8', newline='\n')
     lock = Path(__file__).with_name('rust_Cargo.lock').read_text(encoding='utf-8')
     (project / 'Cargo.lock').write_text(lock, encoding='utf-8', newline='\n')
@@ -760,7 +931,7 @@ def write_project(project, plan, layout, cases, programs):
                 *dispatch, '    Err("Request values do not match an approved frozen case.".into())', '}']
     if 'geometry' in features:
         features.add('array')
-    if 'array' in features:
+    if 'array' in features or 'text' in features:
         features.add('numeric_text')
     template = Path(__file__).with_name('rust_runtime.rs').read_text(encoding='utf-8')
     unicode = 'unicode_data' in features
@@ -772,7 +943,7 @@ def write_project(project, plan, layout, cases, programs):
     if 'criteria' in features:
         errors = ', '.join(map(_string, runtime._CRITERION_ERRORS))
         template += f'const CRITERION_ERRORS: &[&str] = &[{errors}];\n'
-    template = template.replace('/* text */ any()', 'all()' if 'text' in features else 'any()')
+    template = _value_runtime(template).replace('/* text */ any()', 'all()' if 'text' in features else 'any()')
     (project / 'src/main.rs').write_text(template + '\n'.join(sources) + '\n',
                                          encoding='utf-8', newline='\n')
     return {path.relative_to(project).as_posix(): workflow.hash_file(path)

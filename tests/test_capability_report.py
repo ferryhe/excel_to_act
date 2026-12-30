@@ -68,7 +68,7 @@ def test_scans_all_branches_and_keeps_denominators_separate(book, monkeypatch):
     gaps = {(row["backend"], row["code"], row["operation"]): row for row in report["gaps"]}
     assert gaps["python_modular", "unsupported_operation", "MORE"]["examples"] == ["Model!D1"]
     assert capability_report(book, targets=["Model!D2"])["backends"]["rust_generic"]["selected_targets"]["supported"] == 1
-    assert gaps["rust_generic", "unsupported_shape", "SUM"]["examples"] == ["Model!D12"]
+    assert gaps["cuda_hybrid_cpu", "unsupported_shape", "SUM"]["examples"] == ["Model!D12"]
     assert gaps["all", "external_reference", "reference"]["examples"] == ["Model!D6"]
     assert gaps["all", "missing_input", "reference"]["examples"] == ["Model!D5"]
     assert gaps["all", "parse_error", "formula"]["examples"] == ["Model!D7"]
@@ -121,11 +121,10 @@ def test_capability_report_uses_cuda_sumproduct_geometry_and_read_limit(tmp_path
     assert report['backends']['cuda_device']['selected_targets'] == {'supported': 3, 'unverified': 0, 'unsupported': 3}
     assert report['backends']['rust_generic']['selected_targets']['supported'] == 6
     ruby = report['backends']['ruby']
-    assert ruby['selected_targets'] == {'supported': 5, 'unverified': 0, 'unsupported': 1}
+    assert ruby['selected_targets'] == {'supported': 6, 'unverified': 0, 'unsupported': 0}
     assert ruby['code_generation'] == 'not_attempted'
     assert ruby['reconciliation'] == 'unverified'
-    assert any(gap['backend'] == 'ruby' and gap['code'] == 'unsupported_shape'
-               and gap['examples'] == ['Sheet!D2'] for gap in report['gaps'])
+    assert not any(gap['backend'] == 'ruby' and gap['code'] == 'unsupported_shape' for gap in report['gaps'])
     gaps = [row for row in report['gaps'] if row['backend'] == 'cuda_device']
     assert any('equally shaped' in gap['reason'] for gap in gaps)
     assert any('one to eight' in gap['reason'] for gap in gaps)
@@ -206,13 +205,13 @@ def test_rust_capabilities_distinguish_computed_text_modes(tmp_path, formula, st
 
 
 @pytest.mark.parametrize(('formula', 'python_status', 'rust_status'), [
-    ('=YEAR("45292"+0)', 'unsupported', 'unsupported'),
-    ('=COUNT("7"+0)', 'unsupported', 'unsupported'),
-    ('=YEAR(C2)', 'unsupported', 'unsupported'),
-    ('=COUNT(C3)', 'unsupported', 'unsupported'),
-    ('=YEAR(C4)', 'unsupported', 'unsupported'),
-    ('=COUNT(IF("TrUe",C1*1,0))', 'unsupported', 'unsupported'),
-    ('=MATCH(("6"&"0")+0,A1:A2,0)', 'unsupported', 'unsupported'),
+    ('=YEAR("45292"+0)', 'supported', 'supported'),
+    ('=COUNT("7"+0)', 'supported', 'supported'),
+    ('=YEAR(C2)', 'supported', 'supported'),
+    ('=COUNT(C3)', 'supported', 'supported'),
+    ('=YEAR(C4)', 'supported', 'supported'),
+    ('=COUNT(IF("TrUe",C1*1,0))', 'supported', 'supported'),
+    ('=MATCH(("6"&"0")+0,A1:A2,0)', 'supported', 'supported'),
     ('=YEAR("2024-01-15"+0)', 'supported', 'unsupported'),
     ('=COUNT(7+0)+YEAR(45292+0)', 'supported', 'supported'),
     ('=COUNT("7")+YEAR("45292")', 'supported', 'supported'),
@@ -220,7 +219,7 @@ def test_rust_capabilities_distinguish_computed_text_modes(tmp_path, formula, st
     ('=COUNT(IF("FaLsE",C1*1,0))', 'supported', 'supported'),
     ('=YEAR(IFERROR(45292,"45292"+0))', 'supported', 'supported'),
     ('=YEAR(IFNA(#DIV/0!,"45292"+0))', 'supported', 'supported'),
-    ('=COUNT(IFERROR(#VALUE!,"7"+0))', 'unsupported', 'unsupported'),
+    ('=COUNT(IFERROR(#VALUE!,"7"+0))', 'supported', 'supported'),
     ('=COUNT(C5)+YEAR(C5)', 'supported', 'supported'),
     ('=YEAR(C6)', 'unverified', 'unverified'),
     ('="7"+0', 'supported', 'supported'),
@@ -283,8 +282,8 @@ def test_arithmetic_text_limits_in_sparsely_consumed_ranges(tmp_path, formula, l
     path = tmp_path / 'sparse-ranges.xlsx'
     wb = Workbook()
     ws = wb.active
-    ws['A1'], ws['A2'], ws['A3'] = '=B1+0', 7, '=4+1'
-    ws['B1'], ws['A1048576'], ws['C1'] = '7', '=B1+0', formula
+    ws['A1'], ws['A2'], ws['A3'] = '=B1*1', 7, '=4+1'
+    ws['B1'], ws['A1048576'], ws['C1'] = '2024-01-15', '=B1*1', formula
     wb.save(path)
     wb.close()
 
@@ -483,7 +482,7 @@ def test_selector_power_checks_finite_domain_and_preserves_guards(tmp_path):
             assert report["backends"][backend]["selected_targets"][status] == 1, (address, backend)
             assert (backend in report["recommendation"]["candidates"]) == (status == "supported")
         assert report["backends"]["python_modular"]["selected_targets"]["supported"] == 1
-        assert report["backends"]["rust_generic"]["selected_targets"]["unsupported"] == 1
+        assert report["backends"]["rust_generic"]["selected_targets"]["supported"] == 1
     gaps = {(row["backend"], row["code"]): row for row in report["gaps"] if row["operation"] == "^"}
     for backend in ("python_selector", "rust_selector"):
         assert set(gaps[backend, "power_domain"]["examples"]) == {"Model!B1", "Model!B6", "Model!B11"}
@@ -685,11 +684,11 @@ def test_reference_sum_and_lazy_forms_match_the_finite_emitters(tmp_path):
     assert _expression(program("C3"), str, str).startswith("match truth(")
 
     matrix = capability_report(path, targets=["Sheet!C2"])["backends"]
-    for backend, emitter in (("rust_generic", lambda node: _expression(node, str, str)),
-                             ("cuda_hybrid_cpu", lambda node: _cpu_expression(node, str))):
-        assert matrix[backend]["selected_targets"]["unsupported"] == 1
-        with pytest.raises(ValueError, match="one-dimensional SUM range"):
-            emitter(program("C2"))
+    assert matrix["rust_generic"]["selected_targets"]["supported"] == 1
+    assert _expression(program("C2"), str, str) == "sum(&[sheet!A1, sheet!B1, sheet!A2, sheet!B2])"
+    assert matrix["cuda_hybrid_cpu"]["selected_targets"]["unsupported"] == 1
+    with pytest.raises(ValueError, match="one-dimensional SUM range"):
+        _cpu_expression(program("C2"), str)
     wb.close()
 
 

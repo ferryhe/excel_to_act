@@ -18,13 +18,6 @@ impl Matrix {
 }
 
 fn array_binary(operator: &str, left: Matrix, right: Matrix) -> Matrix {
-    fn operand(value: Value) -> Value {
-        #[cfg(/* text */ any())]
-        if let Text(text) = &value {
-            return grouped_decimal_text(text).map_or(Error("#VALUE!"), Number);
-        }
-        value
-    }
     let height = left.shape.0.max(right.shape.0);
     let width = left.shape.1.max(right.shape.1);
     let compare = matches!(operator, "=" | "<>" | "<" | "<=" | ">" | ">=");
@@ -37,7 +30,7 @@ fn array_binary(operator: &str, left: Matrix, right: Matrix) -> Matrix {
             } else {
                 let (a, b) = (left.broadcast(row, col), right.broadcast(row, col));
                 values.push(if compare { comparison(operator, a, b) }
-                            else { binary(operator, operand(a), operand(b)) });
+                            else { binary(operator, a, b) });
             }
         }
     }
@@ -55,9 +48,9 @@ fn spill(matrix: Matrix, shape: (usize, usize)) -> Vec<Value> {
     values
 }
 
-fn array_error_handler(mut matrix: Matrix, fallback: impl FnOnce() -> Result<Matrix, String>, only_na: bool)
+fn array_error_handler(mut matrix: Matrix, fallback: impl FnOnce() -> Result<Matrix, String>, error: Option<&str>)
     -> Result<Matrix, String> {
-    let catches = |value: &Value| matches!(value, Error(code) if !only_na || *code == "#N/A");
+    let catches = |value: &Value| matches!(value, Error(code) if error.is_none_or(|wanted| *code == wanted));
     if !matrix.values.iter().any(catches) {
         return Ok(matrix);
     }

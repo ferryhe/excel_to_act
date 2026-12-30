@@ -28,9 +28,6 @@ from test_studio_matrix_native import _approve, _assert_pass, _matrix, _submit
 
 def test_rust_lowering_rejects_unsupported_work_and_forward_reads():
     literal = ('literal', 1)
-    ref = ('reference', CellRange('Sheet', 1, 1, 2, 2))
-    with pytest.raises(ValueError, match=r'one-dimensional SUM range.*Sheet!A1:B2'):
-        rust_project._expression(('call', 'SUM', [ref]), str, str)
     with pytest.raises(ValueError, match='unsupported Rust operation ABS'):
         rust_project._expression(('call', 'ABS', [literal]), str, str)
     cells = [{'address': f'sheet!A{i+1}', 'variable_id': 'state', 'indices': [i], 'role': 'ordinary_formula'}
@@ -396,11 +393,11 @@ def test_rust_trial_with_real_excel_rust_and_chromium(tmp_path, monkeypatch):
     bind = rust_trial.bind_ontology
     with monkeypatch.context() as patch:
         def unsupported(*args, **kwargs):
-            return {**bind(*args, **kwargs), 'model!B2': ('binary', '^', ('literal', 2), ('literal', 3))}
+            return {**bind(*args, **kwargs), 'model!B2': ('call', 'ABS', [('literal', 2)])}
 
         patch.setattr(rust_trial, 'bind_ontology', unsupported)
         blocked = rust_trial.run(root, print)
-        assert blocked['status'] == 'blocked' and 'model!B2: unsupported Rust operation ^' in blocked['build']['message']
+        assert blocked['status'] == 'blocked' and 'model!B2: unsupported Rust operation ABS' in blocked['build']['message']
 
     with monkeypatch.context() as patch:
         patch.setenv('RUSTFLAGS', '--excel-to-act-test-compile-failure')

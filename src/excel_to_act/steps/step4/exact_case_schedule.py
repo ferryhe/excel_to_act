@@ -18,7 +18,7 @@ def range_cells(ref, *, vector_only=True):
             for col in range(ref.min_col, ref.max_col + 1)]
 
 
-def scheduled_cells(plan, formulas, edges, *, backend):
+def scheduled_cells(plan, formulas, edges, *, backend, active_targets=None):
     order = {key: index for index, key in enumerate(plan['order'])}
     groups = {key: group['objects'][0] for group in plan['recurrences'] for key in group['objects']}
 
@@ -32,12 +32,13 @@ def scheduled_cells(plan, formulas, edges, *, backend):
             raise ValueError(f'{owner} at {cell["address"]}: ordered recurrence requires one logical row axis')
         return order[group or owner], indices[0] if indices else 0, order[owner], cell['address']
 
-    return checked_cell_order(sorted(formulas, key=key), edges)
+    return checked_cell_order(sorted(formulas, key=key), edges, active_targets=active_targets)
 
 
-def checked_cell_order(cells, edges):
-    """Require each active formula prerequisite to precede its consumer."""
+def checked_cell_order(cells, edges, *, active_targets=None):
+    """Require each active prerequisite to precede its consumer, optionally keeping its target closure."""
     slots = {cell['address']: index for index, cell in enumerate(cells)}
+    dependencies = {} if active_targets is not None else None
     for edge in edges:
         consumer = _address_key(edge['consumer'])
         if consumer not in slots:
@@ -54,8 +55,21 @@ def checked_cell_order(cells, edges):
         else:
             prerequisites = range_cells(ref, vector_only=False)
         for prerequisite in prerequisites:
-            if prerequisite in slots and slots[consumer] <= slots[prerequisite]:
-                raise ValueError(f'{owner} at {consumer}: reviewed row order reads {prerequisite} before it is available')
+            if prerequisite in slots:
+                if slots[consumer] <= slots[prerequisite]:
+                    raise ValueError(f'{owner} at {consumer}: reviewed row order reads {prerequisite} before it is available')
+                if dependencies is not None:
+                    dependencies.setdefault(consumer, set()).add(prerequisite)
+    if dependencies is not None:
+        active = set()
+        pending = list(active_targets)
+        while pending:
+            address = pending.pop()
+            if address not in active:
+                active.add(address)
+                pending.extend(dependencies.get(address, ()))
+        cells = [cell for cell in cells if cell['address'] in active]
+        slots = {cell['address']: index for index, cell in enumerate(cells)}
     return cells, slots
 
 

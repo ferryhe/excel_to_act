@@ -12,7 +12,7 @@ This contract is workbook-independent. Obtain all targets, inputs, dimensions, s
 
 Read `step4 tools` and the accepted Stage 3 design report. Confirm that each requested output has a workbook-defined name and a matching logical variable. A bare address used during static exploration does not provide that name.
 
-Use `step4 generate-ruby --workflow DIR --out NEW_DIR` to write standalone Ruby for an approved scalar CPU exact-case bundle. The program accepts the bound JSON requests and supports arithmetic, lazy IF, concatenation, SUM, and equally shaped direct SUMPRODUCT.
+Use `step4 generate-ruby --workflow DIR --out NEW_DIR` to write standalone Ruby for an approved scalar CPU exact-case bundle. The program accepts the bound JSON requests. It supports scalar arithmetic, comparisons, concatenation, lazy IF, IFERROR and IFNA, bounded SUM, and SUMPRODUCT of scalars and bounded direct rectangles.
 
 1. Check the confirmed catalog, static candidate trace and semantic plan together. If they agree that there are no formula-derived external inputs, proceed directly to discovery. For declared external vectors, first run `step4 capture-external --workflow DIR`. If the design selects a supplied rate file, add `--rate-file RATES.json`. A missing required capture blocks discovery.
 2. Run `step4 discover --workflow DIR` to build a fresh active trace from formulas and raw literals. Discovery neither calls Excel nor reads formula caches. Preserve the exact model-scope evidence if the design used a scope file.

@@ -31,7 +31,16 @@ fn missing(address: &str) -> Result<Value, String> {
     Err(format!("The active formula tried to read {address}, which is unavailable in the approved case schedule."))
 }
 
+#[inline]
+fn trace_access(kind: &str, address: &str) {
+    #[cfg(feature = "trace-reads")]
+    eprintln!("{kind} {address}");
+    #[cfg(not(feature = "trace-reads"))]
+    let _ = (kind, address);
+}
+
 fn read(values: &[Value], index: usize, address: &str) -> Result<Value, String> {
+    trace_access("read", address);
     #[cfg(/* text */ any())]
     let value = values.get(index).cloned();
     #[cfg(not(/* text */ any()))]
@@ -57,8 +66,8 @@ fn number(value: Value) -> Result<f64, Value> {
 fn truth(value: Value) -> Result<bool, Value> {
     #[cfg(/* text */ any())]
     if let Text(text) = &value {
-        if text.eq_ignore_ascii_case("TRUE") { return Ok(true); }
-        if text.eq_ignore_ascii_case("FALSE") { return Ok(false); }
+        // @CONDITION_TEXT@
+        return Err(Error("#VALUE!"));
     }
     number(value).map(|value| value != 0.0)
 }
@@ -68,22 +77,19 @@ fn finite(value: f64) -> Value {
 }
 
 fn unary(op: &str, value: Value) -> Value {
-    let value = match number(value) { Ok(value) => value, Err(error) => return error };
+    // @UNARY_IDENTITY@
+    let value = match operator_number(value) { Ok(value) => value, Err(error) => return error };
     match op {
-        "+" => Number(value),
-        "-" => Number(-value),
-        "%" => Number(value / 100.0),
+        // @UNARY_NUMERIC@
         _ => unreachable!(),
     }
 }
 
 fn compare(op: &str, left: &Value, right: &Value) -> Ordering {
     let rank = |value: &Value| match value {
-        Blank | Number(_) => 0,
-        #[cfg(/* text */ any())]
-        Text(_) => 1,
-        Boolean(_) => 2,
+        // @COMPARISON_RANK@
         Error(_) => unreachable!(),
+        Blank => unreachable!(),
     };
     match (left, right) {
         (Blank, Blank) => Ordering::Equal,
@@ -91,56 +97,40 @@ fn compare(op: &str, left: &Value, right: &Value) -> Ordering {
         (Boolean(a), Boolean(b)) => a.cmp(b),
         #[cfg(/* text */ any())]
         (Text(a), Text(b)) => compare_text(op, a, b),
-        (Blank, Number(b)) => 0.0_f64.partial_cmp(b).unwrap(),
-        (Blank, Boolean(b)) => false.cmp(b),
-        #[cfg(/* text */ any())]
-        (Blank, Text(b)) => compare_text(op, "", b),
+        // @COMPARISON_BLANK@
         (_, Blank) => compare(op, right, left).reverse(),
         _ => rank(left).cmp(&rank(right)),
     }
 }
 
 fn comparison(op: &str, left: Value, right: Value) -> Value {
-    if matches!(left, Error(_)) { return left; }
-    if matches!(right, Error(_)) { return right; }
+    // @OPERAND_ERRORS@
     Boolean(comparison_result(op, compare(op, &left, &right)))
 }
 
 fn comparison_result(op: &str, order: Ordering) -> bool {
     match op {
-        "=" => order.is_eq(),
-        "<>" => !order.is_eq(),
-        "<" => order.is_lt(),
-        "<=" => !order.is_gt(),
-        ">" => order.is_gt(),
-        ">=" => !order.is_lt(),
+        // @COMPARE_ORDERS@
         _ => unreachable!(),
     }
 }
 
 fn binary(op: &str, left: Value, right: Value) -> Value {
-    let left = match number(left) { Ok(value) => value, Err(error) => return error };
-    let right = match number(right) { Ok(value) => value, Err(error) => return error };
+    // @NUMERIC_OPERANDS@
     match op {
-        "+" => finite(left + right),
-        "-" => finite(left - right),
-        "*" => finite(left * right),
-        "/" | "MOD" if right == 0.0 => Error("#DIV/0!"),
+        // @NUMERIC_BINARY@
         "MOD" => finite(excel_mod(left, right)),
-        "/" => finite(left / right),
         _ => unreachable!(),
     }
 }
+
+// @VALUE_HELPERS@
 
 fn sum(values: &[Value]) -> Value {
     let mut total = 0.0;
     for value in values {
         match value {
-            Number(value) => total += value,
-            Error(code) => return Error(code),
-            Blank | Boolean(_) => (),
-            #[cfg(/* text */ any())]
-            Text(_) => (),
+            // @SUM_REFERENCE@
         }
     }
     finite(total)

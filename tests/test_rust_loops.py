@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tomllib
 
 from openpyxl import Workbook
 from openpyxl.utils.datetime import MAC_EPOCH, WINDOWS_EPOCH
@@ -644,7 +645,9 @@ def test_copied_projection_has_one_computation_and_one_loop(tmp_path, years):
     project = tmp_path / "rust"
     runtime = (project / "src/main.rs").read_text(encoding="utf-8")
     assert "fn concatenate(" not in runtime and "fn reference_sumproduct(" not in runtime
-    assert "[features]" not in (project / "Cargo.toml").read_text(encoding="utf-8")
+    manifest = tomllib.loads((project / "Cargo.toml").read_text(encoding="utf-8"))
+    assert manifest["features"] == {"trace-reads": []}
+    assert set(manifest["dependencies"]) == {"serde_json"}
     execute(tmp_path, expected, "--all-features")
 
 
