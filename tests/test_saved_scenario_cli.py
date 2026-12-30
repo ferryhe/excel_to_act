@@ -10,8 +10,10 @@ from openpyxl.workbook.defined_name import DefinedName
 from typer.testing import CliRunner
 
 from excel_to_act.interfaces.cli import app
-from excel_to_act.steps import conversion_workflow as wf
+from excel_to_act.steps import calculation_plan, conversion_workflow as wf
 from excel_to_act.steps.step3.design import _STATIC_ARTIFACTS
+from excel_to_act.steps.step4.generator import _bundle_files
+from excel_to_act.steps.step5.workflow import _verify_python, reconcile, validate_generated
 
 
 def write(path: Path, data: dict) -> Path:
@@ -29,12 +31,23 @@ def cli(*args: str | Path) -> dict:
     return json.loads(result.stdout)
 
 
+@pytest.mark.parametrize("report", [
+    {"design": {}, "execution_plan": {"partitions": [{"device": "cpu"}]}},
+    {"design": {"execution_plan": {"partitions": [{"device": "cuda"}]}}},
+    {"design": {"tool_interface": {"support_domain": {"status": "exact_cases"}}}},
+])
+def test_hybrid_keeps_approved_partitions_and_request_contracts(tmp_path, report):
+    with pytest.raises(ValueError, match="unpartitioned"):
+        _bundle_files(report, tmp_path, tmp_path, hybrid=True, plan={"schema_version": "calculation.plan.v2"})
+
+
+@pytest.mark.parametrize("hybrid", [False, True], ids=["standard", "hybrid"])
 @pytest.mark.parametrize("formula", [
     '=Amounts!B2*(1+IF("Annually"="annually",费率!A1,0))',
     '=Amounts!B2*(1+IF("Annually"="annually",费率!A1*INDEX({1,2,3},MOD(Amounts!B2,5)+1)'
     '*SUMPRODUCT(--ISNUMBER(MATCH({1;2},{1},0)),--({4;1}>1)),0))',
 ], ids=["scalar", "array-operators"])
-def test_named_saved_scenario_from_workbook_to_python(tmp_path: Path, monkeypatch, formula) -> None:
+def test_named_saved_scenario_from_workbook_to_python(tmp_path: Path, monkeypatch, formula, hybrid) -> None:
     source_dir = tmp_path / "source"
     source_dir.mkdir()
     path = source_dir / "sample.xlsx"
@@ -371,14 +384,52 @@ def test_named_saved_scenario_from_workbook_to_python(tmp_path: Path, monkeypatc
         "--implementation",
         write(tmp_path / "implementation.json", implementation),
     )
-    generated = cli("step4", "generate", "--workflow", workflow)
+    if hybrid and "INDEX" in formula:
+        calculation_plan.calculate(workflow)
+    before_plan = wf.read_json(workflow / "workflow.json").get("calculation_plan")
+    generated = cli("step4", "generate", "--workflow", workflow, *(["--hybrid"] if hybrid else []))
     assert "external_values.json" not in generated["bundle"]["files"]
+    assert validate_generated(workflow)["status"] == "blocked"
     simulate_review(4)
     validation = cli("step5", "validate", "--workflow", workflow)
     assert validation["result_summary"]["targets"] == {"TotalCost": 135.0}
+    if hybrid:
+        bundle = Path(generated["bundle"]["path"])
+        report = wf.read_json(workflow / generated["artifact"]["json"])
+        manifest = wf.read_json(bundle / "model_manifest.json")
+        plan = wf.read_json(bundle / "hybrid_plan.json")
+        pointer = wf.read_json(workflow / "workflow.json")["calculation_plan"]
+        if before_plan:
+            assert pointer == before_plan
+        assert report["calculation_plan"] == pointer
+        assert wf.read_json(workflow / pointer["artifact"]["json"])["schema_version"] == "calculation.plan.v2"
+        assert plan["binding"]["calculation_plan_sha256"] == pointer["artifact"]["json_sha256"]
+        assert plan["binding"] == report["hybrid"] == manifest["hybrid"]
+        assert report["runtime_dependencies"] == manifest["runtime_dependencies"]
+        cpu = cli("step5", "validate", "--workflow", workflow, "--hybrid-mode", "cpu")
+        for execution, mode in ((cpu, "cpu"), (validation, "auto")):
+            receipt = wf.read_json(Path(execution["validation"]))
+            result = wf.read_json(Path(execution["result"]))
+            assert execution["execution_mode"] == "saved_scenario"
+            assert receipt["hybrid"] == execution["hybrid"] == result["hybrid"]
+            assert receipt["hybrid_binding"] == result["hybrid_binding"] == report["hybrid"]
+            assert receipt["hybrid"]["mode"] == mode and receipt["hybrid"]["kernel_count"] == 0
+            assert receipt["stage4_artifact_sha256"] == generated["artifact"]["json_sha256"]
+            assert receipt["result_sha256"] == wf.hash_file(Path(execution["result"]))
+            assert result["targets"] == {"TotalCost": 135.0}
+        assert "requires CUDA" in validate_generated(workflow, hybrid_mode="require-device")["reason"]
+        assert validate_generated(workflow, hybrid_mode="unsupported")["status"] == "blocked"
+        assert validate_generated(workflow, design_file)["status"] == "blocked"
+    else:
+        assert "hybrid" not in validation and "hybrid.py" not in generated["bundle"]["files"]
+        assert validate_generated(workflow, hybrid_mode="require-device")["status"] == "blocked"
 
     if os.environ.get("EXCEL_TO_ACT_TEST_NATIVE") == "1":
         oracle = cli("step5", "oracle", "--workflow", workflow)
+        if hybrid:
+            altered = write(Path(validation["validation"]).with_name("altered.json"),
+                            {**receipt, "hybrid": cpu["hybrid"]})
+            assert "hybrid execution receipt" in reconcile(workflow, altered, Path(oracle["artifact"]))["reason"]
         result = cli(
             "step5",
             "reconcile",
@@ -397,6 +448,29 @@ def test_named_saved_scenario_from_workbook_to_python(tmp_path: Path, monkeypatc
             == 2
         )
         assert result["compared"]["comparison_addresses"] == ["Summary!D4"]
+        if hybrid:
+            reconciled = wf.read_json(workflow / result["artifact"]["json"])
+            assert reconciled["hybrid"] == validation["hybrid"]
+            assert reconciled["acceptance_scope"] == "baseline_only"
+            with pytest.raises(ValueError, match="variation matrix"):
+                simulate_review(5)
+
+    if hybrid:
+        checks = set()
+        assert not _verify_python(bundle, manifest, checks, hybrid=True)
+        assert any("unsupported module cuda" in item for item in _verify_python(bundle, manifest, checks))
+        for name, change, reason in (("hybrid.py", b"\n# modified\n", "trusted"),
+                                     ("pricing.py", b"\nimport ctypes\n", "unsupported module ctypes")):
+            file = bundle / name
+            original = file.read_bytes()
+            file.write_bytes(original + change)
+            altered = {**manifest, "files": {**manifest["files"], name: wf.hash_file(file)}}
+            assert any(reason in item for item in _verify_python(bundle, altered, checks, hybrid=True))
+            assert validate_generated(workflow)["status"] == "blocked"
+            file.write_bytes(original)
+        plan_path = workflow / pointer["artifact"]["json"]
+        plan_path.write_bytes(plan_path.read_bytes() + b" ")
+        assert validate_generated(workflow)["status"] == "blocked"
 
     assert wf.hash_file(initial / "analysis.json") == original_hash
     assert wf.hash_file(path) == source_digest

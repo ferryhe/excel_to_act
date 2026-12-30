@@ -26,7 +26,7 @@ def _finite(value):
     return float(value)
 
 
-def _cuda_source(tree):
+def _cuda_expression(tree, *, sumproduct=True):
     reads = {}
 
     def read(address):
@@ -42,7 +42,7 @@ def _cuda_source(tree):
             return f'({args[0]}({lower(args[1])}))'
         if kind == 'binary' and args[0] in _CUDA_ARITHMETIC:
             return f'{_CUDA_ARITHMETIC[args[0]]}({lower(args[1])}, {lower(args[2])})'
-        if kind == 'call' and args[0] == 'SUMPRODUCT':
+        if sumproduct and kind == 'call' and args[0] == 'SUMPRODUCT':
             operands = [list(map(read, rectangle)) for rectangle in _sumproduct_reads(args[1])]
             total = '0.0'
             for product, *rest in zip(*operands, strict=True):
@@ -56,8 +56,13 @@ def _cuda_source(tree):
     expression = lower(tree)
     if not 1 <= len(reads) <= _MAX_READS:
         raise ValueError(_READ_LIMIT)
-    parameters = ', '.join(f'T {name}' for name in reads.values())
-    return f'template <typename T> T e2a_scenario({parameters}) {{ return {expression}; }}', tuple(reads)
+    return expression, tuple(reads)
+
+
+def _cuda_source(tree):
+    expression, reads = _cuda_expression(tree)
+    parameters = ', '.join(f'T x{i}' for i in range(len(reads)))
+    return f'template <typename T> T e2a_scenario({parameters}) {{ return {expression}; }}', reads
 
 
 def _cpu_expression(node, validate_read):

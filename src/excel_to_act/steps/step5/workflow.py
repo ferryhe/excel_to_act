@@ -129,6 +129,21 @@ def _stage4(root: Path) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any],
             raise ValueError(f"generation report and model manifest disagree on bundle file: {name}")
     if manifest.get("source_sha256") != workflow["source"].get("workbook_sha256"):
         raise ValueError("generated bundle source identity differs from this workflow")
+    if "hybrid" in report or "hybrid" in manifest:
+        inputs = revision["input_files"]
+        binding = {"source_sha256": workflow["source"]["workbook_sha256"],
+                   "design_sha256": revision["input_stages"]["3"]["json_sha256"],
+                   "semantic_plan_sha256": inputs["semantic_plan"]["sha256"],
+                   "trace_sha256": inputs["active_trace"]["sha256"],
+                   "calculation_plan_sha256": inputs["calculation_plan_json"]["sha256"]}
+        if (manifest["schema_version"] != "step4.modular_model.v1"
+                or not {"hybrid.py", "hybrid_plan.json"} <= manifest_files.keys()
+                or report_files.keys() != manifest_files.keys() | {"model_manifest.json"}
+                or report["calculation_plan"] != workflow.get("calculation_plan")
+                or report["calculation_plan"]["artifact"]["json_sha256"] != binding["calculation_plan_sha256"]
+                or report.get("hybrid") != binding or manifest.get("hybrid") != binding
+                or read_json(bundle / "hybrid_plan.json").get("binding") != binding):
+            raise ValueError("hybrid package differs from the approved generation or calculation plan")
     return workflow, revision, report, bundle
 
 
@@ -326,7 +341,7 @@ def capture_oracle(workflow_dir: Path, targets: list[str] | None = None,
 
 
 def _verify_python(bundle: Path, manifest: dict[str, Any],
-                   python_checks: _PythonChecks | None = None) -> list[str]:
+                   python_checks: _PythonChecks | None = None, *, hybrid: bool = False) -> list[str]:
     failures: list[str] = []
     try:
         files = _bundle_file_paths(bundle, manifest.get("files"))
@@ -342,13 +357,20 @@ def _verify_python(bundle: Path, manifest: dict[str, Any],
     variant_imports = frozenset(_VARIANT_IMPORTS)
     for name, path in python_files:
         source_bytes = path.read_bytes()
+        allowed = stdlib
+        if hybrid and modular_bundle and manifest.get("hybrid") and name == "hybrid.py":
+            from excel_to_act.steps.step4 import hybrid_runtime
+            if source_bytes != Path(hybrid_runtime.__file__).read_bytes():
+                failures.append("hybrid.py differs from the trusted runtime in this installation")
+                continue
+            allowed = allowed | {"array", "ctypes", "time", "cuda"}
         if python_checks is not None:
             source_hash = hashlib.sha256(source_bytes).digest()
             if source_hash.hex() != manifest["files"][name]:
                 failures.append(f"generated bundle file changed or is missing: {name}")
                 continue
             check = (name, path, source_hash, modular_bundle,
-                     local_modules, stdlib, variant_imports)
+                     local_modules, allowed, variant_imports)
             if check in python_checks:
                 continue
         source = source_bytes.decode("utf-8")
@@ -360,7 +382,6 @@ def _verify_python(bundle: Path, manifest: dict[str, Any],
             failures.append(f"{name} does not compile: {exc}")
             continue
         variant_loader = modular_bundle and name == "model.py" and "importlib" not in local_modules
-        allowed = stdlib
         if modular_bundle and name == "model.py":
             allowed = allowed | {"concurrent", "multiprocessing", "os"}
         if modular_bundle and name == "modular_runtime.py":
@@ -511,15 +532,32 @@ def _verify_python(bundle: Path, manifest: dict[str, Any],
     return failures
 
 
+def _hybrid_summary(stats):
+    return (f"Hybrid mode `{stats['mode']}` ran {stats['kernel_count']} CUDA kernels. "
+            f"GPU results contributed to {stats['direct_targets']} direct and "
+            f"{stats['downstream_targets']} downstream targets.")
+
+
 def validate_generated(workflow_dir: Path, request_path: Path | None = None, *,
-                       python_checks: _PythonChecks | None = None) -> dict[str, Any]:
+                       python_checks: _PythonChecks | None = None,
+                       hybrid_mode: str | None = None) -> dict[str, Any]:
     """Compile and run the generated bundle in an isolated directory with no workbook."""
     try:
         root, workflow = load_workflow(workflow_dir)
         conversion._require_upstream_writable(workflow)
         _workflow, stage4_revision, report, bundle = _stage4(root)
         manifest = read_json(bundle / "model_manifest.json")
-        failures = _verify_python(bundle, manifest, python_checks)
+        hybrid = "hybrid" in report
+        if hybrid:
+            if request_path is not None:
+                raise ValueError("hybrid generation supports only the saved scenario")
+            if hybrid_mode is None:
+                hybrid_mode = "auto"
+            if hybrid_mode not in ("cpu", "auto", "require-device"):
+                raise ValueError("expected hybrid mode cpu, auto or require-device")
+        elif hybrid_mode is not None:
+            raise ValueError("--hybrid-mode requires a bundle generated with --hybrid")
+        failures = _verify_python(bundle, manifest, python_checks, hybrid=hybrid)
         if failures:
             raise ValueError("generated-code checks failed: " + "; ".join(failures[:12]))
         attempt_dir = _reserve_evidence_dir(root / "stage5" / "execution", "attempt-")
@@ -536,18 +574,30 @@ def validate_generated(workflow_dir: Path, request_path: Path | None = None, *,
             result_path = isolated / "model_result.json"
             if request_bytes is not None:
                 (isolated / "input_request.json").write_bytes(request_bytes)
-            runner = ("import runpy,sys; model_dir=sys.argv[1]; output=sys.argv[2]; "
-                      "sys.path.insert(0,model_dir); sys.argv=[model_dir+'/model.py','--out',output]"
-                      "+(['--inputs',model_dir+'/input_request.json'] if sys.argv[3]=='1' else []); "
-                      "runpy.run_path(sys.argv[0],run_name='__main__')")
-            completed = subprocess.run([sys.executable, "-I", "-c", runner, str(isolated), str(result_path),
-                                        "1" if request_bytes is not None else "0"],
+            if hybrid:
+                runner = ("import json,sys\nfrom pathlib import Path\nsys.path.insert(0,sys.argv[1])\n"
+                          "from hybrid import HybridModel\nwith HybridModel() as model:\n"
+                          "    result = model.run_model(sys.argv[3])\n"
+                          "Path(sys.argv[2]).write_text(json.dumps(result, sort_keys=True), encoding='utf-8')")
+                option = hybrid_mode
+            else:
+                runner = ("import runpy,sys; model_dir=sys.argv[1]; output=sys.argv[2]; "
+                          "sys.path.insert(0,model_dir); sys.argv=[model_dir+'/model.py','--out',output]"
+                          "+(['--inputs',model_dir+'/input_request.json'] if sys.argv[3]=='1' else []); "
+                          "runpy.run_path(sys.argv[0],run_name='__main__')")
+                option = "1" if request_bytes is not None else "0"
+            completed = subprocess.run([sys.executable, "-I", "-c", runner, str(isolated), str(result_path), option],
                                        cwd=isolated, capture_output=True, text=True, timeout=600, check=False)
             if completed.returncode != 0 or not result_path.is_file():
                 detail = (completed.stderr or completed.stdout).strip()[-3000:]
                 raise ValueError(f"generated standalone run failed with exit {completed.returncode}: {detail}")
             result_bytes = result_path.read_bytes()
             result = json.loads(result_bytes)
+            if hybrid and (result.get("execution_mode") != "saved_scenario"
+                           or result.get("source_sha256") != report["source_sha256"]
+                           or result.get("hybrid_binding") != report["hybrid"]
+                           or result.get("hybrid", {}).get("mode") != hybrid_mode):
+                raise ValueError("hybrid result differs from the generated plan or requested mode")
             if request_bytes is not None and (result.get("execution_mode") != "variable_input"
                                                or not isinstance(result.get("input_sha256"), str)):
                 raise ValueError("variable request did not produce a bound variable-input result")
@@ -565,11 +615,13 @@ def validate_generated(workflow_dir: Path, request_path: Path | None = None, *,
                     "dependency_sha256": result.get("dependency_sha256"),
                     "request_sha256": hashlib.sha256(request_bytes).hexdigest() if request_bytes is not None else None,
                     "compile_pass": True, "standalone_run_pass": True,
-                    "runtime_dependencies": ["Python standard library only"],
+                    "runtime_dependencies": manifest["runtime_dependencies"] if hybrid else ["Python standard library only"],
                     "source_workbook_present_at_runtime": False, "project_package_required_at_runtime": False,
                     "result_summary": {"cell_count": result.get("cell_count"),
                                        "formula_count": result.get("formula_count"),
                                        "targets": result.get("targets", {})}}
+        if hybrid:
+            evidence.update(hybrid=result["hybrid"], hybrid_binding=report["hybrid"])
         evidence_path = attempt_dir / "execution_validation.json"
         evidence_path.write_text(json.dumps(evidence, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
         markdown_path = attempt_dir / "execution_validation.md"
@@ -577,11 +629,13 @@ def validate_generated(workflow_dir: Path, request_path: Path | None = None, *,
                                               f"Source SHA-256: `{evidence['source_sha256']}`",
                                               f"Generation report SHA-256: `{evidence['stage4_artifact_sha256']}`",
                                               f"Generated cells: {result.get('cell_count')}; formulas: {result.get('formula_count')}.",
+                                              *([_hybrid_summary(result["hybrid"])] if hybrid else []),
                                               "The generated model compiled and ran in an isolated folder without the source workbook or project package.",
                                               "This report contains no native Excel comparison; run `step5 reconcile` separately.", ""]), encoding="utf-8")
         return {"schema_version": evidence["schema_version"], "tool": evidence["tool"], "status": "pass",
                 "validation": str(evidence_path), "markdown": str(markdown_path),
                 "result": str(saved_result), "result_sha256": evidence["result_sha256"],
+                **({"hybrid": result["hybrid"]} if hybrid else {}),
                 "execution_mode": evidence["execution_mode"], "input_sha256": evidence["input_sha256"],
                 "result_summary": evidence["result_summary"]}
     except Exception as exc:
@@ -1559,6 +1613,12 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
         if not _inside(result_path, stage5_root) or not result_path.is_file() or hash_file(result_path) != validation.get("result_sha256"):
             raise ValueError("standalone model result is missing or changed")
         model_result = read_json(result_path)
+        if "hybrid" in report and (
+                validation.get("execution_mode") != "saved_scenario" or model_result.get("execution_mode") != "saved_scenario"
+                or validation.get("bundle_files") != report["bundle"]["files"]
+                or validation.get("hybrid_binding") != report["hybrid"] or model_result.get("hybrid_binding") != report["hybrid"]
+                or not model_result.get("hybrid") or validation.get("hybrid") != model_result["hybrid"]):
+            raise ValueError("hybrid execution receipt differs from the approved bundle or standalone result")
         input_sha256 = model_result.get("input_sha256") if variable_mode else None
         if variable_mode and (not isinstance(input_sha256, str) or input_sha256 != validation.get("input_sha256")):
             raise ValueError("variable execution input digest differs from validation")
@@ -1778,6 +1838,8 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
                     "input_sha256": input_sha256, "native_verified_exact_input": payload["native_verified_exact_input"],
                     "compared": payload["compared"], "mismatch_count": payload["mismatch_count"],
                     "first_divergence": first_divergence}
+        if "hybrid" in report:
+            payload.update(hybrid=model_result["hybrid"], hybrid_binding=report["hybrid"])
         if baseline_only:
             payload["acceptance_scope"] = "baseline_only"
         next_revision = len(workflow["stages"]["5"]["revisions"]) + 1
@@ -2495,6 +2557,8 @@ def _reconciliation_markdown(
         )
     else:
         lines.append("- Recorded result tolerances: Not recorded.")
+    if value.get("hybrid"):
+        lines.append("- " + _hybrid_summary(value["hybrid"]))
     formula_identities = compared.get("active_formula_identity_matches")
     required_identities = compared.get("required_active_formula_identities")
     lines.extend([

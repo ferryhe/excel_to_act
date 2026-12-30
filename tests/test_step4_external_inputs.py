@@ -518,6 +518,10 @@ def test_step4_generation_runs_only_through_current_modular_preflight(
     assert not (workflow / "stage4" / "revision-0001" / "generation_report.json").exists()
     assert not (workflow / "stage4" / "bundles" / "revision-0001" / "bundle").exists()
 
+    if external:
+        rejected = generate_model(workflow, hybrid=True)
+        assert rejected["status"] == "blocked" and "fixed input" in rejected["reason"]
+        assert (workflow / "workflow.json").read_bytes() == workflow_before_stale_trace
     generated = generate_model(workflow)
     assert generated["status"] == "pass", generated
     bundle = Path(generated["bundle"]["path"])

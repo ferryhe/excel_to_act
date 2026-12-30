@@ -12,7 +12,7 @@ def tool_catalog() -> dict[str, Any]:
         {"name": "step4.capture_external", "command": "step4 capture-external --workflow DIR [--rate-file FILE]", "outputs": ["catalog-derived binding for confirmed external vectors and source-bound external_inputs.json/.md"]},
         {"name": "step4.discover", "command": "step4 discover --workflow DIR", "outputs": ["source-bound active-trace discovery for approved targets"]},
         {"name": "step4.plan", "command": "step4 plan --workflow DIR --implementation INPUT.json", "outputs": ["fresh-trace projection", "ontology operator bindings for v2 designs", "compiler/schedule preflight", "implementation_plan.json/.md"]},
-        {"name": "step4.generate", "command": "step4 generate --workflow DIR [--trace CURRENT_PREFLIGHT_TRACE.json]", "outputs": ["modular standalone Python bundle", "bounded smoke evidence", "generation_report.json/.md"]},
+        {"name": "step4.generate", "command": "step4 generate --workflow DIR [--trace CURRENT_PREFLIGHT_TRACE.json] [--hybrid]", "outputs": ["modular standalone Python bundle", "bounded smoke evidence", "generation_report.json/.md"]},
         {"name": "step4.generate_ruby", "command": "step4 generate-ruby --workflow DIR --out NEW_DIR", "outputs": ["standalone Ruby and frozen JSON requests for approved scalar CPU cases"]},
         {"name": "step4.compile_ontology", "command": "step4 compile-ontology --ontology PORTABLE.json --out NEW_DIR", "outputs": ["standalone exploratory Python from one portable definition"]},
         *review_tool_entries(4),

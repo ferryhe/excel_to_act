@@ -1,5 +1,7 @@
 # Step 4 Agent Contract: Generate the Approved Python Model
 
+For a single fixed saved input with no manual partitions, external capture or variable contract, `step4 generate --workflow DIR --hybrid` adds optional CPU/CUDA placement. It uses the same approved design, discovery, implementation preflight and current calculation plan. The generation smoke runs the CPU entry point. Review this exact revision before isolated hybrid validation.
+
 The native workflow has eight displayed steps and seven review stages. This generator is displayed as Step 5. Attached workflows inherit approved Stage 1–5 evidence as read-only input and review their own Stages 6–7.
 
 Inspect the Step 4 plan from `workflow calculate --workflow DIR` for the current approved design. Review the policy, scenario and projection-period axes, unresolved objects and reuse candidates separately. Check `classified_ontology.json` for v2 designs. Preserve the source programs and recurrence order. Report emitted implementations, shared modules and source bytes separately from measured speed. Do not reclassify a valid revision during generation. After the generated model is approved, `workflow batch --workflow DIR --workers 2` can verify full batch results against serial calls. Keep the independent Excel comparison in displayed Step 6.

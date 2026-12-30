@@ -909,10 +909,11 @@ def step4_generate(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
     trace: Path | None = typer.Option(None, "--trace", exists=True, dir_okay=False, readable=True,
                                       help="Normally omit; if supplied, must be the active Stage 4 discovery trace bound by the current implementation preflight"),
+    hybrid: bool = typer.Option(False, "--hybrid", help="Enable automatic CPU/CUDA placement for one unpartitioned saved scenario."),
 ) -> None:
     """Generate a modular Python bundle after the current semantic and implementation preflights."""
     _reject_upstream_write(workflow)
-    result = generate_model(workflow, trace)
+    result = generate_model(workflow, trace, hybrid=hybrid)
     _emit_json(result)
     if result.get("status") != "pass":
         raise typer.Exit(code=1)
@@ -1002,10 +1003,11 @@ def step5_tools() -> None:
 def step5_validate(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
     inputs: Path | None = typer.Option(None, "--inputs", exists=True, dir_okay=False, readable=True),
+    hybrid_mode: str | None = typer.Option(None, "--hybrid-mode", help="Hybrid bundles only. Choose cpu, auto (default) or require-device."),
 ) -> None:
     """Compile and run generated Python in isolation without the source workbook."""
     _reject_upstream_write(workflow)
-    result = validate_generated(workflow, request_path=inputs)
+    result = validate_generated(workflow, request_path=inputs, hybrid_mode=hybrid_mode)
     _emit_json(result)
     if result.get("status") != "pass":
         raise typer.Exit(code=1)
