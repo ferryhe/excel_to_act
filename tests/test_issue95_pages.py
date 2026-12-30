@@ -1,4 +1,5 @@
 import contextlib
+from copy import deepcopy
 import hashlib
 import io
 import json
@@ -23,30 +24,155 @@ class PagesBuildTests(unittest.TestCase):
         files = build.site_files(build.ROOT)
         self.assertEqual(set(files), {"index.html", "style.css", "board.js", "favicon.svg", "leaderboard.json"})
         self.assertNotIn(b"@VERSION@", files["index.html"])
-        self.assertNotIn(b"1179aef", files["leaderboard.json"])
+        approved = build.read_approved(build.ROOT)
         board = json.loads(files["leaderboard.json"])
-        latest = json.loads(build.read_approved(build.ROOT)[build.BACKENDS])
         rows = {r["name"]: r for r in board["rows"]}
-        self.assertEqual(board["date"], latest["date"])
-        self.assertEqual(len(rows), 13)
-        self.assertEqual(list(rows)[:3], ["rust", "project", "formualizer"])
+        self.assertIn("hybrid", rows)
+        cpu, hybrid, selector, expanded, uniform, old_batch = (
+            json.loads(approved[path])
+            for path in (build.CPU, build.HYBRID, build.SELECTOR, build.EXPANDED, build.PERFORMANCE, build.LIFE)
+        )
+        self.assertEqual(len(rows), 14)
+        self.assertEqual(board["date"], selector["date"])
+        self.assertEqual(board["reference_date"], expanded["date"])
+        self.assertEqual(rows["hybrid"]["device"], {"cuda": 1, "cpu_only": 17, "mixed": 0, "failed": 5})
+        names = ("project", "rust", "ruby", "hybrid")
+        self.assertEqual([rows[name]["accuracy"]["pass"] for name in names], [18, 18, 12, 18])
+        self.assertEqual([rows[name]["accuracy"]["formula_pass"] for name in names], [16416, 15357, 67, 16416])
+        for name in names:
+            self.assertEqual(rows[name]["accuracy"]["total"], 23)
+            self.assertEqual(rows[name]["accuracy"]["formula_total"], 16475)
+            self.assertEqual(rows[name]["code"]["standalone"], rows[name]["accuracy"]["pass"])
         self.assertEqual(rows["excel_to_code"]["accuracy"]["pass"], 2)
-        for engine, name, count, score in (("rust", "rust", 18, 78.26), ("python", "project", 18, 64.35),
-                                          ("ruby", "ruby", 12, 42.61)):
-            row = rows[name]
-            self.assertEqual((row["accuracy"]["pass"], row["accuracy"]["total"]), (count, 23))
-            self.assertEqual(row["code"]["standalone"], count)
-            self.assertEqual(row["accuracy"]["formula_pass"], latest["coverage"][engine]["correct"])
-            self.assertAlmostEqual(row["score"], score, places=2)
-            runs = [w[engine]["metrics"] for w in latest["workbooks"] if w[engine]["status"] == "pass"]
-            self.assertAlmostEqual(row["metrics"]["time"], median(r["repeat_ms"] for r in runs) * 1000)
-            self.assertEqual(row["metrics"]["ram"], max(r["runtime_peak_mib"] for r in runs))
+        independent = {name: [0.0] * 5 for name in rows}
+        for sample, new, gpu, old in zip((s for s in expanded["samples"] if s["checked"]), cpu["workbooks"],
+                                         hybrid["workbooks"], uniform["samples"], strict=True):
+            self.assertEqual((gpu["id"], sample["input_sha256"]), (new["id"], new["input_sha256"]))
+            peers = {}
+            accuracy = {}
+            for name in rows:
+                if name == "hybrid":
+                    run = gpu["auto"]
+                    accuracy[name] = run["correct"]
+                    if run["status"] == "pass":
+                        peers[name] = (median(r["ns"] for r in run["rounds"][1:]), run["runtime_peak_mib"],
+                                       run["reserved_peak_bytes"] / 2**20)
+                elif name in names:
+                    run = new[name]
+                    accuracy[name] = run["correct"]
+                    if accuracy[name] == sample["targets"]:
+                        peers[name] = (median(run["samples_ns"][1:]), run["peak_mib"], 0)
+                else:
+                    accuracy[name] = sample["engines"][name].get("correct", 0)
+                    run = old["engines"][name]
+                    if run.get("correct") == sample["targets"]:
+                        peers[name] = (median(run["run_ns"][1:]), run["peak_mib"], 0)
+            for name, points in independent.items():
+                points[0] += 30 * (accuracy[name] == sample["targets"]) / 23
+                points[1] += 30 * accuracy[name] / sample["checked"] / 23
+                if name in peers:
+                    ns, rss, vram = peers[name]
+                    points[2] += 20 / 23
+                    points[3] += 15 * min(t for t, _, _ in peers.values()) / ns / 23
+                    points[4] += 5 * min(h + d for _, h, d in peers.values()) / (rss + vram) / 23
+        for name, row in rows.items():
+            self.assertAlmostEqual(row["score"], sum(independent[name]))
+            for part, expected in zip(("pass", "accuracy", "standalone", "speed", "memory"),
+                                      independent[name], strict=True):
+                self.assertAlmostEqual(row["points"][part], expected)
+        self.assertEqual(list(rows), sorted(rows, key=lambda name: -rows[name]["score"]))
+        self.assertAlmostEqual(rows["hybrid"]["metrics"]["vram"], 80928 / 2**20)
         self.assertEqual((board["policies"], board["scenarios"], board["checked"]), (10000, 3, 750000))
-        self.assertEqual(set(board["life"]), {"rust", "project", "formualizer", "pycel", "codcel", "excel", "lifelib"})
-        for engine, name in (("rust", "rust"), ("python", "project")):
-            run = latest["selector"][engine]
-            self.assertEqual(board["life"][name], {"seconds": median(run["samples_s"][1:]),
-                             "peak_mib": max(run["peaks_mib"]), "maximum": run["maximum"], "workers": 12})
+        self.assertEqual(set(board["life"]), {"hybrid", "rust", "project", "formualizer", "pycel", "codcel", "excel", "lifelib"})
+        for name in ("project", "rust", "hybrid"):
+            runs = selector["engines"][name]["rounds"]
+            row = board["life"][name]
+            self.assertEqual(row["date"], selector["date"])
+            self.assertEqual(row["first_s"], runs[0]["elapsed_s"])
+            self.assertEqual(row["seconds"], median(run["elapsed_s"] for run in runs[1:]))
+            self.assertEqual(row["peak_mib"], max(run["peak_mib"] for run in runs))
+            self.assertEqual(row["vram_mib"], max(run.get("execution", {}).get("reserved_peak_bytes", 0)
+                                                  for run in runs) / 2**20)
+            self.assertEqual(row["maximum"], max(run["maximum"] for run in runs))
+            self.assertEqual(row["workers"], 1 if name == "hybrid" else 12)
+        for name in set(board["life"]) - {"project", "rust", "hybrid"}:
+            old = old_batch["engines"][name]
+            row = board["life"][name]
+            self.assertEqual(row["date"], old_batch["date"])
+            self.assertEqual(row["first_s"], old["samples_s"][0])
+            self.assertEqual({k: row[k] for k in ("seconds", "peak_mib", "maximum", "workers")},
+                             {k: old[k] for k in ("seconds", "peak_mib", "maximum", "workers")})
+
+    def test_public_rankings_reject_incomplete_or_false_gpu_evidence(self):
+        approved = build.read_approved(build.ROOT)
+        cpu, hybrid, selector = (json.loads(approved[name]) for name in (build.CPU, build.HYBRID, build.SELECTOR))
+        gpu_index = next(i for i, row in enumerate(hybrid["workbooks"]) if row["auto"]["placement"] == "cuda")
+        def one_fallback(data):
+            row = data["workbooks"][gpu_index]
+            previous = row["auto"]["rounds"][-1]
+            row["auto"]["rounds"][-1] = dict(row["cpu"]["rounds"][-1], ns=previous["ns"],
+                                             reserved_peak_bytes=previous["reserved_peak_bytes"],
+                                             device_imported=True)
+            row["auto"]["placement"] = "mixed"
+            data["coverage"]["auto"]["placement"].pop("cuda")
+            data["coverage"]["auto"]["placement"]["mixed"] = 1
+
+        def all_cpu(data):
+            row = data["workbooks"][gpu_index]
+            row["auto"] = deepcopy(row["cpu"])
+            data["coverage"]["auto"] = deepcopy(data["coverage"]["cpu"])
+
+        for alter in (one_fallback, all_cpu):
+            with self.subTest(missing_device=alter.__name__):
+                data = deepcopy(hybrid)
+                alter(data)
+                with self.assertRaisesRegex(ValueError, "missing six-round device evidence"):
+                    build.current_results({**approved, build.HYBRID: json.dumps(data).encode()})
+
+        cases = (
+            (build.CPU, cpu, lambda data: data["workbooks"][0]["project"]["samples_ns"].pop()),
+            (build.CPU, cpu, lambda data: data["workbooks"][0].update(target_file_sha256="0" * 64)),
+            (build.HYBRID, hybrid, lambda data: data["workbooks"][gpu_index]["auto"]["rounds"].pop()),
+            (build.HYBRID, hybrid, lambda data: data["workbooks"][gpu_index].update(
+                auto=dict(deepcopy(data["workbooks"][gpu_index]["cpu"]), placement="cuda"))),
+            (build.SELECTOR, selector, lambda data: data["engines"]["hybrid"]["rounds"].pop()),
+            (build.SELECTOR, selector, lambda data: data["engines"]["hybrid"]["rounds"][-1].update(checked=749999)),
+            (build.SELECTOR, selector, lambda data: data["engines"]["hybrid"]["rounds"][-1].update(
+                execution=deepcopy(data["probes"]["full_cpu"]["execution"]))),
+        )
+        for i, (path, original, alter) in enumerate(cases):
+            with self.subTest(case=i):
+                data = deepcopy(original)
+                alter(data)
+                with self.assertRaises(ValueError):
+                    build.current_results({**approved, path: json.dumps(data).encode()})
+
+    def test_public_rankings_isolate_other_gpu_environment(self):
+        approved = build.read_approved(build.ROOT)
+        hybrid = json.loads(approved[build.HYBRID])
+        hybrid["environment"]["logical_cpu_affinity"] = [7]
+        result = build.current_results({**approved, build.HYBRID: json.dumps(hybrid).encode()})
+        reference = json.loads(build.site_files(build.ROOT)["leaderboard.json"])
+        rows = {r["name"]: r for r in result["rows"]}
+        self.assertFalse(rows["hybrid"]["comparable"])
+        self.assertEqual(result["rows"][-1]["name"], "hybrid")
+        self.assertEqual(rows["hybrid"]["paired_cpu"]["workbooks"], 1)
+        self.assertEqual(rows["hybrid"]["paired_cpu"]["direct_targets"], 9900)
+        same_fields = approved[build.HYBRID] + b" "
+        isolated = build.current_results({**approved, build.HYBRID: same_fields})
+        self.assertFalse(isolated["rows"][-1]["comparable"])
+        for row in reference["rows"]:
+            if row["name"] != "hybrid":
+                self.assertGreaterEqual(rows[row["name"]]["score"] + 1e-12, row["score"])
+
+    def test_device_reservations_reduce_memory_points(self):
+        books = [{"targets": 1, "checked": 1, "engines": {
+            "project": {"correct": 1, "performance": {"correct": 1, "median_ns": 10, "convert_ms": 1, "peak_mib": 10}},
+            "hybrid": {"correct": 1, "performance": {"correct": 1, "median_ns": 10, "convert_ms": 1,
+                                                     "peak_mib": 5, "reserved_peak_bytes": 95 * 2**20}},
+        }}]
+        cpu, gpu = build.score_rows(books, {"project": "", "hybrid": ""}, {})
+        self.assertEqual((cpu["points"]["memory"], gpu["points"]["memory"]), (5, 0.5))
 
     def test_shared_plan_comparison_keeps_archives_separate(self):
         files = build.archive_files(build.ROOT)

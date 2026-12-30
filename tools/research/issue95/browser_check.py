@@ -42,15 +42,23 @@ def check_page(context, url, layout, screenshots):
     page.on("request", lambda req: errors.append(req.url)
             if urlsplit(req.url).netloc != urlsplit(url).netloc else None)
     board = page.locator("#scores tbody tr")
+    gpu = page.locator('[data-engine="hybrid"]')
     for load in ("first", "repeat"):
         page.goto(url, wait_until="networkidle")
-        expect(board).to_have_count(13)
+        expect(board).to_have_count(14)
         expect(board.first).to_contain_text("excel_to_act · Rust")
         expect(board.first).to_contain_text("18/23")
-        expect(board.nth(1)).to_contain_text("Python")
-        expect(board.nth(6)).to_contain_text("12/23")
+        expect(board.nth(1)).to_contain_text("CPU + CUDA")
+        expect(gpu).to_contain_text("64.342")
+        expect(gpu.locator("th small")).to_have_text("GPU 通过 1/23 · 纯 CPU 17 部分上卡 0 · 失败 5")
+        expect(board.nth(2)).to_contain_text("Python")
+        expect(board.nth(2)).to_contain_text("64.337")
+        expect(page.locator("#notes")).to_contain_text("RTX 5080")
+        expect(board.nth(7)).to_contain_text("12/23")
         expect(page.locator("nav a")).to_have_count(2)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        detail = gpu.locator("th small").bounding_box()
+        assert detail["x"] + detail["width"] <= page.viewport_size["width"]
         print(layout, load, transfer(page))
     if screenshots:
         page.screenshot(path=screenshots / f"{layout}.png", full_page=True)
@@ -59,22 +67,38 @@ def check_page(context, url, layout, screenshots):
     page.get_by_role("button", name="复算").click()
     expect(board.last).to_contain_text("excel2py")
     page.locator("#batch").click()
-    expect(board).to_have_count(7)
-    expect(board.first).to_contain_text("37.08")
-    expect(board.nth(1)).to_contain_text("637.35")
+    expect(board).to_have_count(8)
+    expect(board.first).to_contain_text("43.98")
+    expect(board.nth(1)).to_contain_text("709.91")
+    expect(board.nth(2)).to_contain_text("810.11")
+    expect(gpu).to_contain_text("1,105.43")
+    expect(gpu).to_contain_text("92.46")
+    expect(gpu).to_contain_text("1 + CUDA")
+    expect(page.locator('[data-engine="excel"] th small')).to_have_text("Windows · 2026-12-29")
     expect(page.locator("#summary")).to_contain_text("750,000")
+    expect(page.locator("#notes")).to_contain_text("RTX 5080")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     if screenshots:
         page.screenshot(path=screenshots / f"{layout}-batch.png", full_page=True)
     page.locator("#language").click()
     expect(page.locator("html")).to_have_attribute("lang", "en")
-    expect(board).to_have_count(7)
-    page.get_by_role("button", name="Peak").click()
-    expect(board.nth(1)).to_contain_text("Microsoft Excel")
+    expect(board).to_have_count(8)
+    page.get_by_role("button", name="Host RSS").click()
+    expect(board.nth(1)).to_contain_text("CPU + CUDA")
+    expect(board.nth(2)).to_contain_text("Microsoft Excel")
+    page.get_by_role("button", name="GPU memory").click()
+    page.get_by_role("button", name="GPU memory").click()
+    expect(board.first).to_contain_text("CPU + CUDA")
     page.locator("#board").click()
-    expect(board).to_have_count(13)
+    expect(board).to_have_count(14)
+    expect(gpu.locator("th small")).to_have_text("GPU passed 1/23 · CPU-only 17 Partial GPU 0 · Failed 5")
     expect(page.locator("h1")).to_have_text("Excel benchmarks")
     page.locator("#language").click()
     expect(page.locator("h1")).to_have_text("Excel 实测榜")
+    for suffix in ("?view=loops&lang=en", "index.html?view=details&release=2026-12-28.4&lang=en"):
+        page.goto(url + suffix)
+        expect(page.locator("#board")).to_have_attribute("aria-current", "page")
+        expect(board).to_have_count(14)
     assert not errors, errors
 
 
@@ -103,7 +127,15 @@ def main():
                     context = browser.new_context(java_script_enabled=False)
                     page = context.new_page()
                     page.goto(origin + "excel_to_act/")
-                    expect(page.locator("noscript a")).to_have_attribute("href", "leaderboard.json")
+                    link = page.locator("noscript a")
+                    version = urlsplit(page.locator("script").get_attribute("src")).query
+                    expect(link).to_have_attribute("href", "leaderboard.json?" + version)
+                    with page.expect_navigation() as nav:
+                        link.click()
+                    assert nav.value.json()["checked"] == 750000
+                    for retired in ("backends.html", "rust-loops.json", "backend-comparison.json",
+                                    "measurements.json", "datasets/2026-12-28.4/benchmarks.json"):
+                        assert context.request.get(origin + "excel_to_act/" + retired).status == 404
                     context.close()
                     browser.close()
             finally:

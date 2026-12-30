@@ -4,12 +4,14 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import sys
 from pathlib import Path
 from statistics import fmean, median
 from tempfile import TemporaryDirectory
 
-from tools.research.samples24.loops import backend_comparison
+from tools.research.samples24.life10k import hybrid_replay as selector_replay
+from tools.research.samples24.loops import backend_comparison, hybrid_replay
 
 ROOT = Path(__file__).resolve().parents[3]
 RELEASE = "2026-12-28.1"
@@ -32,7 +34,20 @@ PERFORMANCE = SOURCE_24 + "/uniform/results.json"
 LIFE = SOURCE_24 + "/life10k/results.json"
 LOOPS = SOURCE_24 + "/loops/results.json"
 BACKENDS = SOURCE_24 + "/loops/backend-comparison.json"
+CPU = SOURCE_93 + "/cpu-workbooks.json"
+HYBRID = SOURCE_24 + "/loops/hybrid-results.json"
+SELECTOR = SOURCE_24 + "/life10k/hybrid-results.json"
+CPU_NAMES = ("project", "rust", "ruby")
+HYBRID_DATE = "2026-12-30"
+HYBRID_COMMIT = "3b378c6d369f57ed10000e5e4f53d73d786832bf"
+# The approved #142 source tree and #143 summary were measured on the same host.
+HYBRID_SAME_HOST = ("388c7acd2318f6eeda233d186eabf71433b14161",
+                    "b1f37c571a215c72f854fac9a0fb8a5400ef474795670780d5dd768489da72ab")
+MIB = 2 ** 20
 APPROVED = {
+    CPU: "040769f92ff1260abe1b014003d67bad00bf66f087fddb7e2245c20d24c1da1b",
+    HYBRID: "b1f37c571a215c72f854fac9a0fb8a5400ef474795670780d5dd768489da72ab",
+    SELECTOR: "3bf585a56f315d17d6234e8de4005d797845a07a9f17ada7b82b632637eeadd3",
     LOOPS: "4ee317d4838e33862123116daf95cc32a1f1aac64a71bf7c7559140881c6887b",
     BACKENDS: "02566f8644346c10d8486082463d9211e8085a46c126b7d4966ae4228fb5c9a7",
     LIFE: "816667d5f6ce754b5531865c7c4143ec65c62a08658e57febe8e747180098a8a",
@@ -444,22 +459,27 @@ def attach_performance(books, versions, measurements):
             run["median_ns"] = median(run["run_ns"][1:])
 
 
+def memory_cost(run):
+    return run["peak_mib"] + run.get("reserved_peak_bytes", 0) / MIB
+
+
 def score_rows(books, versions, commits):
     for book in books:
         valid = [r["performance"] for r in book["engines"].values()
                  if r["performance"].get("correct") == book["targets"]]
-        # Each file has its own baseline. No performance points for failed or partial runs.
-        if valid:
-            fastest = min(r["median_ns"] for r in valid)
-            smallest = min(r["peak_mib"] for r in valid)
-            for r in valid:
-                r["speed_points"] = 15 * fastest / r["median_ns"]
-                r["memory_points"] = 5 * smallest / r["peak_mib"]
+        comparable = [r for r in valid if r.get("comparable", True)]
+        paired_cpu = book.get("paired_cpu_performance", {})
+        for run in valid:
+            # An isolated hybrid run is scored against its same-environment CPU control.
+            peers = comparable if run.get("comparable", True) else [run, paired_cpu]
+            if all(peers):
+                run["speed_points"] = 15 * min(r["median_ns"] for r in peers) / run["median_ns"]
+                run["memory_points"] = 5 * min(map(memory_cost, peers)) / memory_cost(run)
 
     rows = []
     for name, version in versions.items():
         runs = [s["engines"][name] for s in books]
-        valid = [r["performance"] for r in runs if "speed_points" in r["performance"]]
+        valid = [r["performance"] for r, s in zip(runs, books) if r["performance"].get("correct") == s["targets"]]
         metrics = {
             "conversion": median(r["convert_ms"] for r in valid),
             "time": median(r["median_ns"] for r in valid) / 1000,
@@ -469,8 +489,8 @@ def score_rows(books, versions, commits):
         accuracy = fmean(r.get("correct", 0) / s["checked"] for r, s in zip(runs, books))
         points = {"pass": 30 * passed / len(books), "accuracy": 30 * accuracy,
                   "standalone": 20 * len(valid) / len(books),
-                  "speed": sum(r["speed_points"] for r in valid) / len(books),
-                  "memory": sum(r["memory_points"] for r in valid) / len(books)}
+                  "speed": sum(r.get("speed_points", 0) for r in valid) / len(books),
+                  "memory": sum(r.get("memory_points", 0) for r in valid) / len(books)}
         rows.append({
             "name": name, "version": version, "commit": commits.get(name, "")[:7],
             "metrics": metrics, "score": sum(points.values()), "points": points,
@@ -671,38 +691,116 @@ def archive_files(root):
     return files
 
 
+def validate_cpu(data, hybrid, books):
+    require(data["method"] == {"calls": 6, "timing": "same_process_call_ns"}
+            and re.fullmatch(r"\d{4}-\d{2}-\d{2}", data["date"])
+            and all(re.fullmatch(r"[0-9a-f]{40}", data[key]) for key in ("commit", "source_tree"))
+            and re.fullmatch(r"[0-9a-f]{64}", data["wheel_sha256"]), "invalid CPU provenance or timing")
+    env = data["environment"]
+    require(env["logical_cpu_affinity"] == [6] and "-WSL2-" in env["system"]
+            and all(env[k] for k in ("cpu", "python", "rust", "ruby")), "invalid CPU replay environment")
+    measured = data["workbooks"]
+    require((len(measured), sum(r["targets"] for r in measured), sum(r["checked"] for r in measured))
+            == (23, 16478, 16475), "different CPU replay scope")
+    for row, gpu, book in zip(measured, hybrid["workbooks"], books, strict=True):
+        require(all(row[k] == gpu[k] for k in ("id", "input_sha256", "targets", "checked",
+                                               "target_file_sha256", "reference_file_sha256"))
+                and all(row[k] == book[k] for k in ("input_sha256", "targets", "checked")),
+                "different CPU replay workbook or references")
+        for name in CPU_NAMES:
+            run = row[name]
+            correct = run["correct"]
+            require(type(correct) is int and 0 <= correct <= row["checked"], "invalid CPU reconciliation")
+            if "failure" in run:
+                require(correct == 0 and run.keys() == {"correct", "failure"}
+                        and run["failure"] in ("convert", "compile", "run"), "invalid CPU failure")
+                continue
+            ns = run["samples_ns"]
+            require(len(ns) == 6 and all(type(n) is int and n > 0 for n in ns)
+                    and all(type(n) in (int, float) and 0 < n < math.inf
+                            for n in (run["convert_ms"], run["peak_mib"]))
+                    and (type(run["compile_ms"]) in (int, float) and 0 < run["compile_ms"] < math.inf
+                         if name == "rust" else "compile_ms" not in run),
+                    "incomplete CPU timings")
+
+
+def hybrid_performance(run, conversion, *, comparable=True):
+    if run["status"] != "pass":
+        return {}
+    rounds = run["rounds"]
+    return {"correct": run["correct"], "median_ns": median(r["ns"] for r in rounds[1:]),
+            "convert_ms": conversion, "peak_mib": run["runtime_peak_mib"],
+            "reserved_peak_bytes": max(r["reserved_peak_bytes"] for r in rounds), "comparable": comparable}
+
+
 def current_results(approved):
-    latest = json.loads(approved[BACKENDS])
-    raw = json.loads(approved[EXPANDED])
-    backend_comparison.validate(latest, raw["samples"])
+    cpu, hybrid, selector, raw, batch = (json.loads(approved[path])
+                                        for path in (CPU, HYBRID, SELECTOR, EXPANDED, LIFE))
     books, _ = prepare_books(raw, json.loads(approved[f"{SOURCE_AFTER_118}/measurements.json"]),
                              json.loads(approved[PERFORMANCE]))
-    batch = json.loads(approved[LIFE])
+    hybrid_replay.validate(hybrid)
+    validate_cpu(cpu, hybrid, books)
+    selector_replay.validate(selector)
+    env = hybrid["environment"]
+    comparable = ((cpu["source_tree"], hashlib.sha256(approved[HYBRID]).hexdigest()) == HYBRID_SAME_HOST
+                  and all(env[k] == cpu["environment"][k] for k in ("system", "logical_cpu_affinity", "python")))
     validated = life_results(batch, raw["versions"])
-    life = {name: {**run, "maximum": batch["engines"][name]["maximum"]}
-            for name, run in validated.items() if "seconds" in run}
+    life = {}
+    for name, run in validated.items():
+        if "seconds" not in run:
+            continue
+        old = batch["engines"][name]
+        life[name] = {**run, "date": batch["date"], "first_s": old["samples_s"][0],
+                      "maximum": old["maximum"], "vram_mib": 0,
+                      "environment": "Windows" if name in ("excel", "lifelib") else "WSL"}
+    for name, run in selector["engines"].items():
+        life[name] = {key: run[key] for key in ("first_s", "seconds", "maximum", "peak_mib", "workers")}
+        life[name].update(vram_mib=run["reserved_peak_bytes"] / MIB, date=selector["date"], environment="WSL")
 
-    # Replace all project runs before finding the fastest and smallest run per book.
-    for engine, name in (("python", "project"), ("rust", "rust"), ("ruby", "ruby")):
-        raw["versions"][name] = latest["date"]
-        raw["commits"].pop(name, None)
-        for book, measured in zip(books, latest["workbooks"], strict=True):
-            run = measured[engine]
+    life["hybrid"]["gpu"] = selector["environment"]["device"]
+
+    # Replace the previous project runs before setting per-workbook performance baselines.
+    versions, commits = raw["versions"], raw["commits"]
+    versions.update(project=cpu["environment"]["python"], rust=cpu["environment"]["rust"],
+                    ruby=cpu["environment"]["ruby"].split()[1], hybrid=env["cuda_bindings"])
+    commits.update({name: cpu["commit"] for name in CPU_NAMES}, hybrid=HYBRID_COMMIT)
+    for book, host, gpu in zip(books, cpu["workbooks"], hybrid["workbooks"], strict=True):
+        for name in CPU_NAMES:
+            run = host[name]
             perf = {}
-            if run["status"] == "pass":
-                m = run["metrics"]
-                perf = {"correct": run["correct"], "median_ns": m["repeat_ms"] * 1e6,
-                        "convert_ms": m["conversion_ms"] + m.get("compile_ms", 0),
-                        "peak_mib": m["runtime_peak_mib"]}
+            if run["correct"] == book["targets"]:
+                perf = {"correct": run["correct"], "median_ns": median(run["samples_ns"][1:]),
+                        "convert_ms": run["convert_ms"] + run.get("compile_ms", 0), "peak_mib": run["peak_mib"]}
             book["engines"][name] = {"correct": run["correct"], "performance": perf}
-        if engine in latest["selector"]:
-            run = latest["selector"][engine]
-            life[name] = {"seconds": median(run["samples_s"][1:]), "peak_mib": max(run["peaks_mib"]),
-                          "maximum": run["maximum"], "workers": run["workers"]}
+        auto = gpu["auto"]
+        book["engines"]["hybrid"] = {"correct": auto["correct"],
+                                    "performance": hybrid_performance(auto, gpu["conversion_ms"], comparable=comparable)}
+        if not comparable:
+            book["paired_cpu_performance"] = hybrid_performance(gpu["cpu"], gpu["conversion_ms"])
+            if auto["placement"] == "cuda":
+                require(book["paired_cpu_performance"], "missing same-environment CPU control")
 
-    rows = score_rows(books, raw["versions"], raw["commits"])
-    return {"date": latest["date"], "reference_date": raw["date"],
-            "rows": sorted(rows, key=lambda row: -row["score"]), "life": life,
+    rows = score_rows(books, versions, commits)
+    modes = hybrid["coverage"]["auto"]["placement"]
+    device = {mode: modes.get(mode, 0) for mode in ("cuda", "cpu_only", "mixed", "failed")}
+    device_pairs = [gpu for gpu in hybrid["workbooks"] if gpu["auto"]["placement"] == "cuda"
+                    and gpu["cpu"]["status"] == "pass"]
+    for row in rows:
+        name = row["name"]
+        row["date"] = HYBRID_DATE if name == "hybrid" else cpu["date"] if name in CPU_NAMES else raw["date"]
+        valid = [perf for b in books if (perf := b["engines"][name]["performance"]).get("correct") == b["targets"]]
+        if valid:
+            row["metrics"]["vram"] = max(p.get("reserved_peak_bytes", 0) for p in valid) / MIB
+        if name == "hybrid":
+            row.update(device=device, comparable=comparable, gpu=env["device"])
+            if device_pairs:
+                row["paired_cpu"] = {"workbooks": len(device_pairs),
+                                     "repeat_us": 1000 * median(gpu["cpu"]["repeat_ms"] for gpu in device_pairs),
+                                     "rss_mib": max(gpu["cpu"]["runtime_peak_mib"] for gpu in device_pairs),
+                                     "direct_targets": sum(min(r["direct_targets"] for r in gpu["auto"]["rounds"])
+                                                           for gpu in device_pairs)}
+    return {"date": selector["date"], "reference_date": raw["date"],
+            "rows": sorted(rows, key=lambda row: (not row.get("comparable", True), -row["score"])), "life": life,
             "policies": batch["policies"], "scenarios": batch["scenarios"], "checked": batch["excel"]["checked"]}
 
 
