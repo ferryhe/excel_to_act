@@ -2,6 +2,8 @@
 
 **English** · [中文](README.zh-CN.md) | Research proposal · 2026-12-28 · [Repository baseline 1179aef](https://github.com/ferryhe/excel_to_act/commit/1179aef0649f833f08f3318e345c53eaed013a36)
 
+> **Update, 30 December 2026.** The [four companion papers and consolidated recommendations](../actuarial-series/README.md) (in Chinese) update the sequence in section 6. The original design, literature and experiments below retain their 28 December baseline.
+
 **Add four independently accessible MCP analysis modules after design submission in Step 3 and before independent review.** The actuary discusses options with the coding agent on the right. The center shows a predefined count table, schedule, device map or program manifest. Each change starts with a diff. After confirmation, Studio saves a revision for review.
 
 The first native GPU experiment should run policies or policy–scenario pairs in parallel while preserving the actuarial order within each path. A host without a suitable GPU can still complete all four analyses and obtain a Rust CPU plan with explicit limitations. This document proposes a design and experiments. The four new tools, views and native CUDA backend have yet to be implemented.
@@ -185,6 +187,8 @@ For predetermined mortality q and lapse l, multiply the initial count by the exc
 The tree mismatches came from 1,991 paths at issue age 39 and scenario index 0. Mortality and premium rates both equal 1.8%. Large amounts cancel in real arithmetic, exposing rounding residuals after reordering multiplication and subtraction. For affine steps `F(x) = ax + b`, successive transformations compose as `(a₂a₁, a₂b₁ + b₂)`. Associativity in real arithmetic permits a tree scan but does not guarantee floating-point agreement. Preserve the original recurrence first. This finding leaves #94’s independent reconciliation intact.
 
 ## 6. Experiments and acceptance
+
+**Revised sequence, 30 December.** Freeze the supported scope, error taxonomy and independent checks first. Reuse the kernel from #149 under one Rust host and measure CPU and CUDA with separate build, fresh-process and resident timings. Retain four read-only analyses. Show missing evidence until paired runs on the same machine, output contract and CPU budget justify device selection. Measure net repairs and regressions before widening agent permissions. The table below records the initial proposal. See the [series overview](../actuarial-series/README.md) for the revised priorities.
 
 | Priority | Experiment | Evidence required |
 |---|---|---|

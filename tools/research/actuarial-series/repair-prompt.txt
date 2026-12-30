@@ -1,0 +1,11 @@
+请复核十条相互独立的 Excel→Python 合成迁移片段。每行 Excel 用名变量，开头 =，Python 是现有候选。变量均为有限数，除 period 为正整数，rate > -1，q 与 lapse 在[0,1]，其余金额与件数非负，money 可负，取值不超过一百万，period 不超过120。round_excel(x,n) 已提供且匹配 Excel，原生 round 为 Python。只允许纠正候选表达式。返回十行 ID|Python表达式，不写解释。公式正确则逐字符保留。不得查看文件、运行工具或索取测试数据。
+01 =n*q | n*q
+02 =(n-death)*(1-lapse) | n-death*(1-lapse)
+03 =cash/(1+rate)^(period-1) | cash/(1+rate)**period
+04 =IF(period<=12,prem,0) | prem if period<=12 else 0
+05 =ROUND(money,2) | round(money,2)
+06 =IF(n=0,0,death/n) | 0 if n==0 else death/n
+07 =MIN(cap,claim) | max(cap,claim)
+08 =prem-claim-expense | prem-claim-expense
+09 =n*(1-q)*lapse | n*lapse
+10 =MAX(0,n-death) | max(0,n-death)
