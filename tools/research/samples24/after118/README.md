@@ -1,6 +1,6 @@
 # 24 份合成 Excel 工作簿实测 · PR #118
 
-[交互排行榜](https://ferryhe.github.io/excel_to_act/?release=2026-12-28.4&group=synthetic24) · [逐文件明细](report.md) · [逐轮数据](measurements.json) · [上一版](../after108/README.md) · [方法和许可](../README.md)
+[逐文件明细](report.md) · [逐轮数据](measurements.json) · [上一版](../after108/README.md) · [方法和许可](../README.md)
 
 在同一台 Windows 机器上重新运行四个工具，每个工具测试 24 份文件。项目使用 [#118 合并提交](https://github.com/ferryhe/excel_to_act/commit/fa6eab6e5b47eff9bd62ba5e1b0ac6fde2aff336) 的 Python 追踪求值入口，单独测试 Formualizer。可选 Rust 批算使用事先批准的审计记录，工作量不同，未计入本榜。
 

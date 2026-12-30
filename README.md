@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
 
-[Excel benchmark archive](https://ferryhe.github.io/excel_to_act/) · [Original tool catalog](https://ferryhe.github.io/AI-Actuarial-CaseStudy/excel/) · [Build and publish](tools/research/issue95/README.md)
+[Excel benchmark rankings](https://ferryhe.github.io/excel_to_act/?lang=en) · [Original tool catalog](https://ferryhe.github.io/AI-Actuarial-CaseStudy/excel/) · [Build and publish](tools/research/issue95/README.md)
 
 ## Workflow and ontology studio
 

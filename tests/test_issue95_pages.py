@@ -19,8 +19,37 @@ finally:
 
 
 class PagesBuildTests(unittest.TestCase):
-    def test_shared_plan_comparison_keeps_archives_separate(self):
+    def test_public_rankings_use_latest_approved_runs(self):
         files = build.site_files(build.ROOT)
+        self.assertEqual(set(files), {"index.html", "style.css", "board.js", "favicon.svg", "leaderboard.json"})
+        self.assertNotIn(b"@VERSION@", files["index.html"])
+        self.assertNotIn(b"1179aef", files["leaderboard.json"])
+        board = json.loads(files["leaderboard.json"])
+        latest = json.loads(build.read_approved(build.ROOT)[build.BACKENDS])
+        rows = {r["name"]: r for r in board["rows"]}
+        self.assertEqual(board["date"], latest["date"])
+        self.assertEqual(len(rows), 13)
+        self.assertEqual(list(rows)[:3], ["rust", "project", "formualizer"])
+        self.assertEqual(rows["excel_to_code"]["accuracy"]["pass"], 2)
+        for engine, name, count, score in (("rust", "rust", 18, 78.26), ("python", "project", 18, 64.35),
+                                          ("ruby", "ruby", 12, 42.61)):
+            row = rows[name]
+            self.assertEqual((row["accuracy"]["pass"], row["accuracy"]["total"]), (count, 23))
+            self.assertEqual(row["code"]["standalone"], count)
+            self.assertEqual(row["accuracy"]["formula_pass"], latest["coverage"][engine]["correct"])
+            self.assertAlmostEqual(row["score"], score, places=2)
+            runs = [w[engine]["metrics"] for w in latest["workbooks"] if w[engine]["status"] == "pass"]
+            self.assertAlmostEqual(row["metrics"]["time"], median(r["repeat_ms"] for r in runs) * 1000)
+            self.assertEqual(row["metrics"]["ram"], max(r["runtime_peak_mib"] for r in runs))
+        self.assertEqual((board["policies"], board["scenarios"], board["checked"]), (10000, 3, 750000))
+        self.assertEqual(set(board["life"]), {"rust", "project", "formualizer", "pycel", "codcel", "excel", "lifelib"})
+        for engine, name in (("rust", "rust"), ("python", "project")):
+            run = latest["selector"][engine]
+            self.assertEqual(board["life"][name], {"seconds": median(run["samples_s"][1:]),
+                             "peak_mib": max(run["peaks_mib"]), "maximum": run["maximum"], "workers": 12})
+
+    def test_shared_plan_comparison_keeps_archives_separate(self):
+        files = build.archive_files(build.ROOT)
         self.assertEqual(files['backend-comparison.json'], (build.ROOT / build.BACKENDS).read_bytes().replace(b'\r\n', b'\n'))
         self.assertIn(b'backends.html', files['index.html'])
         self.assertNotIn(b'issue132', files['leaderboard.json'])
@@ -39,7 +68,7 @@ class PagesBuildTests(unittest.TestCase):
                 build.backend_comparison.validate(runs, books)
 
     def test_loop_comparison_is_separate_from_the_ranking(self):
-        files = build.site_files(build.ROOT)
+        files = build.archive_files(build.ROOT)
         runs = json.loads(files["rust-loops.json"])
         self.assertEqual(files["rust-loops.json"], build.read_approved(build.ROOT)[build.LOOPS])
         self.assertIn(b'?view=loops', files["index.html"])
@@ -66,7 +95,7 @@ class PagesBuildTests(unittest.TestCase):
                 build.validate_loops(runs, books)
 
     def test_expanded_leaderboard(self):
-        files = build.site_files(build.ROOT)
+        files = build.archive_files(build.ROOT)
         group, = json.loads(files["leaderboard.json"])["groups"]
         raw = json.loads(files["measurements.json"])
         self.assertEqual(len(group["rows"]), 12)
@@ -133,7 +162,7 @@ class PagesBuildTests(unittest.TestCase):
                 self.assertIn("error", project["local_analysis"])
 
     def test_lifelib_speed_requires_the_entire_batch(self):
-        files = build.site_files(build.ROOT)
+        files = build.archive_files(build.ROOT)
         group, = json.loads(files["leaderboard.json"])["groups"]
         data = json.loads(files["measurements.json"])
         batch = data["life10k"]
@@ -166,7 +195,7 @@ class PagesBuildTests(unittest.TestCase):
                 build.life_results(batch, data["versions"])
 
     def test_scope_and_exact_values(self):
-        files = build.site_files(build.ROOT)
+        files = build.archive_files(build.ROOT)
         data = json.loads(files[f"datasets/{build.RELEASE}/benchmarks.json"])
         claims, lifelib = data["groups"]
         project, formualizer, formulas, pycel = claims["rows"]
@@ -203,10 +232,10 @@ class PagesBuildTests(unittest.TestCase):
         self.assertEqual(cuda["accuracy"]["upstream"]["values"], 8_250_000)
         self.assertEqual(cuda["metrics"]["vram_warm"]["status"], "observed")
         self.assertEqual(lifelib["rows"][0]["metrics"]["vram_warm"], {"status": "na"})
-        self.assertEqual(build.site_files(build.ROOT), files)
+        self.assertEqual(build.archive_files(build.ROOT), files)
 
     def test_public_fixtures_and_shared_denominator(self):
-        files = build.site_files(build.ROOT)
+        files = build.archive_files(build.ROOT)
         prefix = f"datasets/{build.SYNTHETIC_RELEASE}/"
         group, *others = json.loads(files[prefix + "benchmarks.json"])["groups"]
         old = json.loads(files[f"datasets/{build.RELEASE}/benchmarks.json"])
@@ -235,13 +264,13 @@ class PagesBuildTests(unittest.TestCase):
             self.assertEqual(row["accuracy"]["formula_total"], sum(s["checked"] for s in raw["samples"]))
 
     def test_rollback_default_preserves_all_archived_bytes(self):
-        files = build.site_files(build.ROOT)
+        files = build.archive_files(build.ROOT)
         newest = "2027-01-01.1"
         with patch.dict(build.DATASETS, {newest: lambda _root: {"benchmarks.json": b"new"}}):
             with patch.object(build, "DEFAULT_RELEASE", newest):
-                updated = build.site_files(build.ROOT)
+                updated = build.archive_files(build.ROOT)
             with patch.object(build, "DEFAULT_RELEASE", build.RELEASE):
-                rolled_back = build.site_files(build.ROOT)
+                rolled_back = build.archive_files(build.ROOT)
         self.assertEqual(rolled_back["datasets/2027-01-01.1/benchmarks.json"], b"new")
         for name, body in files.items():
             if name.startswith("datasets/"):
@@ -254,10 +283,10 @@ class PagesBuildTests(unittest.TestCase):
         self.assertIn(b'data-default="2027-01-01.1"', updated["index.html"])
         self.assertIn(b'data-default="2026-12-28.1"', rolled_back["index.html"])
         with patch.object(build, "DEFAULT_RELEASE", newest), self.assertRaises(build.PublishError):
-            build.site_files(build.ROOT)
+            build.archive_files(build.ROOT)
 
     def test_latest_comparison_uses_shared_passing_workbooks(self):
-        files = build.site_files(build.ROOT)
+        files = build.archive_files(build.ROOT)
         old_files = f"datasets/{build.AFTER_108_RELEASE}/"
         new_files = f"datasets/{build.AFTER_118_RELEASE}/"
         old, *other_groups = json.loads(files[old_files + "benchmarks.json"])["groups"]

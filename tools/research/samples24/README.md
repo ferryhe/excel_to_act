@@ -1,6 +1,6 @@
 # 24 份合成 Excel 样本
 
-[排行榜](https://ferryhe.github.io/excel_to_act/?group=synthetic24) · [改进前后对比](after118/README.md) · [最新逐文件对比](after118/report.md) · [最新逐轮测量](after118/measurements.json) · [许可清单](catalog-export.json)
+[综合榜单](https://ferryhe.github.io/excel_to_act/) · [最新后端复测](loops/backend-comparison.json) · [改进前后对比](after118/README.md) · [第 118 项逐文件对比](after118/report.md) · [第 118 项逐轮测量](after118/measurements.json) · [许可清单](catalog-export.json)
 
 ## #118 合并后
 
@@ -8,7 +8,7 @@
 
 ## #101–108 合并后
 
-[历史榜单](https://ferryhe.github.io/excel_to_act/?release=2026-12-28.3&group=synthetic24) · [对比报告](after108/README.md) · [逐文件结果](after108/report.md) · [逐轮数据](after108/measurements.json)
+[对比报告](after108/README.md) · [逐文件结果](after108/report.md) · [逐轮数据](after108/measurements.json)
 
 在同一台机器上重新运行 24 份文件和四款工具。本项目的正确格数从 14,950 升到 15,879，整份全对从 11 份升到 18 份。10 份改值与恢复全部通过，移走工作簿后能独立运行且全对的 Python 包从 11 份增到 17 份。仍有 596 格没有有效结果，其中 579 格在第 11 份。Formualizer 仍以 16,289 格领先。
 
@@ -16,7 +16,7 @@
 
 ## #100 基线
 
-[历史榜单](https://ferryhe.github.io/excel_to_act/?release=2026-12-28.2&group=synthetic24) · [逐文件对比](report.md) · [逐轮测量](measurements.json)
+[逐文件对比](report.md) · [逐轮测量](measurements.json)
 
 Formualizer 完整通过 18 份，在 10 次改值与恢复中全部通过。它在重复公式和共享公式样本中全对。文本比较由 formulas 领先，761 格中通过 690 格。formulas 在最大的共享公式样本上超过 180 秒，该文件的 14,501 格均未计为通过。不能把超时解释为逐格算错。
 
