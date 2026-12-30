@@ -1,4 +1,4 @@
-"""Build the reviewed public benchmark archive with Python's standard library."""
+"""Build the public benchmark tables with Python's standard library."""
 
 import argparse
 import hashlib
@@ -434,7 +434,6 @@ def attach_performance(books, versions, measurements):
                 "different performance workload")
         rust = runs["rust"]
         book["engines"]["rust"] = {"correct": rust.get("correct", 0), "failure": rust.get("reason")}
-        valid = []
         for name, run in runs.items():
             book["engines"][name]["performance"] = run
             if "failure" in run:
@@ -443,8 +442,12 @@ def attach_performance(books, versions, measurements):
             require(0 <= run["correct"] <= book["checked"] and len(run["run_ns"]) == 6 and
                     min(run["run_ns"]) > 0 and run["peak_mib"] > 0 and run["convert_ms"] > 0, "invalid timing")
             run["median_ns"] = median(run["run_ns"][1:])
-            if run["correct"] == book["targets"]:
-                valid.append(run)
+
+
+def score_rows(books, versions, commits):
+    for book in books:
+        valid = [r["performance"] for r in book["engines"].values()
+                 if r["performance"].get("correct") == book["targets"]]
         # Each file has its own baseline. No performance points for failed or partial runs.
         if valid:
             fastest = min(r["median_ns"] for r in valid)
@@ -452,6 +455,32 @@ def attach_performance(books, versions, measurements):
             for r in valid:
                 r["speed_points"] = 15 * fastest / r["median_ns"]
                 r["memory_points"] = 5 * smallest / r["peak_mib"]
+
+    rows = []
+    for name, version in versions.items():
+        runs = [s["engines"][name] for s in books]
+        valid = [r["performance"] for r in runs if "speed_points" in r["performance"]]
+        metrics = {
+            "conversion": median(r["convert_ms"] for r in valid),
+            "time": median(r["median_ns"] for r in valid) / 1000,
+            "ram": max(r["peak_mib"] for r in valid),
+        } if valid else {}
+        passed = sum(r.get("correct") == s["targets"] for r, s in zip(runs, books))
+        accuracy = fmean(r.get("correct", 0) / s["checked"] for r, s in zip(runs, books))
+        points = {"pass": 30 * passed / len(books), "accuracy": 30 * accuracy,
+                  "standalone": 20 * len(valid) / len(books),
+                  "speed": sum(r["speed_points"] for r in valid) / len(books),
+                  "memory": sum(r["memory_points"] for r in valid) / len(books)}
+        rows.append({
+            "name": name, "version": version, "commit": commits.get(name, "")[:7],
+            "metrics": metrics, "score": sum(points.values()), "points": points,
+            "accuracy": {"pass": passed, "total": len(books), "mean_accuracy": accuracy,
+                         "formula_pass": sum(r.get("correct", 0) for r in runs),
+                         "formula_total": sum(s["checked"] for s in books)},
+            "code": {"edit": sum(r.get("edit", False) for r in runs) if any("edit" in r for r in runs) else None,
+                     "standalone": len(valid)},
+        })
+    return rows
 
 
 def file_result(result, targets):
@@ -470,7 +499,7 @@ def file_result(result, targets):
     return item
 
 
-def leaderboard(raw, previous, performance):
+def prepare_books(raw, previous, performance):
     samples, versions = raw["samples"], raw["versions"]
     for sample, old in zip(samples, previous["samples"], strict=True):
         require(all(sample[key] == old[key] for key in ("sample_id", "name", "targets", "checked"))
@@ -488,30 +517,12 @@ def leaderboard(raw, previous, performance):
     raw["commits"]["rust"] = raw["commits"]["project"]
     raw["performance_environment"] = performance["environment"]
     attach_performance(books, versions, performance["samples"])
-    rows = []
-    for name, version in versions.items():
-        runs = [s["engines"][name] for s in books]
-        valid = [r["performance"] for r in runs if "speed_points" in r["performance"]]
-        metrics = {
-            "conversion": median(r["convert_ms"] for r in valid),
-            "time": median(r["median_ns"] for r in valid) / 1000,
-            "ram": max(r["peak_mib"] for r in valid),
-        } if valid else {}
-        passed = sum(r.get("correct") == s["targets"] for r, s in zip(runs, books))
-        accuracy = fmean(r.get("correct", 0) / s["checked"] for r, s in zip(runs, books))
-        points = {"pass": 30 * passed / len(books), "accuracy": 30 * accuracy,
-                  "standalone": 20 * len(valid) / len(books),
-                  "speed": sum(r["speed_points"] for r in valid) / len(books),
-                  "memory": sum(r["memory_points"] for r in valid) / len(books)}
-        rows.append({
-            "name": name, "version": version, "commit": raw["commits"].get(name, "")[:7],
-            "metrics": metrics, "score": sum(points.values()), "points": points,
-            "accuracy": {"pass": passed, "total": len(books), "mean_accuracy": accuracy,
-                         "formula_pass": sum(r.get("correct", 0) for r in runs),
-                         "formula_total": sum(s["checked"] for s in books)},
-            "code": {"edit": sum(r.get("edit", False) for r in runs) if any("edit" in r for r in runs) else None,
-                     "standalone": len(valid)},
-        })
+    return books, common
+
+
+def leaderboard(raw, previous, performance):
+    books, common = prepare_books(raw, previous, performance)
+    rows = score_rows(books, raw["versions"], raw["commits"])
     details = [{"name": s["name"], "targets": s["targets"], "checked": s["checked"], "common": s in common,
                 "engines": {k: file_result(v, s["targets"]) for k, v in s["engines"].items()}} for s in books]
     trials = project_trials(books, common)
@@ -628,7 +639,8 @@ def validate_loops(data, books):
                         "invalid selector replay")
 
 
-def site_files(root):
+def archive_files(root):
+    """Reproduce the historical site locally, outside the Pages artifact."""
     require(DEFAULT_RELEASE in DATASETS, "default release unavailable")
     releases = sorted(DATASETS, reverse=True)
     files = {name: (root / "web/benchmarks" / name).read_bytes().replace(b"\r\n", b"\n") for name in ASSETS}
@@ -656,6 +668,53 @@ def site_files(root):
     )
     for release in releases:
         files.update({f"datasets/{release}/{name}": body for name, body in DATASETS[release](root).items()})
+    return files
+
+
+def current_results(approved):
+    latest = json.loads(approved[BACKENDS])
+    raw = json.loads(approved[EXPANDED])
+    backend_comparison.validate(latest, raw["samples"])
+    books, _ = prepare_books(raw, json.loads(approved[f"{SOURCE_AFTER_118}/measurements.json"]),
+                             json.loads(approved[PERFORMANCE]))
+    batch = json.loads(approved[LIFE])
+    validated = life_results(batch, raw["versions"])
+    life = {name: {**run, "maximum": batch["engines"][name]["maximum"]}
+            for name, run in validated.items() if "seconds" in run}
+
+    # Replace all project runs before finding the fastest and smallest run per book.
+    for engine, name in (("python", "project"), ("rust", "rust"), ("ruby", "ruby")):
+        raw["versions"][name] = latest["date"]
+        raw["commits"].pop(name, None)
+        for book, measured in zip(books, latest["workbooks"], strict=True):
+            run = measured[engine]
+            perf = {}
+            if run["status"] == "pass":
+                m = run["metrics"]
+                perf = {"correct": run["correct"], "median_ns": m["repeat_ms"] * 1e6,
+                        "convert_ms": m["conversion_ms"] + m.get("compile_ms", 0),
+                        "peak_mib": m["runtime_peak_mib"]}
+            book["engines"][name] = {"correct": run["correct"], "performance": perf}
+        if engine in latest["selector"]:
+            run = latest["selector"][engine]
+            life[name] = {"seconds": median(run["samples_s"][1:]), "peak_mib": max(run["peaks_mib"]),
+                          "maximum": run["maximum"], "workers": run["workers"]}
+
+    rows = score_rows(books, raw["versions"], raw["commits"])
+    return {"date": latest["date"], "reference_date": raw["date"],
+            "rows": sorted(rows, key=lambda row: -row["score"]), "life": life,
+            "policies": batch["policies"], "scenarios": batch["scenarios"], "checked": batch["excel"]["checked"]}
+
+
+def site_files(root):
+    results = current_results(read_approved(root))
+    public = root / "web/benchmarks"
+    files = {name: (public / source).read_bytes().replace(b"\r\n", b"\n")
+             for name, source in (("index.html", "ranking.html"), ("board.js", "ranking.js"),
+                                  ("style.css", "ranking.css"), ("favicon.svg", "favicon.svg"))}
+    files["leaderboard.json"] = json.dumps(results, allow_nan=False, separators=(",", ":")).encode()
+    version = hashlib.sha256(b"".join(files.values())).hexdigest()[:12].encode()
+    files["index.html"] = files["index.html"].replace(b"@VERSION@", version)
     return files
 
 

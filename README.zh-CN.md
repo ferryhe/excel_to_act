@@ -4,7 +4,7 @@
 
 本项目采用 [Apache 许可证 2.0](LICENSE)，版权声明见 [NOTICE](NOTICE)。
 
-[Excel 实测档案](https://ferryhe.github.io/excel_to_act/) · [原工具目录](https://ferryhe.github.io/AI-Actuarial-CaseStudy/excel/) · [构建与发布](tools/research/issue95/README.md)
+[Excel 实测榜](https://ferryhe.github.io/excel_to_act/) · [原工具目录](https://ferryhe.github.io/AI-Actuarial-CaseStudy/excel/) · [构建与发布](tools/research/issue95/README.md)
 
 ## 图形化工作台
 

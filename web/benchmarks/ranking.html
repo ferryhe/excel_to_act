@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="application-name" content="Excel benchmark archive">
+  <title>Excel 实测榜 · excel_to_act</title>
+  <link rel="icon" href="favicon.svg">
+  <link rel="stylesheet" href="style.css?v=@VERSION@">
+  <script defer src="board.js?v=@VERSION@"></script>
+</head>
+<body>
+  <header>
+    <strong><img src="favicon.svg" width="30" height="30" alt="">excel_to_act</strong>
+    <a id="language" lang="en" href="?lang=en">English</a>
+  </header>
+  <main>
+    <section>
+      <h1>Excel 实测榜</h1>
+      <time></time>
+    </section>
+    <nav>
+      <a id="board" href="?lang=zh">综合榜单</a>
+      <a id="batch" href="?view=batch&amp;lang=zh">万单计算</a>
+    </nav>
+    <p id="summary" role="status"></p>
+    <div class="scroll" tabindex="0">
+      <table id="scores" aria-describedby="summary">
+        <thead><tr></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p id="notes"></p>
+    <noscript><a href="leaderboard.json">查看榜单数据 / View results</a></noscript>
+  </main>
+</body>
+</html>

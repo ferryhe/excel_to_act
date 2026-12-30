@@ -1,6 +1,6 @@
 # Rust 公式分组对照
 
-2026-12-29 在同一台 Intel Core Ultra 7 265KF、WSL Ubuntu 24.04 主机，对比[基线 a209f3a](https://github.com/ferryhe/excel_to_act/commit/a209f3ae26e4ee80311edab57b86632667d2aeee)和[实测版本 3528a49](https://github.com/ferryhe/excel_to_act/commit/3528a499f64994ae4dda5928532a1fe7f224320b)。[网页](https://ferryhe.github.io/excel_to_act/?view=loops&lang=zh)与[逐轮汇总](results.json)只覆盖 excel_to_act。旧版榜单、第三方结果和评分不变。
+2026-12-29 在同一台 Intel Core Ultra 7 265KF、WSL Ubuntu 24.04 主机，对比[基线 a209f3a](https://github.com/ferryhe/excel_to_act/commit/a209f3ae26e4ee80311edab57b86632667d2aeee)和[实测版本 3528a49](https://github.com/ferryhe/excel_to_act/commit/3528a499f64994ae4dda5928532a1fe7f224320b)。本次[逐轮汇总](results.json)只覆盖 excel_to_act。最新[综合榜单](https://ferryhe.github.io/excel_to_act/)采用下文的 #132 复测。
 
 ## 固定输入的合成模型
 
@@ -129,7 +129,7 @@ for pair in 1 2 3; do
 done
 ```
 
-`shared` 独立核对映射。原始第 21 份是无可核对目标的 encrypted.xlsx，沿用原榜单的其余 23 份。`samples` 逐文件输出，`artifact_sha256` 记录生成物的文件摘要，可检查两版源码与静态数据是否相同。`selector` 复用原有 12 进程程序并检查非法序号。发布时只保留经过筛选的汇总与错误位置。浏览器下载由[既有静态构建](../../issue95/README.md)校验文件摘要和测量内容。
+`shared` 独立核对映射。原始第 21 份是无可核对目标的 encrypted.xlsx，沿用原榜单的其余 23 份。`samples` 逐文件输出，`artifact_sha256` 记录生成物的文件摘要，可检查两版源码与静态数据是否相同。`selector` 复用原有 12 进程程序并检查非法序号。发布时只保留经过筛选的汇总与错误位置。汇总由[既有静态构建](../../issue95/README.md)校验文件摘要和测量内容。
 
 ## Shared plan backend comparison
 

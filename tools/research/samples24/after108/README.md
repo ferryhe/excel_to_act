@@ -1,6 +1,6 @@
 # 24 份合成样本对比 · #101–108
 
-[交互榜单](https://ferryhe.github.io/excel_to_act/?group=synthetic24&release=2026-12-28.3) · [逐文件结果](report.md) · [最新逐轮记录](measurements.json) · [基线逐轮记录](../measurements.json) · [方法与许可](../README.md)
+[逐文件结果](report.md) · [最新逐轮记录](measurements.json) · [基线逐轮记录](../measurements.json) · [方法与许可](../README.md)
 
 2026-12-28 在同一台 Windows 机器上复测 [#100 基线](https://github.com/ferryhe/excel_to_act/tree/f103dca4ba6a444ed9d2cbf5e6b34519275b0a9d) 与 [#108 合并版](https://github.com/ferryhe/excel_to_act/tree/8a9df06201bcb0afd21384699a11dc4a037a304a)。基线项目代码为 `eb39156`，与 #100 的 `src` 相同。重新获取的 24 份去缓存输入逐字节相同，16,478 个目标地址、23 份原值和 10 份改值的参考与基线一致。四款工具共运行 96 组，三款参考工具未换版本。
 
