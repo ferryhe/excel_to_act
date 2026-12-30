@@ -19,7 +19,8 @@ from excel_to_act.steps.step3.operators import (
     DATE_FUNCTIONS, FINITE_BINARY, FINITE_UNARY, RUST_TEXT_FUNCTIONS, array_offset_error_handler, finite_scalar_call,
     materializes_scalar_formula, reference_sum, reference_sumproduct, rust_geometry_form, rust_range_call,
 )
-from excel_to_act.steps.step4.exact_case_schedule import checked_cell_order, range_cells, scalar_bindings, scheduled_cells
+from excel_to_act.steps.step4.exact_case_schedule import checked_cell_order, grouped_cell_order as _step_order
+from excel_to_act.steps.step4.exact_case_schedule import range_cells, scalar_bindings, scheduled_cells
 from excel_to_act.steps.step4.modular_compiler import _address_key, _ast_skeleton, lookup_active_bounds
 from excel_to_act.steps.step4 import modular_runtime as runtime
 
@@ -365,34 +366,6 @@ def _scheduled_cells(plan, formulas, edges, steps=None):
     if len(expanded) != len(formulas):
         raise ValueError('Rust array follower is missing its scheduled anchor')
     return checked_cell_order(expanded, edges)
-
-
-def _step_order(steps, cells):
-    """Verify a one-to-one transfer from the reviewed coordinates to the grouped driver."""
-    expected = {cell['address']: cell for cell in cells}
-    seen = set()
-    ordered = []
-    for step in steps:
-        members = []
-        for rank, node in enumerate(step['nodes']):
-            for _, calls in node['families']:
-                for call in calls:
-                    address = call['address']
-                    cell = expected.get(address)
-                    if (not cell or address in seen or cell['variable_id'] != call['variable_id']
-                            or tuple(cell['indices']) != tuple(call['indices'])):
-                        raise ValueError(f'{address}: duplicate or mismatched scheduled formula binding')
-                    point = call.get('schedule_point', 0)
-                    if step['loop_axis'] is not None and not (
-                            step['loop_start'] <= point < step['loop_stop']
-                            and tuple(cell['indices']) == (point + call['logical_offset'],)):
-                        raise ValueError(f'{address}: scheduled point is outside its logical segment')
-                    seen.add(address)
-                    members.append((point, rank, cell))
-        ordered.extend(cell for _, _, cell in sorted(members, key=lambda item: item[:2]))
-    if len(seen) != len(cells):
-        raise ValueError(f'{next(iter(expected.keys() - seen), "duplicate")}: incomplete formula schedule')
-    return ordered
 
 
 def _runs(calls, programs, operands, coordinates, scalar_inputs, reference_key):

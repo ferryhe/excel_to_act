@@ -30,8 +30,8 @@ def analyze(work, dest):
     return result
 
 
-def rust_probe(trace, programs, targets, out, *, semantic_plan=None):
-    """Replay the same mapped source groups as Python, without creating approval evidence."""
+def bound_projection(trace, programs, targets, semantic_plan=None):
+    """Supply the same mapped plan and bound expressions to independent backends."""
     from excel_parity_support import standalone_plan
 
     raw = {cell["address"]: cell["value"] for cell in trace["cells"] if cell["role"] == "source_value"}
@@ -52,8 +52,12 @@ def rust_probe(trace, programs, targets, out, *, semantic_plan=None):
                          "text_compatibility_version": trace.get("text_compatibility_version", 1),
                          "array_instances": [instance for group in semantic.get("array_mappings", [])
                                              for instance in group["instances"]]}}
-    rust_project.write_project(out, None, layout, [case],
-                               {address: member["formula"] for address, member in bound["formula_members"].items()})
+    return layout, [case], {address: member['formula'] for address, member in bound['formula_members'].items()}
+
+
+def rust_probe(trace, programs, targets, out, *, semantic_plan=None):
+    """Replay the same mapped source groups as Python, without creating approval evidence."""
+    rust_project.write_project(out, None, *bound_projection(trace, programs, targets, semantic_plan))
 
 
 REPLAY = """

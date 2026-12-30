@@ -25,8 +25,8 @@ from excel_to_act.steps.step3.operators import (
 )
 from excel_to_act.steps.step3.workflow import _scc
 from excel_to_act.steps.step4.exact_case_schedule import is_vector
-from excel_to_act.steps.step4.gpu_program import _CUDA_ARITHMETIC, _CUDA_UNARY
-from excel_to_act.steps.step4.modular_compiler import _CALLS, CONDITIONAL_AGGREGATES, criteria_range_operand
+from excel_to_act.steps.step4.gpu_program import _CUDA_ARITHMETIC, _CUDA_UNARY, _MAX_READS, _sumproduct_reads
+from excel_to_act.steps.step4.modular_compiler import _CALLS, CONDITIONAL_AGGREGATES, _address_key, criteria_range_operand
 from excel_to_act.steps.step4.modular_runtime import (
     CalculationBlocked as RuntimeCalculationBlocked,
     _aggregate_text_number, _excel_case, _excel_text, count_argument, if_condition, iso_date_serial, vlookup_mode,
@@ -51,9 +51,9 @@ _LIMITS = {
     ),
     "python_selector": "Requires a bounded integer selector used by the selected outputs, static numeric tables and finite numeric results.",
     "rust_selector": "Requires a bounded integer selector used by the selected outputs, static numeric tables and finite numeric results.",
-    "cuda_device": "Requires FP64, one to eight scalar reads per formula, at least two approved cases with the same active coordinates, and an approved GPU partition. Recurrences must stay on CPU.",
+    "cuda_device": "Requires FP64, one to eight scalar reads per formula, at least two approved cases with the same active coordinates, and an approved GPU partition. Supports equally shaped numeric SUMPRODUCT rectangles. Recurrences must stay on CPU.",
     "cuda_hybrid_cpu": "Requires a finite numeric CPU partition inside the approved CUDA trial, common active coordinates and ordered reads across cases.",
-    "ruby": "The project has no Ruby generator, runtime or reconciliation path.",
+    "ruby": "Standalone scalar arithmetic, IF, concatenation, SUM and equally shaped direct SUMPRODUCT from the bound plan. Verify generation and reconciliation with the installed Ruby entry point.",
 }
 _PY, _RUST, _SELECT_PY, _SELECT_RS, _GPU, _HYBRID, _RUBY = _LIMITS
 _BACKENDS = tuple(_LIMITS)[:-1]
@@ -628,7 +628,17 @@ class _Scan:
                     if limited:
                         gap(limited, "arithmetic_text_coercion", op,
                             "This argument depends on text-to-number coercion in scalar arithmetic.")
-                gap((_GPU,), "unsupported_operation", op, "Device kernels lower scalar arithmetic without function calls.")
+                cuda_product = False
+                if op == "SUMPRODUCT":
+                    try:
+                        rectangles = _sumproduct_reads(args)
+                    except ValueError as exc:
+                        gap((_GPU,), "unsupported_shape", op, str(exc))
+                    else:
+                        gpu_reads.update(*rectangles)
+                        cuda_product = True
+                else:
+                    gap((_GPU,), "unsupported_operation", op, "Device kernels lower scalar arithmetic or direct SUMPRODUCT rectangles.")
                 if sum_reference is None:
                     gap((_HYBRID,), "unsupported_operation", op, "Hybrid CPU supports arithmetic and SUM of one reference.")
 
@@ -678,6 +688,8 @@ class _Scan:
                         allow += (_PY,)
                     if range_form and (range_call or i == 0):
                         allow += _SELECTORS
+                    if cuda_product:
+                        allow += (_GPU,)
                     use_geometry = op in {"ROW", "ROWS"} or geometry and op == "IF" and i > 0
                     use_geometry |= op == "OFFSET" and i == 0 and rust_range
                     arm = op == "IF" and i in (1, 2)
@@ -761,7 +773,7 @@ class _Scan:
                 if not geometry:
                     precedents[value] = precedents.get(value, False) or not guarded
                 if value.single:
-                    gpu_reads.add(ref)
+                    gpu_reads.add(_address_key(value.address))
                     self.check_type(self.cell_type(ref), op, gap)
                 else:
                     if kind == "columns" and not (geometry or _PY in accepts_range
@@ -831,7 +843,7 @@ class _Scan:
         while pending:
             visit(*pending.pop())
         if expression_count == "expressions" and parser is not None and parser.tokens:
-            if values[_BACKENDS.index(_GPU)] != 2 and not 1 <= len(gpu_reads) <= 8:
+            if values[_BACKENDS.index(_GPU)] != 2 and not 1 <= len(gpu_reads) <= _MAX_READS:
                 gap((_GPU,), "unsupported_context", "formula", "Device lowering requires one to eight distinct scalar read coordinates.")
         if parser is not None:
             for i, token in enumerate(parser.tokens):
@@ -1027,9 +1039,9 @@ def capability_report(workbook: str | Path, *, targets: list[str] | None = None,
             }
             if name in _SELECTORS:
                 backends[name]["selector_context"] = selector_status
-        backends[_RUBY] = {"code_generation": "not_integrated",
-                           "independent_run": {"status": "not_integrated", "requirements": _LIMITS[_RUBY]},
-                           "reconciliation": "not_integrated"}
+        backends[_RUBY] = {"code_generation": "not_attempted",
+                           "independent_run": {"status": "unverified", "requirements": _LIMITS[_RUBY]},
+                           "reconciliation": "unverified"}
         candidates = [name for name in (_PY, _RUST) if selected and backends[name]["selected_targets"]["supported"] == len(selected)]
         if selector_status == "selector_and_target_dependency_present":
             candidates.extend(name for name in _SELECTORS

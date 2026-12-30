@@ -9,6 +9,8 @@ from pathlib import Path
 from statistics import fmean, median
 from tempfile import TemporaryDirectory
 
+from tools.research.samples24.loops import backend_comparison
+
 ROOT = Path(__file__).resolve().parents[3]
 RELEASE = "2026-12-28.1"
 SYNTHETIC_RELEASE = "2026-12-28.2"
@@ -29,8 +31,10 @@ EXPANDED = SOURCE_24 + "/expanded/measurements.json"
 PERFORMANCE = SOURCE_24 + "/uniform/results.json"
 LIFE = SOURCE_24 + "/life10k/results.json"
 LOOPS = SOURCE_24 + "/loops/results.json"
+BACKENDS = SOURCE_24 + "/loops/backend-comparison.json"
 APPROVED = {
     LOOPS: "4ee317d4838e33862123116daf95cc32a1f1aac64a71bf7c7559140881c6887b",
+    BACKENDS: "02566f8644346c10d8486082463d9211e8085a46c126b7d4966ae4228fb5c9a7",
     LIFE: "816667d5f6ce754b5531865c7c4143ec65c62a08658e57febe8e747180098a8a",
     PERFORMANCE: "027373bb326e8b36c706571384be68ecdf1d293ad8014fd87868e658c97de6fb",
     EXPANDED: "3621e5104dde3ee10539738e7484b2a948c8e25125e99d051d8ee21c8656738a",
@@ -48,7 +52,7 @@ APPROVED = {
     f"{SOURCE_94}/report.md": "cb358b5d47841e6ff45cab3ab65a5d6a31b26122ad764af4905e4ce510a8a535",
     f"{SOURCE_94}/NOTICE": "f5cbde0b600552deed16354d7390db5bfc8e52c84e77ab897fcfc6ed1ff2dad8",
 }
-ASSETS = ("index.html", "style.css", "board.js", "app.js", "favicon.svg")
+ASSETS = ("index.html", "style.css", "board.js", "app.js", "favicon.svg", "backends.html", "backends.js")
 TITLE_TAG = b'<meta name="application-name" content="Excel benchmark archive">'
 
 
@@ -630,6 +634,8 @@ def site_files(root):
     files = {name: (root / "web/benchmarks" / name).read_bytes().replace(b"\r\n", b"\n") for name in ASSETS}
     approved = read_approved(root)
     raw = json.loads(approved[EXPANDED])
+    backend_comparison.validate(json.loads(approved[BACKENDS]), raw["samples"])
+    files["backend-comparison.json"] = approved[BACKENDS]
     group, raw["samples"] = leaderboard(raw, json.loads(approved[f"{SOURCE_AFTER_118}/measurements.json"]),
                                         json.loads(approved[PERFORMANCE]))
     loops = json.loads(approved[LOOPS])

@@ -74,7 +74,7 @@ def test_scans_all_branches_and_keeps_denominators_separate(book, monkeypatch):
     assert gaps["all", "parse_error", "formula"]["examples"] == ["Model!D7"]
     assert gaps["python_selector", "unsupported_context", "structured_reference"]["examples"] == ["Model!D1"]
     assert report["backends"]["rust_generic"]["selected_targets"]["unsupported"] >= 1
-    assert report["backends"]["ruby"]["independent_run"]["status"] == "not_integrated"
+    assert report["backends"]["ruby"]["independent_run"]["status"] == "unverified"
     for name in ("python_modular", "rust_generic", "python_selector", "rust_selector", "cuda_device", "cuda_hybrid_cpu"):
         assert report["backends"][name]["independent_run"]["status"] == "unverified"
         assert report["backends"][name]["reconciliation"] == "unverified"
@@ -100,6 +100,28 @@ def test_selector_bounds_and_python_geometry_context(tmp_path):
     geometry = capability_report(path, targets=["Sheet!B2"])
     assert geometry["backends"]["python_modular"]["selected_targets"]["supported"] == 1
     assert geometry["backends"]["python_selector"]["selector_context"] == "selector_and_integer_bounds_missing"
+
+
+def test_capability_report_uses_cuda_sumproduct_geometry_and_read_limit(tmp_path):
+    path = tmp_path / 'device-sumproduct.xlsx'
+    workbook = Workbook()
+    sheet = workbook.active
+    for _ in range(5):
+        sheet.append([1, 2, None, None, 3, 4])
+    sheet['D1'] = '=SUMPRODUCT(A1:B2,E1:F2)'
+    sheet['D2'] = '=SUMPRODUCT(A1:B2,A1:A4)'
+    sheet['D3'] = '=SUMPRODUCT(A1:A5,B1:B5)'
+    sheet['D4'] = '=SUMPRODUCT(A1:B2,A1:B2)+E1'
+    sheet['D5'] = '=SUMPRODUCT(A1:B1,E1:F1,E2:F2)'
+    sheet['D6'] = '=SUMPRODUCT(A1:B1,E1:F1,E2:F2,A2:B2,A3:B3)'
+    workbook.save(path)
+    workbook.close()
+
+    report = capability_report(path, targets=[f'Sheet!D{row}' for row in range(1, 7)])
+    assert report['backends']['cuda_device']['selected_targets'] == {'supported': 3, 'unverified': 0, 'unsupported': 3}
+    gaps = [row for row in report['gaps'] if row['backend'] == 'cuda_device']
+    assert any('equally shaped' in gap['reason'] for gap in gaps)
+    assert any('one to eight' in gap['reason'] for gap in gaps)
 
 
 def test_rust_reports_numeric_dates_and_direct_reference_modes(tmp_path):

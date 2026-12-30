@@ -1351,7 +1351,7 @@ def _binary(operator: str, left: Any, right: Any, *, aggregate_operand: bool = F
             result = first ** second
         except (OverflowError, ValueError, ZeroDivisionError):
             return ExcelError("#NUM!")
-        return result if math.isfinite(result) else ExcelError("#NUM!")
+        return result if not isinstance(result, complex) and math.isfinite(result) else ExcelError("#NUM!")
     raise CalculationBlocked(f"unsupported operator {operator!r}")
 
 

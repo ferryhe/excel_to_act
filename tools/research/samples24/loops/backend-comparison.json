@@ -1,0 +1,1403 @@
+{
+  "schema_version": "issue132.v1",
+  "date": "2026-12-29",
+  "baseline": "3729b3c13669a5a8dac45142e053f5b225d480a6",
+  "candidate_tree": "a17a70fb112a1489b8645a35c75faf10029b344e",
+  "ruby_wheel_sha256": "f68a2b7c1bd805e24c3c780221a1b1a674d95432eb3caa8252a55c90d481a832",
+  "scope": {
+    "workbooks": 23,
+    "targets": 16478,
+    "comparable": 16475,
+    "missing_reference": 3
+  },
+  "workbooks": [
+    {
+      "id": 1,
+      "input_sha256": "b42753d0651e30aea6b0b9e51dec55addfdfa6a8e3f09941ddc649eacb52b5fe",
+      "targets": 1,
+      "checked": 1,
+      "python": {
+        "status": "pass",
+        "correct": 1,
+        "metrics": {
+          "conversion_ms": 230.78021,
+          "conversion_peak_mib": 58.15234375,
+          "first_ms": 0.447635,
+          "repeat_ms": 0.089489,
+          "runtime_peak_mib": 27.1015625,
+          "process_ms": 54.87118,
+          "source_bytes": 159626,
+          "package_bytes": 165303
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 1,
+        "metrics": {
+          "conversion_ms": 241.793762,
+          "conversion_peak_mib": 59.5546875,
+          "first_ms": 0.002216,
+          "repeat_ms": 0.000139,
+          "runtime_peak_mib": 1.875,
+          "process_ms": 1.581756,
+          "source_bytes": 8408,
+          "package_bytes": 11445,
+          "compile_ms": 461.826333,
+          "compile_peak_mib": 136.84765625,
+          "executable_bytes": 613480
+        }
+      },
+      "ruby": {
+        "status": "pass",
+        "correct": 1,
+        "metrics": {
+          "conversion_ms": 204.533506,
+          "conversion_peak_mib": 46.625,
+          "first_ms": 0.023151,
+          "repeat_ms": 0.003848,
+          "runtime_peak_mib": 22.96875,
+          "process_ms": 81.574892,
+          "source_bytes": 5928,
+          "package_bytes": 6036
+        }
+      }
+    },
+    {
+      "id": 2,
+      "input_sha256": "663bcc42b374588eb540c81c370c107000fbb117e3f80a012db1b92766ee7228",
+      "targets": 18,
+      "checked": 17,
+      "python": {
+        "status": "conversion_failed",
+        "correct": 0
+      },
+      "rust": {
+        "status": "conversion_failed",
+        "correct": 0
+      },
+      "ruby": {
+        "status": "conversion_failed",
+        "correct": 0
+      }
+    },
+    {
+      "id": 3,
+      "input_sha256": "e221b200c5308d90baa2ba88d4c451b9882e7919ebec8b953187eee1c85a1b94",
+      "targets": 25,
+      "checked": 23,
+      "python": {
+        "status": "conversion_failed",
+        "correct": 0
+      },
+      "rust": {
+        "status": "conversion_failed",
+        "correct": 0
+      },
+      "ruby": {
+        "status": "conversion_failed",
+        "correct": 0
+      }
+    },
+    {
+      "id": 4,
+      "input_sha256": "f97cf472d32b4539e33bcee32809faaf244f3dc9d729f5b38ffa399033c2ef58",
+      "targets": 16,
+      "checked": 16,
+      "python": {
+        "status": "conversion_failed",
+        "correct": 0
+      },
+      "rust": {
+        "status": "conversion_failed",
+        "correct": 0
+      },
+      "ruby": {
+        "status": "conversion_failed",
+        "correct": 0
+      }
+    },
+    {
+      "id": 5,
+      "input_sha256": "04f53bb86b21c268bcb5a8cd6d091677186ce1ea378e36e0e44899362d14c60c",
+      "targets": 8,
+      "checked": 8,
+      "python": {
+        "status": "pass",
+        "correct": 8,
+        "metrics": {
+          "conversion_ms": 239.130023,
+          "conversion_peak_mib": 58.28125,
+          "first_ms": 0.753229,
+          "repeat_ms": 0.147387,
+          "runtime_peak_mib": 27.1015625,
+          "process_ms": 53.807788,
+          "source_bytes": 161445,
+          "package_bytes": 174903
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 8,
+        "metrics": {
+          "conversion_ms": 253.914591,
+          "conversion_peak_mib": 59.87109375,
+          "first_ms": 0.005173,
+          "repeat_ms": 0.000433,
+          "runtime_peak_mib": 1.875,
+          "process_ms": 1.780949,
+          "source_bytes": 20508,
+          "package_bytes": 23545,
+          "compile_ms": 800.871085,
+          "compile_peak_mib": 149.578125,
+          "executable_bytes": 643976
+        }
+      },
+      "ruby": {
+        "status": "conversion_failed",
+        "correct": 0
+      }
+    },
+    {
+      "id": 6,
+      "input_sha256": "af8be8e3cd31b4d098912ca3764e5edb8d3f7ff28beed136a1a6d34f9b39c449",
+      "targets": 8,
+      "checked": 8,
+      "python": {
+        "status": "pass",
+        "correct": 8,
+        "metrics": {
+          "conversion_ms": 257.410703,
+          "conversion_peak_mib": 58.4609375,
+          "first_ms": 0.869858,
+          "repeat_ms": 0.172118,
+          "runtime_peak_mib": 27.06640625,
+          "process_ms": 58.334518,
+          "source_bytes": 161445,
+          "package_bytes": 174903
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 8,
+        "metrics": {
+          "conversion_ms": 219.952794,
+          "conversion_peak_mib": 59.70703125,
+          "first_ms": 0.007081,
+          "repeat_ms": 0.000364,
+          "runtime_peak_mib": 2.03125,
+          "process_ms": 1.482039,
+          "source_bytes": 20508,
+          "package_bytes": 23545,
+          "compile_ms": 739.527036,
+          "compile_peak_mib": 149.46875,
+          "executable_bytes": 643976
+        }
+      },
+      "ruby": {
+        "status": "conversion_failed",
+        "correct": 0
+      }
+    },
+    {
+      "id": 7,
+      "input_sha256": "22f6752cfd1787205c1ea0085471665b47a964a5a3f86213feaba9276228262b",
+      "targets": 6,
+      "checked": 6,
+      "python": {
+        "status": "pass",
+        "correct": 6,
+        "metrics": {
+          "conversion_ms": 223.559414,
+          "conversion_peak_mib": 58.16796875,
+          "first_ms": 0.698125,
+          "repeat_ms": 0.131812,
+          "runtime_peak_mib": 27.06640625,
+          "process_ms": 59.82031,
+          "source_bytes": 161126,
+          "package_bytes": 171524
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 6,
+        "metrics": {
+          "conversion_ms": 249.289049,
+          "conversion_peak_mib": 59.54296875,
+          "first_ms": 0.003294,
+          "repeat_ms": 0.000296,
+          "runtime_peak_mib": 2.03125,
+          "process_ms": 2.02835,
+          "source_bytes": 15202,
+          "package_bytes": 18239,
+          "compile_ms": 471.188466,
+          "compile_peak_mib": 140.87109375,
+          "executable_bytes": 617992
+        }
+      },
+      "ruby": {
+        "status": "conversion_failed",
+        "correct": 0
+      }
+    },
+    {
+      "id": 8,
+      "input_sha256": "da7083354be5e46a719928720e6808f40e0b0fb384fe9fa070b8f2e344f0232e",
+      "targets": 6,
+      "checked": 6,
+      "python": {
+        "status": "pass",
+        "correct": 6,
+        "metrics": {
+          "conversion_ms": 222.674505,
+          "conversion_peak_mib": 58.1640625,
+          "first_ms": 0.694495,
+          "repeat_ms": 0.134081,
+          "runtime_peak_mib": 27.21875,
+          "process_ms": 60.607623,
+          "source_bytes": 161126,
+          "package_bytes": 171518
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 6,
+        "metrics": {
+          "conversion_ms": 227.457695,
+          "conversion_peak_mib": 59.57421875,
+          "first_ms": 0.002844,
+          "repeat_ms": 0.000231,
+          "runtime_peak_mib": 2.03125,
+          "process_ms": 1.558928,
+          "source_bytes": 15195,
+          "package_bytes": 18232,
+          "compile_ms": 437.030871,
+          "compile_peak_mib": 140.75390625,
+          "executable_bytes": 617912
+        }
+      },
+      "ruby": {
+        "status": "conversion_failed",
+        "correct": 0
+      }
+    },
+    {
+      "id": 9,
+      "input_sha256": "7d0c268201e07fc7f2fdd6a6358f79df249f6a22b58bc6cadf7c237b0a5ed8ba",
+      "targets": 2,
+      "checked": 2,
+      "python": {
+        "status": "pass",
+        "correct": 2,
+        "metrics": {
+          "conversion_ms": 239.643317,
+          "conversion_peak_mib": 58.15625,
+          "first_ms": 0.592485,
+          "repeat_ms": 0.112672,
+          "runtime_peak_mib": 27.0625,
+          "process_ms": 56.117188,
+          "source_bytes": 160356,
+          "package_bytes": 167710
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 2,
+        "metrics": {
+          "conversion_ms": 241.770124,
+          "conversion_peak_mib": 59.70703125,
+          "first_ms": 0.002425,
+          "repeat_ms": 0.000172,
+          "runtime_peak_mib": 1.875,
+          "process_ms": 1.600726,
+          "source_bytes": 9286,
+          "package_bytes": 12323,
+          "compile_ms": 418.842911,
+          "compile_peak_mib": 137.9453125,
+          "executable_bytes": 614152
+        }
+      },
+      "ruby": {
+        "status": "pass",
+        "correct": 2,
+        "metrics": {
+          "conversion_ms": 224.849619,
+          "conversion_peak_mib": 46.6328125,
+          "first_ms": 0.026868,
+          "repeat_ms": 0.005405,
+          "runtime_peak_mib": 22.96875,
+          "process_ms": 39.964009,
+          "source_bytes": 6364,
+          "package_bytes": 6472
+        }
+      }
+    },
+    {
+      "id": 10,
+      "input_sha256": "668e2cfb4a763943144d5e05ca324060463ee19a3f493edd589bb3ce073918c9",
+      "targets": 761,
+      "checked": 761,
+      "python": {
+        "status": "pass",
+        "correct": 761,
+        "metrics": {
+          "conversion_ms": 516.237786,
+          "conversion_peak_mib": 91.66015625,
+          "first_ms": 110.590186,
+          "repeat_ms": 17.875172,
+          "runtime_peak_mib": 83.59765625,
+          "process_ms": 260.994254,
+          "source_bytes": 773527,
+          "package_bytes": 1521723
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 761,
+        "metrics": {
+          "conversion_ms": 534.932115,
+          "conversion_peak_mib": 77.58203125,
+          "first_ms": 3.94671,
+          "repeat_ms": 3.742132,
+          "runtime_peak_mib": 2.8125,
+          "process_ms": 25.638571,
+          "source_bytes": 380571,
+          "package_bytes": 383654,
+          "compile_ms": 3714.762013,
+          "compile_peak_mib": 261.84375,
+          "executable_bytes": 1281936
+        }
+      },
+      "ruby": {
+        "status": "conversion_failed",
+        "correct": 0
+      }
+    },
+    {
+      "id": 11,
+      "input_sha256": "1a287e368bb34ab973a01370d9ac51660cc5ae7e22f85e415942f824906f2c3c",
+      "targets": 1060,
+      "checked": 1060,
+      "python": {
+        "status": "execution_difference",
+        "correct": 1059
+      },
+      "rust": {
+        "status": "conversion_failed",
+        "correct": 0
+      },
+      "ruby": {
+        "status": "conversion_failed",
+        "correct": 0
+      }
+    },
+    {
+      "id": 12,
+      "input_sha256": "65ac3dad65c9e1496010e92d218dd833b691bd2987a795f2494f7cc411883c47",
+      "targets": 14501,
+      "checked": 14501,
+      "python": {
+        "status": "pass",
+        "correct": 14501,
+        "metrics": {
+          "conversion_ms": 4691.709668,
+          "conversion_peak_mib": 399.015625,
+          "first_ms": 516.879361,
+          "repeat_ms": 95.118709,
+          "runtime_peak_mib": 262.82421875,
+          "process_ms": 1076.716111,
+          "source_bytes": 2264112,
+          "package_bytes": 12462958
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 14501,
+        "metrics": {
+          "conversion_ms": 3692.387829,
+          "conversion_peak_mib": 171.04296875,
+          "first_ms": 0.969239,
+          "repeat_ms": 0.615034,
+          "runtime_peak_mib": 4.375,
+          "process_ms": 32.476387,
+          "source_bytes": 1006670,
+          "package_bytes": 1009755,
+          "compile_ms": 28204.564926,
+          "compile_peak_mib": 572.53125,
+          "executable_bytes": 2656192
+        }
+      },
+      "ruby": {
+        "status": "conversion_failed",
+        "correct": 0
+      }
+    },
+    {
+      "id": 13,
+      "input_sha256": "4d2cb83428842bb496e1aded26f21b6544b11c1bba2f450a9757159bc35555ce",
+      "targets": 7,
+      "checked": 7,
+      "python": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 222.260056,
+          "conversion_peak_mib": 57.85546875,
+          "first_ms": 0.635948,
+          "repeat_ms": 0.119831,
+          "runtime_peak_mib": 27.23046875,
+          "process_ms": 57.025051,
+          "source_bytes": 160724,
+          "package_bytes": 171735
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 241.196396,
+          "conversion_peak_mib": 59.5625,
+          "first_ms": 0.003825,
+          "repeat_ms": 0.000314,
+          "runtime_peak_mib": 2.03125,
+          "process_ms": 1.652159,
+          "source_bytes": 15403,
+          "package_bytes": 18440,
+          "compile_ms": 605.102753,
+          "compile_peak_mib": 143.45703125,
+          "executable_bytes": 634648
+        }
+      },
+      "ruby": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 225.11691,
+          "conversion_peak_mib": 46.625,
+          "first_ms": 0.027077,
+          "repeat_ms": 0.005974,
+          "runtime_peak_mib": 22.8125,
+          "process_ms": 36.492785,
+          "source_bytes": 6892,
+          "package_bytes": 7000
+        }
+      }
+    },
+    {
+      "id": 14,
+      "input_sha256": "2753d370005c977694287fa41a7c018c1b21d42356c2871b4aaf51e9e56f52fe",
+      "targets": 7,
+      "checked": 7,
+      "python": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 208.900257,
+          "conversion_peak_mib": 58.15234375,
+          "first_ms": 0.645222,
+          "repeat_ms": 0.127304,
+          "runtime_peak_mib": 27.07421875,
+          "process_ms": 52.120796,
+          "source_bytes": 160724,
+          "package_bytes": 171735
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 227.400037,
+          "conversion_peak_mib": 59.65625,
+          "first_ms": 0.003207,
+          "repeat_ms": 0.000304,
+          "runtime_peak_mib": 2.03125,
+          "process_ms": 1.454634,
+          "source_bytes": 15403,
+          "package_bytes": 18440,
+          "compile_ms": 510.181543,
+          "compile_peak_mib": 143.515625,
+          "executable_bytes": 634648
+        }
+      },
+      "ruby": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 196.073311,
+          "conversion_peak_mib": 46.62109375,
+          "first_ms": 0.025149,
+          "repeat_ms": 0.006021,
+          "runtime_peak_mib": 22.96875,
+          "process_ms": 30.519062,
+          "source_bytes": 6892,
+          "package_bytes": 7000
+        }
+      }
+    },
+    {
+      "id": 15,
+      "input_sha256": "1d607a91f1607e2697224bd858edeb1a39d1b7bb92e30bac412948672f0bae44",
+      "targets": 7,
+      "checked": 7,
+      "python": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 217.489701,
+          "conversion_peak_mib": 58.16796875,
+          "first_ms": 0.644387,
+          "repeat_ms": 0.125426,
+          "runtime_peak_mib": 27.1015625,
+          "process_ms": 54.832716,
+          "source_bytes": 160724,
+          "package_bytes": 171735
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 214.307224,
+          "conversion_peak_mib": 59.55859375,
+          "first_ms": 0.00376,
+          "repeat_ms": 0.000305,
+          "runtime_peak_mib": 2.03125,
+          "process_ms": 1.594192,
+          "source_bytes": 15403,
+          "package_bytes": 18440,
+          "compile_ms": 511.34289,
+          "compile_peak_mib": 143.48828125,
+          "executable_bytes": 634648
+        }
+      },
+      "ruby": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 199.282971,
+          "conversion_peak_mib": 46.77734375,
+          "first_ms": 0.030306,
+          "repeat_ms": 0.006655,
+          "runtime_peak_mib": 22.96875,
+          "process_ms": 33.34088,
+          "source_bytes": 6892,
+          "package_bytes": 7000
+        }
+      }
+    },
+    {
+      "id": 16,
+      "input_sha256": "bc13fd1bb790edaff682fb734c511143da33aa299a048c9ed8510e269245eee4",
+      "targets": 7,
+      "checked": 7,
+      "python": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 231.903384,
+          "conversion_peak_mib": 58.30859375,
+          "first_ms": 0.711184,
+          "repeat_ms": 0.135794,
+          "runtime_peak_mib": 27.06640625,
+          "process_ms": 56.023785,
+          "source_bytes": 160724,
+          "package_bytes": 171735
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 214.185534,
+          "conversion_peak_mib": 59.546875,
+          "first_ms": 0.006608,
+          "repeat_ms": 0.000825,
+          "runtime_peak_mib": 2.03125,
+          "process_ms": 7.738385,
+          "source_bytes": 15403,
+          "package_bytes": 18440,
+          "compile_ms": 512.580048,
+          "compile_peak_mib": 143.4921875,
+          "executable_bytes": 634648
+        }
+      },
+      "ruby": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 199.130584,
+          "conversion_peak_mib": 46.63671875,
+          "first_ms": 0.029834,
+          "repeat_ms": 0.006085,
+          "runtime_peak_mib": 22.96875,
+          "process_ms": 40.390287,
+          "source_bytes": 6892,
+          "package_bytes": 7000
+        }
+      }
+    },
+    {
+      "id": 17,
+      "input_sha256": "e1fd96073c473c54f3f9ad3e07988bdb99605088c7f9893b9c6238d8f0631f65",
+      "targets": 7,
+      "checked": 7,
+      "python": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 220.171548,
+          "conversion_peak_mib": 58.15625,
+          "first_ms": 0.629819,
+          "repeat_ms": 0.126126,
+          "runtime_peak_mib": 27.06640625,
+          "process_ms": 56.457304,
+          "source_bytes": 160724,
+          "package_bytes": 171735
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 237.671875,
+          "conversion_peak_mib": 59.55859375,
+          "first_ms": 0.004095,
+          "repeat_ms": 0.000268,
+          "runtime_peak_mib": 2.03125,
+          "process_ms": 1.471332,
+          "source_bytes": 15403,
+          "package_bytes": 18440,
+          "compile_ms": 545.084326,
+          "compile_peak_mib": 143.32421875,
+          "executable_bytes": 634648
+        }
+      },
+      "ruby": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 196.642393,
+          "conversion_peak_mib": 46.6328125,
+          "first_ms": 0.068,
+          "repeat_ms": 0.007835,
+          "runtime_peak_mib": 22.96875,
+          "process_ms": 40.528234,
+          "source_bytes": 6892,
+          "package_bytes": 7000
+        }
+      }
+    },
+    {
+      "id": 18,
+      "input_sha256": "9c511b6175a5ea96c09642626cc60f61703eff7702f8c687e2053693574ce804",
+      "targets": 7,
+      "checked": 7,
+      "python": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 228.385523,
+          "conversion_peak_mib": 58.05078125,
+          "first_ms": 0.622842,
+          "repeat_ms": 0.124666,
+          "runtime_peak_mib": 27.1015625,
+          "process_ms": 54.028976,
+          "source_bytes": 160724,
+          "package_bytes": 171735
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 218.089704,
+          "conversion_peak_mib": 59.5546875,
+          "first_ms": 0.009316,
+          "repeat_ms": 0.001203,
+          "runtime_peak_mib": 2.03125,
+          "process_ms": 3.978224,
+          "source_bytes": 15403,
+          "package_bytes": 18440,
+          "compile_ms": 518.23137,
+          "compile_peak_mib": 143.48828125,
+          "executable_bytes": 634648
+        }
+      },
+      "ruby": {
+        "status": "pass",
+        "correct": 7,
+        "metrics": {
+          "conversion_ms": 210.372552,
+          "conversion_peak_mib": 46.62890625,
+          "first_ms": 0.027947,
+          "repeat_ms": 0.006322,
+          "runtime_peak_mib": 22.8125,
+          "process_ms": 33.24224,
+          "source_bytes": 6892,
+          "package_bytes": 7000
+        }
+      }
+    },
+    {
+      "id": 19,
+      "input_sha256": "7951fb4e828b43fd8260938f4e4da1dd403722c11c04d61b01bcab0463948a43",
+      "targets": 17,
+      "checked": 17,
+      "python": {
+        "status": "pass",
+        "correct": 17,
+        "metrics": {
+          "conversion_ms": 235.044418,
+          "conversion_peak_mib": 58.30859375,
+          "first_ms": 1.023371,
+          "repeat_ms": 0.1733,
+          "runtime_peak_mib": 27.1015625,
+          "process_ms": 61.601209,
+          "source_bytes": 163811,
+          "package_bytes": 184812
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 17,
+        "metrics": {
+          "conversion_ms": 269.559267,
+          "conversion_peak_mib": 59.734375,
+          "first_ms": 0.002956,
+          "repeat_ms": 0.000372,
+          "runtime_peak_mib": 2.03125,
+          "process_ms": 1.556605,
+          "source_bytes": 11324,
+          "package_bytes": 14402,
+          "compile_ms": 508.649857,
+          "compile_peak_mib": 140.54296875,
+          "executable_bytes": 624464
+        }
+      },
+      "ruby": {
+        "status": "pass",
+        "correct": 17,
+        "metrics": {
+          "conversion_ms": 186.777358,
+          "conversion_peak_mib": 46.7890625,
+          "first_ms": 0.038982,
+          "repeat_ms": 0.010642,
+          "runtime_peak_mib": 22.96875,
+          "process_ms": 31.528371,
+          "source_bytes": 8747,
+          "package_bytes": 8855
+        }
+      }
+    },
+    {
+      "id": 20,
+      "input_sha256": "08566f23a738853faa9fef481b617726f850be26d23c4c8cd1267961ecff3fe5",
+      "targets": 2,
+      "checked": 2,
+      "python": {
+        "status": "pass",
+        "correct": 2,
+        "metrics": {
+          "conversion_ms": 237.59374,
+          "conversion_peak_mib": 58.1484375,
+          "first_ms": 0.989111,
+          "repeat_ms": 0.098117,
+          "runtime_peak_mib": 27.0625,
+          "process_ms": 67.899441,
+          "source_bytes": 159914,
+          "package_bytes": 166306
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 2,
+        "metrics": {
+          "conversion_ms": 241.245598,
+          "conversion_peak_mib": 59.55859375,
+          "first_ms": 0.002052,
+          "repeat_ms": 0.000188,
+          "runtime_peak_mib": 1.875,
+          "process_ms": 1.666917,
+          "source_bytes": 8526,
+          "package_bytes": 11563,
+          "compile_ms": 413.764041,
+          "compile_peak_mib": 137.13671875,
+          "executable_bytes": 614360
+        }
+      },
+      "ruby": {
+        "status": "pass",
+        "correct": 2,
+        "metrics": {
+          "conversion_ms": 186.349867,
+          "conversion_peak_mib": 46.79296875,
+          "first_ms": 0.023024,
+          "repeat_ms": 0.003747,
+          "runtime_peak_mib": 22.96875,
+          "process_ms": 31.887382,
+          "source_bytes": 6006,
+          "package_bytes": 6114
+        }
+      }
+    },
+    {
+      "id": 22,
+      "input_sha256": "c1c9242f478ec428b888374637f8a84fa66a7554d78e4d8c7afc7651d6670f3e",
+      "targets": 1,
+      "checked": 1,
+      "python": {
+        "status": "pass",
+        "correct": 1,
+        "metrics": {
+          "conversion_ms": 222.376628,
+          "conversion_peak_mib": 58.30859375,
+          "first_ms": 0.439409,
+          "repeat_ms": 0.091119,
+          "runtime_peak_mib": 27.1015625,
+          "process_ms": 53.184169,
+          "source_bytes": 159592,
+          "package_bytes": 165112
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 1,
+        "metrics": {
+          "conversion_ms": 241.619254,
+          "conversion_peak_mib": 59.546875,
+          "first_ms": 0.001944,
+          "repeat_ms": 0.000127,
+          "runtime_peak_mib": 1.875,
+          "process_ms": 1.614318,
+          "source_bytes": 8409,
+          "package_bytes": 11446,
+          "compile_ms": 440.288935,
+          "compile_peak_mib": 136.96484375,
+          "executable_bytes": 613480
+        }
+      },
+      "ruby": {
+        "status": "pass",
+        "correct": 1,
+        "metrics": {
+          "conversion_ms": 185.377872,
+          "conversion_peak_mib": 46.63671875,
+          "first_ms": 0.017818,
+          "repeat_ms": 0.003285,
+          "runtime_peak_mib": 22.96875,
+          "process_ms": 29.37161,
+          "source_bytes": 5884,
+          "package_bytes": 5992
+        }
+      }
+    },
+    {
+      "id": 23,
+      "input_sha256": "dde957bdebd513252ecc946bca1dc584710d08eef7e0f6283cbda9be06f809d0",
+      "targets": 2,
+      "checked": 2,
+      "python": {
+        "status": "conversion_failed",
+        "correct": 0
+      },
+      "rust": {
+        "status": "conversion_failed",
+        "correct": 0
+      },
+      "ruby": {
+        "status": "conversion_failed",
+        "correct": 0
+      }
+    },
+    {
+      "id": 24,
+      "input_sha256": "7cf7d4084d2c2e081d33ea3e45941d33314cd06ba99ad5bfff5ea4c085259323",
+      "targets": 2,
+      "checked": 2,
+      "python": {
+        "status": "pass",
+        "correct": 2,
+        "metrics": {
+          "conversion_ms": 211.264152,
+          "conversion_peak_mib": 58.16796875,
+          "first_ms": 0.459637,
+          "repeat_ms": 0.091251,
+          "runtime_peak_mib": 27.06640625,
+          "process_ms": 52.908212,
+          "source_bytes": 159914,
+          "package_bytes": 166306
+        }
+      },
+      "rust": {
+        "status": "pass",
+        "correct": 2,
+        "metrics": {
+          "conversion_ms": 223.875137,
+          "conversion_peak_mib": 59.41015625,
+          "first_ms": 0.006443,
+          "repeat_ms": 0.000987,
+          "runtime_peak_mib": 1.875,
+          "process_ms": 3.030618,
+          "source_bytes": 8526,
+          "package_bytes": 11563,
+          "compile_ms": 416.492165,
+          "compile_peak_mib": 137.30078125,
+          "executable_bytes": 614360
+        }
+      },
+      "ruby": {
+        "status": "pass",
+        "correct": 2,
+        "metrics": {
+          "conversion_ms": 176.375285,
+          "conversion_peak_mib": 46.6328125,
+          "first_ms": 0.018913,
+          "repeat_ms": 0.003406,
+          "runtime_peak_mib": 22.96875,
+          "process_ms": 30.852652,
+          "source_bytes": 6006,
+          "package_bytes": 6114
+        }
+      }
+    }
+  ],
+  "coverage": {
+    "python": {
+      "correct": 16416,
+      "outcomes": {
+        "pass": 18,
+        "missing_reference": 0,
+        "conversion_failed": 4,
+        "build_failed": 0,
+        "execution_failed": 0,
+        "execution_difference": 1
+      }
+    },
+    "rust": {
+      "correct": 15357,
+      "outcomes": {
+        "pass": 18,
+        "missing_reference": 0,
+        "conversion_failed": 5,
+        "build_failed": 0,
+        "execution_failed": 0,
+        "execution_difference": 0
+      }
+    },
+    "ruby": {
+      "correct": 67,
+      "outcomes": {
+        "pass": 12,
+        "missing_reference": 0,
+        "conversion_failed": 11,
+        "build_failed": 0,
+        "execution_failed": 0,
+        "execution_difference": 0
+      }
+    }
+  },
+  "baseline_coverage": {
+    "python": {
+      "correct": 16416,
+      "outcomes": {
+        "pass": 18,
+        "missing_reference": 0,
+        "conversion_failed": 4,
+        "build_failed": 0,
+        "execution_failed": 0,
+        "execution_difference": 1
+      }
+    },
+    "rust": {
+      "correct": 15357,
+      "outcomes": {
+        "pass": 18,
+        "missing_reference": 0,
+        "conversion_failed": 5,
+        "build_failed": 0,
+        "execution_failed": 0,
+        "execution_difference": 0
+      }
+    }
+  },
+  "matched": {
+    "workbook_ids": [
+      1,
+      9,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      22,
+      24
+    ],
+    "metrics": {
+      "python": {
+        "conversion_ms": 225.3810755,
+        "conversion_peak_mib": 58.30859375,
+        "first_ms": 0.6328834999999999,
+        "repeat_ms": 0.1222485,
+        "runtime_peak_mib": 27.23046875,
+        "process_ms": 55.4474825,
+        "source_bytes": 160724.0,
+        "package_bytes": 171735.0
+      },
+      "rust": {
+        "conversion_ms": 239.4341355,
+        "conversion_peak_mib": 59.734375,
+        "first_ms": 0.0034835,
+        "repeat_ms": 0.0003045,
+        "runtime_peak_mib": 2.03125,
+        "process_ms": 1.607522,
+        "source_bytes": 13363.5,
+        "package_bytes": 16421.0,
+        "compile_ms": 509.4157,
+        "compile_peak_mib": 143.515625,
+        "executable_bytes": 629556.0
+      },
+      "ruby": {
+        "conversion_ms": 197.88648849999998,
+        "conversion_peak_mib": 46.79296875,
+        "first_ms": 0.0269725,
+        "repeat_ms": 0.0059975,
+        "runtime_peak_mib": 22.96875,
+        "process_ms": 33.291560000000004,
+        "source_bytes": 6892.0,
+        "package_bytes": 7000.0
+      }
+    }
+  },
+  "selector": {
+    "python": {
+      "checked": 750000,
+      "workers": 12,
+      "maximum": 4.729372449219227e-10,
+      "samples_s": [
+        0.7044516569003463,
+        0.6373518200125545,
+        0.6177978930063546,
+        0.6094872020184994,
+        0.6669257448520511,
+        0.6709164259955287
+      ],
+      "peaks_mib": [
+        651.6875,
+        651.40625,
+        651.67578125,
+        651.63671875,
+        651.65234375,
+        651.34375
+      ],
+      "replay_rows": 30000,
+      "replay_columns": 27,
+      "source_bytes": 786904,
+      "switch_verified": true,
+      "invalid_values_refused": true
+    },
+    "rust": {
+      "checked": 750000,
+      "workers": 12,
+      "maximum": 4.729372449219227e-10,
+      "samples_s": [
+        0.028121949872002006,
+        0.03707685018889606,
+        0.03182724886573851,
+        0.04487814614549279,
+        0.02753752190619707,
+        0.04885527887381613
+      ],
+      "peaks_mib": [
+        37.5,
+        37.03125,
+        37.5,
+        37.34375,
+        37.5,
+        37.5
+      ],
+      "replay_rows": 30000,
+      "replay_columns": 27,
+      "source_bytes": 832699,
+      "switch_verified": true,
+      "invalid_values_refused": true
+    }
+  },
+  "cuda": {
+    "workbook_sha256": "8707173740c33590802839b3641e4c05a83e73036fc5e4030900d33a5ca9ba0e",
+    "scenario_count": 2,
+    "target_count": 4,
+    "formula_count": 12,
+    "mismatches": [
+      0,
+      0
+    ],
+    "versions": {
+      "python": "3.11.9",
+      "excel": "16.0 build 20625",
+      "driver": "610.88",
+      "device": "NVIDIA GeForce RTX 5080",
+      "device_bytes": 17094475776,
+      "compute_capability": "12.0",
+      "pytorch": "2.14.1+cu130",
+      "cuda_toolkit": "13.0",
+      "compiler": "PyTorch Jiterator / NVRTC"
+    },
+    "fallback": {
+      "executor": "cpu",
+      "kernel_count": 0,
+      "end_to_end_seconds": 0.3373967001680285
+    },
+    "python": {
+      "host_bytes": 31645696,
+      "host_scope": "Windows peak process working set",
+      "setup_seconds": 0.09819529997184873,
+      "binding_seconds": 0.015474600018933415,
+      "seconds": [
+        0.0011683001648634672,
+        0.0007968998979777098,
+        0.0007815000135451555,
+        0.0009538000449538231,
+        0.0008034000638872385,
+        0.0007625999860465527
+      ]
+    },
+    "device": {
+      "host_bytes": 703082496,
+      "host_scope": "Windows peak process working set",
+      "peak_device_allocated_bytes": 4608,
+      "lowering_seconds": 0.00033359997905790806,
+      "device_setup_seconds": 2.0165134000126272,
+      "samples": [
+        {
+          "end_to_end_seconds": 0.0284622001927346,
+          "cpu_compute_seconds": 5.789985880255699e-05,
+          "host_pack_seconds": 0.00033139996230602264,
+          "host_to_device_seconds": 0.0007136999629437923,
+          "first_kernel_call_seconds": 0.027007299941033125,
+          "cuda_compute_seconds": 0,
+          "device_to_host_seconds": 0.00016819988377392292,
+          "host_unpack_seconds": 3.220001235604286e-05,
+          "host_to_device_bytes": 128,
+          "device_to_host_bytes": 16,
+          "device_tensor_peak_bytes": 144,
+          "kernel_count": 1
+        },
+        {
+          "end_to_end_seconds": 0.00040280004031956196,
+          "cpu_compute_seconds": 1.5799887478351593e-05,
+          "host_pack_seconds": 6.729993037879467e-05,
+          "host_to_device_seconds": 0.00014699995517730713,
+          "first_kernel_call_seconds": 0,
+          "cuda_compute_seconds": 6.639980711042881e-05,
+          "device_to_host_seconds": 3.769993782043457e-05,
+          "host_unpack_seconds": 3.500143066048622e-06,
+          "host_to_device_bytes": 128,
+          "device_to_host_bytes": 16,
+          "device_tensor_peak_bytes": 144,
+          "kernel_count": 1
+        },
+        {
+          "end_to_end_seconds": 0.00031739985570311546,
+          "cpu_compute_seconds": 1.0600313544273376e-05,
+          "host_pack_seconds": 3.6300159990787506e-05,
+          "host_to_device_seconds": 0.00013890000991523266,
+          "first_kernel_call_seconds": 0,
+          "cuda_compute_seconds": 2.569984644651413e-05,
+          "device_to_host_seconds": 7.220008410513401e-05,
+          "host_unpack_seconds": 2.8999056667089462e-06,
+          "host_to_device_bytes": 128,
+          "device_to_host_bytes": 16,
+          "device_tensor_peak_bytes": 144,
+          "kernel_count": 1
+        },
+        {
+          "end_to_end_seconds": 0.00026940018869936466,
+          "cpu_compute_seconds": 1.0699732229113579e-05,
+          "host_pack_seconds": 3.700004890561104e-05,
+          "host_to_device_seconds": 0.00012059998698532581,
+          "first_kernel_call_seconds": 0,
+          "cuda_compute_seconds": 2.6399968191981316e-05,
+          "device_to_host_seconds": 4.640012048184872e-05,
+          "host_unpack_seconds": 2.9001384973526e-06,
+          "host_to_device_bytes": 128,
+          "device_to_host_bytes": 16,
+          "device_tensor_peak_bytes": 144,
+          "kernel_count": 1
+        },
+        {
+          "end_to_end_seconds": 0.00026219990104436874,
+          "cpu_compute_seconds": 9.899958968162537e-06,
+          "host_pack_seconds": 3.2400013878941536e-05,
+          "host_to_device_seconds": 0.00011930009350180626,
+          "first_kernel_call_seconds": 0,
+          "cuda_compute_seconds": 2.5499844923615456e-05,
+          "device_to_host_seconds": 4.75000124424696e-05,
+          "host_unpack_seconds": 2.600019797682762e-06,
+          "host_to_device_bytes": 128,
+          "device_to_host_bytes": 16,
+          "device_tensor_peak_bytes": 144,
+          "kernel_count": 1
+        },
+        {
+          "end_to_end_seconds": 0.00028600008226931095,
+          "cpu_compute_seconds": 9.499955922365189e-06,
+          "host_pack_seconds": 3.6400044336915016e-05,
+          "host_to_device_seconds": 0.00011939997784793377,
+          "first_kernel_call_seconds": 0,
+          "cuda_compute_seconds": 2.300017513334751e-05,
+          "device_to_host_seconds": 7.109995931386948e-05,
+          "host_unpack_seconds": 2.600019797682762e-06,
+          "host_to_device_bytes": 128,
+          "device_to_host_bytes": 16,
+          "device_tensor_peak_bytes": 144,
+          "kernel_count": 1
+        }
+      ]
+    }
+  },
+  "cuda_three_arrays": {
+    "workbook_sha256": "d921f2ea22758cad7349c00303b6d00ab186c67d719857bacb2d4dca7885866c",
+    "scenario_count": 2,
+    "target_count": 4,
+    "formula_count": 12,
+    "mismatches": [
+      0,
+      0
+    ],
+    "versions": {
+      "python": "3.11.9",
+      "excel": "16.0 build 20625",
+      "driver": "610.88",
+      "device": "NVIDIA GeForce RTX 5080",
+      "device_bytes": 17094475776,
+      "compute_capability": "12.0",
+      "pytorch": "2.14.1+cu130",
+      "cuda_toolkit": "13.0",
+      "compiler": "PyTorch Jiterator / NVRTC"
+    },
+    "fallback": {
+      "executor": "cpu",
+      "kernel_count": 0,
+      "end_to_end_seconds": 0.36533260019496083
+    },
+    "python": {
+      "host_bytes": 31358976,
+      "host_scope": "Windows peak process working set",
+      "setup_seconds": 0.09008549991995096,
+      "binding_seconds": 0.026325900107622147,
+      "seconds": [
+        0.0010755001567304134,
+        0.0008859999943524599,
+        0.0008197999559342861,
+        0.0010921000503003597,
+        0.001083299983292818,
+        0.0005757999606430531
+      ]
+    },
+    "device": {
+      "host_bytes": 703287296,
+      "host_scope": "Windows peak process working set",
+      "peak_device_allocated_bytes": 3584,
+      "lowering_seconds": 0.0003706999123096466,
+      "device_setup_seconds": 1.9958089001011103,
+      "samples": [
+        {
+          "end_to_end_seconds": 0.03910099994391203,
+          "cpu_compute_seconds": 4.860013723373413e-05,
+          "host_pack_seconds": 0.0003396000247448683,
+          "host_to_device_seconds": 0.0006752999033778906,
+          "first_kernel_call_seconds": 0.037775699980556965,
+          "cuda_compute_seconds": 0,
+          "device_to_host_seconds": 0.00010279985144734383,
+          "host_unpack_seconds": 2.719997428357601e-05,
+          "host_to_device_bytes": 96,
+          "device_to_host_bytes": 16,
+          "device_tensor_peak_bytes": 112,
+          "kernel_count": 1
+        },
+        {
+          "end_to_end_seconds": 0.00029310001991689205,
+          "cpu_compute_seconds": 1.630024053156376e-05,
+          "host_pack_seconds": 4.569999873638153e-05,
+          "host_to_device_seconds": 8.329981938004494e-05,
+          "first_kernel_call_seconds": 0,
+          "cuda_compute_seconds": 4.3899985030293465e-05,
+          "device_to_host_seconds": 4.200008697807789e-05,
+          "host_unpack_seconds": 4.299916326999664e-06,
+          "host_to_device_bytes": 96,
+          "device_to_host_bytes": 16,
+          "device_tensor_peak_bytes": 112,
+          "kernel_count": 1
+        },
+        {
+          "end_to_end_seconds": 0.00022389995865523815,
+          "cpu_compute_seconds": 1.029972918331623e-05,
+          "host_pack_seconds": 3.0399998649954796e-05,
+          "host_to_device_seconds": 6.580003537237644e-05,
+          "first_kernel_call_seconds": 0,
+          "cuda_compute_seconds": 2.2900057956576347e-05,
+          "device_to_host_seconds": 6.280001252889633e-05,
+          "host_unpack_seconds": 2.8999056667089462e-06,
+          "host_to_device_bytes": 96,
+          "device_to_host_bytes": 16,
+          "device_tensor_peak_bytes": 112,
+          "kernel_count": 1
+        },
+        {
+          "end_to_end_seconds": 0.00021239998750388622,
+          "cpu_compute_seconds": 1.5700003132224083e-05,
+          "host_pack_seconds": 1.9900035113096237e-05,
+          "host_to_device_seconds": 8.359993807971478e-05,
+          "first_kernel_call_seconds": 0,
+          "cuda_compute_seconds": 2.7299858629703522e-05,
+          "device_to_host_seconds": 4.009995609521866e-05,
+          "host_unpack_seconds": 2.800021320581436e-06,
+          "host_to_device_bytes": 96,
+          "device_to_host_bytes": 16,
+          "device_tensor_peak_bytes": 112,
+          "kernel_count": 1
+        },
+        {
+          "end_to_end_seconds": 0.00021379999816417694,
+          "cpu_compute_seconds": 1.2299977242946625e-05,
+          "host_pack_seconds": 2.0200153812766075e-05,
+          "host_to_device_seconds": 6.200000643730164e-05,
+          "first_kernel_call_seconds": 0,
+          "cuda_compute_seconds": 2.2300053387880325e-05,
+          "device_to_host_seconds": 7.050018757581711e-05,
+          "host_unpack_seconds": 2.5997869670391083e-06,
+          "host_to_device_bytes": 96,
+          "device_to_host_bytes": 16,
+          "device_tensor_peak_bytes": 112,
+          "kernel_count": 1
+        },
+        {
+          "end_to_end_seconds": 0.00021089985966682434,
+          "cpu_compute_seconds": 1.190020702779293e-05,
+          "host_pack_seconds": 2.5999965146183968e-05,
+          "host_to_device_seconds": 6.580003537237644e-05,
+          "first_kernel_call_seconds": 0,
+          "cuda_compute_seconds": 1.95999164134264e-05,
+          "device_to_host_seconds": 5.9099867939949036e-05,
+          "host_unpack_seconds": 2.5997869670391083e-06,
+          "host_to_device_bytes": 96,
+          "device_to_host_bytes": 16,
+          "device_tensor_peak_bytes": 112,
+          "kernel_count": 1
+        }
+      ]
+    }
+  },
+  "environment": {
+    "python": "3.12.3",
+    "ruby": "ruby 3.2.3 (2024-01-18 revision 52bb2ac0a6) [x86_64-linux-gnu]",
+    "rust": "1.101.0",
+    "system": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+    "logical_cpu_affinity": [
+      6
+    ],
+    "cpu": "Intel Core Ultra 7 265KF"
+  }
+}

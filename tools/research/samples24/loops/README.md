@@ -130,3 +130,60 @@ done
 ```
 
 `shared` 独立核对映射。原始第 21 份是无可核对目标的 encrypted.xlsx，沿用原榜单的其余 23 份。`samples` 逐文件输出，`artifact_sha256` 记录生成物的文件摘要，可检查两版源码与静态数据是否相同。`selector` 复用原有 12 进程程序并检查非法序号。发布时只保留经过筛选的汇总与错误位置。浏览器下载由[既有静态构建](../../issue95/README.md)校验文件摘要和测量内容。
+
+## Shared plan backend comparison
+
+The [#132 aggregate](backend-comparison.json) records the 2026-12-29 comparison. `baseline` identifies the starting main commit. `candidate_tree` identifies the source snapshot used for the paired Python and Rust regression. The Ruby run records its wheel SHA-256. Use the historical [#121 method above](#用已有私有输入复跑) for the 23 cache-stripped workbooks and their frozen targets, reference provenance and type checks. A file passes only if every target has a reference and matches in all six calls in a new process with the workbook removed. The historical leaderboard retains third-party results, including `excel_to_code`.
+
+The emitters consume the shared mapped plan, bound expressions, verified order and target coordinates. Ruby supplies a small scalar runtime and an exact-request JSON entry point. CUDA keeps the approved scenario lanes and CPU recurrence. It multiplies equally shaped direct range values in argument order and adds each FP64 product in row order. See the [Ruby CLI](../../../../docs/cli.md#standalone-ruby-for-approved-scalar-cases) and [CUDA measurement method](../../../../docs/gpu-trial-measurement.md).
+
+The published timing matrix compares the same 12 workbooks passed by Python, Rust and Ruby. Conversion includes formula extraction, binding and source generation. Cargo build is tracked separately. The first and repeat columns measure model calls on each backend. Python imports the model before the timer and reads and parses the layout during every call. Rust reads the request file before the timer and parses its JSON bytes during every call. Ruby reads and parses the request file before the timer and matches the exact case during every call. The repeat measure takes the median of calls two through six. The separate total-process measure covers startup, loading, all six calls, and writing results. Runtime and conversion RSS are the largest per-process peaks across the common subset. Use the whole 23-workbook coverage section to compare the supported scope. The separate 10,000-policy selector review uses the six interleaved candidate batches.
+
+### Public synthetic checks
+
+Run from the repository root with Python 3.11 or newer and Ruby 3.2.3 or newer. Use an isolated wheel installation so the test invokes the installed generator.
+
+```bash
+python -m pip install build
+python -m build --wheel
+bench=$(mktemp -d)
+python -m venv "$bench/venv"
+"$bench/venv/bin/python" -m pip install dist/*.whl pytest
+ruby --version
+"$bench/venv/bin/excel-to-act" step4 generate-ruby --help
+PYTHONPATH="$PWD" "$bench/venv/bin/python" -m pytest -q \
+  tests/test_ruby_project.py \
+  tests/test_gpu_trial.py::test_gpu_sumproduct_lowers_ordered_fp64_and_counts_distinct_coordinates \
+  tests/test_gpu_trial.py::test_gpu_multi_array_sumproduct_lowers_six_and_eight_distinct_reads
+python -m unittest discover -s tests -p test_issue95_pages.py
+python -m tools.research.issue95.build "$bench/pages"
+```
+
+For the CUDA comparison, use Windows with desktop Excel, the package's `excel` and test dependencies, `psutil`, and CUDA-enabled PyTorch on a supported NVIDIA device. The two-array and three-array synthetic fixtures each approve two cases, reconcile against native Excel and Python, refuse a third request and exercise the explicit CPU fallback. The benchmark loads the verified case receipts and measures six calls from a new process. The first device call includes JIT and synchronization. Repeat kernel and transfer timings are separate. CPU fallback runs the full approved Python path with zero CUDA kernels. The main website table reports the two-array trial. The separate three-array trial reads six distinct cells and transfers 96 bytes to the device and 16 bytes back in each measured batch.
+
+```powershell
+$env:PYTHONPATH = 'src;.;tests'
+$env:EXCEL_TO_ACT_TEST_GPU = '1'
+$run = Join-Path $env:TEMP ('excel-cuda-sumproduct-' + [guid]::NewGuid())
+python -m pytest -q tests/test_gpu_trial.py::test_gpu_sumproduct_against_approved_python_and_excel --basetemp $run
+Get-ChildItem $run -Recurse -Filter workflow.json | ForEach-Object {
+    $log = Join-Path $run ($_.Directory.Parent.Parent.Name + '-timing.json')
+    python tools/benchmark_gpu_trial.py $_.Directory.FullName $log --repeats 6
+}
+```
+
+### Frozen Ruby replay with authorized inputs
+
+Use the same Linux/WSL host and frozen data layout as [#121](#用已有私有输入复跑). Prepare the wheel environment above. Provide the frozen `ISSUE121_DATA` directory and hold other measurements until this run finishes. The original private workbooks and target references are needed for the full replay. The synthetic checks and aggregate validation can run without them.
+
+```bash
+export ISSUE121_DATA=/path/to/frozen-inputs
+export ISSUE121_REPO="$PWD"
+export CARGO_TARGET_DIR="$bench/cargo"
+export PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 RAYON_NUM_THREADS=1
+export PYTHONPATH="$PWD/tools/research/samples24/uniform:$PWD:$PWD/tests"
+sha256sum dist/*.whl
+taskset -c 6 "$bench/venv/bin/python" tools/research/samples24/loops/ruby_replay.py "$bench/ruby-replay"
+```
+
+`backend_comparison.py --help` describes the aggregation inputs. It checks the paired Python and Rust target sets against their own baselines and the three languages' input, target and reference digests against each other. It publishes counts by frozen workbook index and omits private cell values, failure addresses and original run logs. The static build checks the workbook identities, coverage totals, shared timing subset, selector results and CUDA transfer counts independently of the historical files.

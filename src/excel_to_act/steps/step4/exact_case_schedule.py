@@ -3,6 +3,7 @@
 from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter
 
 from excel_to_act.references import static_range
+from excel_to_act.steps.step3.operators import valid_call_arguments
 from excel_to_act.steps.step4.modular_compiler import _address_key
 
 
@@ -16,6 +17,16 @@ def range_cells(ref, *, vector_only=True):
     return [f'{ref.sheet.casefold()}!{get_column_letter(col)}{row}'
             for row in range(ref.min_row, ref.max_row + 1)
             for col in range(ref.min_col, ref.max_col + 1)]
+
+
+def sumproduct_rectangles(args):
+    if valid_call_arguments('SUMPRODUCT', len(args)) and all(arg[0] == 'reference' for arg in args):
+        refs = tuple(arg[1] for arg in args)
+        shapes = {(ref.max_row - ref.min_row + 1, ref.max_col - ref.min_col + 1) for ref in refs}
+        if len(shapes) == 1:
+            (rows, columns), = shapes
+            return refs, rows * columns
+    raise ValueError('SUMPRODUCT requires equally shaped direct rectangles')
 
 
 def scheduled_cells(plan, formulas, edges, *, backend):
@@ -62,3 +73,31 @@ def checked_cell_order(cells, edges):
 def scalar_bindings(layout, metadata, cells):
     return {(item['variable_id'], tuple(item['indices'])): item['address']
             for item in (*layout['raw_bindings'], *metadata['fixed_raw_bindings'], *cells)}
+
+
+def grouped_cell_order(steps, cells):
+    """Verify a one-to-one transfer from the reviewed coordinates to the grouped driver."""
+    expected = {cell['address']: cell for cell in cells}
+    seen = set()
+    ordered = []
+    for step in steps:
+        members = []
+        for rank, node in enumerate(step['nodes']):
+            for _, calls in node['families']:
+                for call in calls:
+                    address = call['address']
+                    cell = expected.get(address)
+                    if (not cell or address in seen or cell['variable_id'] != call['variable_id']
+                            or tuple(cell['indices']) != tuple(call['indices'])):
+                        raise ValueError(f'{address}: duplicate or mismatched scheduled formula binding')
+                    point = call.get('schedule_point', 0)
+                    if step['loop_axis'] is not None and not (
+                            step['loop_start'] <= point < step['loop_stop']
+                            and tuple(cell['indices']) == (point + call['logical_offset'],)):
+                        raise ValueError(f'{address}: scheduled point is outside its logical segment')
+                    seen.add(address)
+                    members.append((point, rank, cell))
+        ordered.extend(cell for _, _, cell in sorted(members, key=lambda item: item[:2]))
+    if len(seen) != len(cells):
+        raise ValueError(f'{next(iter(expected.keys() - seen), "duplicate")}: incomplete formula schedule')
+    return ordered

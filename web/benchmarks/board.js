@@ -410,6 +410,7 @@ function setLanguage(lang) {
   $("language").hidden = false;
   $("home").href = "?lang=" + lang;
   $("loop-report").href = "?view=loops&lang=" + lang;
+  $("backends").href = "backends.html?lang=" + lang;
   if (!$("board").hidden) renderBoard();
   else if (!$("loops").hidden) details.showLoops();
   else if (!$("dashboard").hidden) details.translate();

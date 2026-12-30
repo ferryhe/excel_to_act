@@ -19,6 +19,25 @@ finally:
 
 
 class PagesBuildTests(unittest.TestCase):
+    def test_shared_plan_comparison_keeps_archives_separate(self):
+        files = build.site_files(build.ROOT)
+        self.assertEqual(files['backend-comparison.json'], (build.ROOT / build.BACKENDS).read_bytes().replace(b'\r\n', b'\n'))
+        self.assertIn(b'backends.html', files['index.html'])
+        self.assertNotIn(b'issue132', files['leaderboard.json'])
+        runs = json.loads(files['backend-comparison.json'])
+        books = json.loads(build.read_approved(build.ROOT)[build.EXPANDED])['samples']
+        self.assertEqual((runs['scope']['workbooks'], runs['scope']['targets'], runs['scope']['comparable']), (23, 16478, 16475))
+        self.assertEqual(runs['coverage']['ruby']['outcomes']['pass'], 12)
+        for item, field, value in (
+            (runs['coverage']['ruby'], 'correct', 0),
+            (runs['matched'], 'workbook_ids', [1]),
+            (runs['cuda']['fallback'], 'kernel_count', 1),
+            (runs['cuda']['device']['samples'][0], 'host_to_device_bytes', 0),
+            (runs['cuda_three_arrays']['device']['samples'][0], 'host_to_device_bytes', 128),
+        ):
+            with patch.dict(item, {field: value}), self.assertRaises(ValueError):
+                build.backend_comparison.validate(runs, books)
+
     def test_loop_comparison_is_separate_from_the_ranking(self):
         files = build.site_files(build.ROOT)
         runs = json.loads(files["rust-loops.json"])

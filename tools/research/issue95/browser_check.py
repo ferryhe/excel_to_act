@@ -363,6 +363,43 @@ def check_page(context, origin, layout, temp, screenshots):
         page.screenshot(path=screenshots / f"{layout}-rust-loops.png", full_page=True)
     page.locator("#home").click()
     expect(page.get_by_role("heading", name="Excel conversion and calculation leaderboard")).to_be_visible()
+    assert not any("backend-comparison" in name or "backends.js" in name for name in page.evaluate(
+        "performance.getEntriesByType('resource').map(entry => entry.name)"))
+    page.get_by_role("link", name="Shared plan comparison").click()
+    expect(page.get_by_role("heading", name="Shared calculation plan")).to_be_visible()
+    expect(page.locator("#coverage")).to_contain_text("12 / 23")
+    expect(page.locator("#scope")).to_contain_text("16,475")
+    expect(page.locator("#cuda-scope")).to_contain_text("RTX 5080")
+    expect(page.locator("#cuda")).to_contain_text("128 / 16")
+    expect(page.locator("#cuda-three")).to_contain_text("96 / 16 bytes")
+    expect(page.locator("#selector")).to_contain_text("Rust")
+    expect(page.locator("#matched").get_by_role("columnheader", name="Project Ruby")).to_be_visible()
+    published = json.loads((build.ROOT / build.BACKENDS).read_bytes())
+    repeat_rust = published["matched"]["metrics"]["rust"]["repeat_ms"]
+    assert 0 < repeat_rust < 0.001
+    expected = page.evaluate("value => new Intl.NumberFormat('en', {maximumSignificantDigits: 3}).format(value)", repeat_rust)
+    repeat_row = page.locator("#matched").get_by_role("row", name="Repeat model call (ms)")
+    expect(repeat_row.get_by_role("cell").nth(1)).to_have_text(expected)
+    expect(page.locator("#matched-title").locator("..")).to_contain_text("Ruby reads and parses the request file before timing")
+    assert page.locator("body").evaluate("body => body.scrollWidth === innerWidth")
+    if layout == "mobile":
+        assert page.locator("#cuda .table-scroll").evaluate("item => item.scrollWidth > item.clientWidth")
+    page.wait_for_load_state("networkidle")
+    measured_transfer = transfer(page)
+    page.get_by_role("button", name="中文").click()
+    expect(page.get_by_role("heading", name="共享计算计划")).to_be_visible()
+    expect(page.locator("#cuda-three")).to_contain_text("96 / 16 字节")
+    expect(page.locator("#matched-title").locator("..")).to_contain_text("Python 每次计时调用都读取并解析模型布局")
+    translated_transfer = transfer(page)
+    assert all(translated_transfer[key] == measured_transfer[key] for key in ("network", "bytes"))
+    with page.expect_download() as download:
+        page.get_by_role("link", name="下载测量数据（JSON）").click()
+    download.value.save_as(saved)
+    assert saved.read_bytes() == (build.ROOT / build.BACKENDS).read_bytes().replace(b'\r\n', b'\n')
+    if screenshots:
+        page.screenshot(path=screenshots / f"{layout}-shared-plan.png", full_page=True)
+    page.get_by_role("link", name="历史数据").click()
+    expect(page.get_by_label("数据版本")).to_have_value(build.DEFAULT_RELEASE)
     assert not exceptions and not foreign
 
 
