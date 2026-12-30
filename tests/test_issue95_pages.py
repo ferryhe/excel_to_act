@@ -84,6 +84,11 @@ class PagesBuildTests(unittest.TestCase):
         self.assertAlmostEqual(rows["hybrid"]["metrics"]["vram"], 80928 / 2**20)
         self.assertEqual((board["policies"], board["scenarios"], board["checked"]), (10000, 3, 750000))
         self.assertEqual(set(board["life"]), {"hybrid", "rust", "project", "formualizer", "pycel", "codcel", "excel", "lifelib"})
+        failures = {n: r["failure"] for n, r in old_batch["engines"].items() if "failure" in r}
+        self.assertEqual(board["unavailable"], {**failures, "ruby": "no_selector"})
+        self.assertEqual(board["timeout_s"], 180)
+        self.assertEqual(set(board["life"]) | set(board["unavailable"]), set(rows) | {"excel", "lifelib"})
+        self.assertTrue(set(board["life"]).isdisjoint(board["unavailable"]))
         for name in ("project", "rust", "hybrid"):
             runs = selector["engines"][name]["rounds"]
             row = board["life"][name]
@@ -95,13 +100,59 @@ class PagesBuildTests(unittest.TestCase):
                                                   for run in runs) / 2**20)
             self.assertEqual(row["maximum"], max(run["maximum"] for run in runs))
             self.assertEqual(row["workers"], 1 if name == "hybrid" else 12)
-        for name in set(board["life"]) - {"project", "rust", "hybrid"}:
+            source = selector["engines"][name]
+            self.assertEqual(row["deploy_s"], source["convert_s"] + source.get("compile_s", 0))
+        for name in set(board["life"]) - {"project", "rust", "hybrid", "lifelib"}:
             old = old_batch["engines"][name]
             row = board["life"][name]
             self.assertEqual(row["date"], old_batch["date"])
+            self.assertIsNone(row["deploy_s"])
             self.assertEqual(row["first_s"], old["samples_s"][0])
             self.assertEqual({k: row[k] for k in ("seconds", "peak_mib", "maximum", "workers")},
                              {k: old[k] for k in ("seconds", "peak_mib", "maximum", "workers")})
+
+    def test_policy_batches_use_the_parallel_replay_and_separate_deployment(self):
+        approved = build.read_approved(build.ROOT)
+        data = json.loads(approved[build.BATCHES])
+        board = build.current_results(approved)
+        small, scale = board["life"]["lifelib"], board["scale"]
+        self.assertEqual((small["workers"], small["environment"], small["date"]), (12, "Windows", "2026-12-30"))
+        self.assertAlmostEqual(small["seconds"], 2.8530985)
+        self.assertEqual(small["peak_mib"], 2328.2265625)
+        self.assertIsNone(small["deploy_s"])
+        self.assertEqual((scale["policies"], scale["scenarios"], scale["checked"], scale["excel_checked"]),
+                         (100000, 100, 250000000, 25200))
+        self.assertEqual(set(scale["life"]), {"project", "rust", "hybrid", "lifelib", "formualizer"})
+        for name, row in scale["life"].items():
+            run = data["engines"][name]
+            self.assertEqual(row["first_s"], run["samples_s"][0])
+            if name == "formualizer":
+                self.assertEqual(row["rounds"], 2)
+                self.assertEqual(row["seconds"], sum(run["samples_s"]) / 2)
+            else:
+                self.assertEqual(row["rounds"], 6)
+                self.assertEqual(row["seconds"], median(run["samples_s"][1:]))
+            self.assertEqual(row["peak_mib"], max(run["peaks_mib"]))
+            self.assertEqual(row["workers"], 1 if name == "hybrid" else 12)
+            self.assertEqual(row["maximum"], run.get("maximum"))
+            self.assertEqual(row["deploy_s"], None if name == "lifelib" else
+                             run["convert_s"] + run.get("compile_s", 0))
+        self.assertEqual(scale["life"]["hybrid"]["vram_mib"], 93.14303588867188)
+        for change in (
+            lambda d: d["lifelib_10k"].update(workers=1),
+            lambda d: d["engines"]["project"]["samples_s"].pop(),
+            lambda d: d["engines"]["lifelib"].update(identical_outputs=5),
+            lambda d: d["engines"]["formualizer"].update(identical_outputs=1),
+            lambda d: d["engines"]["formualizer"]["samples_s"].pop(),
+            lambda d: d["engines"]["rust"].pop("compile_s"),
+            lambda d: d["engines"]["hybrid"].update(checked=249999999),
+            lambda d: d["engines"]["hybrid"]["kernel_counts"].pop(),
+            lambda d: d["excel_sample"].update(maximum=0.01),
+        ):
+            invalid = deepcopy(data)
+            change(invalid)
+            with self.assertRaises(build.PublishError):
+                build.windows_batches(invalid)
 
     def test_public_rankings_reject_incomplete_or_false_gpu_evidence(self):
         approved = build.read_approved(build.ROOT)

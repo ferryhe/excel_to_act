@@ -2,7 +2,8 @@
 
 const params = new URLSearchParams(location.search);
 const en = params.get("lang") === "en";
-const batch = params.get("view") === "batch";
+const scale = params.get("view") === "scale";
+const batch = scale || params.get("view") === "batch";
 const t = (zh, english) => en ? english : zh;
 const find = selector => document.querySelector(selector);
 const names = {
@@ -15,12 +16,17 @@ const number = n => n.toLocaleString("en-US");
 const fixed = n => n.toFixed(2);
 const ms = n => n.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
 const replay = n => n.toLocaleString("en-US", {maximumFractionDigits: 4});
+const unit = scale ? " (s)" : " (ms)";
+const duration = seconds => ms(scale ? seconds : seconds * 1000);
 const columns = batch ? [
-  [t("复跑中位数", "Repeat median") + " (ms)", r => r.seconds * 1000, ms, true],
-  [t("首轮", "First run") + " (ms)", r => r.first_s * 1000, ms, true],
+  [(scale ? t("整批耗时", "Batch time") : t("复跑中位数", "Repeat median")) + unit, r => r.seconds, duration, true],
+  [t("首轮", "First run") + unit, r => r.first_s, duration, true],
+  [t("一次性部署", "One-time deploy") + unit, r => r.deploy_s, duration, true,
+    r => ["excel", "lifelib"].includes(r.name) ? t("不适用", "N/A") : t("未记录", "Unrecorded")],
   [t("主机 RSS", "Host RSS") + " (MiB)", r => r.peak_mib, fixed, true],
   [t("独立显存", "GPU memory") + " (MiB)", r => r.vram_mib, fixed, true],
-  [t("最大绝对误差", "Max absolute error"), r => r.maximum, n => n.toExponential(2), true],
+  [t("最大绝对误差", "Max absolute error"), r => r.maximum, n => n.toExponential(2), true,
+    () => t("参照值", "Reference")],
   [t("计算进程", "Worker processes"), r => r.workers,
     (n, r) => r.name === "hybrid" ? `${n} + CUDA` : number(n)]
 ] : [
@@ -36,7 +42,8 @@ const columns = batch ? [
 
 function description(row) {
   if (batch) {
-    return `${row.environment} · ${row.date}`;
+    const method = row.rounds === 2 ? t("\n两轮均值", "\n2-run mean") : "";
+    return `${row.environment} · ${row.date}${method}`;
   }
   if (row.device) {
     const {cuda, cpu_only, mixed, failed} = row.device;
@@ -49,24 +56,50 @@ Partial GPU ${mixed} · Failed ${failed}`);
   return "";
 }
 
+function batchFailure(reason, limit) {
+  switch (reason) {
+    case "no_selector": return t("暂不支持批量切换保单和情景", "No batch policy and scenario selector");
+    case "run_timeout": return t(`运行超时（${limit} 秒）`, `Run timed out (${limit} s)`);
+    case "build_timeout": return t(`构建超时（${limit} 秒）`, `Build timed out (${limit} s)`);
+    case "MOD": case "INDEX": return t(`不支持 ${reason}`, `Unsupported ${reason}`);
+    case "unsupported_formula": return t("存在不支持的公式", "Unsupported formula");
+    case "inputs": return t("缺少 inputs 属性", "Missing inputs attribute");
+    default: return reason;
+  }
+}
+
 function render(data) {
-  const rows = batch ? Object.entries(data.life).filter(([, r]) => r.seconds != null)
+  const workload = scale ? data.scale : data;
+  const rows = batch ? Object.entries(workload.life).filter(([, r]) => r.seconds != null)
     .map(([name, r]) => ({name, ...r})) : data.rows;
   const total = data.rows[0].accuracy.total;
   find("time").textContent = t("更新于 ", "Updated ") + data.date;
   find("#summary").textContent = batch
-    ? t(`${number(data.policies)} 份保单 × ${data.scenarios} 个情景 · 每轮核对 ${number(data.checked)} 个值 · ${rows.length} 项通过`,
-        `${number(data.policies)} policies × ${data.scenarios} scenarios · ${number(data.checked)} values per run · ${rows.length} passed`)
+    ? t(`${number(workload.policies)} 份保单 × ${workload.scenarios} 个情景 · 每轮 ${number(workload.checked)} 个值 · ${rows.length} 项上榜`,
+        `${number(workload.policies)} policies × ${workload.scenarios} scenarios · ${number(workload.checked)} values per run · ${rows.length} ranked`)
     : t(`${total} 份工作簿 · ${rows.length} 种配置 · 点击列名排序`,
         `${total} workbooks · ${rows.length} configurations · Select a column to sort`);
   if (batch) {
-    find("#notes").textContent = t(
-      `每轮启动新进程并写出整批。只列 6 轮全部通过的配置，误差上限为 0.000001。复跑取后 5 轮中位数，内存为 6 轮峰值。
-WSL 共用同一组 12 个逻辑 CPU；混合路径为 1 个 CPU 进程，每条记录由 1 个 CUDA 线程计算设备部分。Excel 和 lifelib 各用 1 个 Windows 计算进程，Excel 内部线程数未测。
-显存为 ${data.life.hybrid.gpu.split(",")[0]} 保留的工作区和输入输出缓冲区，排除驱动上下文和代码。`,
-      `Each run starts fresh processes and writes the full batch. All six runs must pass within 0.000001 absolute error. Repeat time is the median of the last five runs. Memory is the peak of all six.
-WSL uses the same 12 logical CPUs. The hybrid run uses one CPU process and one CUDA thread per record. Excel and lifelib each use one Windows calculation process. Excel’s internal thread count was not measured.
-GPU memory covers the ${data.life.hybrid.gpu.split(",")[0]} workspace and I/O buffers, excluding the driver context and code.`);
+    const failures = Object.entries(workload.unavailable || {});
+    if (failures.length) {
+      find("#summary").textContent += t(` · ${failures.length} 项不能运行`, ` · ${failures.length} unavailable`);
+    }
+    for (const [name, failure] of failures) rows.push({name, failure});
+    const device = workload.life.hybrid.gpu.split(",")[0];
+    const scope = scale ? t(
+      `Windows · 合成保单 · lifelib 使用 12 个进程作为参照。首轮全量核对，后续轮次比对完整输出摘要。Excel 另抽验 ${number(workload.excel_checked)} 个值。`,
+      `Windows · Synthetic policies · 12-process lifelib reference. All values checked on run one, then full output hashes matched on repeats. Excel separately checked ${number(workload.excel_checked)} values.`)
+      : t("WSL 限用 12 个逻辑 CPU。Windows 上 lifelib 用 12 个进程，Excel 用 1 个进程，内部线程数未测。每轮全量核对。",
+          "WSL uses 12 logical CPUs. On Windows, lifelib uses 12 processes and Excel uses one with unmeasured internal threads. All values checked on every run.");
+    const timing = scale
+      ? t("Formualizer 取两轮均值（含首轮），其余取后 5 轮中位数。", "Formualizer averages both runs including the first. Others use the median of the last five of six.")
+      : t("复跑取后 5 轮中位数。", "Repeat time is the median of the last five of six runs.");
+    find("#notes").textContent = [scope, timing + t(
+      `内存取各自实测峰值，绝对误差上限为 0.000001。显存只计 ${device} 的工作区和缓冲区。`,
+      ` Memory shows the peak across measured runs. Absolute error limit is 0.000001. GPU memory covers ${device} workspace and buffers only.`),
+      t("一次性部署含模型导出和 Rust 编译。每轮另计新进程启动、加载、计算和整批写出，含 CUDA 初始化及即时编译。",
+        "One-time deployment includes model export and Rust compilation. Each timed run includes startup, loading, computation and full output, including CUDA initialization and JIT compilation.")
+    ].join("\n");
   } else {
     const hybrid = rows.find(row => row.device);
     const cpu = rows.find(row => row.name === "project");
@@ -106,6 +139,7 @@ CPU + CUDA ran in a separate environment. Its forced CPU control on GPU-passed w
     active = th;
     th.setAttribute("aria-sort", ascending ? "ascending" : "descending");
     const sorted = [...rows].sort((a, b) => {
+      if (a.failure || b.failure) return Number(!!a.failure) - Number(!!b.failure);
       if (a.comparable === false || b.comparable === false) {
         return Number(a.comparable === false) - Number(b.comparable === false);
       }
@@ -123,14 +157,23 @@ CPU + CUDA ran in a separate environment. Its forced CPU control on GPU-passed w
       rank.className = "rank";
       rank.textContent = value(row) == null || row.comparable === false ? "–" : i + 1;
       label.append(rank, names[row.name] || row.name);
-      const detail = description(row);
+      const detail = row.failure ? "" : description(row);
       if (detail) {
         const meta = document.createElement("small");
         meta.textContent = detail;
         label.append(meta);
       }
       tr.append(label);
-      columns.forEach(([, get, format], j) => {
+      if (row.failure) {
+        const cell = tr.insertCell();
+        cell.className = "unavailable";
+        cell.colSpan = columns.length;
+        const reason = document.createElement("span");
+        reason.textContent = t("不能运行 · ", "Unavailable · ") + batchFailure(row.failure, workload.timeout_s);
+        cell.append(reason);
+        return;
+      }
+      columns.forEach(([, get, format, , missing], j) => {
         const cell = tr.insertCell();
         if (!batch && j === 0) {
           const bar = document.createElement("span");
@@ -138,7 +181,8 @@ CPU + CUDA ran in a separate environment. Its forced CPU control on GPU-passed w
           bar.style.setProperty("--score", row.score + "%");
           cell.append(bar);
         }
-        cell.append(get(row) == null ? "—" : format(get(row), row));
+        const v = get(row);
+        cell.append(v == null ? (missing?.(row) ?? "—") : format(v, row));
       });
     });
   }
@@ -157,12 +201,15 @@ document.documentElement.lang = t("zh-CN", "en");
 find("h1").textContent = t("Excel 实测榜", "Excel benchmarks");
 document.title = find("h1").textContent + " · excel_to_act";
 find("#board").textContent = t("综合榜单", "Leaderboard");
-find("#batch").textContent = t("万单计算", "10,000 policies");
-find(batch ? "#batch" : "#board").setAttribute("aria-current", "page");
+find("#batch").textContent = t("万单计算", "10K policies");
+find("#scale").textContent = t("10 万单计算", "100K policies");
+const current = find(scale ? "#scale" : batch ? "#batch" : "#board");
+current.setAttribute("aria-current", "page");
 const lang = t("zh", "en");
 find("#board").href = "?lang=" + lang;
 find("#batch").href = "?view=batch&lang=" + lang;
-find("#language").href = (batch ? "?view=batch&" : "?") + "lang=" + t("en", "zh");
+find("#scale").href = "?view=scale&lang=" + lang;
+find("#language").href = current.href.replace("lang=" + lang, "lang=" + t("en", "zh"));
 find("#language").textContent = t("English", "中文");
 find("#language").lang = t("en", "zh-CN");
 fetch("leaderboard.json" + new URL(document.currentScript.src).search)
