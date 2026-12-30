@@ -5,6 +5,7 @@ from collections import defaultdict
 
 from openpyxl.utils.cell import get_column_letter
 
+from excel_to_act.steps.step3.operators import ARRAY_AGGREGATES
 from excel_to_act.steps.step4.modular_runtime import CONDITIONAL_AGGREGATES, criteria_range_operand
 
 
@@ -115,7 +116,7 @@ def execution_plan(programs, calls, names, targets):
                 if op == "COUNT" or op in CONDITIONAL_AGGREGATES and criteria_range_operand(op, i):
                     visit(arg, guards, False)
                     continue
-                aggregate = op in ("SUM", "SUMPRODUCT", "MIN", "MAX", "AVERAGE")
+                aggregate = op in ARRAY_AGGREGATES
                 always = aggregate or (
                     i == 0 and op in ("IFERROR", "IFNA", "AND", "OR", "VLOOKUP", "MATCH"))
                 visit(arg, guards, eager and always, aggregate)

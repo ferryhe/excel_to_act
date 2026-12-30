@@ -66,6 +66,10 @@ class CellRange:
     def single(self) -> bool:
         return self.min_row == self.max_row and self.min_col == self.max_col
 
+    @property
+    def shape(self) -> tuple[int, int]:
+        return self.max_row - self.min_row + 1, self.max_col - self.min_col + 1
+
 
 def _sheet_name(qualifier: str) -> str:
     sheet = qualifier[:-1]

@@ -19,18 +19,22 @@ from excel_to_act.references import (
 )
 from excel_to_act.steps.step3.calculation import CalculationBlocked, ExcelError, _Parser
 from excel_to_act.steps.step3.operators import (
-    DATE_FUNCTIONS, ERROR_HANDLERS, FINITE_BINARY, FINITE_UNARY, VERSIONED_TEXT_FUNCTIONS,
+    ARITHMETIC_BINARY, COMPARISONS, DATE_FUNCTIONS, ERROR_HANDLERS, FINITE_BINARY, FINITE_UNARY,
+    SIGNED_UNARY, VERSIONED_TEXT_FUNCTIONS,
     finite_scalar_call, materializes_scalar_formula,
-    reference_sum, reference_sumproduct, rust_geometry_form, rust_range_call, valid_call_arguments,
+    reference_sum, reference_sumproduct, rust_geometry_form, rust_range_call, sumproduct_rectangles,
+    valid_call_arguments,
 )
 from excel_to_act.steps.step3.workflow import _scc
 from excel_to_act.steps.step4.exact_case_schedule import is_vector
-from excel_to_act.steps.step4.gpu_program import _CUDA_ARITHMETIC, _CUDA_UNARY, _MAX_READS, _sumproduct_reads
+from excel_to_act.steps.step4.gpu_program import _CUDA_ARITHMETIC, _MAX_READS, _READ_LIMIT, _sumproduct_reads
 from excel_to_act.steps.step4.modular_compiler import _CALLS, CONDITIONAL_AGGREGATES, _address_key, criteria_range_operand
 from excel_to_act.steps.step4.modular_runtime import (
     CalculationBlocked as RuntimeCalculationBlocked,
     _aggregate_text_number, _excel_case, _excel_text, count_argument, if_condition, iso_date_serial, vlookup_mode,
 )
+from excel_to_act.steps.step4.ruby_project import ruby_operand
+from excel_to_act.steps.step4.selector_model import selector_fixed_condition, selector_formula_number, selector_if
 
 
 _LIMITS = {
@@ -39,7 +43,7 @@ _LIMITS = {
         "Formal trials require an approved finite case schedule and bound scalar outputs. "
         "Standalone replay also supports single-cell CSE results and mapped multi-cell array results. "
         "Supports typed scalars, concatenation, SUM of elementwise products or bounded dynamic windows, "
-        "MAX of a bounded range, SUMPRODUCT of two direct rectangles, scalar INDEX of an array constant, "
+        "MAX of a bounded range, SUMPRODUCT of one or more direct rectangles, scalar INDEX of an array constant, "
         "numeric YEAR/DAY/DATE in the workbook's date system, and ROWS of direct ranges. "
         "COUNT and COUNTIF can read sparse worksheet columns. COUNT can also read a bound OFFSET window. "
         "Ordinary comparison, COUNTIF, exact text lookups, and EXACT use the measured English Excel rules. "
@@ -53,17 +57,18 @@ _LIMITS = {
     "rust_selector": "Requires a bounded integer selector used by the selected outputs, static numeric tables and finite numeric results.",
     "cuda_device": "Requires FP64, one to eight scalar reads per formula, at least two approved cases with the same active coordinates, and an approved GPU partition. Supports equally shaped numeric SUMPRODUCT rectangles. Recurrences must stay on CPU.",
     "cuda_hybrid_cpu": "Requires a finite numeric CPU partition inside the approved CUDA trial, common active coordinates and ordered reads across cases.",
-    "ruby": "Standalone scalar arithmetic, IF, concatenation, SUM and equally shaped direct SUMPRODUCT from the bound plan. Verify generation and reconciliation with the installed Ruby entry point.",
+    "ruby": "Standalone scalar arithmetic, IF, concatenation, SUM and equally shaped direct SUMPRODUCT from the bound plan. Two text operands, including a blank compared with text, are outside Ruby's comparison subset. Verify generation and reconciliation with the installed Ruby entry point.",
 }
 _PY, _RUST, _SELECT_PY, _SELECT_RS, _GPU, _HYBRID, _RUBY = _LIMITS
-_BACKENDS = tuple(_LIMITS)[:-1]
+_BACKENDS = tuple(_LIMITS)
 _SELECTORS = (_SELECT_PY, _SELECT_RS)
+_FINITE_RANGES = (_RUST, *_SELECTORS, _GPU, _HYBRID)
 _STATUSES = ("supported", "unverified", "unsupported")
-_COMPARISONS = {"=", "<>", "<", ">", "<=", ">="}
 _SCALAR_RUST = {"number", "logical", "text", "blank", "error"}
 _NON_TEXT_CALLS = DATE_FUNCTIONS | {"COUNT", "COUNTIF", "MATCH", "MAX", "MOD", "ROWS", "SUM", "SUMPRODUCT"}
 _NON_TEXT = object()
 _UNKNOWN_VALUE = object()
+_RUBY_TEXT = object()
 _EXTERNAL = re.compile(r"^[^!]*\[[^\]]+\][^!]*!")
 _PARSE_ERRORS = (CalculationBlocked, ValueError, IndexError, OverflowError, RecursionError)
 _SPILL_SUFFIX = "[__excel_to_act_spill__]"
@@ -74,10 +79,6 @@ _SWAP_COMPARE = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "=": "=", "<>": "<>
 
 def _key(ref):
     return ref.sheet.casefold(), ref.min_row, ref.min_col
-
-
-def _shape(ref):
-    return ref.max_row - ref.min_row + 1, ref.max_col - ref.min_col + 1
 
 
 def _contains(area, row, column):
@@ -94,6 +95,10 @@ def _type(value):
     if isinstance(value, ExcelError):
         return "error"
     return "text" if isinstance(value, str) else "unknown"
+
+
+def _known_text(value):
+    return value is _RUBY_TEXT or isinstance(value, str)
 
 
 def _label(node):
@@ -153,7 +158,7 @@ def _parse_fragments(formula, sheet, resolve_table):
 def _aggregate_shape(node):
     kind, value = node[:2]
     if kind in {"reference", "columns"}:
-        return _shape(value)
+        return value.shape
     if kind == "array":
         return len(value), len(value[0])
     return (1, 1) if kind == "literal" else None
@@ -196,11 +201,13 @@ class _Scan:
         self.gaps = {}
         self.results = {}
         self.selector_risks = {}
+        self.ruby_comparison_risks = {}
         self.precedents = {}
         self.arrays = defaultdict(dict)
         self.columns = defaultdict(lambda: defaultdict(list))
         self.range_facts = {}
         self.operand_facts = {}
+        self.ruby_operand_facts = {}
         self.arithmetic_checked = set()
         for sheet, ws in self.sheets.items():
             for (row, col), cell in ws._cells.items():
@@ -211,7 +218,7 @@ class _Scan:
                     area = a1_reference(cell.value.ref or "", ws.title)
                     if area and _contains(area[0], row, col):
                         self.arrays[sheet][(row, col)] = area[0]
-                        height, width = _shape(area[0])
+                        height, width = area[0].shape
                         self.coverage["array_followers"] += height * width - 1
             for rows in self.columns[sheet].values():
                 rows.sort()
@@ -222,7 +229,7 @@ class _Scan:
             return "formula"
         return "error" if cell is not None and cell.data_type == "e" else _type(cell.value if cell else None)
 
-    def static_cell_operand(self, key):
+    def static_cell_operand(self, key, *, ruby=False):
         sheet = self.sheets.get(key[0])
         if sheet is None:
             return _UNKNOWN_VALUE
@@ -233,59 +240,86 @@ class _Scan:
             return ExcelError(cell.value)
         if cell.data_type != "f":
             return cell.value if _type(cell.value) in _SCALAR_RUST else _UNKNOWN_VALUE
-        if key not in self.operand_facts:
-            self.operand_facts[key] = (None, _UNKNOWN_VALUE)  # A reference may lead back to this formula.
+        facts = self.ruby_operand_facts if ruby else self.operand_facts
+        if key not in facts:
+            facts[key] = (None, _UNKNOWN_VALUE)  # A reference may lead back to this formula.
             if isinstance(cell.value, str):
                 try:
                     tree = _Parser(cell.value, sheet.title, resolve_table=self.resolve_table).parse()
-                    operand = self.static_operand(tree)
-                    if operand is None and materializes_scalar_formula(tree, lambda _: True):
+                    operand = self.static_operand(tree, ruby=ruby)
+                    if operand is None and (ruby or materializes_scalar_formula(tree, lambda _: True)):
                         operand = 0
                 except _PARSE_ERRORS:
                     pass
                 else:
-                    self.operand_facts[key] = tree, operand
-        return self.operand_facts[key][1]
+                    facts[key] = tree, operand
+        return facts[key][1]
 
-    def static_operand(self, node):
+    def static_operand(self, node, *, ruby=False):
         # Screen text coercion without evaluating workbook arithmetic.
         kind, value = node[:2]
         if kind == "literal":
             return value
         if kind == "reference" and value.single:
-            return self.static_cell_operand(_key(value))
+            return self.static_cell_operand(_key(value), ruby=ruby)
+        if ruby and kind == "unary" and value == "+":
+            return self.static_operand(node[2], ruby=True)
         if kind == "unary" or kind == "binary" and value != "&":
             return _NON_TEXT
         if kind == "binary":
-            left, right = map(self.static_operand, node[2:])
+            left, right = (self.static_operand(child, ruby=ruby) for child in node[2:])
             for item in (left, right):
                 if isinstance(item, ExcelError):
                     return item
                 if item in (_UNKNOWN_VALUE, _NON_TEXT):
                     return _UNKNOWN_VALUE
+            if ruby and _RUBY_TEXT in (left, right):
+                return _RUBY_TEXT
             return _excel_text(left) + _excel_text(right)
         if kind != "call":
             return _UNKNOWN_VALUE
         op, args = value.removeprefix("_XLFN."), node[2]
         if op in _NON_TEXT_CALLS:
             return _NON_TEXT
-        if op == "IF" and len(args) in (2, 3):
-            choices = tuple(map(self.static_operand, _if_results(args)))
+        if op == "IF" and valid_call_arguments(op, len(args)):
+            choices = tuple(self.static_operand(child, ruby=ruby) for child in _if_results(args))
+            if ruby and len(choices) == 2 and all(map(_known_text, choices)):
+                test = self.static_operand(args[0], ruby=True)
+                if isinstance(test, (ExcelError, str)):
+                    condition = if_condition(test, error_type=ExcelError)
+                    if isinstance(condition, ExcelError):
+                        return condition
+                if test in (_UNKNOWN_VALUE, _RUBY_TEXT, _NON_TEXT):
+                    return _UNKNOWN_VALUE
+                return choices[0] if choices[0] == choices[1] else _RUBY_TEXT
         elif op in ERROR_HANDLERS and len(args) == 2:
-            first = self.static_operand(args[0])
+            first = self.static_operand(args[0], ruby=ruby)
             if first in (_UNKNOWN_VALUE, _NON_TEXT):
-                choices = (first, self.static_operand(args[1]))
+                choices = (first, self.static_operand(args[1], ruby=ruby))
             elif _catches_error(op, first):
-                return self.static_operand(args[1])
+                return self.static_operand(args[1], ruby=ruby)
             else:
                 return first
         else:
             return _UNKNOWN_VALUE
         if all(type(item) is type(choices[0]) and item == choices[0] for item in choices):
             return choices[0]
-        if all(not isinstance(item, str) and item is not _UNKNOWN_VALUE for item in choices):
+        if all(not isinstance(item, str) and item is not _UNKNOWN_VALUE
+               and (not ruby or item is not None and item is not _RUBY_TEXT)
+               for item in choices):
             return _NON_TEXT
         return _UNKNOWN_VALUE
+
+    def ruby_comparison_status(self, children):
+        operands = tuple(self.static_operand(child, ruby=True) for child in children)
+        # Errors propagate first. Numbers and booleans compare with text without text collation.
+        if any(item is _NON_TEXT or isinstance(item, ExcelError) or type(item) in (int, float, bool)
+               for item in operands):
+            return 0
+        if _UNKNOWN_VALUE in operands:
+            return 1
+        # Ruby treats a blank as empty text when the other operand is a string.
+        return 2 if any(map(_known_text, operands)) else 0
 
     def count_text_status(self, node):
         if node[0] in {"literal", "reference", "columns"}:
@@ -378,7 +412,7 @@ class _Scan:
         if area not in self.range_facts:
             cells = list(self.populated(area))
             types = {self.cell_type(cell) for cell in cells}
-            if len(cells) != math.prod(_shape(area)):
+            if len(cells) != math.prod(area.shape):
                 types.add("blank")
             self.range_facts[area] = types, self.selector in cells
         return self.range_facts[area]
@@ -386,16 +420,16 @@ class _Scan:
     def is_selector(self, node):
         return node[0] == "reference" and node[1].single and _key(node[1]) == self.selector
 
-    def branch_domain(self, test, yes, domain):
-        # shortcut: direct selector comparisons only, extend when another guard form needs a static proof.
+    def branch_domain(self, test, yes, domain, fixed_condition):
+        # shortcut: fixed tests and direct selector comparisons, extend when another guard form needs a proof.
         if domain is None:
             return None
         low, high, certain = domain
         if low > high:
             return domain
-        if test[0] == "literal" and _type(test[1]) == "number":
-            return domain if bool(test[1]) == yes else (1, 0, certain)
-        if test[0] != "binary" or test[1] not in _COMPARISONS:
+        if fixed_condition is not None:
+            return domain if fixed_condition == yes else (1, 0, certain)
+        if test[0] != "binary" or test[1] not in COMPARISONS:
             return low, high, False
         op, first, second = test[1:]
         if second[0] != "literal" and first[0] == "literal":
@@ -431,11 +465,17 @@ class _Scan:
             return 1
         return 0 if 1 <= low <= high < size + 1 else 2 if certain else 1
 
-    def fixed_number(self, node):
+    def fixed_number(self, node, *, literal_formulas=False):
         kind, value = node[:2]
         if kind == "reference" and value.single and self.selector is not None and not self.is_selector(node):
             address = _key(value)
-            if address[0] not in self.sheets or self.cell_type(address) != "number":
+            if address[0] not in self.sheets:
+                return None
+            source_type = self.cell_type(address)
+            if literal_formulas and source_type == "formula":
+                cell = self.sheets[address[0]]._cells.get(address[1:])
+                return selector_formula_number(cell.value) if cell is not None else None
+            if source_type != "number":
                 return None
             value = self.sheets[address[0]]._cells[address[1:]].value
         elif kind != "literal":
@@ -507,6 +547,61 @@ class _Scan:
             return 2 if certain and (low == high or first == last) else 1
         return 0
 
+    def sumproduct_status(self, refs, domain):
+        if domain is None or domain[0] > domain[1]:
+            return 0
+        rectangles = []
+        has_formulas = False
+        for ref in refs:
+            sheet, row, col = _key(ref)
+            if sheet not in self.sheets:
+                return 0
+            types = {self.cell_type((sheet, row, col))} if ref.single else self.range_types(ref)[0]
+            if types - {"number", "formula"}:
+                return 0
+            check_formulas = "formula" in types
+            has_formulas |= check_formulas
+            rectangles.append((sheet, row, col, self.sheets[sheet]._cells, check_formulas))
+
+        first, last, _ = domain
+        failure = 2 if domain == self.selector_domain else 1
+        low_total = high_magnitude = 0.0
+        positive = negative = term_nonfinite = False
+        height, width = refs[0].shape
+        for row in range(height):
+            for col in range(width):
+                low = high = 1.0
+                for sheet, top, left, cells, check_formulas in rectangles:
+                    r, c = top + row, left + col
+                    if (sheet, r, c) == self.selector:
+                        low *= first
+                        high *= last
+                    else:
+                        cell = cells.get((r, c))
+                        if cell is None:
+                            return 0
+                        value = cell.value
+                        if check_formulas:
+                            if cell.data_type == "f":
+                                value = selector_formula_number(value)
+                            if _type(value) != "number":
+                                return 1
+                        value = float(value)
+                        low *= value
+                        high *= value
+                if not math.isfinite(low):
+                    if not has_formulas:
+                        return failure
+                    term_nonfinite = True
+                low_total += low
+                high_magnitude += abs(high)
+                positive |= high > 0
+                negative |= high < 0
+        # Positive selector endpoints bound term magnitudes. Mixed signs can cancel in the sum.
+        if term_nonfinite or (not (positive and negative) and not math.isfinite(low_total)):
+            return failure
+        return int(not math.isfinite(high_magnitude))
+
     @staticmethod
     def record(index, key, address):
         row = index.setdefault(key, {"count": 0, "examples": []})
@@ -525,6 +620,7 @@ class _Scan:
         expression_count = "expressions"
         repaired_spill = False
         selector_risk = 0
+        ruby_comparison_risk = 0
 
         def gap(backends, code, op, reason, status=2, *, structural=True):
             for backend in backends:
@@ -544,8 +640,13 @@ class _Scan:
                     1, structural=False)
             selector_risk = max(selector_risk, status)
 
-        def visit(node, parent, index, accepts_range, geometry, domain, guarded):
-            nonlocal selector_risk
+        def record_precedent(area, guarded, selector_reachable, ruby_reachability):
+            selector, ruby = precedents.get(area, (0, 0))
+            selector_reachability = (1 if guarded else 2) if selector_reachable else 0
+            precedents[area] = max(selector, selector_reachability), max(ruby, ruby_reachability)
+
+        def visit(node, parent, index, accepts_range, geometry, domain, guarded, selector_reachable, ruby_reachability):
+            nonlocal selector_risk, ruby_comparison_risk
             kind, value = node[:2]
             group, op = _label(node)
             spill = repaired_spill and kind == "unsupported_reference" and value.endswith(_SPILL_SUFFIX)
@@ -553,6 +654,15 @@ class _Scan:
                 group, op = "array", "spill_reference"
             self.coverage[expression_count] += 1
             self.record(self.operations, (group, op), address)
+            try:
+                ruby_operand((kind, op, node[2]) if kind == "call" else node, sum_argument=_RUBY in accepts_range)
+            except ValueError as exc:
+                code = "unsupported_operation"
+                if kind == "call" and op in {"IF", "SUM", "SUMPRODUCT"} and not valid_call_arguments(op, len(node[2])):
+                    code = "unsupported_arguments"
+                elif kind == "reference" or op == "SUMPRODUCT":
+                    code = "unsupported_shape"
+                gap((_RUBY,), code, op, str(exc))
             if kind == "call":
                 args = node[2]
                 entry = _CALLS.get(op)
@@ -576,7 +686,13 @@ class _Scan:
                     gap((_RUST, _HYBRID), "unsupported_shape", op, "This SUM implementation requires one row or one column.")
                 finite = finite_scalar_call(op, args)
                 rust_range = rust_range_call(op, args)
-                if product is None and not finite and not rust_range:
+                if op == "SUMPRODUCT" and product is None:
+                    try:
+                        sumproduct_rectangles(args, require_matching=False)
+                    except ValueError as exc:
+                        code = "unsupported_shape" if valid_call_arguments(op, len(args)) else "unsupported_arguments"
+                        gap((_RUST,), code, op, str(exc))
+                elif product is None and not finite and not rust_range:
                     reason = {
                         "MATCH": "Rust MATCH requires literal mode 0 and a direct bounded row or column.",
                         "ROWS": "Rust ROWS requires a direct worksheet range.",
@@ -633,7 +749,11 @@ class _Scan:
                     try:
                         rectangles = _sumproduct_reads(args)
                     except ValueError as exc:
-                        gap((_GPU,), "unsupported_shape", op, str(exc))
+                        if not valid_call_arguments(op, len(args)):
+                            code = "unsupported_arguments"
+                        else:
+                            code = "unsupported_context" if str(exc) == _READ_LIMIT else "unsupported_shape"
+                        gap((_GPU,), code, op, str(exc))
                     else:
                         gpu_reads.update(*rectangles)
                         cuda_product = True
@@ -642,24 +762,39 @@ class _Scan:
                 if sum_reference is None:
                     gap((_HYBRID,), "unsupported_operation", op, "Hybrid CPU supports arithmetic and SUM of one reference.")
 
-                range_call = (op, len(args)) in {("SUM", 1), ("SUMPRODUCT", 2)}
+                range_call = sum_reference is not None or product is not None
                 index_call = op == "INDEX" and len(args) in (2, 3)
-                ref_args = args[:1] if index_call else args
-                range_form = (range_call or index_call) and all(arg[0] == "reference" for arg in ref_args)
+                range_form = range_call or index_call and args[0][0] == "reference"
                 round_form = (op == "ROUND" and len(args) == 2 and args[1][0] == "literal"
                               and _type(args[1][1]) == "number" and float(args[1][1]).is_integer())
-                if not (value == op and (range_form or round_form or op == "IF" and len(args) == 3
+                if value == "SUMPRODUCT" and (product is None or product[1] is None):
+                    try:
+                        sumproduct_rectangles(args)
+                    except ValueError as exc:
+                        code = "unsupported_shape" if valid_call_arguments(op, len(args)) else "unsupported_arguments"
+                        gap(_SELECTORS, code, op, str(exc))
+                elif not (value == op and (range_form or round_form or selector_if(op, args)
                                          or op in {"MIN", "MAX", "MOD"} and len(args) == 2)):
                     gap(_SELECTORS, "unsupported_operation", op, "Outside the numeric selector emitter's function and argument forms.")
+                if value == "SUMPRODUCT" and product is not None and product[1] is not None:
+                    status = self.sumproduct_status(product[0], domain)
+                    if status == 2:
+                        gap(_SELECTORS, "sumproduct_nonfinite", op,
+                            "Ordered SUMPRODUCT multiplication or accumulation cannot produce a finite numeric result "
+                            "in the selector range.",
+                            structural=False)
+                    elif status:
+                        gap(_SELECTORS, "sumproduct_nonfinite_unverified", op,
+                            "Verify that SUMPRODUCT produces a finite numeric result for each reachable selector input.",
+                            1, structural=False)
+                    selector_risk = max(selector_risk, status)
                 if round_form and not -(2**31) <= args[1][1] < 2**31:
                     gap((_SELECT_RS,), "unsupported_arguments", op, "Rust selector ROUND requires a 32-bit integer place count.")
                 if value == "MOD" and len(args) == 2:
                     check_divisor(op, args[1], domain, guarded)
-                if range_form and op == "SUMPRODUCT" and len({_shape(arg[1]) for arg in args}) != 1:
-                    gap(_SELECTORS, "unsupported_shape", op, "Numeric selector SUMPRODUCT requires matching reference rectangles.")
                 if range_form and index_call:
                     area = args[0][1]
-                    height, width = _shape(area)
+                    height, width = area.shape
                     if len(args) == 2 and width != 1:
                         gap(_SELECTORS, "unsupported_shape", op, "Two-argument INDEX requires one column.")
                     if area.sheet.casefold() in self.sheets:
@@ -675,6 +810,9 @@ class _Scan:
                             1, structural=False)
                     selector_risk = max(selector_risk, status)
 
+                fixed_condition = (
+                    selector_fixed_condition(args[0], lambda ref: self.fixed_number(("reference", ref), literal_formulas=True))
+                    if op == "IF" and args else None)
                 for i, arg in reversed(list(enumerate(args))):
                     allow = ()
                     if sum_reference is not None:
@@ -690,21 +828,33 @@ class _Scan:
                         allow += _SELECTORS
                     if cuda_product:
                         allow += (_GPU,)
+                    if op in {"SUM", "SUMPRODUCT"} or op == "IF" and i > 0 and _RUBY in accepts_range:
+                        allow += (_RUBY,)
                     use_geometry = op in {"ROW", "ROWS"} or geometry and op == "IF" and i > 0
                     use_geometry |= op == "OFFSET" and i == 0 and rust_range
                     arm = op == "IF" and i in (1, 2)
-                    active = self.branch_domain(args[0], i == 1, domain) if arm else domain
-                    pending.append((arg, op, i, allow, use_geometry, active, guarded or arm))
+                    active = self.branch_domain(args[0], i == 1, domain, fixed_condition) if arm else domain
+                    selector_arm = selector_reachable and (not arm or fixed_condition is None or fixed_condition == (i == 1))
+                    # A literal IF guard can prove whether Ruby will execute this arm.
+                    ruby_arm = ruby_reachability
+                    if arm:
+                        if args[0][0] == "literal":
+                            selected = if_condition(args[0][1], error_type=ExcelError)
+                            if isinstance(selected, ExcelError) or selected != (i == 1):
+                                ruby_arm = 0
+                        else:
+                            ruby_arm = min(ruby_arm, 1)
+                    pending.append((arg, op, i, allow, use_geometry, active, guarded or arm, selector_arm, ruby_arm))
                 return
 
             if kind in {"binary", "unary"}:
                 if kind == "unary":
                     children = node[2:]
-                    rust_ops, numeric_ops = FINITE_UNARY, {"+", "-"}
+                    rust_ops, numeric_ops = FINITE_UNARY, SIGNED_UNARY
                 else:
                     children = node[2:]
                     rust_ops = FINITE_BINARY
-                    numeric_ops = {"+", "-", "*", "/", "^"} | _COMPARISONS
+                    numeric_ops = ARITHMETIC_BINARY | {"^"} | COMPARISONS
                 if op not in rust_ops:
                     gap((_RUST,), "unsupported_operation", op, "Operator is outside the generic Rust scalar subset.")
                 if op not in numeric_ops:
@@ -720,15 +870,25 @@ class _Scan:
                         gap(_SELECTORS, "power_domain_unverified", op, "Verify that the power is finite and real for the requested selector range.",
                             1, structural=False)
                     selector_risk = max(selector_risk, status)
-                if op in _COMPARISONS and (parent, index) != ("IF", 0):
+                if op in COMPARISONS and (parent, index) != ("IF", 0):
                     gap(_SELECTORS, "unsupported_context", op, "Numeric selector comparisons are supported only directly in an IF condition.")
-                if op not in (_CUDA_UNARY if kind == "unary" else _CUDA_ARITHMETIC):
+                if op in COMPARISONS and ruby_reachability:
+                    ruby_status = min(ruby_reachability, self.ruby_comparison_status(children))
+                    if ruby_status == 2:
+                        gap((_RUBY,), "unsupported_type", op, "Ruby does not support Excel text comparisons.",
+                            structural=False)
+                    elif ruby_status:
+                        gap((_RUBY,), "text_comparison_unverified", op,
+                            "Verify that active comparisons do not have two text operands.", 1, structural=False)
+                    ruby_comparison_risk = max(ruby_comparison_risk, ruby_status)
+                if op not in (SIGNED_UNARY if kind == "unary" else _CUDA_ARITHMETIC):
                     gap((_GPU, _HYBRID), "unsupported_operation", op, "CUDA arithmetic supports unary +/− and binary +, − and ×.")
                 matrix_math = (_RUST in accepts_range and parent in {"SUM", "matrix_arithmetic"}
-                               and kind == "binary" and op in {"+", "-", "*", "/"})
+                               and kind == "binary" and op in ARITHMETIC_BINARY)
                 allow = (_RUST,) if matrix_math else ()
                 context = "matrix_arithmetic" if matrix_math else ""
-                pending.extend((child, context, -1, allow, False, domain, guarded) for child in reversed(children))
+                pending.extend((child, context, -1, allow, False, domain, guarded, selector_reachable, ruby_reachability)
+                               for child in reversed(children))
             elif kind in {"range", "array"}:
                 gap((*_SELECTORS, _GPU, _HYBRID), "unsupported_shape", op,
                     "This path does not lower dynamic ranges or matrix constants.")
@@ -738,7 +898,8 @@ class _Scan:
                 elif kind == "range" or _RUST not in accepts_range:
                     gap((_RUST,), "unsupported_shape", op, "Rust requires bound range endpoints or an array-consuming operand.")
                 allow = (_RUST,) if dynamic else ()
-                pending.extend((child, "", -1, allow, dynamic, domain, guarded) for child in reversed(_children(node)))
+                pending.extend((child, "", -1, allow, dynamic, domain, guarded, selector_reachable, ruby_reachability)
+                               for child in reversed(_children(node)))
             elif kind == "unsupported_reference":
                 if spill:
                     gap(("all",), "spill_reference", op, "The dynamic spill extent and its values are unverified.", 1)
@@ -752,7 +913,7 @@ class _Scan:
                 area = a1_reference(definition.attr_text or "", sheet) if definition else None
                 if area and area[0].sheet.casefold() in self.sheets:
                     if not geometry:
-                        precedents[area[0]] = precedents.get(area[0], False) or not guarded
+                        record_precedent(area[0], guarded, selector_reachable, ruby_reachability)
                     if area[0].single:
                         self.check_type(self.cell_type(_key(area[0])), "name", gap, (_RUST,))
                     elif not (parent == "VLOOKUP" and index == 1 and _RUST in accepts_range
@@ -771,7 +932,7 @@ class _Scan:
                     gap(("all",), "missing_input", "reference", "The referenced worksheet is unavailable.", 1)
                     return
                 if not geometry:
-                    precedents[value] = precedents.get(value, False) or not guarded
+                    record_precedent(value, guarded, selector_reachable, ruby_reachability)
                 if value.single:
                     gpu_reads.add(_address_key(value.address))
                     self.check_type(self.cell_type(ref), op, gap)
@@ -779,7 +940,7 @@ class _Scan:
                     if kind == "columns" and not (geometry or _PY in accepts_range
                                                   or parent in CONDITIONAL_AGGREGATES and criteria_range_operand(parent, index)):
                         gap((_PY,), "unsupported_context", op, "Whole columns require a supported worksheet criteria or geometry context.")
-                    for backend in (item for item in _BACKENDS[1:] if item not in accepts_range):
+                    for backend in (item for item in _FINITE_RANGES if item not in accepts_range):
                         gap((backend,), "unsupported_shape", op, "A non-scalar reference needs a supported range-consuming argument.")
                     if accepts_range and not geometry:
                         types, _ = self.range_types(value)
@@ -797,6 +958,7 @@ class _Scan:
         if isinstance(value, ArrayFormula):
             self.record(self.operations, ("array", "anchor"), address)
             gap((*_SELECTORS, _GPU, _HYBRID), "unsupported_shape", "array_formula", "This path does not publish array anchors and follower cells.")
+            gap((_RUBY,), "unsupported_shape", "array_formula", "Ruby does not support array formulas")
             extent = self.arrays[key[0]].get((cell.row, cell.column))
             single_cell_cse = extent is not None and extent.single
             if single_cell_cse:
@@ -830,7 +992,8 @@ class _Scan:
             if parser is not None:
                 expression_count = "recovered_expressions"
                 fragments = _parse_fragments(formula, sheet, self.resolve_table)
-                pending.extend((node, "", -1, (), False, self.selector_domain, False) for node in reversed(list(fragments)))
+                pending.extend((node, "", -1, (), False, self.selector_domain, False, True, 1)
+                               for node in reversed(list(fragments)))
                 for token in parser.tokens:
                     if token.type == "FUNC" and token.subtype == "OPEN":
                         self.record(self.operations, ("token_function", token.value[:-1].upper()), address)
@@ -839,12 +1002,12 @@ class _Scan:
         else:
             self.coverage["parsed_formula_cells"] += 1
             range_consumers = (_RUST,) if single_cell_cse and tree[0] == "reference" and rust_geometry_form(tree) else ()
-            pending.append((tree, "", -1, range_consumers, False, self.selector_domain, False))
+            pending.append((tree, "", -1, range_consumers, False, self.selector_domain, False, True, 2))
         while pending:
             visit(*pending.pop())
         if expression_count == "expressions" and parser is not None and parser.tokens:
             if values[_BACKENDS.index(_GPU)] != 2 and not 1 <= len(gpu_reads) <= _MAX_READS:
-                gap((_GPU,), "unsupported_context", "formula", "Device lowering requires one to eight distinct scalar read coordinates.")
+                gap((_GPU,), "unsupported_context", "formula", _READ_LIMIT)
         if parser is not None:
             for i, token in enumerate(parser.tokens):
                 if token.type != "OPERAND" or token.subtype != "RANGE":
@@ -862,6 +1025,8 @@ class _Scan:
         self.precedents[key] = precedents
         if selector_risk:
             self.selector_risks[key] = selector_risk
+        if ruby_comparison_risk:
+            self.ruby_comparison_risks[key] = ruby_comparison_risk
 
     @staticmethod
     def check_type(kind, op, gap, paths=_BACKENDS[1:]):
@@ -877,25 +1042,26 @@ class _Scan:
         # Propagate static gaps once through reverse edges, including dependencies in unselected branches.
         dependents = defaultdict(dict)
 
-        def add(precedent, consumer, eager):
+        def add(precedent, consumer, selector_reachability, ruby_reachability):
             edges = dependents[precedent]
-            edges[consumer] = edges.get(consumer, False) or eager
+            selector, ruby = edges.get(consumer, (0, 0))
+            edges[consumer] = max(selector, selector_reachability), max(ruby, ruby_reachability)
 
         for consumer, areas in self.precedents.items():
-            for area, eager in areas.items():
+            for area, (selector_reachability, ruby_reachability) in areas.items():
                 sheet = area.sheet.casefold()
                 if area.single:
                     precedent = self.array_owner(_key(area)) or _key(area)
                     if precedent in self.results or precedent == self.selector:
-                        add(precedent, consumer, eager)
+                        add(precedent, consumer, selector_reachability, ruby_reachability)
                     continue
                 for precedent in self.populated(area):
                     if precedent in self.results or precedent == self.selector:
-                        add(precedent, consumer, eager)
+                        add(precedent, consumer, selector_reachability, ruby_reachability)
                 for (row, col), array in self.arrays[sheet].items():
                     if (array.min_row <= area.max_row and area.min_row <= array.max_row
                             and array.min_col <= area.max_col and area.min_col <= array.max_col):
-                        add((sheet, row, col), consumer, eager)
+                        add((sheet, row, col), consumer, selector_reachability, ruby_reachability)
         graph = {key: consumers for key, consumers in dependents.items() if key in self.results}
         iterative = self.book.calculation is not None and self.book.calculation.iterate is True
         reason = ("The workbook enables iterative calculation. No reviewed iterative schedule was verified."
@@ -916,35 +1082,46 @@ class _Scan:
                 self.results[key] = tuple(values)
         status = self.results.copy() if scoped else {}
         selector_risks = self.selector_risks.copy()
+        ruby_risks = self.ruby_comparison_risks.copy()
         if scoped:
-            pending = deque(k for k, values in status.items() if any(values) or k in selector_risks)
+            pending = deque(k for k, values in status.items() if any(values) or k in selector_risks or k in ruby_risks)
             while pending:
                 precedent = pending.popleft()
-                for consumer, eager in dependents[precedent].items():
-                    updated = tuple(map(max, status[consumer], status[precedent]))
-                    previous_risk = selector_risks.get(consumer, 0)
-                    # Both arms must lower, but a guard can avoid a selector run-time error.
-                    risk = min(selector_risks.get(precedent, 0), 2 if eager else 1)
-                    if updated != status[consumer] or risk > previous_risk:
+                precedent_status = status[precedent]
+                for consumer, (selector_reachability, ruby_reachability) in dependents[precedent].items():
+                    # Ruby only generates referenced formulas on the selected path.
+                    reachable = ((*precedent_status[:-1], ruby_reachability)
+                                 if ruby_reachability < precedent_status[-1] else precedent_status)
+                    updated = tuple(map(max, status[consumer], reachable))
+                    previous_selector = selector_risks.get(consumer, 0)
+                    previous_ruby = ruby_risks.get(consumer, 0)
+                    # Both arms must lower, but guards can avoid run-time errors.
+                    selector = min(selector_risks.get(precedent, 0), selector_reachability)
+                    ruby = min(ruby_risks.get(precedent, 0), ruby_reachability)
+                    if updated != status[consumer] or selector > previous_selector or ruby > previous_ruby:
                         status[consumer] = updated
-                        if risk > previous_risk:
-                            selector_risks[consumer] = risk
+                        if selector > previous_selector:
+                            selector_risks[consumer] = selector
+                        if ruby > previous_ruby:
+                            ruby_risks[consumer] = ruby
                         pending.append(consumer)
-            for key, risk in selector_risks.items():
-                status[key] = self.with_selector_risk(status[key], risk)
-        for key, risk in self.selector_risks.items():
-            self.results[key] = self.with_selector_risk(self.results[key], risk)
+            for key in selector_risks.keys() | ruby_risks.keys():
+                status[key] = self.with_runtime_risks(status[key], selector_risks.get(key, 0), ruby_risks.get(key, 0))
+        for key in self.selector_risks.keys() | self.ruby_comparison_risks.keys():
+            self.results[key] = self.with_runtime_risks(
+                self.results[key], self.selector_risks.get(key, 0), self.ruby_comparison_risks.get(key, 0))
         reached = {self.selector} if self.selector else set()
         pending = deque(reached)
         while pending:
-            for consumer in dependents[pending.popleft()].keys() - reached:
-                reached.add(consumer)
-                pending.append(consumer)
+            for consumer, (selector_reachability, _) in dependents[pending.popleft()].items():
+                if selector_reachability and consumer not in reached:
+                    reached.add(consumer)
+                    pending.append(consumer)
         return status, reached
 
     @staticmethod
-    def with_selector_risk(values, risk):
-        return tuple(max(value, risk) if backend in _SELECTORS else value
+    def with_runtime_risks(values, selector, ruby):
+        return tuple(max(value, selector if backend in _SELECTORS else ruby if backend == _RUBY else 0)
                      for backend, value in zip(_BACKENDS, values, strict=True))
 
 
@@ -1015,7 +1192,9 @@ def capability_report(workbook: str | Path, *, targets: list[str] | None = None,
             elif kind == "missing":
                 target_results.append((1,) * len(_BACKENDS))
             else:
-                target_results.append((0, 0 if source_type in _SCALAR_RUST else 2, *([0 if source_type == "number" else 2] * 4)))
+                scalar = 0 if source_type in _SCALAR_RUST else 2
+                numeric = 0 if source_type == "number" else 2
+                target_results.append((0, scalar, numeric, numeric, numeric, numeric, scalar))
 
         if selector_key is None:
             selector_status = "selector_and_integer_bounds_missing"
@@ -1039,9 +1218,6 @@ def capability_report(workbook: str | Path, *, targets: list[str] | None = None,
             }
             if name in _SELECTORS:
                 backends[name]["selector_context"] = selector_status
-        backends[_RUBY] = {"code_generation": "not_attempted",
-                           "independent_run": {"status": "unverified", "requirements": _LIMITS[_RUBY]},
-                           "reconciliation": "unverified"}
         candidates = [name for name in (_PY, _RUST) if selected and backends[name]["selected_targets"]["supported"] == len(selected)]
         if selector_status == "selector_and_target_dependency_present":
             candidates.extend(name for name in _SELECTORS

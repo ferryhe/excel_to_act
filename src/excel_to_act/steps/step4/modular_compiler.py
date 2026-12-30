@@ -22,7 +22,7 @@ from excel_to_act.references import approved_reference_geometry, if_arm_shape, s
 from excel_to_act.schemas.step3_ontology import TEXT_ARITY, ModelOntology
 from excel_to_act.steps.step3.calculation import CalculationBlocked, CellRange, ExcelError, _Parser, _parse_reference
 from excel_to_act.steps.step3.operators import (
-    CALLS, DATE_FUNCTIONS, ERROR_HANDLERS, array_offset_error_handler, decision_sites, lower_program,
+    ARRAY_AGGREGATES, CALLS, DATE_FUNCTIONS, ERROR_HANDLERS, array_offset_error_handler, decision_sites, lower_program,
     materializes_scalar_formula,
     reference_sumproduct, valid_call_arguments,
 )
@@ -33,7 +33,6 @@ _HELPERS = {"if": "excel_if", "iferror": "excel_iferror", "ifna": "excel_ifna",
             "and": "excel_and", "or": "excel_or", "sum": "excel_sum",
             "min": "minimum", "max": "maximum", "lookup": "vlookup", "round": "excel_round"}
 _CALLS = {name: _HELPERS.get(op, op) for op, name in CALLS.items()}
-_AGGREGATES = {"SUM", "MIN", "MAX", "SUMPRODUCT", "AVERAGE"}
 _FUNCTION_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -2908,7 +2907,7 @@ def _emit_node(
                                   or (name == "OFFSET" and i == 0 and defer_reference),
                  match_vector=name == "MATCH" and i == 1 or match_vector and (
                      error_handler or name == "IF" and i > 0),
-                 aggregate_operand=(name if name in _AGGREGATES or (name, i) in {("INDEX", 0), ("MATCH", 1)}
+                 aggregate_operand=(name if name in ARRAY_AGGREGATES or (name, i) in {("INDEX", 0), ("MATCH", 1)}
                                     or name in {"SMALL", "LARGE", "IRR", "XIRR"} and i == 0
                                     or name == "XIRR" and i == 1
                                     else aggregate_operand if error_handler or name in {"TRANSPOSE", "ISNUMBER"}

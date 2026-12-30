@@ -182,7 +182,9 @@ def approved_gpu_fixture(tmp_path, monkeypatch, request):
                            'B3': '=C1+A1', 'B4': '=B3+$A$1', 'B5': '=B4+$A$1', 'D1': '=SUM(B3:B5)'}.items():
         sheet[address] = value
     product = {'sumproduct': '=SUMPRODUCT(A1:B2,E1:F2)',
-               'sumproduct-three': '=SUMPRODUCT(A1:B1,E1:F1,E2:F2)'}.get(getattr(request, 'param', None))
+               'sumproduct-three': '=SUMPRODUCT(A1:B1,E1:F1,E2:F2)',
+               'sumproduct-single': '=SUMPRODUCT(B1:B1,E1:E1,F1:F1)',
+               'sumproduct-matrix': '=SUMPRODUCT(A1:B2,A1:B2,E1:F2)'}.get(getattr(request, 'param', None))
     if product:
         for address, value in {'B2': 5, 'E1': 2, 'F1': 4, 'E2': -3, 'F2': 0.25,
                                'C1': product}.items():
@@ -248,6 +250,8 @@ def approved_gpu_fixture(tmp_path, monkeypatch, request):
 @pytest.mark.parametrize(('approved_gpu_fixture', 'reads', 'expected'), [
     ('sumproduct', 8, {'saved': (255.75, 95.25), 'increased': (390.75, 145.25)}),
     ('sumproduct-three', 6, {'saved': (-82.5, -17.5), 'increased': (-123.75, -26.25)}),
+    ('sumproduct-single', 3, {'saved': (360, 130), 'increased': (540, 195)}),
+    ('sumproduct-matrix', 8, {'saved': (2517.75, 849.25), 'increased': (5641.5, 1895.5)}),
 ], indirect=['approved_gpu_fixture'])
 @pytest.mark.skipif(os.environ.get('EXCEL_TO_ACT_TEST_GPU') != '1',
                     reason='Set EXCEL_TO_ACT_TEST_GPU=1 on Windows with Microsoft Excel and CUDA PyTorch')

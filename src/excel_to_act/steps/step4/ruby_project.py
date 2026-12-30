@@ -6,14 +6,16 @@ from pathlib import Path
 
 from excel_to_act.steps.conversion_workflow import hash_file
 from excel_to_act.steps.step3.calculation import ExcelError
-from excel_to_act.steps.step3.operators import FINITE_UNARY
+from excel_to_act.steps.step3.operators import (
+    FINITE_BINARY, FINITE_UNARY, sumproduct_rectangles, valid_call_arguments,
+)
 from excel_to_act.steps.step4.exact_case_schedule import (
-    checked_cell_order, grouped_cell_order, range_cells, scalar_bindings, scheduled_cells, sumproduct_rectangles,
+    checked_cell_order, grouped_cell_order, range_cells, scalar_bindings, scheduled_cells,
 )
 from excel_to_act.steps.step4.modular_compiler import _address_key
 from excel_to_act.steps.step4.modular_runtime import _CRITERION_FORMATTED_NUMBER
 
-_BINARY = frozenset({'+', '-', '*', '/', '^', '&', '=', '<>', '<', '<=', '>', '>='})
+_BINARY = FINITE_BINARY | {'^'}
 
 
 def _string(value):
@@ -40,39 +42,54 @@ def _read(address):
     return f'values.fetch({_string(address)})'
 
 
+def ruby_operand(node, *, sum_argument=False):
+    """Check one bound operand before generating Ruby source."""
+    kind, value = node[:2]
+    if kind == 'literal' or kind == 'unary' and value in FINITE_UNARY or kind == 'binary' and value in _BINARY:
+        return None
+    if kind == 'reference':
+        if value.single or sum_argument and value.shape[0] < 1_048_576:
+            return None
+        raise ValueError('Ruby requires a scalar reference or a bounded rectangle in an aggregate')
+    if kind == 'call':
+        if value in {'IF', 'SUM'} and valid_call_arguments(value, len(node[2])):
+            return None
+        if value == 'SUMPRODUCT':
+            refs, _ = sumproduct_rectangles(node[2])
+            if any(ref.shape[0] >= 1_048_576 for ref in refs):
+                raise ValueError('Ruby requires a bounded reference rectangle')
+            return refs
+    detail = value if kind in ('call', 'binary', 'unary') else kind
+    raise ValueError(f'unsupported Ruby operation or argument form {detail}')
+
+
 def _range(ref):
-    if ref.max_row - ref.min_row >= 1_048_575:
-        raise ValueError('Ruby requires a bounded reference rectangle')
     return '[' + ', '.join(map(_read, range_cells(ref, vector_only=False))) + ']'
 
 
 def _expression(node, *, sum_argument=False):
     kind, *args = node
+    rectangles = ruby_operand(node, sum_argument=sum_argument)
     if kind == 'literal':
         return _literal(args[0])
     if kind == 'reference':
         if sum_argument:
             return _range(args[0])
-        if args[0].single:
-            return _read(_address_key(args[0].address))
-    if kind == 'unary' and args[0] in FINITE_UNARY:
+        return _read(_address_key(args[0].address))
+    if kind == 'unary':
         return f'unary({_string(args[0])}, {_expression(args[1])})'
-    if kind == 'binary' and args[0] in _BINARY:
+    if kind == 'binary':
         return f'binary({_string(args[0])}, {_expression(args[1])}, {_expression(args[2])})'
     if kind == 'call':
         name, operands = args[:2]
-        if name == 'IF' and len(operands) in (2, 3):
+        if name == 'IF':
             test = _expression(operands[0])
             yes, *no = (_expression(arm, sum_argument=sum_argument) for arm in operands[1:])
             return f'excel_if({test}, -> {{ {yes} }}, -> {{ {no[0] if no else "false"} }})'
-        if name == 'SUM' and operands:
+        if name == 'SUM':
             terms = [_expression(arg, sum_argument=True) for arg in operands]
             return 'excel_sum(' + ', '.join(terms) + ')'
-        if name == 'SUMPRODUCT':
-            refs, _ = sumproduct_rectangles(operands)
-            return 'sumproduct(' + ', '.join(map(_range, refs)) + ')'
-    detail = args[0] if kind in ('call', 'binary', 'unary') else kind
-    raise ValueError(f'unsupported Ruby operation or argument form {detail}')
+        return 'sumproduct(' + ', '.join(map(_range, rectangles)) + ')'
 
 
 def _case_source(plan, layout, case, programs, number):
