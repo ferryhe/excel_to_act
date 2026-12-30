@@ -27,6 +27,9 @@ tbody tr + tr > * { border-top: 1px solid #ebefed; }
 thead th { background: #edf3f0; color: #3e5952; }
 th:first-child { text-align: left; position: sticky; left: 0; box-shadow: 1px 0 var(--line); }
 tbody th { background: white; font-weight: 600; }
+th small { display: block; color: #506861; font-weight: 400; white-space: pre-line; }
+th[scope=row] small { padding-left: 2.4em; }
+tr[data-engine=hybrid] th { background: #eef7f4; }
 tbody tr:hover > * { background: #f1f8f5; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
 button:hover, [aria-sort] { color: var(--green); }
@@ -48,6 +51,7 @@ tbody tr:first-child .rank, td:first-of-type { font-weight: 700; color: var(--gr
   #summary::after { content: " · 左滑查看更多"; }
   :lang(en) #summary::after { content: " · Swipe for more"; }
   .rank { width: 1.65em; }
+  th[scope=row] small { padding-left: 1.9em; }
   th, td { padding: 11px 7px; }
   .scroll { border-radius: 8px; }
 }

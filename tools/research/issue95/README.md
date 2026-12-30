@@ -12,16 +12,28 @@ python -m tools.research.issue95.build output/benchmark-pages
 python -m http.server 8000 --bind 127.0.0.1 --directory output/benchmark-pages
 ```
 
-打开[本地排行榜](http://127.0.0.1:8000/)，点击列名排序。23 份工作簿等权，整本通过、平均准确率、独立通过、复算速度、峰值内存分别占 30、30、20、15、5 分。速度和内存以各文件独立全对的最快和最省内存结果为基准，其他通过者按比例计分。耗时展示各自独立通过集的中位数，转换含编译，内存取最高运行峰值。
+打开[本地排行榜](http://127.0.0.1:8000/)，点击列名排序。23 份工作簿等权，整本通过、平均准确率、独立通过、复算速度和内存分别占 30、30、20、15、5 分。每份文件的独立全对配置中，按最快复算时间和最小内存按比例计分。内存为每份的主机 RSS 峰值加 CUDA 保留峰值，CPU 的设备项为零。保留峰值只计设备缓冲，排除驱动上下文和代码。失败和缺少参考的文件仍占分母。转换时间含编译。
 
-excel_to_act 的 Python、Rust 和 Ruby 使用 [#132 独立复测](../samples24/loops/backend-comparison.json)，整本与独立通过均按该次结果计算。第三方保留[原工作簿结果](../samples24/expanded/measurements.json)和[独立运行结果](../samples24/uniform/results.json)。所有配置按更新后的逐文件基准重新计分。
+## 23 份工作簿
 
-万单统计沿用[原有整批测试](../samples24/life10k/results.json)，Python 和 Rust 取 #132 的 selector 结果。仅展示通过全部核对的配置，不计入综合分。
+Python、Rust、Ruby 采用 [#142](https://github.com/ferryhe/excel_to_act/issues/142) 核准回放的[逐样本计时与计数](approved/cpu-workbooks.json)。从交接的 69 份候选运行记录核对文件摘要后，提取六次调用时间、正确目标数、运行 RSS 和转换时间。CPU + CUDA 使用 [#143 的同环境强制 CPU 与自动分配](../samples24/loops/hybrid-results.json)。[原工作簿结果](../samples24/expanded/measurements.json)和[独立运行结果](../samples24/uniform/results.json)继续提供第三方版本和测量。
 
-- 使用 [lifelib 固定版本](../issue94/NOTICE)的 10000 份合成保单，分别计算基准、退保率乘 1.50 和死亡率乘 1.15。每行核对保单号、情景、20 年净现金流和 5 项现值。每轮须完整返回 750000 个有限数值，逐项绝对误差 ≤ 0.000001。失败、超时和未完成的项目不排名，不显示部分运行内存。
-- 在同一台 Intel Core Ultra 7 265KF 上依次运行。每轮从进程启动计到写出全部结果并退出，包含模型加载，不含转换、编译和外部核对。运行 6 轮，耗时取后 5 轮中位数。每次采样后等待约 1 毫秒，内存取 6 轮各进程同时采样的 RSS 总和峰值。共享页可能重复计入，短峰可能漏采。
-- 转换器使用同一份移除公式缓存的 Excel 模板，转换后移走原表。在 WSL 中限定相同 12 个逻辑 CPU，每轮启动 12 个进程，每个按序处理 2500 个保单情景。excel_to_act 用本地修复版导出带整数序号输入的模型。其余项目沿用综合榜版本。转换或整批运行限时 180 秒。
-- Excel 和 lifelib 仅参与万单榜。两者采用相同的计时、采样和核对方式，在 Windows 下运行。Excel 使用原生模拟运算表并完整重算，包含启动脚本和 Excel 的内存。lifelib 通过 modelx 在单个进程中按情景整批计算。原生参考与转换器的操作系统和并行方式不同。
+构建核对同一组 23 份文件、16,478 个目标、16,475 个参考值，以及每份输入、目标和参考摘要。计时依既有[独立复算口径](../samples24/uniform/README.md#统一口径)，在同一台 WSL 主机绑定一个逻辑 CPU，同进程调用六次，比较后五次。混合模式的单次调用计入设备同步和回传，首轮还计设备初始化和编译。只有全六轮均核对正确且每轮设备结果均影响目标，才计一份 GPU 通过。纯 CPU 和部分轮次 GPU 的整本通过纳入策略分。核准证据绑定同机测量来源，独立环境的混合结果只与配对 CPU 比较性能并单列。
+
+## 万单计算
+
+Python、Rust 和 CPU + CUDA 采用 [#144 的六轮整批实测](../samples24/life10k/hybrid-results.json)。第三方、原生 Excel 和 lifelib 沿用 [原有整批测试](../samples24/life10k/results.json) 的结果、环境和日期。万单单独按后五轮耗时中位数排名。
+
+- 同一份去缓存模板使用 10,000 份合成保单和三个情景。每轮新启动计算进程，从启动计至 30,000 行完整写出并退出。按原顺序核对保单号、情景和 750,000 个有限值，逐项绝对误差须 ≤ 0.000001。
+- 在相同的 WSL 12 个逻辑 CPU 预算内，Python 和 Rust 各启动 12 个计算进程。混合路径启动 1 个 CPU 进程，设备部分每条记录使用 1 个 CUDA 线程，计时含设备初始化、编译、同步和传输。每轮都须证明 CUDA 输出已进入整批结果。
+- 表中主机内存是每轮同时采样的 RSS 总和中六轮的最大值。共享页可能重复计入，短峰可能漏采。设备保留峰值含工作区、输入输出缓冲和常量。原生 Excel 和 lifelib 在 Windows 下各用 1 个计算进程；Excel 的 RSS 包含控制程序，内部线程数未测。
+
+独立复验公开汇总使用仓库根目录和标准库。真实复跑需要既有授权输入，按[工作簿](../samples24/loops/README.md#用已有私有输入复跑)、[CPU + CUDA](../samples24/loops/hybrid.md#复核)和[选择器](../samples24/life10k/README.md#私有复跑)的说明运行。
+
+```sh
+python -I -S tools/research/samples24/loops/hybrid_replay.py validate tools/research/samples24/loops/hybrid-results.json
+python -I -S tools/research/samples24/life10k/hybrid_replay.py validate tools/research/samples24/life10k/hybrid-results.json
+```
 
 浏览器自动检查使用 Playwright 1.59 和 Chromium。已安装 Chrome 时可用环境变量 `BENCHMARK_BROWSER_CHANNEL=chrome`。可设置 `BENCHMARK_SCREENSHOTS` 为保存桌面和移动截图的外部目录。
 
