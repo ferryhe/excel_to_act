@@ -291,7 +291,14 @@ def _modular_oracle_ranges(manifest: dict[str, Any]) -> list[str]:
 
 
 def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
-                  revision_dir: Path, workflow_root: Path | None = None, *, plan=None) -> dict[str, Any]:
+                  revision_dir: Path, workflow_root: Path | None = None, *, plan=None, hybrid=False) -> dict[str, Any]:
+    if hybrid:
+        design = stage3_payload["design"]
+        if (any("partitions" in (owner.get("execution_plan") or {}) for owner in (stage3_payload, design))
+                or (design.get("tool_interface") or {}).get("support_domain")):
+            raise ValueError("automatic hybrid generation requires one unpartitioned fixed input")
+        if not plan or plan.get("schema_version") != "calculation.plan.v2":
+            raise ValueError("automatic hybrid generation requires the current calculation.plan.v2")
     source = stage3_payload["source"]
     source_path = Path(source["workbook_path"]).expanduser().resolve()
     source_hash = source["workbook_sha256"]
@@ -503,7 +510,7 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
         elif exact_cases:
             raise CalculationBlocked("current approved exact-case interface cannot be exported")
     built = build_modular_bundle_files(
-        calculation_plan=plan,
+        calculation_plan=plan, hybrid=hybrid,
         semantic_plan=semantic_plan, source_profile=source_profile, trace=trace,
         raw_source_values=raw_values, source_path=source_path,
         semantic_plan_path=semantic_plan_path, source_profile_path=source_profile_path,
@@ -559,7 +566,7 @@ def _latest_discovery_trace(root: Path, stage3_revision: dict[str, Any], source_
     raise ValueError("no current Stage 4 discovery trace exists; run `step4 discover --workflow DIR` first")
 
 
-def generate_model(workflow_dir: Path, trace_path: Path | None = None) -> dict[str, Any]:
+def generate_model(workflow_dir: Path, trace_path: Path | None = None, *, hybrid: bool = False) -> dict[str, Any]:
     """Generate the Step 5 model from the approved design and its calculation plan."""
     bundle_revision_dir: Path | None = None
     created_bundle_dir = False
@@ -588,7 +595,7 @@ def generate_model(workflow_dir: Path, trace_path: Path | None = None) -> dict[s
         bundle_revision_dir.mkdir(parents=True)
         created_bundle_dir = True
         plan, pointer = calculation_plan.for_generation(root, _manifest, stage3_revision, stage3_payload)
-        built = _bundle_files(stage3_payload, trace_path, bundle_revision_dir, root, plan=plan)
+        built = _bundle_files(stage3_payload, trace_path, bundle_revision_dir, root, plan=plan, hybrid=hybrid)
         smoke = _smoke_bundle(Path(built["bundle"]), bundle_revision_dir / "smoke", built["manifest"]["target_names"])
         if pointer is None:
             # A first CLI generation can register its own exact-case interface during the build.
@@ -641,9 +648,13 @@ def generate_model(workflow_dir: Path, trace_path: Path | None = None) -> dict[s
                    "source_metadata_coordinate_count": built["manifest"].get("source_metadata_coordinate_count"),
                    "metadata_seed_binding_count": built["manifest"].get("metadata_seed_binding_count"),
                    "path_coverage": built["path_coverage"],
-                   "runtime_dependencies": ["Python standard library only"],
+                   "runtime_dependencies": built["manifest"]["runtime_dependencies"],
                    "source_workbook_at_runtime": False, "project_package_at_runtime": False,
                    "formula_cache_inputs": False, "smoke_execution": "pass", "smoke": smoke}
+        if hybrid:
+            payload["hybrid"] = built["manifest"]["hybrid"]
+            if payload["hybrid"]["calculation_plan_sha256"] != pointer["artifact"]["json_sha256"]:
+                raise ValueError("Hybrid generation differs from the current calculation plan.")
         markdown = _generation_markdown(
             payload,
             design=stage3_payload.get("design", {}),
@@ -723,7 +734,8 @@ def _generation_evidence_markdown(payload: dict[str, Any]) -> str:
              (f"Array output members: {payload['array_member_count']}"
               + (f" across {payload['array_instance_count']} instances."
                  if payload["array_instance_count"] is not None else ".")),
-             "Runtime imports: Python standard library only.",
+             ("Runtime imports: Python standard library with optional cuda-bindings and NVRTC."
+              if payload.get("hybrid") else "Runtime imports: Python standard library only."),
              "The generated folder contains no workbook and never imports the project package.",
              "Formula caches are not included as constants.",
              f"Stage 4 standalone smoke passed for {smoke['formula_count']} formula cells and {len(smoke['targets'])} named targets.",
@@ -896,6 +908,10 @@ def _generation_markdown(
         f"- Generated entry point: [model.py](<{Path(entry_point).as_posix()}>); manifest: [model_manifest.json](<{Path(bundle_manifest).as_posix()}>).",
         "- Supported run command from the generated bundle directory: `python model.py --out RESULT.json`.",
     ])
+    if payload.get("hybrid"):
+        lines.append("- The smoke uses the CPU entry point. After approval, run `step5 validate --workflow DIR "
+                     "--hybrid-mode auto` to exercise `hybrid.HybridModel` with optional cuda-bindings and NVRTC. "
+                     "Choose `cpu` for a comparison or `require-device` to require a GPU contribution.")
     if payload.get("verified_request_variant_count"):
         lines.append(f"- The package supports {payload['verified_request_variant_count']} listed requests. "
                      "The smoke counts describe the saved scenario. Formula positions and functions can vary by request.")

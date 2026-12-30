@@ -928,6 +928,7 @@ def bind_mapped_families(
     programs: dict[str, tuple] | None = None,
     *,
     named_bindings: dict | None = None,
+    record_reads: Callable | None = None,
 ) -> dict[str, Any]:
     """Bind reviewed formulas to source and logical coordinates before rendering."""
     variables = semantic_plan.get("variables", {})
@@ -1079,7 +1080,8 @@ def bind_mapped_families(
                             "formula": formula, "source_ref": parsed, "reference_bindings": references,
                             "raw_slots": tuple(slots), "named_bindings": names}
     return {"formula_members": members, "group_signatures": tuple(groups),
-            "execution_schedule": _build_execution_schedule(semantic_plan, trace, source_index),
+            "execution_schedule": _build_execution_schedule(
+                semantic_plan, trace, source_index, record_reads=partial(record_reads, members) if record_reads else None),
             "source_index": source_index, "source_literals": source_literals, "axis_alignments": axis_alignments,
             "worksheet_alignments": worksheet_alignments, "trace": trace, "variables": variables,
             "equations": equations}
@@ -1127,9 +1129,19 @@ def compile_mapped_families(
     criteria_presence: dict | None = None,
     named_bindings: dict | None = None,
     legacy_calculation: bool = False,
+    record_reads: Callable | None = None,
 ) -> dict[str, Any]:
     """Render the shared formula bindings as modular Python."""
-    bound = bind_mapped_families(semantic_plan, trace, programs, named_bindings=named_bindings)
+    geometry_names = approved_reference_geometry(
+        semantic_plan.get("reference_resolution", {}).get("named_references", []))
+
+    def geometry_name_resolver(name, sheet):
+        key = name.casefold()
+        return geometry_names.get((sheet.casefold(), key)) or geometry_names.get(("workbook", key))
+
+    bound = bind_mapped_families(
+        semantic_plan, trace, programs, named_bindings=named_bindings,
+        record_reads=partial(record_reads, geometry_name_resolver) if record_reads else None)
     source_index, source_literals = bound["source_index"], bound["source_literals"]
     variables, equations, trace = bound["variables"], bound["equations"], bound["trace"]
     axis_alignments, worksheet_alignments = bound["axis_alignments"], bound["worksheet_alignments"]
@@ -1144,13 +1156,6 @@ def compile_mapped_families(
     unsupported_names: list[dict[str, str]] = []
     worksheet_owners: dict[str, set[str]] = {}
     criteria_columns: dict[str, set[int]] = {}
-    geometry_names = approved_reference_geometry(
-        semantic_plan.get("reference_resolution", {}).get("named_references", []))
-
-    def geometry_name_resolver(name, sheet):
-        key = name.casefold()
-        return geometry_names.get((sheet.casefold(), key)) or geometry_names.get(("workbook", key))
-
     def singleton_lookup_name(name, sheet):
         reference = geometry_name_resolver(name, sheet)
         if reference is None or not reference.single:
@@ -1367,6 +1372,7 @@ def compile_mapped_families(
 def _build_execution_schedule(
     semantic_plan: dict[str, Any], trace: dict[str, Any],
     source_index: dict[tuple[str, int, int], list[SourceCell]],
+    *, record_reads: Callable | None = None,
 ) -> dict[str, Any]:
     """Derive same-pass formula order from the checked cell-level trace edges."""
     variables = semantic_plan.get("variables", {})
@@ -1486,8 +1492,8 @@ def _build_execution_schedule(
         if isinstance(lookup, dict) and isinstance(lookup.get("formula_cell"), str):
             lookups_by_consumer.setdefault(lookup["formula_cell"].casefold(), []).append(lookup)
 
-    def lookup_formula_members(consumer_address: str, reference_text: Any) -> list[str]:
-        """Use only the active reads of an exact lookup and retain full approximate dependencies."""
+    def lookup_formula_members(consumer_address: str, reference_text: Any, *, active_only=False) -> list[str]:
+        """Schedule the full approximate return column, but credit only the selected value."""
         table = _parse_reference(reference_text, "Main")
         if (table is None or any(value is None for value in (
                 table.min_row, table.max_row, table.min_col, table.max_col))):
@@ -1521,9 +1527,10 @@ def _build_execution_schedule(
                 raise CalculationBlocked(
                     f"active VLOOKUP footprint has an invalid column at {consumer_address}"
                 )
-            if record.get("match_mode") == "exact":
+            exact = record.get("match_mode") == "exact"
+            if exact or active_only:
                 ref, row, column = lookup_active_bounds(record, consumer_address)
-                keys = replace(ref, max_col=ref.min_col, max_row=ref.max_row if row is None else row)
+                keys = replace(ref, max_col=ref.min_col, max_row=row if exact and row is not None else ref.max_row)
                 member_addresses.update(mapped_formula_members(keys))
                 if row is not None:
                     member_addresses.update(mapped_formula_members(CellRange(ref.sheet, row, column, row, column)))
@@ -1586,11 +1593,17 @@ def _build_execution_schedule(
         consumer_family = family_owner.get(consumer_address)
         if consumer_family is None:
             continue
-        if edge.get("relationship") == "lookup_table":
+        lookup_edge = edge.get("relationship") == "lookup_table"
+        if lookup_edge:
             prerequisite_addresses = lookup_formula_members(
                 consumer_address, edge.get("prerequisite"))
         else:
             prerequisite_addresses = mapped_formula_members(edge.get("prerequisite"))
+        if record_reads is not None:
+            reads = (lookup_formula_members(consumer_address, edge.get("prerequisite"), active_only=True)
+                     if lookup_edge else prerequisite_addresses)
+            if reads:
+                record_reads(consumer_address, edge, reads)
         for prerequisite_address in prerequisite_addresses:
             prerequisite_family = family_owner.get(prerequisite_address)
             if prerequisite_family is None:
@@ -1830,10 +1843,13 @@ def grouped_execution(semantic_plan: dict[str, Any], compilation: dict[str, Any]
     return steps
 
 
-def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, Any]) -> str:
+def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, Any], *,
+                          hybrid=None) -> str:
     steps = grouped_execution(semantic_plan, compilation)
     compilation["calculation_steps"] = steps
     steps = _python_calculation_steps(steps, compilation)
+    if hybrid is not None:
+        steps = hybrid(steps, compilation)
     variables = semantic_plan.get("variables", {})
     if isinstance(variables, list):
         variables = {item["variable_id"]: item for item in variables}
@@ -1868,6 +1884,9 @@ def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, 
             family_id, calls = step["nodes"][0]["families"][0]
             context = compilation["execution_schedule"]["family_contexts"][family_id]
             body = _render_single_family(family_id, variables, context, calls, arrays)
+        if "hybrid_group" in step:
+            lines.append(f"    if '__hybrid__' not in values or not values['__hybrid__'].execute({step['hybrid_group']}, values):")
+            body = ["    " + line if line else "" for line in body]
         lines.extend("    " + line if line else "" for line in body)
     if steps:
         lines.append("")
@@ -2226,9 +2245,9 @@ def _render_single_family(family_id: str, variables: dict, context: dict,
 
 
 def render_trace_driver(semantic_plan: dict[str, Any], compilation: dict[str, Any],
-                        trace: dict[str, Any]) -> str:
+                        trace: dict[str, Any], *, hybrid=None) -> str:
     try:
-        return render_grouped_driver(semantic_plan, compilation)
+        return render_grouped_driver(semantic_plan, compilation, hybrid=hybrid)
     except CalculationBlocked as exc:
         if (semantic_plan.get("selection_basis") != "exact_case"
                 or "same-pass execution-cluster cycle" not in str(exc)):

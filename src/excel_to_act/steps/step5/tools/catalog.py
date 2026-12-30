@@ -10,7 +10,7 @@ def tool_catalog() -> dict[str, Any]:
         {"name": "step5.agent", "command": "step5 agent", "outputs": ["Stage 5 review contract"]},
         {"name": "step5.tools", "command": "step5 tools", "outputs": ["Stage 5 commands and limits"]},
         {"name": "step5.oracle", "command": "step5 oracle --workflow DIR [--validation VARIABLE_VALIDATION.json] [--target NAME] [--range SHEET!A1:B2]", "outputs": ["Stage 5 native evidence (does not advance the stage)"]},
-        {"name": "step5.validate", "command": "step5 validate --workflow DIR [--inputs REQUEST.json]", "outputs": ["isolated generated-code execution evidence"]},
+        {"name": "step5.validate", "command": "step5 validate --workflow DIR [--inputs REQUEST.json | --hybrid-mode cpu|auto|require-device]", "outputs": ["isolated generated-code execution evidence"]},
         {"name": "step5.reconcile", "command": "step5 reconcile --workflow DIR --validation FILE --oracle FILE", "outputs": ["validation_report.json/.md"]},
         {"name": "step5.run-variations", "command": "step5 run-variations --workflow DIR [--exception-report FILE ...] [--output-scope]", "outputs": ["formal variation validation_report.json/.md or case failure evidence"]},
         {"name": "step5.finalize-cases", "command": "step5 finalize-cases --workflow DIR --case-report FILE (repeat for each approved case) [--exception-report FILE ...] [--output-scope]", "outputs": ["formal variation validation_report.json/.md with observed outcome counts, case evidence, approved exclusions and fault probe hashes"]},

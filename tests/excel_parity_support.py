@@ -217,7 +217,7 @@ def run_generated(plan, trace, programs, bindings, raw):
     return outputs
 
 
-def generate_standalone(path, plan, trace, programs, raw, targets, case, directory):
+def generate_standalone(path, plan, trace, programs, raw, targets, case, directory, *, hybrid=False):
     digest = trace["source_sha256"]
     profile = {"source_sha256": digest, "families": [
         {"family_id": item["source_family_id"], "member_count": item["member_count"],
@@ -235,7 +235,7 @@ def generate_standalone(path, plan, trace, programs, raw, targets, case, directo
         path_coverage={}, source_sha256=digest, design_sha256=hash_file(inputs["plan"]),
         semantic_plan_sha256=hash_file(inputs["plan"]), source_profile_sha256=hash_file(inputs["profile"]),
         trace_sha256=hash_file(inputs["trace"]), trace_path=inputs["trace"], trace_source="test parity",
-        scenario_ids=[case], programs=programs,
+        scenario_ids=[case], programs=programs, hybrid=hybrid,
     )
 
 

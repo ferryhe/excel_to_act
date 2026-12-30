@@ -1856,7 +1856,7 @@ def _checked_axes(actual, spec, label):
 def _model_source(scenario_ids: list[str], scenario_guard_sha256: str,
                   metadata_seed_bindings_sha256: str, variable_contract_sha256: str | None = None,
                   optimization: dict[str, Any] | None = None,
-                  module_aliases: dict[str, str] | None = None) -> str:
+                  module_aliases: dict[str, str] | None = None, *, hybrid=False) -> str:
     template = '''"""Run the standalone named-variable model through approved input adapters."""
 from __future__ import annotations
 
@@ -2045,7 +2045,7 @@ def _batch_module(base, files, name, modules):
     return modules[digest]
 
 def _run_model(base, layout, layout_bytes, inputs, external_data, rates=None,
-               assets=None, modules=None, include_cells=True, checked=None, reuse=None):
+               assets=None, modules=None, include_cells=True, checked=None, reuse=None__HYBRID_PARAM__):
     rate_digest = None
     if checked is not None:
         overrides, external_values, input_digest, dependency_digest, contract = checked
@@ -2072,7 +2072,7 @@ def _run_model(base, layout, layout_bytes, inputs, external_data, rates=None,
                           scenario_guard_sha256=SCENARIO_GUARD_SHA256, scenario_ids=SCENARIO_IDS,
                           metadata_seed_bindings_sha256=METADATA_SEED_BINDINGS_SHA256,
                           raw_overrides=overrides, external_overrides=external_values)
-    selected = contract.get("selected_variant") if contract is not None else None
+__HYBRID_BIND__    selected = contract.get("selected_variant") if contract is not None else None
     if "branch_catalog" in layout:
         values["__branches__"] = {}
     if reuse is not None:
@@ -2298,6 +2298,8 @@ if __name__ == "__main__":
     enabled["reuse_axes"] = (optimization or {}).get("reuse_axes")
     enabled["module_aliases"] = (module_aliases or {}) if enabled["share_identical_modules"] else {}
     return (template.replace("__SCENARIO_IDS__", repr(scenario_ids))
+            .replace("__HYBRID_PARAM__", ", hybrid=None" if hybrid else "")
+            .replace("__HYBRID_BIND__", "    if hybrid is not None:\n        values['__hybrid__'] = hybrid\n" if hybrid else "")
             .replace("__SCENARIO_GUARD_SHA256__", repr(scenario_guard_sha256))
             .replace("__METADATA_SEED_BINDINGS_SHA256__", repr(metadata_seed_bindings_sha256))
             .replace("__VARIABLE_CONTRACT_SHA256__", repr(variable_contract_sha256))
@@ -2439,10 +2441,20 @@ def build_modular_bundle_files(
     legacy_calculation: bool = False,
     branch_catalog: dict[str, Any] | None = None,
     calculation_plan: dict[str, Any] | None = None,
+    hybrid: bool = False,
     execution_refiner: Callable[[dict[str, Any], dict[str, Any], dict[str, Any]],
                                 list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Compile, package, and report a source-bound logical-variable bundle."""
+    if hybrid:
+        if (len(scenario_ids) != 1 or variable_interface is not None or external_capture is not None
+                or legacy_calculation or any("partitions" in plan for plan in (
+                    calculation_plan or {}, semantic_plan, semantic_plan.get("execution_plan", {})))):
+            raise CalculationBlocked("automatic hybrid generation requires one unpartitioned fixed input")
+        if calculation_plan is not None:
+            binding = calculation_plan.get("binding", {})
+            if binding.get("source_sha256") != source_sha256 or binding.get("design_sha256") != design_sha256:
+                raise CalculationBlocked("hybrid calculation plan binding is stale")
     coverage = validate_family_coverage(semantic_plan, source_profile, trace)
     if semantic_plan.get("source", {}).get("source_sha256") != source_sha256:
         raise CalculationBlocked("semantic plan source hash differs from approved workbook")
@@ -2570,10 +2582,15 @@ def build_modular_bundle_files(
             raise CalculationBlocked(f"named reference is not mapped: {name}")
         return f"runtime.lookup_name(values, {name.casefold()!r})"
 
+    allocation = None
+    if hybrid:
+        from excel_to_act.steps.step4.hybrid_plan import HybridPlan
+        allocation = HybridPlan(trace, target_coordinates, formula_cells, scenario_guard)
     compiled = compile_mapped_families(semantic_plan, trace, resolve_name, programs,
                                        criteria_presence=criteria_presence, named_bindings=names,
-                                       legacy_calculation=legacy_calculation)
-    driver = render_trace_driver(semantic_plan, compiled, trace)
+                                       legacy_calculation=legacy_calculation,
+                                       record_reads=allocation.record_reads if allocation else None)
+    driver = render_trace_driver(semantic_plan, compiled, trace, hybrid=allocation)
     if programs and branch_catalog and {item["address"] for item in formula_cells} == programs.keys():
         calls = [(item["address"], item["variable_id"]) for item in formula_cells]
         _, conflicts = execution_plan(programs, calls, names, targets)
@@ -2697,7 +2714,12 @@ def build_modular_bundle_files(
         _model_source(scenario_ids, _canonical_hash(scenario_guard),
                       metadata_seed_bindings_sha256,
                       _canonical_hash(variable_contract) if variable_contract is not None else None,
-                      optimization, aliases), encoding="utf-8")
+                      optimization, aliases, hybrid=hybrid), encoding="utf-8")
+    if allocation is not None:
+        binding = {"source_sha256": source_sha256, "design_sha256": design_sha256,
+                   "semantic_plan_sha256": semantic_plan_sha256, "trace_sha256": trace_sha256,
+                   "calculation_plan_sha256": hash_bytes(json_bytes(calculation_plan)) if calculation_plan else None}
+        allocation.write(bundle, compiled, binding)
     (bundle / "family_manifest.json").write_text(
         json.dumps(family_manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
     files = {path.name: hash_file(path) for path in sorted(bundle.iterdir()) if path.is_file()}
@@ -2753,7 +2775,8 @@ def build_modular_bundle_files(
         "scenario_guard_sha256": _canonical_hash(scenario_guard),
         "scenario_guard_coordinate_count": len(scenario_guard),
         "unmapped_count": 0,
-        "files": files, "runtime_dependencies": ["Python standard library only"],
+        "files": files, "runtime_dependencies": (["Python standard library", "optional cuda-bindings and NVRTC"]
+                                                 if hybrid else ["Python standard library only"]),
         "source_workbook_at_runtime": False, "project_package_at_runtime": False,
         "formula_cache_inputs": False,
         "scope": ("saved scenario plus exact verified request variants"
@@ -2765,6 +2788,8 @@ def build_modular_bundle_files(
                                        if variable_contract is not None
                                        and "support_certificate" in variable_contract else None),
     }
+    if allocation is not None:
+        manifest["hybrid"] = binding
     (bundle / "model_manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
     files["model_manifest.json"] = hash_file(bundle / "model_manifest.json")
