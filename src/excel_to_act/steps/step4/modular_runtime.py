@@ -16,6 +16,19 @@ import sys
 from typing import Any, Callable, Iterable
 from unicodedata import combining, decomposition, normalize
 
+from excel_to_act.steps.scalar_arithmetic import (
+    NUMBER_ACTIONS as NUMBER_ACTIONS,
+    NUMERIC_BINARY as NUMERIC_BINARY,
+    OPERAND_ORDER as OPERAND_ORDER,
+    POWER_ZERO_ERROR as POWER_ZERO_ERROR,
+    UNARY_RULES as UNARY_RULES,
+    VALUE_KINDS,
+    ZERO_DIVISOR_ERROR as ZERO_DIVISOR_ERROR,
+    _AGGREGATE_NUMBER_TEXT as _AGGREGATE_NUMBER_TEXT,
+    _CRITERION_FORMATTED_NUMBER as _CRITERION_FORMATTED_NUMBER,
+    _aggregate_text_number, _criterion_number, numeric_binary, numeric_unary, operand_error, operator_number, value_kind,
+)
+
 
 class CalculationBlocked(RuntimeError):
     """A source-bound model reached an input or feature it cannot represent."""
@@ -749,31 +762,13 @@ def _flatten(value: Any) -> list[Any]:
     return [literal(value)]
 
 
-_NUMBER_BODY = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]*)(?:\.[0-9]*)?(?:[Ee][+-]?[0-9]+)?"
-_AGGREGATE_NUMBER_TEXT = re.compile(rf"[+-]?{_NUMBER_BODY}%?")
-
-
-def _aggregate_text_number(value: str) -> float:
-    text = value.strip()
-    if not _AGGREGATE_NUMBER_TEXT.fullmatch(text):
-        raise ValueError(value)
-    number = float(text.removesuffix("%").replace(",", ""))
-    if not math.isfinite(number):
-        raise ValueError(value)
-    return number / 100 if text.endswith("%") else number
-
-
 CONDITIONAL_AGGREGATES = frozenset({"COUNTIF", "COUNTIFS", "SUMIF", "SUMIFS", "AVERAGEIFS"})
 _CRITERION_OPERATORS = {"=": op.eq, "<>": op.ne, "<": op.lt, ">": op.gt, "<=": op.le, ">=": op.ge}
 _CRITERION_ERRORS = ("#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#GETTING_DATA")
-_CRITERION_FORMATTED_NUMBER = re.compile(
-    rf"(?P<prefix>[+-](?: *\$)?|\$ *(?:[+-])?)? *(?P<number>{_NUMBER_BODY}) *(?P<percent>%?)")
 _CRITERION_TEXT_RANK = {ch: index for index, ch in enumerate(
     " !\"#$%&()*,./:;?@[\\]^_`{|}~+<=>0123456789abcdefghijklmnopqrstuvwxyz")}
 
 # These rules are also emitted into the standalone Rust and Ruby runtimes.
-VALUE_KINDS = ("blank", "number", "text", "logical", "error")
-NUMBER_ACTIONS = dict(zip(VALUE_KINDS, ("zero", "number", "numeric_text", "logical", "error"), strict=True))
 SUM_ACTIONS = (
     dict(zip(VALUE_KINDS, ("ignore", "number", "numeric_text", "logical", "error"), strict=True)),
     dict(zip(VALUE_KINDS, ("ignore", "number", "ignore", "ignore", "error"), strict=True)),
@@ -789,43 +784,10 @@ FORMAT_BLANK = ""
 FORMAT_LOGICAL = ("FALSE", "TRUE")
 CONDITION_TEXT = {"true": True, "false": False}
 ERROR_HANDLING = {"IFERROR": None, "IFNA": "#N/A"}
-OPERAND_ORDER = (0, 1)
-UNARY_RULES = {"+": "identity", "-": "negative", "%": "percent"}
-NUMERIC_BINARY = {"+": "add", "-": "subtract", "*": "multiply", "/": "divide", "^": "power"}
-ZERO_DIVISOR_ERROR = {"/": "#DIV/0!", "MOD": "#DIV/0!"}
-POWER_ZERO_ERROR = ("#DIV/0!", "#NUM!")
 TEXT_PRECISION = 15
 TEXT_FIXED_LIMIT = 20
 TEXT_ACCENTS = {"\u0301": 1, "\u0300": 2, "\u0302": 3}
 SUPERSCRIPT_DIGITS = dict(zip("¹²³", "123", strict=True))
-
-
-def value_kind(value, error_type=ExcelError):
-    if type(value) in (float, int):
-        return "number"
-    if type(value) is bool:
-        return "logical"
-    if isinstance(value, str):
-        return "text"
-    if value is None:
-        return "blank"
-    if isinstance(value, error_type):
-        return "error"
-    return "unknown"
-
-
-def operator_number(value, error_type=ExcelError):
-    if type(value) is float:
-        return value
-    action = NUMBER_ACTIONS.get(value_kind(value, error_type))
-    if action in ("number", "logical"):
-        return float(value)
-    if action == "zero":
-        return 0.0
-    if action == "numeric_text":
-        number = _criterion_number(value)
-        return error_type("#VALUE!") if number is None else number
-    return value if action == "error" else error_type("#VALUE!")
 
 
 def caught_error(name, value, error_type=ExcelError):
@@ -914,35 +876,6 @@ def count(*operands, epoch=None):
 def criteria_range_operand(name, index):
     return index % 2 == (1 if name in {"SUMIFS", "AVERAGEIFS"} else 0) or (
         index == 0 and name in {"SUMIFS", "AVERAGEIFS"})
-
-
-@lru_cache(maxsize=2048)
-def _criterion_number(text):
-    try:
-        return _aggregate_text_number(text)
-    except ValueError:
-        pass
-    value = text.strip(" ")
-    outer_currency = value.startswith("$") and value[1:].lstrip(" ").startswith("(")
-    if outer_currency:
-        value = value[1:].lstrip(" ")
-    accounting = value.startswith("(") and value.endswith(")")
-    if accounting:
-        value = value[1:-1].strip(" ")
-    match = _CRITERION_FORMATTED_NUMBER.fullmatch(value)
-    if not match:
-        return None
-    prefix, digits, percent = match.groups()
-    prefix = prefix or ""
-    currency = "$" in prefix
-    if (accounting and ("+" in prefix or "-" in prefix) or outer_currency and currency
-            or percent and (currency or outer_currency)):
-        return None
-    try:
-        number = _aggregate_text_number(digits + percent)
-    except ValueError:
-        return None
-    return -number if accounting or "-" in prefix else number
 
 
 def _argument_number(value):
@@ -1347,15 +1280,6 @@ def _numeric_text_value(value: str) -> Any:
 
 _ORDER_TEST = {(0,): op.eq, (-1, 1): op.ne, (-1,): op.lt, (-1, 0): op.le, (1,): op.gt, (0, 1): op.ge}
 _COMPARISONS = {operator: _ORDER_TEST[orders] for operator, orders in COMPARE_ORDERS.items()}
-_NUMERIC_PRIMITIVES = dict(add=op.add, subtract=op.sub, multiply=op.mul, divide=op.truediv, power=math.pow)
-
-
-def operand_error(a, b, error_type=ExcelError):
-    values = (a, b)
-    for index in OPERAND_ORDER:
-        if isinstance(values[index], error_type):
-            return values[index]
-    return None
 
 
 def binary(operator: str, left: Callable[[], Any], right: Callable[[], Any], *, epoch=None, legacy_concat=False,
@@ -1402,25 +1326,11 @@ def binary_values(operator: str, a: Any, b: Any, *, epoch=None, legacy_concat=Fa
         if epoch is not None and operator in {"+", "-"}:
             a = iso_date_serial(a, epoch) if isinstance(a, str) else a
             b = iso_date_serial(b, epoch) if isinstance(b, str) else b
-        if legacy_coercion:
-            x, y = _number(a), _number(b)
-        else:
-            x, y = operator_number(a, error_type), operator_number(b, error_type)
-            if (error := operand_error(x, y, error_type)) is not None:
-                return error
-        if y == 0 and operator in ZERO_DIVISOR_ERROR:
-            return error_type(ZERO_DIVISOR_ERROR[operator])
-        primitive = NUMERIC_BINARY.get(operator)
-        if primitive is not None:
-            if primitive == "power" and x == 0 and y <= 0:
-                return error_type(POWER_ZERO_ERROR[y == 0])
-            result = _NUMERIC_PRIMITIVES[primitive](x, y)
-            return result if math.isfinite(result) or legacy_coercion else error_type("#NUM!")
+        return numeric_binary(operator, a, b, error_type, legacy_number=_number if legacy_coercion else None)
     except ExcelError as exc:
         return error_type(exc.code)
     except (OverflowError, ValueError):
         return error_type("#NUM!")
-    return error_type("#VALUE!")
 
 
 def once(cache, key, compute):
@@ -1434,20 +1344,10 @@ def once(cache, key, compute):
 
 
 def unary_value(operator, value, *, legacy_coercion=False, error_type=ExcelError):
-    rule = UNARY_RULES.get(operator)
-    if rule == "identity" and not legacy_coercion:
-        return value
     try:
-        number = _number(value) if legacy_coercion else operator_number(value, error_type)
-        if isinstance(number, error_type) or rule == "identity":
-            return number
-        if rule == "negative":
-            return -number
-        if rule == "percent":
-            return number / 100
+        return numeric_unary(operator, value, error_type, legacy_number=_number if legacy_coercion else None)
     except ExcelError as exc:
         return error_type(exc.code)
-    return error_type("#VALUE!")
 
 
 def unary(operator: str, value: Callable[[], Any], *, legacy_coercion=False) -> Any:

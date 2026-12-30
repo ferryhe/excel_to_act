@@ -2398,6 +2398,15 @@ def _write_programs(bundle: Path, programs: Iterable[tuple[str, dict[str, str], 
     return aliases, stats
 
 
+def _runtime_source() -> str:
+    source = Path(__file__).with_name("modular_runtime.py").read_text(encoding="utf-8")
+    start = source.index("from excel_to_act.steps.scalar_arithmetic import (")
+    end = source.index("\n)\n", start) + len("\n)")
+    # Inline the shared rules so detached models still import only their own files and the standard library.
+    scalar_source = Path(__file__).parents[1].joinpath("scalar_arithmetic.py").read_text(encoding="utf-8")
+    return source[:start] + scalar_source.rstrip() + source[end:]
+
+
 def build_modular_bundle_files(
     *,
     semantic_plan: dict[str, Any],
@@ -2625,8 +2634,7 @@ def build_modular_bundle_files(
     }
     bundle = revision_dir / "bundle"
     bundle.mkdir(parents=True)
-    runtime_source = Path(__file__).with_name("modular_runtime.py").read_bytes()
-    (bundle / "modular_runtime.py").write_bytes(runtime_source)
+    (bundle / "modular_runtime.py").write_text(_runtime_source(), encoding="utf-8", newline="\n")
     (bundle / "input_adapter.py").write_text(_adapter_source(), encoding="utf-8")
     (bundle / "input_layout.json").write_text(
         json.dumps(layout, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")

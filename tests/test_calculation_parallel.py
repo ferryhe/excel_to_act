@@ -92,8 +92,9 @@ def _exercise_spawn(tmp_path, compact):
 
 def _write_standalone(tmp_path, compact):
     from excel_to_act.steps.conversion_workflow import hash_file
-    from excel_to_act.steps.step4 import modular_runtime
-    from excel_to_act.steps.step4.modular_bundle import _adapter_source, _canonical_hash, _model_source, _write_programs
+    from excel_to_act.steps.step4.modular_bundle import (
+        _adapter_source, _canonical_hash, _model_source, _runtime_source, _write_programs,
+    )
 
     source = "a" * 64
     policy = {"source_sha256": source, "version": "v1"}
@@ -127,7 +128,7 @@ def run_pricing(values, functions):
     return values
 """
     files = {"source_values.json": json.dumps({"main!A1": 1, "main!A2": 10, "main!A3": 20}),
-             "input_adapter.py": _adapter_source(), "modular_runtime.py": Path(modular_runtime.__file__).read_text()}
+             "input_adapter.py": _adapter_source(), "modular_runtime.py": _runtime_source()}
     modules = [("", functions, driver)]
     requests = []
     for i, (choice, rate) in enumerate(((1, 9), (2, 9), (2, 0), (1, 0), (3, 0), (3, 1)), 1):

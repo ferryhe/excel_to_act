@@ -32,6 +32,7 @@ from excel_to_act.references import (
 )
 from excel_to_act.schemas.step3_ontology import TEXT_ARITY
 from excel_to_act.steps.native_policy import has_native_macro_policy, require_xlm_free_workbook
+from excel_to_act.steps.scalar_arithmetic import NUMERIC_BINARY, _aggregate_text_number, numeric_binary, numeric_unary
 
 _FORMULA_CACHE_POLICY = "Formula cells are evaluated from formula text; data_only formula caches are never loaded."
 _ERRORS = {"#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NUM!", "#N/A", "#GETTING_DATA"}
@@ -1246,18 +1247,7 @@ class FormulaEvaluator:
         return value
 
 
-_AGGREGATE_NUMBER_TEXT = re.compile(r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]*)(?:\.[0-9]*)?(?:[Ee][+-]?[0-9]+)?%?")
 _ISO_DATE_PREFIX = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-
-
-def _aggregate_text_number(value: str) -> float:
-    text = value.strip()
-    if not _AGGREGATE_NUMBER_TEXT.fullmatch(text):
-        raise ValueError(value)
-    number = float(text.removesuffix("%").replace(",", ""))
-    if not math.isfinite(number):
-        raise ValueError(value)
-    return number / 100 if text.endswith("%") else number
 
 
 def _numeric_text_value(value: Any) -> Any:
@@ -1333,6 +1323,8 @@ def _binary(operator: str, left: Any, right: Any, *, aggregate_operand: bool = F
         left = iso_date_serial(left, epoch) if isinstance(left, str) else left
         right = iso_date_serial(right, epoch) if isinstance(right, str) else right
     if not legacy_coercion:
+        if operator in NUMERIC_BINARY:
+            return numeric_binary(operator, left, right, ExcelError)
         from excel_to_act.steps.step4.modular_runtime import binary_values
 
         return binary_values(operator, left, right, error_type=ExcelError)
@@ -1375,11 +1367,9 @@ def _binary(operator: str, left: Any, right: Any, *, aggregate_operand: bool = F
 
 def _unary(operator, value, aggregate_operand, legacy_calculation=False):
     if not legacy_calculation:
-        from excel_to_act.steps.step4.modular_runtime import unary_value
-
         if aggregate_operand and aggregate_operand != "SUMPRODUCT" and value is None:
             value = 0
-        return unary_value(operator, value, error_type=ExcelError)
+        return numeric_unary(operator, value, ExcelError)
     if isinstance(value, ExcelError):
         return value
     if aggregate_operand:

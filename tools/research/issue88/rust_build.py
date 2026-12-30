@@ -20,6 +20,7 @@ def generation_inputs(root):
     prepared = ['term-life-issue71.xlsx', 'trace.json', 'generated/bundle/input_layout.json']
     generators = [Path(__file__), HERE / 'rust_batch.rs', HERE.parent / 'issue71_cpu/design.py',
                   ROOT / 'tests/excel_parity_support.py', ENGINE.parent / 'step3/operators.py',
+                  ENGINE.parent / 'scalar_arithmetic.py',
                   *(ENGINE / name for name in ('rust_project.py', 'rust_runtime.rs', 'modular_runtime.py',
                                                'rust_Cargo.lock', 'exact_case_schedule.py'))]
     return {'prepared': {name: digest(root / name) for name in prepared},
