@@ -15,7 +15,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import PatternFill
 from openpyxl.worksheet.formula import ArrayFormula
 
-from excel_to_act.steps.step3.calculation import CalculationBlocked
+from excel_to_act.steps.step3.calculation import CalculationBlocked, FormulaEvaluator
 from excel_to_act.steps.step4.generator import _bind_current_support_domain, _bundle_files, _smoke_bundle
 from excel_to_act.steps.step4.modular_bundle import (
     _adapter_source,
@@ -36,6 +36,105 @@ from excel_to_act.steps.step4.modular_compiler import (
 )
 from excel_to_act.steps.step4.modular_runtime import binary
 from excel_to_act.steps.step4 import modular_runtime as runtime
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_formal_generation_rejects_power_chain_in_a_referenced_comparison(tmp_path, monkeypatch, typed):
+    from excel_parity_support import generate_standalone, read_source, source_programs, standalone_plan
+    from tools.research.samples24.project_replay import rust_probe
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Rates"
+    sheet["D7"] = 3
+    sheet["E7"] = "=(D7/10)^0.5^2"
+    sheet["F7"] = "=E7+0"
+    sheet["G7"] = "=0.3<=F7"
+    sheet["H7"] = "=IF(G7,7,0)"
+    path = tmp_path / "calculation.xlsx"
+    book.save(path)
+    book.close()
+    target = ["Rates!H7"]
+    with monkeypatch.context() as probe:
+        # Reconstruct the complete source trace accepted before generation checked this shape.
+        probe.setattr(FormulaEvaluator, "_check_power_consumer", lambda *_: None)
+        _, trace = read_source(path, target, complete_arrays=True)
+    raw = {"Rates!D7": 3}
+    plan = standalone_plan(trace, raw)
+    programs = source_programs(trace) if typed else None
+    with pytest.raises(CalculationBlocked, match=r"Rates!G7.*unparenthesized power chain"):
+        generate_standalone(path, plan, trace, programs, raw, target, "Power consumer", tmp_path)
+    with pytest.raises(CalculationBlocked, match=r"Rates!G7.*unparenthesized power chain"):
+        rust_probe(trace, programs, target, tmp_path / "rust", semantic_plan=plan)
+    assert not (tmp_path / "rust").exists()
+
+
+@pytest.mark.parametrize("typed", [False, True])
+@pytest.mark.parametrize("consumer", ["offset", "indirect", "sumif", "moving-offset", "moving-indirect"])
+def test_formal_decision_binding_uses_actual_power_reads(tmp_path, monkeypatch, typed, consumer):
+    from excel_parity_support import generate_standalone, read_source, source_programs, standalone_plan
+    from excel_to_act.steps.step4.modular_compiler import bind_mapped_families
+    from tools.research.samples24.project_replay import rust_probe
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Rates"
+    sheet["D7"], sheet["E6"], sheet["F7"] = 3, 0.4, 20
+    sheet["E7"] = "=(D7/10)^0.5^2"
+    sheet["J7"] = {
+        "offset": "=IF(OFFSET(E6,1,0)>=0.3,7,0)",
+        "indirect": '=IF(INDIRECT("E7")>=0.3,7,0)',
+        "sumif": '=SUMIF(E7,">=0.3",F7)',
+        "moving-offset": "=IF(OFFSET(E6,D7-3,0)>=0.3,7,0)",
+        "moving-indirect": '=IF(INDIRECT(IF(D7=3,"E6","E7"))>=0.3,7,0)',
+    }[consumer]
+    path = tmp_path / "decision.xlsx"
+    book.save(path)
+    book.close()
+    target = ["Rates!J7", "Rates!E7"]
+    with monkeypatch.context() as probe:
+        # Supply a historical observed trace without bypassing either generation binding.
+        probe.setattr(FormulaEvaluator, "_check_power_consumer", lambda *_, **__: None)
+        _, trace = read_source(path, target, complete_arrays=True)
+    if consumer.startswith("moving-"):
+        assert [row["selected_range"] for row in trace["dynamic_ranges"]] == ["Rates!E6"]
+    raw = {row["address"]: row["value"] for row in trace["cells"] if row["role"] == "source_value"}
+    plan = standalone_plan(trace, raw)
+    programs = source_programs(trace) if typed else None
+    with pytest.raises(CalculationBlocked, match=r"Rates!J7.*unparenthesized power chain"):
+        generate_standalone(path, plan, trace, programs, raw, target, "Discrete decision", tmp_path)
+    with pytest.raises(CalculationBlocked, match=r"Rates!J7.*unparenthesized power chain"):
+        rust_probe(trace, programs, target, tmp_path / "rust", semantic_plan=plan)
+    assert not (tmp_path / "rust").exists()
+    if typed:
+        with pytest.raises(CalculationBlocked, match=r"Rates!J7.*unparenthesized power chain"):
+            bind_mapped_families(plan, None, programs)
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_formal_keeps_power_as_an_amount_and_ignores_other_dynamic_sites(tmp_path, typed):
+    from excel_parity_support import read_source, run_standalone, source_programs, standalone_plan
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Rates"
+    sheet["D7"], sheet["E6"], sheet["F7"] = 3, 0.4, 20
+    sheet["E7"] = "=(D7/10)^0.5^2"
+    sheet["J7"] = '=SUMIF(OFFSET(E6,0,0),">=0.3",OFFSET(E6,1,0))'
+    sheet["J8"] = "=IF(OFFSET(E6,0,0)>=0.3,OFFSET(E6,1,0),0)"
+    sheet["J9"] = "=SUM(OFFSET(E6,1,0),F7)"
+    path = tmp_path / "amounts.xlsx"
+    book.save(path)
+    book.close()
+    targets = ["Rates!J7", "Rates!J8", "Rates!J9"]
+    observed, trace = read_source(path, targets, complete_arrays=True)
+    expected = {"Rates!J7": 0.3, "Rates!J8": 0.3, "Rates!J9": 20.3}
+    assert observed == pytest.approx(expected)
+    raw = {row["address"]: row["value"] for row in trace["cells"] if row["role"] == "source_value"}
+    plan = standalone_plan(trace, raw)
+    result = run_standalone(path, plan, trace, source_programs(trace) if typed else None,
+                            raw, targets, "Amounts", tmp_path)
+    assert result["targets"] == pytest.approx(expected)
 
 
 def _workbook(path: Path) -> str:

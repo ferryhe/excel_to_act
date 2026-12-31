@@ -14,7 +14,9 @@ from typing import Any
 
 from excel_to_act.ingest.shared_formulas import load_formula_workbook as load_workbook
 from excel_to_act.steps.conversion_workflow import hash_file, load_workflow, read_json
-from excel_to_act.steps.step3.calculation import FormulaEvaluator, _parse_reference, _verify_oracle_rate_readback
+from excel_to_act.steps.step3.calculation import (
+    OPERATOR_SEMANTICS_VERSION, FormulaEvaluator, _parse_reference, _verify_oracle_rate_readback, stale_operator_trace,
+)
 from excel_to_act.steps.step3.input_boundary import confirmed_boundary_reference
 from excel_to_act.steps.native_policy import has_native_macro_policy
 
@@ -23,6 +25,8 @@ TRACE_CALCULATION_VERSION = 2
 
 
 def trace_calculation_version(trace):
+    if reason := stale_operator_trace(trace):
+        raise ValueError(reason)
     version = trace.get("calculation_version", 1)
     if type(version) is not int or version not in (1, TRACE_CALCULATION_VERSION):
         raise ValueError("exact-case trace calculation version is unsupported")
@@ -325,6 +329,7 @@ def load_bound_case(manifest_path: Path, case_id: str, source: Path,
             or trace.get("request_sha256") != case["raw_request"]["sha256"]
             or trace.get("producer_sha256") != case["producer"]["sha256"]):
         raise ValueError(f"exact-case {case_id} source, trace, request or boundary differs")
+    trace_calculation_version(trace)
     verify_native_case_producer(producer, case, source, artifacts["raw_request"], artifacts["public_request"])
     identity = {"case_id": case_id,
                 "case_manifest": {"path": str(manifest_path), "sha256": hash_file(manifest_path)},
@@ -470,6 +475,7 @@ def _produce_case(case: dict[str, Any], boundary: dict[str, Any], source: Path,
                 evaluator.evaluate_cell(ref.sheet, ref.min_row, ref.min_col, dependency=False)
         trace = {"schema_version": "step3.exact_case_trace.v1", "case_id": case_id,
                  "calculation_version": TRACE_CALCULATION_VERSION,
+                 "operator_semantics_version": OPERATOR_SEMANTICS_VERSION,
                  "source_sha256": source_hash, "input_sha256": raw_digest,
                  "request_sha256": paths["raw_request"][1], "producer_sha256": producer_hash,
                  "cells": list(evaluator.cells.values()), "edges": list(evaluator.edges.values()),

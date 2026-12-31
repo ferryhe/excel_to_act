@@ -683,3 +683,156 @@ def test_varied_native_oracle_rejects_formula_and_readback_mismatch(
         targets=[], ranges=["Inputs!B1"], input_overrides=[{"address": "Inputs!B1", "value": 7}],
         input_sha256="a" * 64, scenario_id="case-a")
     assert formula["status"] == "blocked" and "formula cell" in formula["reason"]
+
+
+def test_power_program_keeps_excel_order_and_explicit_groups(tmp_path):
+    from excel_to_act.schemas.step3_ontology import Formula
+    from excel_to_act.steps.step3.operators import formula_program, lower_program
+
+    source = tmp_path / "powers.xlsx"
+    book = Workbook()
+    ws = book.active
+    ws.title = "Model"
+    ws["D7"] = 2
+    formulas = (
+        ("=D7^2^3", 64),
+        ("=(D7^2)^3", 64),
+        ("=D7^(2^3)", 256),
+        ("=-D7^2", 4),
+        ("=-(D7^2)", -4),
+        ("=-D7%^2", 0.0004),
+        ("=IF(D7=2,7,(D7-2)^0)", 7),
+        ("=IF(D7=2,7,(D7-2)^-1)", 7),
+        ("=(D7-2)^0", ExcelError("#NUM!")),
+        ("=(D7-2)^-1", ExcelError("#DIV/0!")),
+        ("=(D7-3)^0.5", ExcelError("#NUM!")),
+        ("=#N/A+#VALUE!", ExcelError("#N/A")),
+        ("=#VALUE!+#N/A", ExcelError("#VALUE!")),
+        ('="bad"+#N/A', ExcelError("#VALUE!")),
+    )
+    for row, (formula, _) in enumerate(formulas, 1):
+        ws[f"H{row}"] = formula
+    book.save(source)
+    book.close()
+
+    programs = [formula_program(formula, "Model!H1", projection=False) for formula, _ in formulas[:6]]
+    ungrouped, left, right, *_ = [lower_program(Formula(
+        family_id="powers", origin="Model!H1", fill="Model!H1", expression=formula, program=program,
+    ).program, 1) for program, (formula, _) in zip(programs, formulas)]
+    assert ungrouped == left
+    assert ungrouped[2][:2] == ("binary", "^")
+    assert right[3][:2] == ("binary", "^")
+    assert programs[5]["args"][0]["op"] == "percent"
+    assert programs[5]["args"][0]["args"][0]["op"] == "negative"
+    with closing(FormulaEvaluator(source)) as evaluator:
+        for row, (_, expected) in enumerate(formulas, 1):
+            value = evaluator.evaluate_cell("Model", row, 8)
+            assert value == (pytest.approx(expected) if type(expected) is float else expected)
+
+
+@pytest.mark.parametrize("formula, saved, same", [
+    ("=(D7-2)^0", 1.0, False),
+    ("=(D7-2)^-1", {"excel_error": "#NUM!"}, False),
+    ("=(D7-2)^2", 0.0, True),
+    ("=(D7^2)^3", 64.0, True),
+    ("=D7^(2^3)", 256.0, True),
+])
+def test_exact_v1_replay_exposes_changed_power_results(tmp_path, formula, saved, same):
+    from excel_to_act.steps.step3.exact_cases import trace_calculation_version
+    from excel_to_act.steps.step4.discovery import _match_saved_closure
+
+    path = tmp_path / "legacy-exact.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet["D7"], sheet["E7"] = 2, formula
+    book.save(path)
+    book.close()
+    with closing(FormulaEvaluator(path, legacy_calculation=True)) as evaluator:
+        evaluator.evaluate_cell("Sheet", 7, 5, dependency=False)
+        fresh = {"cells": list(evaluator.cells.values()), "edges": list(evaluator.edges.values()),
+                 "names": [], "lookups": [], "branches": [], "dynamic_ranges": []}
+    sealed = {"calculation_version": 1, **fresh,
+              "cells": [{**item, "value": saved} if item["address"] == "Sheet!E7" else item for item in fresh["cells"]]}
+    assert trace_calculation_version(sealed) == 1
+    targets = [{"selector": "Sheet!E7", "start_cells": ["Sheet!E7"]}]
+    if same:
+        _match_saved_closure(fresh, sealed, targets)
+    else:
+        with pytest.raises(ValueError, match="closure"):
+            _match_saved_closure(fresh, sealed, targets)
+
+
+def test_source_bounds_comparison_of_unparenthesized_power_values(tmp_path):
+    path = tmp_path / "power-conditions.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Rates"
+    sheet["D7"] = 3
+    formulas = {
+        "E7": "=(D7/10)^0.5^2",
+        "F7": "=E7/1",
+        "G7": "=0.3<=F7",
+        "H7": "=IF(G7,7,1/(D7-3))",
+        "I7": "=IF(F7,7,1/(D7-3))",
+        "J7": "=IF(D7=3,(D7/10)^0.5^2,1/(D7-3))",
+        "K7": "=IF(((D7/10)^0.5)^2>=0.2,7,0)",
+        "L7": "=IF((D7/10)^(0.5^2)>=0.3,7,0)",
+        "M7": "=IF((D7/10)^2^3<=0.000729,7,1/(D7-3))",
+    }
+    for address, formula in formulas.items():
+        sheet[address] = formula
+    book.save(path)
+    book.close()
+
+    with closing(FormulaEvaluator(path)) as evaluator:
+        for col, address in ((7, "G7"), (8, "G7"), (9, "I7"), (13, "M7")):
+            with pytest.raises(CalculationBlocked, match=rf"Rates!{address}.*unparenthesized power chain"):
+                evaluator.evaluate_cell("Rates", 7, col)
+        assert evaluator.evaluate_cell("Rates", 7, 5) == pytest.approx(0.3)
+        assert evaluator.evaluate_cell("Rates", 7, 10) == pytest.approx(0.3)
+        assert evaluator.evaluate_cell("Rates", 7, 11) == 7
+        assert evaluator.evaluate_cell("Rates", 7, 12) == 7
+
+
+def test_source_checks_resolved_power_decision_inputs(tmp_path):
+    path = tmp_path / "resolved-power.xlsx"
+    book = Workbook()
+    source = book.active
+    source.title = "Source"
+    source["C12"], source["E11"], source["F12"] = 3, 0.4, 20
+    source["E12"] = "=(C12/10)^0.5^2"
+    sheet = book.create_sheet("Projection")
+    for row, formula in enumerate((
+        "=OFFSET(Source!E11,1,0)",
+        "=IF(OFFSET(Source!E11,1,0)>=0.3,7,1/(Source!C12-3))",
+        '=IF(INDIRECT("Source!E12")>=0.3,7,1/(Source!C12-3))',
+        "=IF(K16>=0.3,7,1/(Source!C12-3))",
+        '=SUMIF(Source!E12,">=0.3",Source!F12)',
+        '=SUMIF(OFFSET(Source!E11,1,0),">=0.3",Source!F12)',
+        "=IF(OFFSET(Source!E11,0,0)>=0.3,7,1/(Source!C12-3))",
+        '=IF(INDIRECT("Source!E11")>=0.3,7,1/(Source!C12-3))',
+        "=IF(Source!C12=3,7,IF(OFFSET(Source!E11,1,0)>=0.3,1,0))",
+        '=SUMIF(Source!E11,">=0.3",OFFSET(Source!E11,1,0))',
+        "=SUM(OFFSET(Source!E11,1,0), Source!F12)",
+        '=SUMIF(Source!E11,">=0.3",Source!F12)',
+        "=IF(OFFSET(Source!E11,99,-8)>=0.3,7,0)",
+        '=IF(OFFSET(Source!E11,0,0)>=0.3,7,INDIRECT("Source!E12"))',
+        "=IF(INDEX(Source!E11:E12,1)>=0.3,7,0)",
+        "=INDEX(Source!E11:E12,10*Source!E12-1)",
+        "=IF(INDEX(Source!E11:E12,2)>=0.3,7,0)",
+    ), 16):
+        sheet[f"K{row}"] = formula
+    book.save(path)
+    book.close()
+
+    with closing(FormulaEvaluator(path, track_branch_sites=True)) as evaluator:
+        assert evaluator.evaluate_cell("Projection", 16, 11) == pytest.approx(0.3)
+        for row in range(17, 22):
+            with pytest.raises(CalculationBlocked, match=rf"Projection!K{row}.*unparenthesized power chain"):
+                evaluator.evaluate_cell("Projection", row, 11)
+        expected = [7, 7, 7, 0.3, 20.3, 20, ExcelError("#REF!"), 7, 7, 0.3]
+        for row, value in enumerate(expected, 22):
+            actual = evaluator.evaluate_cell("Projection", row, 11)
+            assert actual == (value if isinstance(value, ExcelError) else pytest.approx(value))
+        with pytest.raises(CalculationBlocked, match=r"Projection!K32.*unparenthesized power chain"):
+            evaluator.evaluate_cell("Projection", 32, 11)

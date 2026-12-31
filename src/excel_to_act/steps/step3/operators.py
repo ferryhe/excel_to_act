@@ -7,7 +7,9 @@ from openpyxl.utils.cell import column_index_from_string, coordinate_from_string
 
 from excel_to_act.references import a1_columns, traced_table_column
 from excel_to_act.schemas.step3_ontology import ARITY, BINARY, UNARY, Operation
-from excel_to_act.steps.step3.calculation import CalculationBlocked, CellRange, ExcelError, _parse_reference, _Parser
+from excel_to_act.steps.step3.calculation import (
+    CalculationBlocked, CellRange, ExcelError, UnparenthesizedPower, _parse_reference, _Parser, stale_operator_formula,
+)
 
 _INFIX = {symbol: op for op, symbol in BINARY.items()}
 _PREFIX = {symbol: op for op, symbol in UNARY.items()}
@@ -193,6 +195,8 @@ def formula_program(expression: str, origin: str, *, projection: bool, table_col
             return dict(op=_PREFIX[value], args=[encode(rest[0])])
         if kind == "binary":
             left, right = rest
+            if isinstance(node, UnparenthesizedPower):
+                return dict(op="power_chain", args=[encode(left), encode(right)])
             if (value == "/" and right[:2] == ("binary", "^")
                     and right[2][:2] == ("binary", "+") and right[2][2] == ("literal", 1.0)
                     and type(right[2][2][1]) is float):
@@ -205,6 +209,13 @@ def formula_program(expression: str, origin: str, *, projection: bool, table_col
             return traced_table_column(table_columns, operand, sheet)
 
     return encode(_Parser(expression, sheet, keep_anchors=True, resolve_table=resolve_table).parse())
+
+
+def stale_operator_ontology(ontology):
+    return stale_operator_formula(ontology.get("operator_semantics_version"),
+                                  ((formula.get("origin"), formula.get("expression"))
+                                   for calc in ontology.get("calculations", {}).values()
+                                   for formula in calc.get("formulas", ())))
 
 
 def decision_sites(key, calculation):
@@ -315,6 +326,8 @@ def lower_program(program: Operation, row: int, sites=None, *, keep_anchors=Fals
     if op == "discount":
         amount, rate, periods = args
         return ("binary", "/", amount, ("binary", "^", ("binary", "+", ("literal", 1.0), rate), periods))
+    if op == "power_chain":
+        return UnparenthesizedPower(("binary", "^", *args))
     if op in UNARY:
         return ("unary", UNARY[op], *args)
     if op in BINARY:

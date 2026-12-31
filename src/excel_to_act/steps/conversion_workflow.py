@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
-from functools import cache
+from functools import cache, lru_cache
 import hashlib
 import json
 import math
@@ -687,6 +687,14 @@ def _revision_input_staleness(revision: dict[str, Any], *, digest, skip=None) ->
     return reasons
 
 
+@lru_cache(maxsize=32)
+def _trace_operator_staleness(path: str, sha256: str) -> str | None:
+    # The already verified digest keys the checked revision.
+    from excel_to_act.steps.step3.calculation import stale_operator_trace
+
+    return stale_operator_trace(read_json(Path(path)))
+
+
 def _revision_staleness(root: Path, manifest: dict[str, Any], stage: int, revision: dict[str, Any]) -> list[str]:
     reasons = _revision_input_staleness(revision, digest=cache(hash_file))
     reasons.extend(upstream_revision_changes(manifest, revision))
@@ -702,6 +710,12 @@ def _revision_staleness(root: Path, manifest: dict[str, Any], stage: int, revisi
         expected = artifact.get(f"{kind}_sha256")
         if not path.is_file() or hash_file(path) != expected:
             reasons.append(f"stage {stage} {kind} artifact changed")
+    if stage == 4 and not reasons and (active_trace := revision.get("input_files", {}).get("active_trace")):
+        try:
+            if reason := _trace_operator_staleness(active_trace["path"], active_trace["sha256"]):
+                reasons.append(reason)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            reasons.append("active trace operator semantics could not be checked")
     return reasons
 
 
@@ -1190,6 +1204,12 @@ def stage_status(
         except (OSError, ValueError, KeyError, TypeError):
             return {"stage": stage, "status": "stale", "revision": revision["revision"],
                     "reasons": ["stage 3 artifact payload is unreadable"]}
+    if ontology := phase_payload.get("ontology"):
+        from excel_to_act.steps.step3.operators import stale_operator_ontology
+
+        if address := stale_operator_ontology(ontology):
+            return {"stage": stage, "status": "stale", "revision": revision["revision"],
+                    "reasons": [f"{address}: operator semantics changed; refresh the design ontology"]}
     is_input_boundary = (
         phase_payload.get("schema_version") == "step3.input_boundary.v1"
         and phase_payload.get("phase") == "input_boundary"

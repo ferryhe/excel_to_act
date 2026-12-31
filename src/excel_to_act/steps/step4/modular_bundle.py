@@ -20,7 +20,7 @@ from excel_to_act.references import (
     static_name_definition, static_range,
 )
 from excel_to_act.steps.conversion_workflow import hash_bytes, hash_file, json_bytes
-from excel_to_act.steps.step3.calculation import CalculationBlocked, FormulaEvaluator, _parse_reference
+from excel_to_act.steps.step3.calculation import OPERATOR_SEMANTICS_VERSION, CalculationBlocked, FormulaEvaluator, _parse_reference
 from excel_to_act.steps.step3.exact_cases import (
     trace_calculation_version, verify_case_semantic_pair, verify_native_case_producer,
 )
@@ -539,6 +539,8 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                         if "shared_formula_origin" in cell and cell["address"] in legacy_addresses else cell
                         for cell in actual
                     ]
+                elif kind == "dynamic_ranges" and isinstance(expected, list) and not any("site" in row for row in expected):
+                    actual = [{key: value for key, value in row.items() if key != "site"} for row in actual]
                 if (not isinstance(expected, list)
                         or _canonical_hash(sorted(actual, key=_canonical_hash))
                         != _canonical_hash(sorted(expected, key=_canonical_hash))):
@@ -2728,6 +2730,7 @@ def build_modular_bundle_files(
     derived_variable_count = sum(item.get("role") == "derived" for item in variables.values())
     manifest = {
         "schema_version": "step4.modular_model.v1", "execution_kind": "modular",
+        "operator_semantics_version": OPERATOR_SEMANTICS_VERSION,
         "source_sha256": source_sha256,
         "design_sha256": design_sha256, "semantic_plan_sha256": semantic_plan_sha256,
         "source_profile_sha256": source_profile_sha256, "trace_sha256": trace_sha256,

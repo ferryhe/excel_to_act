@@ -49,6 +49,18 @@ class OffsetRange(CellRange):
     """A selected OFFSET range retains blank cells until a worksheet formula publishes its value."""
 
 
+def offset_reference(base, rows, columns, height=None, width=None):
+    if height is None:
+        height = base.max_row - base.min_row + 1
+    if width is None:
+        width = base.max_col - base.min_col + 1
+    first_row, first_col = base.min_row + rows, base.min_col + columns
+    last_row, last_col = first_row + height - 1, first_col + width - 1
+    if height < 1 or width < 1 or first_row < 1 or first_col < 1 or last_row > 1_048_576 or last_col > 16_384:
+        return None
+    return OffsetRange(base.sheet, first_row, first_col, last_row, last_col)
+
+
 class CalculationBlocked(ValueError):
     """An unsupported or cyclic active calculation path."""
 
@@ -63,9 +75,20 @@ def _parse_reference(text: str, current_sheet: str) -> CellRange | None:
     return result[0] if result else None
 
 
+OPERATOR_SEMANTICS_VERSION = 4
+
+
+class UnparenthesizedPower(tuple):
+    """An outer power from a chain whose association changed."""
+
+    __slots__ = ()
+
+
 class _Parser:
     _PRECEDENCE = {"=": 10, "<>": 10, "<": 10, ">": 10, "<=": 10, ">=": 10,
                    "&": 20, "+": 30, "-": 30, "*": 40, "/": 40, "^": 50}
+    _PERCENT_PRECEDENCE = 60
+    _SIGN_PRECEDENCE = 70
 
     def __init__(self, formula: str, sheet: str, *, keep_anchors: bool = False, branch_sites=None,
                  offset_sites=None, resolve_table=None):
@@ -74,6 +97,8 @@ class _Parser:
         except (TokenizerError, IndexError) as exc:
             raise CalculationBlocked(f"unsupported formula tokenization: {exc}") from exc
         self.position = 0
+        self.operator_order_changed = False
+        self.has_power_chain = False
         self.sheet = sheet
         self.keep_anchors = keep_anchors
         self.branch_sites = branch_sites
@@ -166,7 +191,10 @@ class _Parser:
         elif token.type == "OPERAND" and token.subtype == "ERROR":
             left_node = ("literal", ExcelError(token.value.upper()))
         elif token.type == "OPERATOR-PREFIX" and token.value in {"+", "-"}:
-            left_node = ("unary", token.value, self._expression(60))
+            left_node = ("unary", token.value, self._expression(self._SIGN_PRECEDENCE))
+            postfix = self._peek()
+            if postfix is not None and postfix.type == "OPERATOR-POSTFIX" and postfix.value == "%":
+                self.operator_order_changed = True
         elif token.type == "ARRAY" and token.subtype == "OPEN":
             left_node = self._array()
         elif token.type == "PAREN" and token.subtype == "OPEN":
@@ -232,8 +260,11 @@ class _Parser:
         else:
             raise CalculationBlocked(f"unsupported formula token {token.value!r}")
 
+        same_level_power = False
         while (token := self._peek()) is not None:
             if token.type == "OPERATOR-POSTFIX" and token.value == "%":
+                if self._PERCENT_PRECEDENCE < minimum:
+                    break
                 self._take()
                 left_node = ("unary", "%", left_node)
                 continue
@@ -243,9 +274,14 @@ class _Parser:
             if precedence < minimum:
                 break
             self._take()
-            right_minimum = precedence if token.value == "^" else precedence + 1
-            right_node = self._expression(right_minimum)
+            # Excel evaluates equal-precedence infix operators from left to right.
+            right_node = self._expression(precedence + 1)
             left_node = ("binary", token.value, left_node, right_node)
+            if token.value == "^":
+                if same_level_power:
+                    self.has_power_chain = self.operator_order_changed = True
+                    left_node = UnparenthesizedPower(left_node)
+                same_level_power = True
         return left_node
 
 
@@ -255,6 +291,34 @@ def _parse_formula(formula: str, sheet: str, track_branch_sites: bool, *, resolv
 
 
 _cached_formula = lru_cache(maxsize=16_384)(_parse_formula)
+
+
+@lru_cache(maxsize=16_384)
+def _operator_order_changed(formula: str, *, power_only=False) -> bool:
+    if formula.count("^") < 2 and (power_only or "%" not in formula):
+        return False
+    try:
+        parser = _Parser(formula, "")
+        parser.parse()
+    except CalculationBlocked:
+        return False
+    return parser.has_power_chain if power_only else parser.operator_order_changed
+
+
+def stale_operator_formula(version, formulas):
+    """Return the first saved source formula affected by a different operator version."""
+    if version == OPERATOR_SEMANTICS_VERSION:
+        return None
+    for address, formula in formulas:
+        if isinstance(formula, str) and _operator_order_changed(formula, power_only=version in {2, 3}):
+            return address
+    return None
+
+
+def stale_operator_trace(trace):
+    address = stale_operator_formula(trace.get("operator_semantics_version"),
+                                     ((row.get("address"), row.get("formula")) for row in trace.get("cells", ())))
+    return f"{address}: operator semantics changed; refresh the source trace" if address else None
 
 
 class FormulaEvaluator:
@@ -288,6 +352,13 @@ class FormulaEvaluator:
         self.array_results: dict[tuple[str, int, int], list[list[Any]]] = {}
         self._conditional_columns: dict[str, dict[int, set[int]]] = {}
         self._tables = None
+        self._power_sites = {}
+        self._power_selections = {}
+        self._may_have_power_chain = any(
+            isinstance(definition.attr_text, str) and definition.attr_text.count("^") >= 2
+            for scope in (self.workbook, *self.workbook.worksheets)
+            for definition in scope.defined_names.values()
+        )
         self.external_overrides: dict[tuple[str, int, int], dict[str, Any]] = {}
         for address, record in (external_overrides or {}).items():
             reference = _parse_reference(address, "")
@@ -306,6 +377,9 @@ class FormulaEvaluator:
         for worksheet in self.workbook.worksheets:
             for cell in worksheet._cells.values():
                 value = cell.value
+                text = getattr(value, "text", value)
+                if isinstance(text, str) and text.count("^") >= 2:
+                    self._may_have_power_chain = True
                 if not hasattr(value, "text") or not hasattr(value, "ref"):
                     continue
                 bounds = range_boundaries(value.ref)
@@ -470,6 +544,8 @@ class FormulaEvaluator:
     def evaluate_formula(self, formula: str, sheet: str, owner: str, *, worksheet_scalar=False,
                          array_formula=False) -> Any:
         previous = self._branch_sites
+        previous_power_check = self._may_have_power_chain
+        previous_power_sites = self._power_sites
         has_table_syntax = "[" in formula
         try:
             # Keep large trees out of the cache and resolve structured references for each owner.
@@ -481,6 +557,15 @@ class FormulaEvaluator:
         except CalculationBlocked as exc:
             raise CalculationBlocked(f"{owner} {formula}: {exc}") from exc
         self._branch_sites = sites
+        self._may_have_power_chain = previous_power_check or formula.count("^") >= 2
+        upper = formula.upper() if self._may_have_power_chain else ""
+        if upper and any(op in upper for op in ("OFFSET", "INDIRECT", "INDEX")):
+            from excel_to_act.steps.step3.power_consumers import dynamic_sites
+
+            self._power_sites = dynamic_sites(tree)
+            self._power_selections[owner.casefold()] = {}
+        else:
+            self._power_sites = {}
         try:
             value = self._evaluate(tree, sheet, owner, array_formula=array_formula)
             if array_formula and isinstance(value, CellRange) and not value.single:
@@ -502,6 +587,68 @@ class FormulaEvaluator:
             return result
         finally:
             self._branch_sites = previous
+            self._may_have_power_chain = previous_power_check
+            self._power_sites = previous_power_sites
+
+    def _power_formula_references(self, area):
+        sheet_key = area.sheet.casefold()
+        sheet = self.sheet_names.get(sheet_key)
+        if sheet is None:
+            return
+        worksheet = self._worksheets[sheet]
+        coordinates = ((area.min_row, area.min_col),) if area.single else (
+            (row, col) for row, col in worksheet._cells
+            if area.min_row <= row <= area.max_row and area.min_col <= col <= area.max_col
+        )
+        for row, col in coordinates:
+            key = sheet_key, row, col
+            if key in self.external_overrides:
+                continue
+            cell = worksheet._cells.get((row, col))
+            array = self.array_cells.get(key)
+            if array is None and (cell is None or cell.data_type != "f"):
+                continue
+            formula = array["text"] if array else cell.value
+            if not isinstance(formula, str):
+                continue
+            resolve = None
+            if "[" in formula:
+                if self._tables is None:
+                    self._tables = workbook_tables(self.workbook)
+                resolve = partial(workbook_table_column, tables=self._tables)
+            try:
+                tree = _cached_formula(formula, sheet, False)[0] if resolve is None and len(formula) <= 512 else (
+                    _parse_formula(formula, sheet, False, resolve_table=resolve)[0])
+            except CalculationBlocked:
+                continue  # The active evaluation reports unsupported formula syntax.
+            yield key, tree
+
+    def _check_power_consumer(self, operands, sheet, owner):
+        from excel_to_act.steps.step3.power_consumers import (
+            POWER_CONSUMER_ERROR, power_chain_operand, worksheet_name_tree,
+        )
+
+        def names(scope, name):
+            return worksheet_name_tree(self.workbook, self.sheet_names.get(scope.casefold(), scope), name)
+
+        def selected(address, _sheet, _op, site, _args):
+            return self._power_selections.get(address, {}).get(site, ())
+
+        if power_chain_operand(operands, sheet, self._power_formula_references, names,
+                               owner=owner.casefold(), sites=self._power_sites, resolved=selected):
+            raise CalculationBlocked(f"{owner}: {POWER_CONSUMER_ERROR}")
+
+    def _record_power_selection(self, args, owner, value=None, name=None):
+        site = self._power_sites.get(id(args))
+        if site is not None:
+            if isinstance(value, CellRange):
+                selected = (("reference", value),)
+            elif name is not None:
+                selected = (("name", name),)
+            else:
+                selected = ()
+            self._power_selections[owner.casefold()][site] = selected
+        return site
 
     def _scalar(self, value: Any) -> Any:
         if isinstance(value, CellRange):
@@ -601,9 +748,12 @@ class FormulaEvaluator:
                                         "selected_range": result.address})
             return result
         if kind == "call":
-            return self._call(node[1], node[2], sheet, owner, aggregate_operand=aggregate_operand,
-                              criteria_operand=criteria_operand, match_vector=match_vector, array_formula=array_formula,
-                              lookup_column=lookup_column)
+            value = self._call(node[1], node[2], sheet, owner, aggregate_operand=aggregate_operand,
+                               criteria_operand=criteria_operand, match_vector=match_vector, array_formula=array_formula,
+                               lookup_column=lookup_column)
+            if self._may_have_power_chain and node[1] in {"AND", "OR"} and not isinstance(value, ExcelError):
+                self._check_power_consumer(node[2], sheet, owner)
+            return value
         if kind == "unary":
             value = self._evaluate(node[2], sheet, owner, aggregate_operand=aggregate_operand,
                                    match_vector=match_vector, array_formula=array_formula)
@@ -616,7 +766,11 @@ class FormulaEvaluator:
                                   match_vector=match_vector, array_formula=array_formula)
             right = self._evaluate(node[3], sheet, owner, aggregate_operand=aggregate_operand,
                                    match_vector=match_vector, array_formula=array_formula)
-            return _array_binary(node[1], left, right, self, aggregate_operand=aggregate_operand)
+            value = _array_binary(node[1], left, right, self, aggregate_operand=aggregate_operand)
+            if (self._may_have_power_chain and node[1] in {"=", "<>", "<", ">", "<=", ">="}
+                    and not isinstance(value, ExcelError)):
+                self._check_power_consumer(node[2:4], sheet, owner)
+            return value
         raise CalculationBlocked(f"unknown parsed expression {kind!r} at {owner}")
 
     def _aggregate_arguments(self, args: list[Any], sheet: str, owner: str, name: str) -> list[Any]:
@@ -736,6 +890,11 @@ class FormulaEvaluator:
                     ranges.append(value)
                 else:
                     criteria.append(self._scalar(self._evaluate(arg, sheet, owner)))
+            if self._may_have_power_chain and not any(isinstance(value, ExcelError) for value in ranges):
+                from excel_to_act.steps.step3.power_consumers import criteria_test_operand
+
+                self._check_power_consumer(tuple(arg for index, arg in enumerate(args)
+                                                if criteria_test_operand(name, index)), sheet, owner)
             return reduce_criteria(name, ranges, criteria, ExcelError, epoch=self.workbook.epoch)
         if name in {"SMALL", "LARGE"} and len(args) == 2:
             from excel_to_act.steps.step4.modular_runtime import rank_values
@@ -790,6 +949,8 @@ class FormulaEvaluator:
             condition = self._evaluate(args[0], sheet, owner, aggregate_operand=aggregate_operand)
             if isinstance(condition, list) or isinstance(condition, CellRange) and not condition.single:
                 tests = self._matrix(condition)
+                if self._may_have_power_chain:
+                    self._check_power_consumer(args[:1], sheet, owner)
 
                 def record(mask):
                     detail = ({"array_condition": True} if mask else
@@ -813,6 +974,8 @@ class FormulaEvaluator:
                 return array_if(tests, arm, record, ExcelError, arm_shape=if_arm_shape(args[1:], sheet, shape_name))
             condition = self._scalar(condition)
             selected = if_condition(condition, ExcelError)
+            if self._may_have_power_chain and not isinstance(selected, ExcelError):
+                self._check_power_consumer(args[:1], sheet, owner)
             if isinstance(selected, ExcelError):
                 self._record_branch(owner, "IF", args, None, condition_error=selected.code)
                 return selected
@@ -1050,8 +1213,13 @@ class FormulaEvaluator:
         start, size, whole_axis = selection
         if isinstance(value, CellRange):
             first_row, first_col = value.min_row + start[0], value.min_col + start[1]
-            return IndexedRange(value.sheet, first_row, first_col,
-                                first_row + size[0] - 1, first_col + size[1] - 1)
+            result = IndexedRange(value.sheet, first_row, first_col,
+                                  first_row + size[0] - 1, first_col + size[1] - 1)
+            if self._power_sites:
+                self._record_power_selection(args, owner, result)
+            return result
+        if (site := self._power_sites.get(id(args))) is not None:
+            self._power_selections[owner.casefold()][site] = (args[0],)
         return index_selected(matrix, start, size, keep_vector=match_vector and whole_axis)
 
     def _match(self, args: list[Any], sheet: str, owner: str, aggregate_operand: str | None) -> Any:
@@ -1205,20 +1373,18 @@ class FormulaEvaluator:
             return error
         try:
             row_offset, col_offset = int(_number(values[0])), int(_number(values[1]))
-            height = (int(_number(values[2])) if len(args) >= 4 and args[3] != ("literal", None)
-                      else base.max_row - base.min_row + 1)
-            width = (int(_number(values[3])) if len(args) >= 5 and args[4] != ("literal", None)
-                     else base.max_col - base.min_col + 1)
+            height = int(_number(values[2])) if len(args) >= 4 and args[3] != ("literal", None) else None
+            width = int(_number(values[3])) if len(args) >= 5 and args[4] != ("literal", None) else None
         except (ValueError, OverflowError):
             return ExcelError("#VALUE!")
-        start_row, start_col = base.min_row + row_offset, base.min_col + col_offset
-        end_row, end_col = start_row + height - 1, start_col + width - 1
-        if height < 1 or width < 1 or start_row < 1 or start_col < 1 or end_row > 1_048_576 or end_col > 16_384:
+        result = offset_reference(base, row_offset, col_offset, height, width)
+        if result is None:
             return ExcelError("#REF!")
-        result = OffsetRange(base.sheet, start_row, start_col, end_row, end_col)
-        self.dynamic_ranges.append({"formula_cell": owner, "function": "OFFSET", "base": base.address,
-                                    "row_offset": row_offset, "column_offset": col_offset,
-                                    "selected_range": result.address})
+        record = {"formula_cell": owner, "function": "OFFSET", "base": base.address,
+                  "row_offset": row_offset, "column_offset": col_offset, "selected_range": result.address}
+        if (site := self._record_power_selection(args, owner, result)) is not None:
+            record["site"] = site
+        self.dynamic_ranges.append(record)
         return result
 
     def _indirect(self, args: list[Any], sheet: str, owner: str) -> Any:
@@ -1235,15 +1401,17 @@ class FormulaEvaluator:
         if not isinstance(text, str):
             return ExcelError("#REF!")
         reference = _parse_reference(text, sheet)
-        if reference is not None:
-            self.dynamic_ranges.append({"formula_cell": owner, "function": "INDIRECT", "text": text,
-                                        "selected_range": reference.address})
-            return reference
-        if "!" in text or "[" in text or "]" in text:
-            raise CalculationBlocked(f"unsupported or external INDIRECT reference {text!r} at {owner}")
-        value = self._name(text, sheet)
-        self.dynamic_ranges.append({"formula_cell": owner, "function": "INDIRECT", "text": text,
-                                    "selected_range": value.address if isinstance(value, CellRange) else None})
+        if reference is None:
+            if "!" in text or "[" in text or "]" in text:
+                raise CalculationBlocked(f"unsupported or external INDIRECT reference {text!r} at {owner}")
+            value = self._name(text, sheet)
+        else:
+            value = reference
+        record = {"formula_cell": owner, "function": "INDIRECT", "text": text,
+                  "selected_range": value.address if isinstance(value, CellRange) else None}
+        if (site := self._record_power_selection(args, owner, value, text if reference is None else None)) is not None:
+            record["site"] = site
+        self.dynamic_ranges.append(record)
         return value
 
 
@@ -1357,11 +1525,7 @@ def _binary(operator: str, left: Any, right: Any, *, aggregate_operand: bool = F
     if operator == "/":
         return ExcelError("#DIV/0!") if second == 0 else first / second
     if operator == "^":
-        try:
-            result = first ** second
-        except (OverflowError, ValueError, ZeroDivisionError):
-            return ExcelError("#NUM!")
-        return result if not isinstance(result, complex) and math.isfinite(result) else ExcelError("#NUM!")
+        return numeric_binary(operator, first, second, ExcelError)
     raise CalculationBlocked(f"unsupported operator {operator!r}")
 
 
@@ -1721,6 +1885,7 @@ def calculate_gp(workbook_path: Path, baseline_path: Path, out_dir: Path, *, tar
                              "calculated_formula_cells": sum(item["role"] not in {"source_value", "structural_blank"}
                                                              for item in evaluator.cells.values())}}
         trace = {"schema_version": "gp.active_trace.v1", "source_path": str(source), "source_sha256": source_hash,
+                 "operator_semantics_version": OPERATOR_SEMANTICS_VERSION,
                  "cells": sorted(evaluator.cells.values(), key=lambda item: item["address"]),
                  "discovery_order": list(evaluator.cells),
                  "completion_order": [evaluator._address(evaluator.sheet_names[key[0]], key[1], key[2])
@@ -1746,6 +1911,7 @@ def calculate_gp(workbook_path: Path, baseline_path: Path, out_dir: Path, *, tar
         if evaluator is not None:
             _lookup_headers(evaluator)
             trace = {"schema_version": "gp.active_trace.v1", "source_path": str(source), "source_sha256": source_hash,
+                     "operator_semantics_version": OPERATOR_SEMANTICS_VERSION,
                      "cells": sorted(evaluator.cells.values(), key=lambda item: item["address"]),
                      "discovery_order": list(evaluator.cells),
                      "completion_order": [evaluator._address(evaluator.sheet_names[key[0]], key[1], key[2])

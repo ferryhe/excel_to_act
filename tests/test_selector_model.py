@@ -1,6 +1,7 @@
 """Run both generated artifacts in isolation, including changes outside the saved trace."""
 
 import json
+import os
 import runpy
 import shutil
 import subprocess
@@ -310,3 +311,321 @@ def test_frozen_rust_mod(tmp_path):
     rust_project.write_project(project, plan, layout, [case], programs)
     result = subprocess.check_output(["cargo", "run", "--locked", "--quiet", "--", "requests/0.json"], cwd=project)
     assert json.loads(result)["targets"] == {"sheet!A1": 2, "sheet!A2": -2, "sheet!A3": {"excel_error": "#DIV/0!"}}
+
+
+@pytest.mark.parametrize("suffix", ["py", "rs"])
+def test_selector_power_order_and_active_errors_at_shifted_coordinates(tmp_path, suffix):
+    if suffix == "rs" and not shutil.which("rustc"):
+        pytest.skip("requires rustc")
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Powers"
+    sheet["D7"] = 1
+    formulas = {
+        "J10": "=D7^2^3", "J11": "=(D7^2)^3", "J12": "=D7^(2^3)",
+        "J13": "=IF(D7=2,7,(D7-2)^0)", "J14": "=IF(D7=2,7,(D7-2)^-1)",
+        "J15": "=(D7-2)^0", "J16": "=(D7-2)^-1", "J17": "=(D7-2)^(1/2)",
+        "J18": "=MIN(5,(((D7-2)*1E+308)*1E+308)^(1+1))",
+        "J19": "=D7+(1+0.25)^(2/2)",
+    }
+    for address, formula in formulas.items():
+        sheet[address] = formula
+    source = tmp_path / "powers.xlsx"
+    book.save(source)
+    book.close()
+    cases = {
+        "pass": ["J10", "J11", "J12", "J13", "J14", "J19"],
+        "zero_zero": ["J15"],
+        "zero_negative": ["J16"],
+        "negative_fraction": ["J17"],
+        "overflow": ["J18"],
+    }
+    commands = {}
+    for name, addresses in cases.items():
+        output = tmp_path / f"{name}.{suffix}"
+        write_selector_model(source, output, "Powers!D7", [f"Powers!{a}" for a in addresses], 1, 3)
+        commands[name] = _selector_command(output)
+    source.unlink()
+
+    rows = subprocess.check_output(commands["pass"], input="1\n2\n3\n1\n", text=True).splitlines()
+    results = [json.loads(row) for row in rows]
+    for result, expected in zip(results, (
+        [1, 1, 1, 1, -1, 2.25], [64, 64, 256, 7, 7, 3.25],
+        [729, 729, 6561, 1, 1, 4.25], [1, 1, 1, 1, -1, 2.25],
+    ), strict=True):
+        assert result == pytest.approx(expected)
+    for name, value, address, error in (
+        ("zero_zero", 2, "J15", "#NUM!"),
+        ("zero_negative", 2, "J16", "#DIV/0!"),
+        ("negative_fraction", 1, "J17", "#NUM!"),
+        ("overflow", 1, "J18", "#NUM!"),
+    ):
+        result = subprocess.run(commands[name], input=f"{value}\n", capture_output=True, text=True)
+        assert result.returncode != 0 and not result.stdout
+        assert f"Powers!{address}" in result.stderr
+        assert error in result.stderr
+
+
+@pytest.mark.parametrize("suffix", ["py", "rs"])
+def test_selector_literal_round_and_guarded_divide(tmp_path, suffix):
+    if suffix == "rs" and not shutil.which("rustc"):
+        pytest.skip("requires rustc")
+    book = Workbook()
+    sheet = book.active
+    sheet["E2"] = 1
+    sheet["B7"] = "=ROUND(IF(E2=1,1.005,-1.005),2)"
+    sheet["B8"] = "=(E2-2)^2"
+    sheet["B9"] = "=IF(E2=2,7,1/(E2-2))"
+    sheet["B10"] = "=1/(E2-2)"
+    source = tmp_path / "numeric.xlsx"
+    book.save(source)
+    book.close()
+    targets = [f"Sheet!B{i}" for i in range(7, 10)]
+    output = tmp_path / f"model.{suffix}"
+    write_selector_model(source, output, "Sheet!E2", targets, 1, 3)
+    active = tmp_path / f"active.{suffix}"
+    write_selector_model(source, active, "Sheet!E2", ["Sheet!B10"], 1, 3)
+    source.unlink()
+
+    lines = subprocess.check_output(_selector_command(output), input="1\n2\n3\n", text=True).splitlines()
+    assert list(map(json.loads, lines)) == [[1.01, 1, -1], [-1.01, 0, 7], [-1.01, 1, 1]]
+    failure = subprocess.run(_selector_command(active), input="2\n", capture_output=True, text=True)
+    assert failure.returncode != 0 and not failure.stdout
+    assert "Sheet!B10" in failure.stderr and "#DIV/0!" in failure.stderr
+
+
+@pytest.mark.parametrize("suffix", ["py", "rs"])
+def test_selector_preserves_first_active_operand_error_across_references(tmp_path, suffix):
+    if suffix == "rs" and not shutil.which("rustc"):
+        pytest.skip("requires rustc")
+    book = Workbook()
+    sheet = book.active
+    sheet["D7"] = 1
+    sheet["E7"] = "=1/(D7-2)"
+    cases = {
+        "F7": ("=(D7-2)^0+E7", 0, "Sheet!F7: ^ #NUM!"),
+        "F8": ("=E7+(D7-2)^0", 0, "Sheet!E7: / #DIV/0!"),
+        "F9": ("=IF(D7=2,(D7-2)^0,1)+E7", 0, "Sheet!F9: ^ #NUM!"),
+        "F10": ("=MIN((D7-2)^0,E7)", -1, "Sheet!F10: ^ #NUM!"),
+    }
+    for address, (formula, _, _) in cases.items():
+        sheet[address] = formula
+    sheet["F11"] = "=IF(D7=2,7,(D7-2)^0+E7)"
+    source = tmp_path / "operands.xlsx"
+    book.save(source)
+    book.close()
+    commands = {}
+    for address in (*cases, "F11"):
+        output = tmp_path / f"{address}.{suffix}"
+        write_selector_model(source, output, "Sheet!D7", [f"Sheet!{address}"], 1, 3)
+        commands[address] = _selector_command(output)
+    source.unlink()
+
+    for address, (_, success, error) in cases.items():
+        assert json.loads(subprocess.check_output(commands[address], input="1\n", text=True)) == [success]
+        run = subprocess.run(commands[address], input="2\n", capture_output=True, text=True)
+        assert run.returncode != 0 and not run.stdout
+        assert error in run.stderr
+    assert json.loads(subprocess.check_output(commands["F11"], input="2\n", text=True)) == [7]
+
+
+def test_selector_does_not_admit_unverified_round_precision(tmp_path):
+    source = tmp_path / "round-places.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet["D7"], sheet["C4"] = 2, 2
+    cases = (
+        "=ROUND(2.675-D7,C4)",
+        "=ROUND(D7-2.675,C4)",
+        "=IF(ROUND(2.675-D7,C4)>=0.68,1,0)",
+        "=ROUND(25+D7,-2147483649)",
+        "=ROUND(25+D7,+3)",
+        "=ROUND(25+D7,-1)",
+        "=ROUND(25+D7,D7)",
+    )
+    for row, formula in enumerate(cases, 1):
+        sheet[f"F{row}"] = formula
+    for places in (2, 1, 2):
+        sheet["C4"] = places
+        book.save(source)
+        for row in range(1, len(cases) + 1):
+            target = f"Sheet!F{row}"
+            report = capability_report(source, targets=[target], selector="Sheet!D7", bounds=(1, 3))
+            for backend in ("python_selector", "rust_selector"):
+                assert report["backends"][backend]["selected_targets"]["unsupported"] == 1
+            output = tmp_path / "blocked.py"
+            with pytest.raises(ValueError, match=fr"{target}.*ROUND"):
+                write_selector_model(source, output, "Sheet!D7", [target], 1, 3)
+            assert not output.exists()
+    book.close()
+
+
+def test_selector_defers_unverified_abs_and_percent(tmp_path):
+    from excel_to_act.steps.step4.selector_hybrid import write_selector_hybrid
+
+    source = tmp_path / "unverified-operators.xlsx"
+    book = Workbook()
+    ws = book.active
+    ws["D7"] = 2
+    ws["E7"] = "=ROUND(2.675-D7,2)"
+    ws["E8"] = "=ABS(2.675-D7)"
+    ws["E9"] = "=267.5%-D7"
+    ws["E10"] = "=E7"
+    ws["F7"] = "=ABS(2.3-D7)"
+    ws["F8"] = "=230%-D7"
+    blocked = (
+        ("=ABS(ROUND(2.675-D7,2))", "ABS", None),
+        ("=ROUND(ABS(2.675-D7),2)", "ABS", None),
+        ("=ROUND(267.5%-D7,2)", "%", None),
+        ("=ROUND(2.675-D7,2)%", "%", None),
+        ("=IF(ABS(ROUND(2.675-D7,2))>=0.68,1,0)", "ABS", None),
+        ("=IF(ROUND(267.5%-D7,2)>=0.68,1,0)", "%", None),
+        ("=ABS(E10)", "ABS", None),
+        ("=ROUND(E8,2)", "ABS", "E8"),
+        ("=ROUND(E9,2)", "%", "E9"),
+        ("=E10%", "%", None),
+        ("=IF(E7>=0.68,E8,E9)", "ABS", "E8"),
+        ("=E8+E7", "ABS", "E8"),
+        ("=IF(ABS(2.3-D7)>=0.3,1,0)", "ABS", None),
+        ("=IF(ABS(2.3-D7)=0.3,1,0)", "ABS", None),
+        ("=IF((230%-D7)>=0.3,1,0)", "%", None),
+        ("=IF(ABS(2.3-D7)>=0.3,7,1/(D7-2))", "ABS", None),
+        ("=IF((230%-D7)>=0.3,7,1/(D7-2))", "%", None),
+        ("=IF(F7>=0.3,1,0)", "ABS", "F7"),
+        ("=IF(F8>=0.3,7,1/(D7-2))", "%", "F8"),
+        ("=ABS(2.3-D7)", "ABS", None),
+        ("=D7%", "%", None),
+    )
+    for i, (formula, _, _) in enumerate(blocked, 1):
+        ws[f"G{i}"] = formula
+    ws["H1"] = "=ROUND(IF(D7=2,1.005,-1.005),2)"
+    ws["H2"] = "=(D7-2)^2"
+    ws["H3"] = "=D7/100"
+    ws["H4"] = "=H1+E10*0"
+    book.save(source)
+    book.close()
+
+    targets = [f"Sheet!G{i}" for i in range(1, len(blocked) + 1)]
+    report = capability_report(source, targets=targets, selector="Sheet!D7", bounds=(1, 3))
+    for backend in ("python_selector", "rust_selector"):
+        assert report["backends"][backend]["selected_targets"]["unsupported"] == len(blocked)
+        for operation, example in (("ABS", "Sheet!F7"), ("%", "Sheet!F8")):
+            assert any(row["backend"] == backend and row["code"] == "unsupported_operation"
+                       and row["operation"] == operation and example in row["examples"]
+                       for row in report["gaps"])
+    for target, (_, operation, origin) in zip(targets, blocked, strict=True):
+        location = f"Sheet!{origin}" if origin else target
+        for writer, name in ((write_selector_model, "invalid.py"), (write_selector_model, "invalid.rs"),
+                             (write_selector_hybrid, "invalid-hybrid")):
+            output = tmp_path / name
+            with pytest.raises(ValueError, match=fr"{location}.*unsupported selector expression .* {operation}"):
+                writer(source, output, "Sheet!D7", [target], 1, 3)
+            assert not output.exists()
+
+    targets = [f"Sheet!H{i}" for i in range(1, 5)]
+    report = capability_report(source, targets=targets, selector="Sheet!D7", bounds=(1, 3))
+    for backend in ("python_selector", "rust_selector"):
+        assert report["backends"][backend]["selected_targets"]["supported"] == len(targets)
+    output = tmp_path / "supported.py"
+    write_selector_model(source, output, "Sheet!D7", targets, 1, 3)
+    source.unlink()
+    run = subprocess.check_output(_selector_command(output), input="2\n", text=True)
+    assert json.loads(run) == [1.01, 0, 0.02, 1.01]
+
+
+@pytest.mark.parametrize("suffix", ["py", "rs"])
+def test_selector_locates_active_mod_error_and_keeps_first_fault(tmp_path, suffix):
+    if suffix == "rs" and not shutil.which("rustc"):
+        pytest.skip("requires rustc")
+    source = tmp_path / "mod-errors.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet["D7"] = 1
+    formulas = {
+        "F7": "=MOD(7,D7-2)",
+        "F8": "=IF(D7=2,7,MOD(7,D7-2))",
+        "F9": "=(D7-2)^0",
+        "F10": "=MOD(7,D7-2)+(D7-2)^0",
+        "F11": "=F7+(D7-2)^0",
+        "F12": "=(D7-2)^0+F7",
+    }
+    for address, formula in formulas.items():
+        sheet[address] = formula
+    book.save(source)
+    book.close()
+    commands = {}
+    for address in formulas:
+        output = tmp_path / f"{address}.{suffix}"
+        write_selector_model(source, output, "Sheet!D7", [f"Sheet!{address}"], 1, 4)
+        commands[address] = _selector_command(output)
+    source.unlink()
+    assert json.loads(subprocess.check_output(commands["F8"], input="2\n", text=True)) == [7]
+    assert json.loads(subprocess.check_output(commands["F7"], input="4\n", text=True)) == [1]
+    for address, error in {
+        "F7": "Sheet!F7: MOD #DIV/0!", "F9": "Sheet!F9: ^ #NUM!",
+        "F10": "Sheet!F10: MOD #DIV/0!", "F11": "Sheet!F7: MOD #DIV/0!", "F12": "Sheet!F12: ^ #NUM!",
+    }.items():
+        run = subprocess.run(commands[address], input="2\n", capture_output=True, text=True)
+        assert run.returncode != 0 and not run.stdout
+        assert error in run.stderr
+
+
+@pytest.mark.parametrize("suffix", ["py", "rs", "hybrid"])
+def test_selector_bounds_unparenthesized_power_consumers(tmp_path, suffix):
+    from excel_to_act.steps.step4.selector_hybrid import write_selector_hybrid
+
+    source = tmp_path / "power-conditions.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Rates"
+    sheet["D7"] = 3
+    sheet["G11"] = "=(D7/10)^0.5^2"
+    sheet["G12"] = "=G11+0"
+    sheet["G13"] = "=IF(0.3<=G12,7,1/(D7-3))"
+    sheet["G14"] = "=IF((D7/10)^0.5^2>=0.3,7,0)"
+    sheet["G15"] = "=IF(((D7/10)^0.5^2)>=0.3,7,0)"
+    sheet["G16"] = "=IF(G12,7,1/(D7-3))"
+    sheet["G17"] = "=IF((D7/10)^2^3<=0.000729,7,1/(D7-3))"
+    sheet["G18"] = "=IF(G12>=0.3,7,0)"
+    sheet["G19"] = "=IF(D7=3,(D7/10)^0.5^2,1/(D7-3))"
+    sheet["G20"] = "=IF(((D7/10)^0.5)^2>=0.2,7,0)"
+    sheet["G21"] = "=IF((D7/10)^(0.5^2)>=0.3,7,0)"
+    for row, value in enumerate((11, 22, 33, 44), 9):
+        sheet[f"H{row}"] = value
+    sheet["G22"] = "=INDEX(H9:H12,G12*10)"
+    sheet["G23"] = "=INDEX(H9:H12,D7)"
+    sheet["G24"] = "=INDEX(H9:H12,MIN(3,G12*10))"
+    sheet["G25"] = "=INDEX(H9:K9,1,G12*10)"
+    sheet["I9"], sheet["J9"], sheet["K9"] = 22, 33, 44
+    book.save(source)
+    book.close()
+
+    writer = write_selector_hybrid if suffix == "hybrid" else write_selector_model
+    output = tmp_path / ("model" if suffix == "hybrid" else f"model.{suffix}")
+    for address in (22, 24, 25, 13, 14, 15, 16, 17, 18):
+        target = f"Rates!G{address}"
+        report = capability_report(source, targets=[target], selector="Rates!D7", bounds=(1, 4))
+        for backend in ("python_selector", "rust_selector"):
+            assert report["backends"][backend]["selected_targets"]["unsupported"] == 1
+        with pytest.raises(ValueError, match=rf"{target}.*unparenthesized power chain"):
+            writer(source, output, "Rates!D7", [target], 1, 4)
+        assert not output.exists()
+    writer(source, output, "Rates!D7", [f"Rates!G{i}" for i in (11, 12, 19, 20, 21, 23)], 1, 4)
+    source.unlink()
+    if suffix == "hybrid":
+        command = [sys.executable, "-B", "-S", "batch.py", "cpu"]
+        cwd = output
+    else:
+        if suffix == "rs" and not shutil.which("rustc"):
+            return
+        command = _selector_command(output)
+        cwd = None
+    rows = subprocess.check_output(command, cwd=cwd, input="3\n", text=True).splitlines()
+    assert json.loads(rows[0]) == pytest.approx([0.3, 0.3, 0.3, 7, 7, 33])
+    if suffix == "hybrid" and os.environ.get("EXCEL_TO_ACT_TEST_HYBRID"):
+        stats = tmp_path / "cuda.json"
+        command = [sys.executable, "-B", "batch.py", "require-device", stats]
+        rows = subprocess.check_output(command, cwd=cwd, input="3\n3\n", text=True).splitlines()
+        assert all(json.loads(row) == pytest.approx([0.3, 0.3, 0.3, 7, 7, 33]) for row in rows)
+        observed = json.loads(stats.read_bytes())
+        assert observed["device"] == "cuda" and observed["kernel_count"] == 1

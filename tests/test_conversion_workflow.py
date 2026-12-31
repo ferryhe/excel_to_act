@@ -867,3 +867,52 @@ def test_workflow_delegate_cli_emits_compact_json_and_rejects_unbound_auth(tmp_p
                                    "--authorization", str(wrong_path)])
     assert rejected.exit_code == 1
     assert json.loads(rejected.stdout)["status"] == "blocked"
+
+
+@pytest.mark.parametrize("version, formula, stale", [
+    (1, "=SUM(Rates[Value])^2^3", True),
+    (1, "=TaxRate^2^3", True),
+    (1, "=-TaxRate%^2", True),
+    (1, "=(TaxRate^2)^3", False),
+    (1, "=SUM(Rates[Value])^(2^3)", False),
+    (1, "=TaxRate^2+TaxRate^3", False),
+    (2, "=IF((TaxRate^2^3)>=64,7,0)", True),
+    (2, "=SUM(Rates[Value])^2^3", True),
+    (2, "=-TaxRate%^2", False),
+    (2, "=IF((TaxRate^2)^3>=64,7,0)", False),
+    (3, '=SUMIF(E7,">=0.3",F7)+TaxRate^2^3', True),
+    (3, '=SUMIF(E7,">=0.3",F7)+(TaxRate^2)^3', False),
+])
+def test_old_operator_order_invalidates_only_affected_approvals(tmp_path, monkeypatch, version, formula, stale):
+    from excel_to_act.steps.step3 import calculation
+    from excel_to_act.steps.step3.operators import stale_operator_ontology
+
+    root, _ = _delegated_stage3(tmp_path / "workflow", tmp_path)
+    _approve(root, 3)
+    _, manifest = workflow.load_workflow(root)
+    stage3 = workflow.current_revision(manifest, 3)
+    trace = tmp_path / "old_trace.json"
+    trace.write_text(json.dumps({"operator_semantics_version": version,
+                                "cells": [{"address": "Model!J10", "formula": formula}]}), encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(calculation, "OPERATOR_SEMANTICS_VERSION", version)
+        generation = workflow.append_stage_artifact(
+            root, 4, "generation_report.json", {"status": "ready_for_review"}, "Stage 4",
+            input_files={"active_trace": trace}, input_stages={3: stage3["artifact"]},
+        )
+        _approve(root, 4)
+        _append(root, 5, {"status": "ready_for_review"}, "Step 5 validation report",
+                input_stages={4: generation["artifact"]})
+        _approve(root, 5)
+    workflow._trace_operator_staleness.cache_clear()
+    _, manifest = workflow.load_workflow(root)
+    before = (root / workflow.MANIFEST_NAME).read_bytes()
+    expected = "stale" if stale else "approved"
+    assert workflow.stage_status(root, manifest, 4)["status"] == expected
+    assert workflow.stage_status(root, manifest, 5)["status"] == expected
+    ontology = {"operator_semantics_version": version,
+                "calculations": {"output": {"formulas": [{"origin": "Model!J10", "expression": formula}]}}}
+    assert stale_operator_ontology(ontology) == ("Model!J10" if stale else None)
+    ontology["operator_semantics_version"] = calculation.OPERATOR_SEMANTICS_VERSION
+    assert stale_operator_ontology(ontology) is None
+    assert (root / workflow.MANIFEST_NAME).read_bytes() == before

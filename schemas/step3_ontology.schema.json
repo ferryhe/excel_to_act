@@ -13,6 +13,7 @@
             "multiply",
             "divide",
             "power",
+            "power_chain",
             "concat",
             "eq",
             "ne",
@@ -126,6 +127,7 @@
                 "percent": "#/$defs/Apply",
                 "positive": "#/$defs/Apply",
                 "power": "#/$defs/Apply",
+                "power_chain": "#/$defs/Apply",
                 "previous": "#/$defs/Previous",
                 "pv": "#/$defs/Apply",
                 "range": "#/$defs/Apply",
@@ -565,6 +567,7 @@
               "percent": "#/$defs/Apply",
               "positive": "#/$defs/Apply",
               "power": "#/$defs/Apply",
+              "power_chain": "#/$defs/Apply",
               "previous": "#/$defs/Previous",
               "pv": "#/$defs/Apply",
               "range": "#/$defs/Apply",
@@ -955,6 +958,18 @@
       "const": "step3.ontology.v2",
       "title": "Schema Version",
       "type": "string"
+    },
+    "operator_semantics_version": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Operator Semantics Version"
     },
     "source_sha256": {
       "pattern": "^[0-9a-f]{64}$",

@@ -264,3 +264,204 @@ def test_native_capture_rejects_worktree_before_opening_workbooks(tmp_path, monk
     with pytest.raises(ValueError, match="outside Git worktrees"):
         verify(Path("batch.xlsx"), Path("upstream"), Path("template.xlsx"), Path("capture"))
     assert not (tmp_path / "capture").exists()
+
+
+@pytest.mark.parametrize("mode", ["cpu", pytest.param(
+    "require-device", marks=pytest.mark.skipif(not os.environ.get("EXCEL_TO_ACT_TEST_HYBRID"), reason="requires CUDA"),
+)])
+def test_selector_hybrid_operator_errors_and_guards(tmp_path, mode):
+    book = Workbook()
+    ws = book.active
+    ws.title = "Shifted"
+    ws["D7"] = 1
+    ws["E9"], ws["E10"] = 13, 13
+    ws["F9"], ws["F10"] = 21, 45
+    ws["J9"] = "=D7^2^3"
+    ws["J10"] = "=IF(D7=2,INDEX(E9:E10,2),INDEX(E9:E10,1))"
+    ws["J11"] = "=IF(D7=2,INDEX(F9:F10,2),INDEX(F9:F10,1))"
+    ws["J12"] = "=IF(D7=2,7,(D7-2)^0)"
+    ws["J13"] = "=IF(D7=2,7,(D7-2)^-1)"
+    ws["J14"] = "=MIN(3,(D7-2)^0)"
+    ws["J15"] = "=(D7-2)^2"
+    ws["J16"] = "=IF(D7=1,7,(D7-2)^(1/2))"
+    source = tmp_path / "shifted.xlsx"
+    bundle, active = tmp_path / "bundle", tmp_path / "active"
+    book.save(source)
+    book.close()
+    outputs = [f"Shifted!J{i}" for i in (9, 10, 11, 12, 13, 15, 16)]
+    write_selector_hybrid(source, bundle, "Shifted!D7", outputs, 1, 3)
+    write_selector_hybrid(source, active, "Shifted!D7", ["Shifted!J14"], 1, 3)
+    source.unlink()
+
+    actual_device = mode == "require-device"
+    _isolated(bundle, f"""
+with batch.SelectorModel() as runner:
+    assert runner.run([1, 2, 3, 1], {mode!r}) == [
+        [1, 13, 21, 1, -1, 1, 7], [64, 13, 45, 7, 7, 0, 0],
+        [729, 13, 21, 1, 1, 1, 1], [1, 13, 21, 1, -1, 1, 7],
+    ]
+    assert runner.stats['device'] == {'cuda' if actual_device else 'cpu'!r}
+""", cuda=actual_device)
+    _isolated(active, f"""
+with batch.SelectorModel() as runner:
+    try:
+        runner.run([2], {mode!r})
+    except ValueError as exc:
+        assert 'Shifted!J14: ^ #NUM!' in str(exc)
+    else:
+        raise AssertionError('activity error was swallowed')
+""", cuda=actual_device)
+
+
+def test_old_selector_plan_is_rejected_after_operator_change(tmp_path):
+    bundle = _build(tmp_path)
+    plan_path = bundle / "plan.json"
+    plan = json.loads(plan_path.read_bytes())
+    plan.pop("operator_semantics_version")
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    _isolated(bundle, """
+try:
+    batch.SelectorModel()
+except ValueError as exc:
+    assert 'operator semantics' in str(exc)
+else:
+    raise AssertionError('accepted a stale selector plan')
+""")
+
+
+def test_archived_hybrid_evidence_cannot_certify_current_generator():
+    from tools.research.samples24.life10k import hybrid_replay
+
+    recorded = json.loads((hybrid_replay.HERE / "hybrid-results.json").read_bytes())
+    hybrid_replay.validate(recorded)
+    with pytest.raises(ValueError, match="wrong workload, generator or environment"):
+        hybrid_replay.validate(recorded, require_current=True)
+
+
+@pytest.mark.parametrize("mode", ["cpu", pytest.param(
+    "require-device", marks=pytest.mark.skipif(not os.environ.get("EXCEL_TO_ACT_TEST_HYBRID"), reason="requires CUDA"),
+)])
+def test_hybrid_reports_first_error_across_device_host_and_input_rows(tmp_path, mode):
+    source = tmp_path / "hybrid-error-order.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet["D7"] = 1
+    sheet["E7"] = "=(D7-2)^0"
+    sheet["F7"] = "=ROUND(1/(D7-2),2)"
+    sheet["E8"] = "=(D7-1)^0"
+    sheet["E9"] = "=1/(D7-2)"
+    sheet["F8"] = "=(D7-2)^0+E9"
+    book.save(source)
+    book.close()
+
+    for targets, expected, error in (
+        (("E7", "F7"), [1, -1], "Sheet!E7: ^ #NUM!"),
+        (("F7", "E7"), [-1, 1], "Sheet!F7: / #DIV/0!"),
+        (("F8", "F7"), [0, -1], "Sheet!F8: ^ #NUM!"),
+    ):
+        bundle = tmp_path / "-".join(targets)
+        write_selector_hybrid(source, bundle, "Sheet!D7", [f"Sheet!{a}" for a in targets], 1, 3)
+        actual_device = mode == "require-device"
+        _isolated(bundle, f"""
+with batch.SelectorModel() as runner:
+    assert runner.run([1], {mode!r}) == [{expected!r}]
+    assert runner.stats['device'] == {'cuda' if actual_device else 'cpu'!r}
+    try:
+        runner.run([1, 2], {mode!r})
+    except (ValueError, ZeroDivisionError) as exc:
+        assert {error!r} in str(exc), str(exc)
+    else:
+        raise AssertionError('active error was swallowed')
+""", cuda=actual_device)
+
+    bundle = tmp_path / "input-order"
+    write_selector_hybrid(source, bundle, "Sheet!D7", ["Sheet!E8", "Sheet!F7"], 1, 3)
+    _isolated(bundle, f"""
+with batch.SelectorModel() as runner:
+    try:
+        runner.run([1, 2], {mode!r})
+    except (ValueError, ZeroDivisionError) as exc:
+        assert 'Sheet!E8: ^ #NUM!' in str(exc), str(exc)
+    else:
+        raise AssertionError('earlier request error was swallowed')
+""", cuda=actual_device)
+
+
+@pytest.mark.parametrize("mode", ["cpu", pytest.param(
+    "require-device", marks=pytest.mark.skipif(not os.environ.get("EXCEL_TO_ACT_TEST_HYBRID"), reason="requires CUDA"),
+)])
+def test_folded_constants_do_not_expand_per_request_device_inputs(tmp_path, mode):
+    source = tmp_path / "fixed-device-inputs.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet["A1"] = 1
+    sheet["B1"] = "=(1+3)^(2/2)"
+    sheet["B2"] = "=(1+4)^(2/2)"
+    sheet["C1"] = "=(1+6)^(2/2)"
+    sheet["C3"] = "=C1"
+    sheet["D1"] = "=A1*B1+B2+C3"
+    sheet["A2"] = "=A1+1"
+    sheet["D3"] = "=SUMPRODUCT(C3:C3,A2:A2)"
+    sheet["D2"] = "=IF(A1=1,7,(A1-2)^0)"
+    book.save(source)
+    book.close()
+
+    bundle = tmp_path / "generated"
+    write_selector_hybrid(source, bundle, "Sheet!A1", ["Sheet!C3", "Sheet!D1", "Sheet!D2", "Sheet!D3"], 1, 3)
+    source.unlink()
+    plan = json.loads((bundle / "plan.json").read_bytes())
+    assert plan["inputs"] == 1
+    assert plan["device_targets"] == [1, 2, 3]
+    assert "v[dst] = dot(" in (bundle / "kernel.cu").read_text()
+    require_device = mode == "require-device"
+    _isolated(bundle, f"""
+with batch.SelectorModel() as runner:
+    assert runner.run([1, 3], {mode!r}) == [[7, 16, 7, 14], [7, 24, 1, 28]]
+    assert runner.stats['device'] == {'cuda' if require_device else 'cpu'!r}
+    try:
+        runner.run([2], {mode!r})
+    except ValueError as exc:
+        assert 'Sheet!D2: ^ #NUM!' in str(exc)
+    else:
+        raise AssertionError('active zero power was swallowed')
+""", cuda=require_device)
+
+
+@pytest.mark.parametrize("mode", ["cpu", pytest.param(
+    "require-device", marks=pytest.mark.skipif(not os.environ.get("EXCEL_TO_ACT_TEST_HYBRID"), reason="requires CUDA"),
+)])
+def test_hybrid_locates_first_active_mod_error(tmp_path, mode):
+    source = tmp_path / "mod-errors.xlsx"
+    book = Workbook()
+    ws = book.active
+    ws["D7"] = 1
+    ws["F7"] = "=MOD(7,D7-2)"
+    ws["F8"] = "=IF(D7=2,7,MOD(7,D7-2))"
+    ws["F10"] = "=MOD(7,D7-2)+(D7-2)^0"
+    ws["F11"] = "=ROUND(IF(D7=2,1.005,-1.005),2)"
+    ws["F12"] = "=D7/100"
+    book.save(source)
+    book.close()
+    bundles = {}
+    for address in ("F7", "F8", "F10"):
+        bundle = tmp_path / address
+        targets = ["Sheet!F8", "Sheet!F11", "Sheet!F12"] if address == "F8" else [f"Sheet!{address}"]
+        write_selector_hybrid(source, bundle, "Sheet!D7", targets, 1, 4)
+        bundles[address] = bundle
+    source.unlink()
+    device = mode == "require-device"
+    _isolated(bundles["F8"], f"""
+with batch.SelectorModel() as runner:
+    assert runner.run([2, 4], {mode!r}) == [[7, 1.01, 0.02], [1, -1.01, 0.04]]
+    assert runner.stats['device'] == {'cuda' if device else 'cpu'!r}
+""", cuda=device)
+    for address in ("F7", "F10"):
+        _isolated(bundles[address], f"""
+with batch.SelectorModel() as runner:
+    try:
+        runner.run([2], {mode!r})
+    except (ValueError, ZeroDivisionError) as exc:
+        assert 'Sheet!{address}: MOD #DIV/0!' in str(exc), str(exc)
+    else:
+        raise AssertionError('active remainder error was swallowed')
+""", cuda=device)

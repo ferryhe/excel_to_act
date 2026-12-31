@@ -7,6 +7,8 @@ from pathlib import Path
 from . import conversion_workflow as workflow
 from .calculation import classify_calculations
 from .calculation_axes import annotate_axes, previously_classified_axes
+from .step3.calculation import OPERATOR_SEMANTICS_VERSION
+from .step3.operators import stale_operator_ontology
 from .step3.tools.interface import _artifact_path
 
 
@@ -66,6 +68,8 @@ def build_plan(design: dict, binding: dict) -> dict:
                   formula_templates=sum(len(c.get("formulas", [])) for c in calculations.values()),
                   optimization_candidates=dict(sorted(candidates.items())),
                   classified_ontology=ontology.get("schema_version") == "step3.ontology.v2")
+    if ontology.get("operator_semantics_version") == OPERATOR_SEMANTICS_VERSION:
+        result["operator_semantics_version"] = OPERATOR_SEMANTICS_VERSION
     return {"schema_version": "calculation.plan.v2", "binding": binding,
             "summary": result, "objects": objects, "input_axes": input_axes,
             "optimization": optimization}
@@ -162,11 +166,17 @@ def plan_status(root: Path, manifest: dict, design_status=None, *, payloads=None
             path = _artifact_path(root, artifact[kind])
             if not path.is_file():
                 raise ValueError("Calculation plan file is missing or changed.")
-            if payloads is not None and kind in payloads:
+            check_operator_version = (kind == "ontology"
+                                      and pointer["summary"].get("operator_semantics_version") != OPERATOR_SEMANTICS_VERSION)
+            requested = payloads is not None and kind in payloads
+            if check_operator_version or requested:
                 content = path.read_bytes()
                 if workflow.hash_bytes(content) != artifact[kind + "_sha256"]:
                     raise ValueError("Calculation plan file is missing or changed.")
-                payloads[kind] = content
+                if requested:
+                    payloads[kind] = content
+                if check_operator_version and (address := stale_operator_ontology(json.loads(content))):
+                    raise ValueError(f"{address}: operator semantics changed; refresh the calculation plan.")
             elif workflow.hash_file(path) != artifact[kind + "_sha256"]:
                 raise ValueError("Calculation plan file is missing or changed.")
         if is_legacy(pointer["summary"]) and not workflow.current_revision(manifest, 4):

@@ -1216,3 +1216,43 @@ def test_research_rust_groups_without_rendering_python(tmp_path, monkeypatch):
     source = generate(tmp_path, book, ["Main!B1", "Main!B2", "Main!B3"])
     assert source.count("for i in ") == source.count("binary(") == 1
     execute(tmp_path, {f"Main!B{row}": row + 1 for row in range(1, 4)})
+
+
+def test_rust_shared_operator_order_and_typed_errors(tmp_path):
+    book = Workbook()
+    ws = book.active
+    ws["D7"] = 2
+    ws["E7"], ws["E9"], ws["E10"] = 13, "9", 13
+    ws["F1048575"], ws["F1048576"] = 23, 24
+    cases = (
+        ("=D7^2^3", 64),
+        ("=(D7^2)^3", 64),
+        ("=D7^(2^3)", 256),
+        ("=-D7^2", 4),
+        ("=-(D7^2)", -4),
+        ("=-D7%^2", 0.0004),
+        ("=IF(D7=2,7,(D7-2)^0)", 7),
+        ("=IF(D7=2,7,(D7-2)^-1)", 7),
+        ("=(D7-2)^0", {"excel_error": "#NUM!"}),
+        ("=(D7-2)^-1", {"excel_error": "#DIV/0!"}),
+        ("=(D7-3)^0.5", {"excel_error": "#NUM!"}),
+        ("=#N/A+#VALUE!", {"excel_error": "#N/A"}),
+        ("=#VALUE!+#N/A", {"excel_error": "#VALUE!"}),
+        ('="bad"+#N/A', {"excel_error": "#VALUE!"}),
+        ("=IFERROR(1/(D7-2),7)", 7),
+        ("=_xlfn.IFNA(1/(D7-2),7)", {"excel_error": "#DIV/0!"}),
+        ("=_xlfn.IFNA(D7,1/0)", 2),
+        ("=_xlfn.IFNA(#N/A,7)", 7),
+        ("=SUM(E7:E10)", 26),
+        ("=SUM(E7,E8,E9,E10)", 26),
+        ('=SUM(E7:E10,D7,"9")', 37),
+        ("=OFFSET(F1048575,D7-2,0)", 23),
+        ("=OFFSET(F1048575,D7-1,0)", 24),
+        ("=OFFSET(F1048575,D7,0)", {"excel_error": "#REF!"}),
+    )
+    expected = {}
+    for i, (formula, result) in enumerate(cases, 1):
+        ws[f"H{i}"] = formula
+        expected[f"Sheet!H{i}"] = result
+    generate(tmp_path, book, list(expected))
+    execute(tmp_path, expected)

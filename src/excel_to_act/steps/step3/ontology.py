@@ -8,7 +8,7 @@ from openpyxl.utils.cell import coordinate_from_string
 
 from excel_to_act.references import A1Translator
 from excel_to_act.schemas.step3_ontology import ModelOntology
-from excel_to_act.steps.step3.calculation import CalculationBlocked
+from excel_to_act.steps.step3.calculation import CalculationBlocked, OPERATOR_SEMANTICS_VERSION
 from excel_to_act.steps.step3.operators import formula_program
 
 
@@ -130,6 +130,7 @@ def build_ontology(plan, trace, report):
                 for key, case in zip(cases, domain.get("cases", []), strict=True)}
     return ModelOntology.model_validate(dict(
         schema_version="step3.ontology.v2", source_sha256=plan["source"]["source_sha256"],
+        operator_semantics_version=OPERATOR_SEMANTICS_VERSION,
         semantic_plan_sha256=report["analysis"]["artifacts"]["semantic_plan"]["sha256"],
         formula_language="act.operators.v1", scope=domain.get("status", plan["selection_basis"]),
         dependency_basis=analysis["basis"], case_ids=cases, request_hashes=requests,

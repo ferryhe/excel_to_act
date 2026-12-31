@@ -13,7 +13,9 @@ from typing import Any
 from excel_to_act.ingest.shared_formulas import load_formula_workbook
 from excel_to_act.steps import conversion_workflow as conversion
 from excel_to_act.steps.conversion_workflow import hash_file, load_workflow, read_json, require_stage_approved
-from excel_to_act.steps.step3.calculation import CellRange, FormulaEvaluator, _json_value, _parse_reference
+from excel_to_act.steps.step3.calculation import (
+    OPERATOR_SEMANTICS_VERSION, CellRange, FormulaEvaluator, _json_value, _parse_reference,
+)
 from excel_to_act.steps.step4.external_inputs import (
     _addresses,
     load_current_external_bundle,
@@ -163,6 +165,9 @@ def _match_saved_closure(fresh: dict[str, Any], sealed: dict[str, Any],
             # Older MATCH traces recorded the range and result cell without the selected index.
             actual = [{k: v for k, v in item.items() if k not in {"matched_index", "matched_row"}}
                       if item.get("function") == "MATCH" else item for item in actual]
+        elif field == "dynamic_ranges" and not any("site" in item for item in expected):
+            # Older unaffected exact cases did not identify the source call occurrence.
+            actual = [{key: value for key, value in item.items() if key != "site"} for item in actual]
         if Counter(map(canonical, actual)) != Counter(map(canonical, expected)):
             raise ValueError(f"fresh discovery differs from the saved exact-case {field} closure")
 
@@ -413,6 +418,7 @@ def discover_active_trace(workflow_dir: Path, *, formualizer_preview: bool = Fal
             raise ValueError("active external boundary read is not in the approved capture")
 
         trace = {"schema_version": "step4.discovery_trace.v1", "source_path": str(source_path),
+                 "operator_semantics_version": OPERATOR_SEMANTICS_VERSION,
                  "source_sha256": source_hash,
                  "design_sha256": stage3_revision["artifact"]["json_sha256"],
                  "external_capture_path": str(external_capture_path) if external_capture_path else None,
