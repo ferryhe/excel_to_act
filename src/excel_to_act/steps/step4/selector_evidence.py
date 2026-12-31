@@ -337,7 +337,7 @@ def _derive(source, selector, targets, lower, upper, declaration):
     constraints = execution_constraints(scope, binding, groups, target_rows, schedule, candidates)
     record = {"schema_version": _SCHEMA, "declaration": declaration, "binding": binding,
               "constraints_sha256": constraint_digest(constraints)}
-    return plan, {**record, "sha256": constraint_digest(record)}, constraints
+    return plan, {**record, "sha256": constraint_digest(record)}, constraints, facts["tables"]
 
 
 def prepare_selector_evidence(source, selector, targets, lower, upper, declaration):
@@ -345,11 +345,12 @@ def prepare_selector_evidence(source, selector, targets, lower, upper, declarati
     return _derive(source, selector, targets, lower, upper, declaration)[1]
 
 
-def selector_preflight(source, selector, targets, lower, upper, evidence):
+def selector_preflight(source, selector, targets, lower, upper, evidence, *, include_table_sources=False):
     if (not isinstance(evidence, dict) or evidence.get("schema_version") != _SCHEMA
             or evidence.get("sha256") != constraint_digest({k: v for k, v in evidence.items() if k != "sha256"})):
         raise ValueError("invalid selector evidence digest or version")
-    plan, current, constraints = _derive(source, selector, targets, lower, upper, evidence.get("declaration"))
+    plan, current, constraints, table_sources = _derive(
+        source, selector, targets, lower, upper, evidence.get("declaration"))
     if evidence != current:
         raise ValueError("stale selector evidence for the current source, binding, operators or range")
-    return plan, constraints
+    return (plan, constraints, table_sources) if include_table_sources else (plan, constraints)

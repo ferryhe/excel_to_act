@@ -15,7 +15,7 @@ from excel_to_act.steps.step3.calculation import CalculationBlocked, FormulaEval
 from excel_to_act.steps.step3.operators import formula_program, lower_program
 from excel_to_act.steps.step4 import modular_runtime as runtime
 from excel_to_act.steps.step4.execution_plan import optimize_families
-from excel_to_act.steps.step4.modular_bundle import _raw_literal
+from excel_to_act.steps.step4.modular_bundle import _named_bindings, _raw_literal
 from excel_to_act.steps.step4.modular_compiler import (
     SourceCell,
     _build_execution_schedule,
@@ -508,6 +508,161 @@ def _run_offset_family(compiled, values, *, compact=False):
         exec(source, namespace)
         function = namespace["calculate_preflight"]
     return function(values, refs)
+
+
+@pytest.mark.parametrize("budget", [0, 8000])
+def test_mapped_index_counts_consumed_ranges_and_keeps_scalar_reuse(monkeypatch, budget):
+    source = {"main!D1": 5, "main!E1": 6, "main!D2": 6, "main!E2": 7}
+    calls = []
+    original = runtime.source_literal
+
+    def read(values, address):
+        calls.append(address)
+        return original(values, address)
+
+    monkeypatch.setattr(runtime, "source_literal", read)
+    selector = _offset_input("selector", "Main!A1", ())
+    for formula, expected, addresses, hits in (
+        ("=SUM(INDEX(D1:E2,A1,0))", 11, ["main!D1", "main!E1"] * 2, 0),
+        ("=SUM(INDEX(INDEX(D1:E2,0,0),A1,0))", 11, ["main!D1", "main!E1"] * 2, 0),
+        ("=INDEX(D1:E2,A1,2)", 6, ["main!E1"] * (1 if budget else 2), int(bool(budget))),
+    ):
+        calls.clear()
+        cache = runtime.FormulaReuse(budget)
+        values = {"selector": 1, "__source_values__": source, "__operator_counts__": cache,
+                  "__index_reuse__": (cache, "bound-source", source, {}, {}, set())}
+        assert [_run_mapped_offset(formula, values, [selector], source) for _ in range(2)] == [expected, expected]
+        assert calls == addresses and cache.index_reads == len(addresses)
+        assert cache.lookup_reuses == cache.interval_updates == hits
+
+
+def test_mapped_index_bulk_column_counts_only_values_consumed():
+    reads = []
+
+    class Rates(list):
+        def __getitem__(self, key):
+            reads.append(key)
+            return super().__getitem__(key)
+
+    cache = runtime.FormulaReuse(8000)
+    rates = Rates([8, 9, 10])
+    values = {"rate": rates, "__index_reuse__": (cache, "bound-source", {}, {}, {}, set()),
+              "__operator_counts__": cache}
+    variable = _offset_input("rate", "Main!D1:D3", ("row",))
+    formula = "=SUM(INDEX(D1:D3,0))"
+
+    assert _run_mapped_offset(formula, values, [variable]) == 27
+    assert reads == [slice(0, 3)] and cache.index_reads == 3
+    assert cache.lookup_reuses == cache.interval_updates == 0
+
+    for formula, expected in (("=ROWS(INDEX(D1:D3,0))", 3), ("=IF(FALSE,SUM(INDEX(D1:D3,0)),18)", 18)):
+        reads.clear()
+        assert _run_mapped_offset(formula, values, [variable]) == expected
+        assert not reads and cache.index_reads == 3
+
+    pending_slot = 7
+    rates[1:] = [runtime.PendingFormula(pending_slot), runtime.MissingSourceValue("main!D3")]
+    reads.clear()
+    with pytest.raises(runtime.FormulaRequired) as active:
+        _run_mapped_offset("=SUM(INDEX(D1:D3,0))", values, [variable])
+    assert active.value.args == (pending_slot,) and reads == [slice(0, 3)]
+    assert cache.index_reads == 5
+
+
+@pytest.mark.parametrize("budget", [0, 8192])
+def test_derived_index_preserves_selected_addresses_and_reads(monkeypatch, budget):
+    source = {"main!D1": 11, "main!D2": 22, "main!D3": 33}
+    original = runtime.source_literal
+    reads = []
+
+    def read(values, address):
+        reads.append(address)
+        return original(values, address)
+
+    monkeypatch.setattr(runtime, "source_literal", read)
+    variables = [_offset_input("selector", "Main!A1", ())]
+    for formula, expected, expected_reads, counters in (
+        ("=INDEX(OFFSET(D1,A1-2,0,2,1),2)", [22, 33, 22], ["main!D2", "main!D3"], (2, 1, 2)),
+        ("=INDEX(D1:OFFSET(D1,A1-1,0),A1)", [22, 33, 22], ["main!D2", "main!D3"], (2, 1, 2)),
+        ("=SUM(INDEX(OFFSET(D1,A1-2,0,2,1),0))", [33, 55, 33],
+         ["main!D1", "main!D2", "main!D2", "main!D3", "main!D1", "main!D2"], (6, 0, 0)),
+    ):
+        reads.clear()
+        cache = runtime.FormulaReuse(budget)
+        values = {"__operator_counts__": cache, "__source_values__": source,
+                  "__index_reuse__": (cache, "v1", source, {}, {}, set())}
+        actual = [_run_mapped_offset(formula, {**values, "selector": row}, variables, source) for row in (2, 3, 2)]
+        assert actual == expected
+        if not budget and len(expected_reads) == 2:
+            expected_reads = [*expected_reads, "main!D2"]
+            counters = (3, 0, 0)
+        assert reads == expected_reads
+        assert (cache.index_reads, cache.lookup_reuses, cache.interval_updates) == counters
+
+    scalar = "=INDEX(OFFSET(D1,A1-2,0,2,1),2)"
+    reads.clear()
+    cache = runtime.FormulaReuse(budget)
+    base = {"selector": 2, "__operator_counts__": cache}
+    frozen = {**base, "__source_values__": source, "__index_reuse__": (cache, "v1", source, {}, {}, set())}
+    assert _run_mapped_offset(scalar, frozen, variables, source) == 22
+    changed = {**source, "main!D2": 27}
+    override = {**base, "__source_values__": changed,
+                "__index_reuse__": (cache, "v1", source, {}, {"main!D2": 27}, set())}
+    assert _run_mapped_offset(scalar, override, variables, source) == 27
+    assert _run_mapped_offset(scalar, frozen, variables, source) == 22
+    new_version = {**base, "__source_values__": changed,
+                   "__index_reuse__": (cache, "v2", changed, {}, {}, set())}
+    assert _run_mapped_offset(scalar, new_version, variables, source) == 27
+    assert reads == ["main!D2"] * (3 if budget else 4)
+    assert cache.index_reads == len(reads) and cache.lookup_reuses == int(bool(budget))
+    assert cache.interval_updates == (2 if budget else 0)
+    reads.clear()
+    with pytest.raises(runtime.CalculationBlocked, match=r"row 4, column 4"):
+        _run_mapped_offset(scalar, {**frozen, "selector": 4}, variables, source)
+    assert reads == []
+
+
+def test_formal_header_index_counts_eager_reads_in_original_order(monkeypatch):
+    source = {"main!D1": 11, "main!E1": 22, "main!F1": 33}
+    original = runtime._binding_item
+    reads = []
+
+    def read(values, item, **kwargs):
+        reads.append(item["address"])
+        return original(values, item, **kwargs)
+
+    monkeypatch.setattr(runtime, "_binding_item", read)
+
+    def run(formula, table_kind, values):
+        plan, trace = _unsupported_preflight_plan(formula)
+        plan["variables"].append(_offset_input("selector", "Main!A1", ()))
+        plan["reference_resolution"] = {"named_references": [
+            {"name": "Rates", "source_ref": "Main!D1:F1", "table_binding": {"kind": table_kind}},
+        ]}
+        names = _named_bindings(plan, build_source_cell_index(plan), set(source))
+        compiled = compile_mapped_families(plan, trace,
+                                           lambda name, *_: f"runtime.lookup_name(values, {name.casefold()!r})",
+                                           named_bindings=names)
+        return _run_offset_family(compiled, {**values, "__names__": names})
+
+    for table_kind, addresses in (("header_vector", list(source)), ("lookup_table", ["main!E1"])):
+        reads.clear()
+        cache = runtime.FormulaReuse(8000)
+        values = {"selector": 2, "__source_values__": source, "__operator_counts__": cache}
+        assert [run("=INDEX(Rates,1,A1)", table_kind, values) for _ in range(2)] == [22, 22]
+        assert reads == addresses * 2 and cache.index_reads == len(reads)
+        assert cache.lookup_reuses == 0
+
+    reads.clear()
+    cache = runtime.FormulaReuse(8000)
+    values = {"selector": 0, "__source_values__": {}, "__operator_counts__": cache}
+    assert run("=IF(A1=0,9,INDEX(Rates,1,A1))", "header_vector", values) == 9
+    assert reads == [] and cache.index_reads == 0
+    with pytest.raises(runtime.CalculationBlocked, match="main!D1"):
+        run("=INDEX(Rates,1,A1)", "header_vector", {**values, "selector": 2})
+    assert reads == ["main!D1"] and cache.index_reads == 1
+    assert run("=SUM(Rates)", "header_vector", {**values, "__source_values__": source}) == 66
+    assert cache.index_reads == 1
 
 
 @pytest.mark.parametrize(("formula", "expected"), [

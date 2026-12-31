@@ -2869,7 +2869,12 @@ def _emit_node(
                                                        criteria=bool(criteria_operand))
             if criteria_operand and resolve_criteria_name is not None:
                 return resolve_criteria_name(str(node[1]), sheet, owner)
-            expression = resolve_name(str(node[1]), sheet, owner)
+            name = str(node[1])
+            expression = resolve_name(name, sheet, owner)
+            if index_operand:
+                lookup = f"runtime.lookup_name(values, {name.casefold()!r})"
+                if expression == lookup:
+                    expression = f"{lookup[:-1]}, index_metrics=values.get('__operator_counts__'))"
             if lookup_column and singleton_lookup_name is not None and singleton_lookup_name(node[1], sheet):
                 return f"runtime.lookup_column_reference({expression})"
             if match_vector:
@@ -3058,6 +3063,8 @@ def _emit_node(
                 call_args += ", preserve_blank=True"
         if legacy_calculation and name in {"SUM", "SUMPRODUCT"}:
             call_args += ", legacy=True"
+        if name in {"INDEX", "ROUND"}:
+            call_args += ", metrics=values.get('__operator_counts__')"
         return f"runtime.{helper}({call_args})"
     raise CalculationBlocked(f"formula node is not supported at {owner}: {kind}")
 

@@ -3,6 +3,9 @@
 from copy import deepcopy
 from hashlib import sha256
 import json
+import os
+import re
+import shutil
 import subprocess
 import sys
 
@@ -68,6 +71,52 @@ def _constraints(source, marker):
                            if line.startswith(prefix)))
 
 
+def _effective_reuse(python, rust, hybrid, evidence):
+    effective_prefix = "EFFECTIVE_REUSE "
+
+    def read(path, comment):
+        prefix = f"{comment} {effective_prefix}"
+        return json.loads(next(line.removeprefix(prefix) for line in path.read_text("utf-8").splitlines()
+                               if line.startswith(prefix)))
+
+    constraints = _constraints(python, "#")
+    hybrid_model = hybrid / "model.py"
+    hybrid_plan = json.loads((hybrid / "plan.json").read_bytes())
+    effective = read(python, "#")
+    assert effective == read(rust, "//") == read(hybrid_model, "#") == hybrid_plan["effective_reuse"]
+    assert effective["binding"] == constraints["binding"]
+    assert effective["coordinate_evidence_sha256"] == evidence["sha256"]
+    assert effective["coordinate_constraints_sha256"] == evidence["constraints_sha256"] == _digest(constraints)
+    assert effective["sha256"] == _digest({key: val for key, val in effective.items() if key != "sha256"})
+    assert effective["grid"]["bounds"] == constraints["scope"]["bounds"]
+    assert effective["grid"]["sizes"] == constraints["scope"]["coordinate_map"]["sizes"]
+    variant = hybrid_plan["generated_variant"]
+    assert variant["effective_reuse_sha256"] == effective["sha256"]
+    host = set(variant[variant["effective_reuse_members"]])
+    allowed = {
+        (str(member), tag)
+        for tag, axis in enumerate(("fixed", "P", "S"))
+        for address in effective["groups_by_axis"][axis]
+        for member in constraints["groups"][address]["members"]
+    }
+    for path, keyword, signature, members in (
+        (python, "def", "calculate_batch", allowed),
+        (rust, "fn", "calculate_batch", allowed),
+        (hybrid_model, "def", "route_batch", {(slot, tag) for slot, tag in allowed if int(slot) in host}),
+    ):
+        body = path.read_text("utf-8").split(f"{keyword} {signature}(", 1)[1].split(f"\n{keyword} ", 1)[0]
+        assert set(re.findall(r"scope\.group\((\d+), (\d+),", body)) == {(slot, str(tag)) for slot, tag in members}
+        for name, table in effective["physical_indexes"].items():
+            if signature == "route_batch" and not host.intersection(table["members"]):
+                continue
+            access = f"&{name}" if keyword == "fn" else name
+            if table["mode"] == "checked_immutable_cell":
+                assert f"scope.indexed({name[1:]}, {access}," in body
+            else:
+                assert f"scope.index_unproved({access}," in body
+    return effective, constraints
+
+
 @pytest.mark.parametrize("shifted", [False, True])
 def test_verified_selector_exports_the_same_constraints_and_preserves_requests(tmp_path, shifted):
     from excel_to_act.steps.step4.selector_evidence import prepare_selector_evidence
@@ -83,6 +132,8 @@ def test_verified_selector_exports_the_same_constraints_and_preserves_requests(t
     plan = json.loads((hybrid / "plan.json").read_bytes())
     constraints = _constraints(standalone, "#")
     assert constraints == _constraints(rust, "//") == plan["execution_constraints"]
+    effective, _ = _effective_reuse(standalone, rust, hybrid, evidence)
+    assert effective["grid"]["projections"]["P"]["output"] == declaration["axes"]["P"]["position"].casefold()
     assert constraints["scope"]["bounds"] == [lower, upper]
     if shifted:
         scope = constraints["scope"]
@@ -456,3 +507,210 @@ def test_selector_checks_known_index_dimension_when_other_is_unproved(tmp_path, 
     with pytest.raises(ValueError, match="INDEX row or column differs from its bound coordinate"):
         writer(source, rejected, *args, evidence=forged)
     assert not rejected.exists()
+
+
+@pytest.mark.parametrize("shock", [False, True])
+def test_batch_reuses_only_proved_premium_and_real_rate_positions(tmp_path, shock):
+    from excel_to_act.steps.step4.selector_evidence import prepare_selector_evidence
+
+    source = tmp_path / "staircase.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Rates"
+    # Policies 1 and 2 share a rate interval whose boundary is not a projection anniversary.
+    sheet["A1"], sheet["B2"], sheet["C2"] = 1, "=MOD(A1-1,3)+1", "=(A1-B2)/3+1"
+    sheet["D2"] = "=IF(45000+B2*15<45034,1,2)"
+    sheet["E2"] = "=INDEX(H4:H5,D2)"
+    sheet["F2"] = "=ROUND(E2*B2" + ("*C2" if shock else "") + ",2)"
+    sheet["G2"], sheet["H2"] = "=ROUND(F2+2*C2,2)", "=F2+G2"
+    sheet["H4"], sheet["H5"] = 1.125, 2.125
+    book.save(source)
+    book.close()
+    args = ("Rates!A1", ["Rates!" + col + "2" for col in "BCDFGH"], 1, 6)
+    declaration = {"source": "staircase outside the policy anniversary",
+                   "mapping": {"quotient_remainder": "P"}, "lookups": {},
+                   "axes": {"P": {"position": args[1][0], "size": 3},
+                            "S": {"position": args[1][1], "size": 2}}}
+    proof = prepare_selector_evidence(source, *args, declaration)
+    output = tmp_path / "model.py"
+    write_selector_model(source, output, *args, evidence=proof)
+    rust, hybrid = tmp_path / "model.rs", tmp_path / "cuda"
+    write_selector_model(source, rust, *args, evidence=proof)
+    write_selector_hybrid(source, hybrid, *args, evidence=proof)
+    effective, constraints = _effective_reuse(output, rust, hybrid, proof)
+    assert "rates!e2" in constraints["candidates"]["reuse"]["rejections"]
+    assert "rates!e2" in effective["groups_by_axis"]["P"]
+    assert effective["physical_indexes"]["T0"] == {
+        "source": "rates!h4:h5", "shape": [2, 1], "mode": "checked_immutable_cell",
+        "coordinate_role": None, "members": constraints["groups"]["rates!e2"]["members"],
+    }
+    if shock:
+        assert "rates!f2" in effective["per_request_groups"]["varies_on_both_axes"]
+    else:
+        assert "rates!f2" in effective["groups_by_axis"]["P"]
+    if not shock and shutil.which("rustc"):
+        book = load_workbook(source)
+        sheet = book.active
+        sheet["G2"] = f"=IF(A1=6,1/(A1-6),{sheet['G2'].value[1:]})"
+        book.save(source)
+        book.close()
+        guarded = prepare_selector_evidence(source, *args, declaration)
+        write_selector_model(source, tmp_path / "guarded.rs", *args, evidence=guarded)
+    source.unlink()
+    code = """
+from decimal import Decimal, ROUND_HALF_UP
+import model
+
+shock = %r
+order = [5, 1, 3, 4, 2, 6]
+expected = []
+for n in order:
+    p, s = (n - 1) %% 3 + 1, (n - 1) // 3 + 1
+    row = 1 if 45000 + 15 * p < 45034 else 2
+    raw = (Decimal('1.125') if row == 1 else Decimal('2.125')) * p * (s if shock else 1)
+    premium = raw.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    scenario = float(premium + 2 * s)
+    expected.append([p, s, row, float(premium), scenario, float(premium) + scenario])
+assert [model.calculate(n) for n in order] == expected
+with model.batch() as scope:
+    assert scope.run(order[:3]) + scope.run(order[3:]) == expected
+    assert scope.stats["rounds"] == (6 if shock else 3)
+    assert scope.stats["index_reads"] == 0
+    assert scope.stats["formula_evaluations_by_axes"]["PS"] > 0
+    try:
+        scope.run([1, False])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('invalid input warmed the batch')
+    assert scope.run(order) == expected
+    assert scope.stats["rounds"] == (12 if shock else 9)
+    assert scope.stats["index_reads"] == 2 and scope.stats["interval_updates"] == 2
+    assert scope.stats["formula_reuses_by_axes"]["P"] > 0
+assert not scope.entries
+with model.batch(cache_entries=0) as scope:
+    assert scope.run(order) == expected
+    assert scope.stats["rounds"] == 12 and scope.stats["index_reads"] == 6
+if hasattr(model, "route_batch"):
+    for budget, rounds, reads in ((0, 12, 6), (64, 12 if shock else 9, 2)):
+        with model.batch(cache_entries=budget) as scope:
+            scope.start()
+            assert [model.route_batch(n, scope) for n in order] == [model.route(n) for n in order]
+            scope.finish()
+            assert scope.stats["rounds"] == rounds and scope.stats["index_reads"] == reads
+""" % shock
+    for folder in (tmp_path, hybrid):
+        subprocess.run([sys.executable, "-B", "-S", "-c", code], cwd=folder, check=True, timeout=30)
+    if os.environ.get("EXCEL_TO_ACT_TEST_HYBRID"):
+        subprocess.run([sys.executable, "-B", "-c", code + """
+from batch import SelectorModel
+with SelectorModel() as runner:
+    for budget, rounds, reads in ((0, 12, 6), (64, 12 if shock else 9, 2)):
+        with runner.batch(cache_entries=budget, columns=False) as scope:
+            assert scope.run(order, "require-device") == expected
+            assert runner.stats["device_targets"] == [5]
+            assert runner.stats["rounds"] == rounds and runner.stats["index_reads"] == reads
+"""], cwd=hybrid, check=True, timeout=30)
+    if shutil.which("rustc"):
+        binary = tmp_path / "model.exe"
+        subprocess.run(["rustc", "--edition=2021", str(rust), "-o", str(binary)], check=True, timeout=30)
+        order = "5\n1\n3\n4\n2\n6\n"
+        prior = subprocess.run([str(binary)], input=order, text=True, capture_output=True, check=True)
+        for limit, rounds, index_reads in ((0, 12, 6), (64, 12 if shock else 9, 2)):
+            result = subprocess.run([str(binary), "--batch", str(limit)], input=order, text=True,
+                                    capture_output=True, check=True, timeout=30)
+            assert result.stdout == prior.stdout
+            stats = json.loads(result.stderr)
+            assert stats["rounds"] == rounds and stats["index_reads"] == index_reads
+            assert stats["cache_peak_entries"] <= limit
+        if not shock:
+            harness = tmp_path / "chunk.rs"
+            harness.write_text("""
+#[path = "model.rs"] mod model;
+#[path = "guarded.rs"] mod guarded;
+
+fn main() {
+    let scope = model::SelectorBatch::new(64);
+    let first = scope.run(&[5, 1, 3]).unwrap();
+    assert_eq!(first.iter().map(|row| row[0]).collect::<Vec<_>>(), [2.0, 1.0, 3.0]);
+    assert_eq!(scope.formula_reuses_by_axis()[1], 0);
+    let next = scope.run(&[4, 2, 6]).unwrap();
+    assert_eq!(next.iter().map(|row| row[0]).collect::<Vec<_>>(), [1.0, 2.0, 3.0]);
+    assert!(scope.formula_reuses_by_axis()[1] > 0);
+    assert_eq!(scope.run(&[1, 0]).unwrap_err(), "invalid selector batch");
+    assert_eq!(scope.run(&[4]).unwrap(), [next[0]]);
+    assert_eq!(scope.formula_reuses_by_axis(), [0; 4]);
+
+    let scope = guarded::SelectorBatch::new(64);
+    let first = scope.run(&[5]).unwrap();
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scope.run(&[4, 6])));
+    assert!(failed.is_err());
+    assert_eq!(scope.run(&[5]).unwrap(), first);
+    assert_eq!(scope.formula_reuses_by_axis(), [0; 4]);
+}
+""", encoding="utf-8")
+            subprocess.run(["rustc", "--edition=2021", str(harness), "-o", str(binary)], check=True, timeout=30)
+            subprocess.run([str(binary)], check=True, timeout=30)
+
+
+def test_unproved_index_and_its_dependents_run_for_every_selector(tmp_path):
+    from excel_to_act.steps.step4.selector_evidence import prepare_selector_evidence
+
+    source = tmp_path / "unproved-index.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "M"
+    sheet["A1"], sheet["B1"], sheet["C1"] = 1, "=MOD(A1-1,2)+1", "=(A1-B1)/2+1"
+    sheet["D1"], sheet["E1"] = "=INDEX(G3:G4,ROUND(B1,0))", "=D1*2"
+    sheet["G3"], sheet["G4"] = 1.125, 2.125
+    book.save(source)
+    book.close()
+
+    args = ("M!A1", ["M!B1", "M!C1", "M!D1", "M!E1"], 1, 4)
+    declaration = {"source": "UNPROVED INDEX coordinate fixture",
+                   "mapping": {"quotient_remainder": "P"}, "lookups": {"M!G3:G4": ["P", None]},
+                   "axes": {"P": {"position": "M!B1", "size": 2}, "S": {"position": "M!C1", "size": 2}}}
+    evidence = prepare_selector_evidence(source, *args, declaration)
+    python, rust, hybrid = [tmp_path / name for name in ("model.py", "model.rs", "cuda")]
+    write_selector_model(source, python, *args, evidence=evidence)
+    write_selector_model(source, rust, *args, evidence=evidence)
+    write_selector_hybrid(source, hybrid, *args, evidence=evidence)
+    effective, proof = _effective_reuse(python, rust, hybrid, evidence)
+    assert proof["scope"]["unproved_lookup_roles"] == {"m!g3:g4": "INDEX coordinate could not be verified"}
+    assert {"m!d1", "m!e1"}.isdisjoint(proof["candidates"]["reuse"]["eligible"])
+    assert {"m!d1", "m!e1"} <= set(effective["per_request_groups"]["unproved_lookup"])
+    assert effective["physical_indexes"]["T0"]["mode"] == "per_request"
+    assert effective["physical_indexes"]["T0"]["reason"] == proof["scope"]["unproved_lookup_roles"]["m!g3:g4"]
+
+    code = """
+import model
+order = [1, 4, 2, 3]
+reference = [[1,1,1.125,2.25], [2,2,2.125,4.25], [2,1,2.125,4.25], [1,2,1.125,2.25]]
+assert [model.calculate(n) for n in order] == reference
+for enabled in (False, True):
+    with model.batch(reuse=enabled) as scope:
+        assert scope.run(order) == reference
+        assert scope.stats['index_reads'] == scope.stats['rounds'] == 4
+        assert scope.stats['interval_updates'] == 0
+        assert scope.stats['formula_evaluations_by_axes']['PS'] == 8
+    if hasattr(model, 'route_batch'):
+        with model.batch(reuse=enabled) as scope:
+            scope.start()
+            assert [model.route_batch(n, scope) for n in order] == [model.route(n) for n in order]
+            scope.finish()
+            assert scope.stats['index_reads'] == scope.stats['rounds'] == 4
+            assert scope.stats['interval_updates'] == 0
+"""
+    for folder in (tmp_path, hybrid):
+        subprocess.run([sys.executable, "-B", "-S", "-c", code], cwd=folder, check=True, timeout=30)
+    if shutil.which("rustc"):
+        binary = tmp_path / "model.exe"
+        subprocess.run(["rustc", "--edition=2021", str(rust), "-o", str(binary)], check=True, timeout=30)
+        plain = subprocess.check_output([str(binary)], input="1\n4\n2\n3\n", text=True)
+        for budget in ("0", "64"):
+            result = subprocess.run([str(binary), "--batch", budget], input="1\n4\n2\n3\n", text=True,
+                                    capture_output=True, check=True, timeout=30)
+            assert result.stdout == plain
+            stats = json.loads(result.stderr)
+            assert stats["index_reads"] == stats["rounds"] == 4
+            assert stats["interval_updates"] == 0 and stats["formula_evaluations_fixed_p_s_ps"][3] == 8

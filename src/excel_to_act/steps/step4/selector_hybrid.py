@@ -6,7 +6,9 @@ from pathlib import Path
 import shutil
 
 from excel_to_act.steps.step3.calculation import OPERATOR_SEMANTICS_VERSION
-from excel_to_act.steps.step4.selector_model import _expression, _selector_binding, _source, _walk
+from excel_to_act.steps.step4.selector_model import (
+    _batch_steps, _coordinate_source, _expression, _selector_binding, _source, _walk,
+)
 
 
 def _digest(value):
@@ -59,11 +61,16 @@ def _partition(steps, outputs):
     return host, inputs, fixed_inputs, direct, links
 
 
-def _route(plan, host, inputs, direct):
+def _route(plan, host, inputs, direct, constraints=None, *, reuse=None):
     tables, steps, outputs = plan
     lines = ["def route(n):", f"    v = [0.0] * {max(host, default=-1) + 1}"]
-    for i in sorted(host):
-        lines.append(f"    v[{i}] = {_expression(steps[i][1], tables)}")
+    if reuse is None:
+        for i in sorted(host):
+            lines.append(f"    v[{i}] = {_expression(steps[i][1], tables)}")
+    else:
+        lines[0] = "def route_batch(n, scope):"
+        lines.append(_coordinate_source(constraints, False)[1])
+        lines.extend(_batch_steps(plan, reuse, sorted(host)))
     row = ["None" if i in direct else _expression(o, tables) for i, o in enumerate(outputs)]
     values = ["n", *(f"v[{i}]" for i in inputs)]
     lines.append(f"    return [{', '.join(row)}], [{', '.join(values)}]")
@@ -151,7 +158,7 @@ def write_selector_hybrid(source, output, selector, targets, lower, upper, *, ev
     """Write a new self-contained selector package, with optional CUDA bindings at run time."""
     if not targets or len(set(targets)) != len(targets):
         raise ValueError("expected distinct outputs")
-    plan, constraints = _selector_binding(source, selector, targets, lower, upper, evidence)
+    plan, constraints, reuse = _selector_binding(source, selector, targets, lower, upper, evidence)
     tables, steps, _ = plan
     host, inputs, fixed_inputs, direct, links = _partition(steps, plan[2])
     # Explicitly bound the shared workspace instead of reserving a large local array per thread.
@@ -159,8 +166,10 @@ def write_selector_hybrid(source, output, selector, targets, lower, upper, *, ev
     kernel, constants, shapes = _kernel(plan, host, inputs, fixed_inputs, direct, tile)
     output = Path(output)
     output.mkdir()
-    python = _source(plan, selector, targets, lower, upper, constraints=constraints)
+    python = _source(plan, selector, targets, lower, upper, constraints=constraints, reuse=reuse)
     python += _route(plan, host, inputs, direct)
+    if reuse is not None:
+        python += _route(plan, host, inputs, direct, constraints, reuse=reuse)
     (output / "model.py").write_text(python, encoding="utf-8")
     (output / "kernel.cu").write_text(kernel, encoding="utf-8")
     (output / "constants.json").write_text(json.dumps(constants, allow_nan=False), encoding="utf-8")
@@ -177,10 +186,13 @@ def write_selector_hybrid(source, output, selector, targets, lower, upper, *, ev
                     files={p.name: sha256(p.read_bytes()).hexdigest() for p in sorted(output.iterdir())})
     if constraints is not None:
         metadata["execution_constraints"] = constraints
+        metadata["effective_reuse"] = reuse
         device_targets = set(direct)
         metadata["generated_variant"] = {
             "cpu": "model.py", "cuda": "kernel.cu",
             "execution_phases": ["host_route", "device_kernel", "writeback"],
+            "effective_reuse_sha256": reuse["sha256"],
+            "effective_reuse_members": "host_step_ordinals",
             "host_step_ordinals": sorted(host),
             "device_step_ordinals": [i for i in range(len(steps)) if i not in host],
             "host_target_ordinals": [i for i in range(len(targets)) if i not in device_targets],

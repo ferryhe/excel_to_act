@@ -465,3 +465,65 @@ with batch.SelectorModel() as runner:
     else:
         raise AssertionError('active remainder error was swallowed')
 """, cuda=device)
+
+
+@pytest.mark.parametrize("with_numpy", [False, True])
+def test_column_buffers_match_legacy_and_keep_first_failed_lane(tmp_path, with_numpy):
+    if with_numpy:
+        pytest.importorskip("numpy")
+    _isolated(_build(tmp_path), """
+from array import array
+class Fake:
+    def __init__(self):
+        self.input_bytes = []
+        self.fail = False
+        self.fail_tail = False
+
+    def execute(self, group, packed, stats):
+        self.input_bytes.append(packed.tobytes())
+        stats['synchronized_round_trips'] += 1
+        first, second = [11, 12, 13, 0], [21, 22, 23, 0]
+        values = [value for i in range(group['lanes']) for value in (second if i %% 2 else first)]
+        if self.fail:
+            values[0], values[7] = float('inf'), 1
+        if self.fail_tail and group['lanes'] == 1:
+            values[3] = 1
+        return array('d', values + [0.] * (group['members'] - len(values)))
+
+    def close(self):
+        pass
+
+batch._Device = Fake
+with batch.SelectorModel() as runner:
+    expected = runner.run([2, 1], 'require-device')
+    with runner.batch(columns=True) as scope:
+        assert scope.run([2, 1], 'require-device') == expected
+        assert runner.device.input_bytes[0] == runner.device.input_bytes[1]
+        assert runner.stats.get('column_buffers', False) is %r
+        assert (runner.stats['writeback_rows'], runner.stats['writeback_cells']) == (2, 6)
+        runner.device.fail = True
+        try:
+            scope.run([2, 1], 'require-device')
+        except ValueError as exc:
+            assert str(exc) == 'non-finite output'
+        else:
+            raise AssertionError('invalid row was accepted')
+        assert (runner.stats['writeback_rows'], runner.stats['writeback_cells']) == (0, 0)
+        runner.device.fail = False
+        assert scope.run([2, 1], 'require-device') == expected
+
+        tile = runner.plan['tile']
+        selectors = [2, 1] * (tile // 2) + [2]
+        assert scope.run(selectors, 'require-device') == expected * (tile // 2) + expected[:1]
+        assert (runner.stats['writeback_rows'], runner.stats['writeback_cells']) == (tile+1, 3*(tile+1))
+        runner.device.fail_tail = True
+        try:
+            scope.run(selectors, 'require-device')
+        except ValueError as exc:
+            assert 'CUDA selector calculation failed' in str(exc)
+        else:
+            raise AssertionError('failed tail was accepted')
+        assert (runner.stats['writeback_rows'], runner.stats['writeback_cells']) == (tile, 3*tile)
+        scope.run([2, 1], 'cpu')
+        assert (runner.stats['writeback_rows'], runner.stats['writeback_cells']) == (0, 0)
+""" % with_numpy, cuda=with_numpy)

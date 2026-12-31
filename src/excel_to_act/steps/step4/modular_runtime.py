@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import ast
 from bisect import bisect_left
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_HALF_UP, getcontext
 from functools import cached_property, lru_cache, partial
 from itertools import groupby
 import math
@@ -184,6 +185,8 @@ class LogicalReference:
     logical_rank: int | Callable[[], int] | None = None
     read_column: Callable[[int, int, int], list[Any] | None] | None = None
     criteria_range: Callable[[tuple[int, int], tuple[int, int]], CriteriaRange | ExcelError] | None = None
+    read_index_cell: Callable[..., Any] | None = None
+    read_index_column: Callable[[int, int, int], list[Any] | None] | None = None
 
 
 class IndexedReference(LogicalReference):
@@ -274,18 +277,26 @@ def _worksheet_values(start, shape, read_cell, read_column):
 
 
 def _worksheet_reference(sheet, start, shape, read_cell, *, scalar=False, logical_rank=None,
-                         read_column=None, materialize=False, criteria_range=None, indexed=False):
+                         read_column=None, materialize=False, criteria_range=None, indexed=False,
+                         read_index_cell=None, read_index_column=None):
     if not _valid_worksheet_range(*start, *shape):
         return ExcelError("#REF!")
     data = _worksheet_values(start, shape, read_cell, read_column) if materialize else None
     reference = IndexedReference if indexed else LogicalReference
     return reference(data, start, () if scalar else shape, shape, sheet, read_cell, logical_rank,
-                     read_column, criteria_range)
+                     read_column, criteria_range, read_index_cell, read_index_column)
 
 
-def _literal_slice(data, start, length):
+def _literal_slice(data, start, length, *, metrics=None):
     if isinstance(data, (list, tuple)) and 0 <= start <= len(data) - length:
-        return [literal(value) for value in data[start:start + length]]
+        items = data[start:start + length]
+        if metrics is None:
+            return [literal(value) for value in items]
+        values = []
+        for item in items:
+            metrics.index_reads += 1
+            values.append(literal(item))
+        return values
     return None
 
 
@@ -293,7 +304,8 @@ def _resize_worksheet_reference(base, start, shape, *, materialize=False):
     return _worksheet_reference(base.sheet, start, shape, base.read_cell,
                                 logical_rank=base.logical_rank if 1 in shape else 2,
                                 read_column=base.read_column, materialize=materialize,
-                                criteria_range=base.criteria_range)
+                                criteria_range=base.criteria_range, read_index_cell=base.read_index_cell,
+                                read_index_column=base.read_index_column)
 
 
 def worksheet_reference(resolve, sheet, start, shape):
@@ -366,14 +378,23 @@ def mapped_worksheet_reference(values, anchor, shape, owner, logical_rank=None, 
             first, _last, variable, indices, axis = run
             return "variable", variable, (*indices[:axis], indices[axis] + coordinate - first, *indices[axis + 1:])
 
-    def read_column(row, col, height):
+    def read_column(row, col, height, *, metrics=None):
         coordinate, run = row, run_at(columns, row, col)
         if run is None and height == 1:
             coordinate, run = col, run_at(rows, col, row)
         if run is not None:
             first, last, variable, indices, _axis = run
             if len(indices) == 1 and coordinate + height - 1 <= last:
-                return _literal_slice(values.get(variable), indices[0] + coordinate - first, height)
+                return _literal_slice(values.get(variable), indices[0] + coordinate - first, height,
+                                      metrics=metrics)
+
+    def read_binding(binding):
+        kind, key, indices = binding
+        if kind == "literal":
+            return source_literal(values, key)
+        if kind == "metadata":
+            return adapter_metadata(values, key, indices)
+        return at(values, key, indices)
 
     def read_cell(row, col, *, allow_blank=False):
         binding = binding_at(row, col)
@@ -383,12 +404,32 @@ def mapped_worksheet_reference(values, anchor, shape, owner, logical_rank=None, 
                 if offset == len(column) or column[offset] != row:
                     return None
             raise CalculationBlocked(f"worksheet coordinate is missing or ambiguous: {sheet}, row {row}, column {col}")
-        kind, key, indices = binding
-        if kind == "literal":
-            return source_literal(values, key)
-        if kind == "metadata":
-            return adapter_metadata(values, key, indices)
-        return at(values, key, indices)
+        return read_binding(binding)
+
+    def read_index_cell(row, col, *, reuse=True):
+        cache, version, source, raw_slots, overrides, replaced = index_reuse
+        if not reuse:
+            cache.index_reads += 1
+            return read_cell(row, col)
+        binding = binding_at(row, col)
+        if binding is not None and cache.max_bytes:
+            kind, key, indices = binding
+            address = (key if kind == "literal" else raw_slots.get((key, tuple(indices)))
+                       if kind == "variable" and key not in replaced else None)
+            if address is not None and address in source and address not in overrides:
+                identity = ("index-cell", version, sheet, row, col, kind, key, tuple(indices), address)
+                hit = cache.get(identity)
+                if hit is not None:
+                    cache.lookup_reuses += 1
+                    return hit[0]
+                cache.index_reads += 1
+                item = read_binding(binding)
+                if type(item) in (int, float, str, bool, type(None)):
+                    cache[identity] = (item,)
+                    cache.interval_updates += identity in cache.entries
+                return item
+        cache.index_reads += 1
+        return read_cell(row, col) if binding is None else read_binding(binding)
 
     def criteria_range(start, shape):
         row, col = start
@@ -413,10 +454,12 @@ def mapped_worksheet_reference(values, anchor, shape, owner, logical_rank=None, 
         return CriteriaRange(shape, read, positions, partial(resize_sumif, start, partial(criteria_range, start)))
     if criteria:
         return criteria_range((row, col), shape)
+    index_reuse = values.get("__index_reuse__")
     return _worksheet_reference(sheet, (row, col), shape, read_cell,
                                 scalar=scalar and shape == (1, 1) and not materialize,
                                 logical_rank=logical_rank, read_column=read_column, materialize=materialize,
-                                criteria_range=criteria_range)
+                                criteria_range=criteria_range, read_index_cell=read_index_cell if index_reuse else None,
+                                read_index_column=partial(read_column, metrics=index_reuse[0]) if index_reuse else None)
 
 
 def range_between(start: Callable[[], Any], end: Callable[[], Any]) -> Any:
@@ -553,7 +596,7 @@ def offset(reference: Callable[[], Any], rows: Callable[[], Any], columns: Calla
     return result
 
 
-def lookup_name(values: dict[str, Any], name: str, *, criteria: bool = False) -> Any:
+def lookup_name(values: dict[str, Any], name: str, *, criteria: bool = False, index_metrics=None) -> Any:
     names = values.get("__names__", {})
     if not isinstance(name, str) or not isinstance(names, dict):
         raise CalculationBlocked(f"dynamic source name is not mapped: {name!r}")
@@ -588,7 +631,13 @@ def lookup_name(values: dict[str, Any], name: str, *, criteria: bool = False) ->
         if criteria and binding.get("criteria_verified"):
             return CriteriaRange(tuple(binding["criteria_shape"]),
                                  lambda position: _binding_item(values, items[position], criteria=True))
-        result = [_binding_item(values, item) for item in items]
+        if index_metrics is None:
+            result = [_binding_item(values, item) for item in items]
+        else:
+            result = []
+            for item in items:
+                index_metrics.index_reads += 1
+                result.append(_binding_item(values, item))
         if not index_keys:
             return result
         result = _IndexedKeys.prepare(result)
@@ -1398,8 +1447,11 @@ def round_values(value, digits, error_type=ExcelError):
     return rounded if math.isfinite(rounded) else error_type("#NUM!")
 
 
-def excel_round(value, digits):
-    return round_values(_error_handler_value(force(value)), _error_handler_value(force(digits)))
+def excel_round(value, digits, *, metrics=None):
+    value, digits = _error_handler_value(force(value)), _error_handler_value(force(digits))
+    if metrics is not None:
+        metrics.rounds += 1
+    return round_values(value, digits)
 
 
 def rank_values(name, items, rank, direct, error_type=ExcelError):
@@ -1623,7 +1675,7 @@ def index_selected(matrix, start, shape, *, keep_vector=False):
     return [list(items[col:col + width]) for items in matrix[row:row + height]]
 
 
-def index(array, row, column=None, *, keep_vector=False):
+def index(array, row, column=None, *, keep_vector=False, metrics=None):
     value = force(array)
     row_number = reference_value(force(row))
     column_number = () if column is None else (reference_value(force(column)),)
@@ -1645,11 +1697,26 @@ def index(array, row, column=None, *, keep_vector=False):
     start, size, whole_axis = selection
     if worksheet:
         anchor = (value.start[0] + start[0], value.start[1] + start[1])
-        return _worksheet_reference(value.sheet, anchor, size, value.read_cell, scalar=size == (1, 1),
-                                    read_column=value.read_column, criteria_range=value.criteria_range, indexed=True)
+        scalar = size == (1, 1)
+        read, read_column = value.read_cell, value.read_column
+        if value.read_index_cell is not None:
+            if scalar:
+                read = value.read_index_cell
+            else:
+                # Count the selected cells lazily, keeping range reads outside the scalar cache.
+                read = partial(value.read_index_cell, reuse=False)
+                read_column = value.read_index_column
+        return _worksheet_reference(value.sheet, anchor, size, read, scalar=scalar,
+                                    read_column=read_column, criteria_range=value.criteria_range, indexed=True,
+                                    read_index_cell=value.read_index_cell, read_index_column=value.read_index_column)
     if isinstance(value, ColumnOverlayTable):
+        def read_named_cell(row, column):
+            if metrics is not None:
+                metrics.index_reads += 1
+            return value.cell(column, row - 1)
+
         return _worksheet_reference(None, (start[0] + 1, start[1] + 1), size,
-                                    lambda r, c: value.cell(c, r - 1), scalar=size == (1, 1), indexed=True)
+                                    read_named_cell, scalar=size == (1, 1), indexed=True)
     if isinstance(value, (LogicalReference, TableView)):
         return _worksheet_reference(None, (start[0] + 1, start[1] + 1), size,
                                     lambda r, c: matrix[r - 1][c - 1], scalar=size == (1, 1), indexed=True)
@@ -2534,7 +2601,7 @@ _SCALAR_HELPERS = {
     "reference_value", "logical_reference", "literal", "binary", "unary", "minimum", "maximum",
     "excel_sum", "pv", "excel_if", "excel_iferror", "excel_ifna", "excel_and", "excel_or",
     "logical_reference_operand", "lookup_name", "reference_argument", "aggregate_binary", "aggregate_unary",
-    "date_function", "text_function", "if_result",
+    "date_function", "text_function", "if_result", "excel_round",
 }
 
 
@@ -2544,6 +2611,10 @@ def _bound_name(values, name):
         raise KeyError(name)
     variable_id = binding["variable_id"]
     return variable_id, values[variable_id]
+
+
+def _rounding_context():
+    return repr(getcontext())
 
 
 def _precedents(expression):
@@ -2560,7 +2631,10 @@ def _precedents(expression):
                 or func.value.id != "runtime" or func.attr not in _SCALAR_HELPERS):
             return None
         for keyword in node.keywords:
-            if (keyword.arg == "hits" and func.attr in {"excel_if", "excel_iferror", "excel_ifna"}
+            if (keyword.arg == "metrics" and func.attr == "excel_round"
+                    and ast.unparse(keyword.value) == "values.get('__operator_counts__')"):
+                covered.update((keyword.value, keyword.value.func.value))
+            elif (keyword.arg == "hits" and func.attr in {"excel_if", "excel_iferror", "excel_ifna"}
                     and ast.unparse(keyword.value) == "values.get('__branches__')"):
                 covered.update((keyword.value, keyword.value.func.value))
             elif (keyword.arg == "epoch" and func.attr in {"binary", "aggregate_binary", "date_function"}
@@ -2571,6 +2645,8 @@ def _precedents(expression):
                     and ast.unparse(keyword.value) == "values.get('__text_compatibility_version__', 1)"):
                 covered.update((keyword.value, keyword.value.func.value))
                 reads.append("values.get('__text_compatibility_version__', 1)")
+        if func.attr == "excel_round":
+            reads.append("runtime._rounding_context()")
         if func.attr == "lookup_name":
             if (len(node.args) != 2 or node.keywords
                     or not isinstance(node.args[0], ast.Name) or node.args[0].id != "values"
@@ -2639,21 +2715,63 @@ def _bind_family(body):
     return partial(formula, shifts), partial(read, shifts) if read else None
 
 
-def family_bindings(formula, read=None, axis=None, identity=None):
+class FormulaReuse:
+    """Retain successful scalar results within one worker's batch budget."""
+
+    def __init__(self, max_bytes):
+        self.entries = OrderedDict()
+        self.max_bytes = max_bytes
+        self.bytes = self.peak_bytes = 0
+        self.rounds = self.index_reads = self.lookup_reuses = self.interval_updates = 0
+
+    def get(self, key):
+        entry = self.entries.get(key)
+        if entry is not None:
+            self.entries.move_to_end(key)
+            return entry[0]
+        return None
+
+    def __setitem__(self, key, result):
+        # Charge shared scalars too, plus both entry tuples and dictionary storage.
+        def size(value):
+            own = sys.getsizeof(value)
+            if isinstance(value, tuple):
+                return own + sum(size(item) for item in value)
+            if isinstance(value, dict):
+                return own + sum(size(k) + size(v) for k, v in value.items())
+            return own
+
+        charge = 256 + size(key) + size(result)
+        if charge > self.max_bytes:
+            return
+        while self.bytes + charge > self.max_bytes:
+            _, (_, removed) = self.entries.popitem(last=False)
+            self.bytes -= removed
+        self.entries[key] = result, charge
+        self.bytes += charge
+        self.peak_bytes = max(self.peak_bytes, self.bytes)
+
+
+def family_bindings(formula, read=None, axis=None, identity=None, family=None, rounding=False):
     """Bind a generated family's positional indices without evaluating any Excel operands."""
     def bind(*shifts):
         bound = partial(formula, shifts)
         if read is None:
             return bound
-        return _share_formula(bound, partial(read, shifts), axis, (identity, shifts))
+        return _share_formula(bound, partial(read, shifts), axis, (identity, shifts), family, rounding)
     return bind
 
 
-def _share_formula(formula, read, axis, identity=None):
+def _share_formula(formula, read, axis, identity=None, family=None, rounding=False):
     def evaluate(values, refs, *indices):
         if "__reuse__" not in values:
             return formula(values, refs, *indices)
         cache, counts = values["__reuse__"]
+        proof = values.get("__reuse_groups__")
+        bounded = isinstance(cache, FormulaReuse)
+        if (axis in {"PS", "PST", "review"} or proof is not None and family not in proof
+                or rounding and not bounded):
+            return formula(values, refs, *indices)
         try:
             operands = read(values, refs, *indices)
         except (IndexError, KeyError, TypeError):
@@ -2669,11 +2787,19 @@ def _share_formula(formula, read, axis, identity=None):
                 typed.append((type(item), item))
             else:
                 return formula(values, refs, *indices)
-        slot = (identity or formula, tuple(refs), indices)
-        previous = cache.get(slot)
         hits = values.get("__branches__")
-        if previous is not None and previous[0] == typed:
-            _, result, branches = previous
+        slot = (identity or formula, tuple(refs), indices)
+        key = (*slot, tuple(typed), proof[family] if proof is not None else None, hits is not None) if bounded else slot
+        previous = cache.get(key)
+        context = getcontext() if rounding else None
+        if previous is not None and (bounded or previous[0] == typed):
+            if bounded:
+                result, branches, flags = previous
+                if context is not None:
+                    for signal in flags:
+                        context.flags[signal] = True
+            else:
+                _, result, branches = previous
             counts[axis] = counts.get(axis, 0) + 1
         else:
             branches = {}
@@ -2685,7 +2811,11 @@ def _share_formula(formula, read, axis, identity=None):
                 if hits is not None:
                     values["__branches__"] = hits
             if type(result) in (int, float, str, bool, type(None)):
-                cache[slot] = (typed, result, branches)
+                if bounded:
+                    flags = tuple(signal for signal, raised in context.flags.items() if raised) if context else ()
+                    cache[key] = result, branches, flags
+                else:
+                    cache[key] = typed, result, branches
         if hits is not None:
             for site, bits in branches.items():
                 hits[site] = hits.get(site, 0) | bits
@@ -2693,22 +2823,26 @@ def _share_formula(formula, read, axis, identity=None):
     return evaluate
 
 
-def checked_families(source, axes):
+def checked_families(source, axes, *, bounded=False):
     """Reuse code for the exact generated format. Leave other modules to normal execution."""
     definitions, _, mapping = source.decode("utf-8").replace("\r\n", "\n").partition("\n\nFAMILY_FUNCTIONS = {\n")
     header, *chunks = definitions.split("\n\ndef ")
     if header != "import modular_runtime as runtime" or not chunks:
         return None
     families = {}
+    result = r"(?:reference_value|formula_result|fit_array)" if bounded else "reference_value"
     for chunk in chunks:
         name, _, body = chunk.rstrip("\n").partition("(")
         if (not name.isidentifier() or name in families or
-                not re.fullmatch(r"values, refs(?:, i0(?:, i1)?)?\):\n    return runtime\.reference_value\(.+\)", body)):
+                not re.fullmatch(fr"values, refs(?:, i0(?:, i1)?)?\):\n    return runtime\.{result}\(.+\)(?:\[0\]\[0\])?",
+                                 body)):
             return None
         formula, read = _bind_family(body)
-        axis = "exact" if axes is None else axes.get(re.sub(r"_variant_\d+$", "", name))
+        family = re.sub(r"_variant_\d+$", "", name)
+        axis = "exact" if axes is None else axes.get(family)
         if read and axis:
-            formula = _share_formula(formula, read, axis)
+            formula = _share_formula(formula, read, axis, family=family,
+                                     rounding="_rounding_context" in read.func.__code__.co_names)
         families[name] = formula
     if mapping != "".join(f"    {name!r}: {name},\n" for name in families) + "}\n":
         return None

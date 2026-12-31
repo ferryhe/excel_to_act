@@ -26,7 +26,7 @@ from excel_to_act.steps.step3.exact_cases import (
 )
 from excel_to_act.steps.step4 import modular_runtime
 from excel_to_act.steps.step4.execution_plan import (
-    CONSTRAINTS_VERSION, constraint_json, execution_plan, formal_execution_constraints,
+    CONSTRAINTS_VERSION, constraint_digest, constraint_json, execution_plan, formal_execution_constraints,
 )
 from excel_to_act.steps.step4.modular_compiler import (
     SourceCell,
@@ -2038,14 +2038,14 @@ def _checked_code(path, digest):
     return compile(_checked_source(path, digest), str(path), "exec", dont_inherit=True)
 
 @lru_cache(maxsize=20)
-def _checked_families(path, digest):
+def _checked_families(path, digest, bounded=False):
     if OPTIMIZATION["compact_formula_families"]:
         namespace = {"__name__": path.stem, "__file__": str(path)}
         exec(_checked_code(path, digest), namespace)
         return namespace["FAMILY_FUNCTIONS"]
-    return runtime.checked_families(_checked_source(path, digest), OPTIMIZATION["reuse_axes"])
+    return runtime.checked_families(_checked_source(path, digest), OPTIMIZATION["reuse_axes"], bounded=bounded)
 
-def _batch_module(base, files, name, modules):
+def _batch_module(base, files, name, modules, *, bounded=False):
     name = OPTIMIZATION["module_aliases"].get(name, name)
     filename = name + ".py"
     digest = files[filename]
@@ -2053,7 +2053,10 @@ def _batch_module(base, files, name, modules):
         namespace = {"__name__": name, "__file__": str(base / filename)}
         families = None
         if OPTIMIZATION["reuse_shared_formulas"] and name.startswith("formula_families"):
-            families = _checked_families(base / filename, digest)
+            if bounded and not OPTIMIZATION["compact_formula_families"]:
+                families = _checked_families(base / filename, digest, True)
+            else:
+                families = _checked_families(base / filename, digest)
         if families is None:
             exec(_checked_code(base / filename, digest), namespace)
         else:
@@ -2062,7 +2065,7 @@ def _batch_module(base, files, name, modules):
     return modules[digest]
 
 def _run_model(base, layout, layout_bytes, inputs, external_data, rates=None,
-               assets=None, modules=None, include_cells=True, checked=None, reuse=None__HYBRID_PARAM__):
+               assets=None, modules=None, include_cells=True, checked=None, reuse=None, index_reuse=None__HYBRID_PARAM__):
     rate_digest = None
     if checked is not None:
         overrides, external_values, input_digest, dependency_digest, contract = checked
@@ -2092,14 +2095,23 @@ def _run_model(base, layout, layout_bytes, inputs, external_data, rates=None,
 __HYBRID_BIND__    selected = contract.get("selected_variant") if contract is not None else None
     if "branch_catalog" in layout:
         values["__branches__"] = {}
+    bounded = index_reuse is not None and index_reuse[0].max_bytes > 0
+    if index_reuse is not None:
+        replaced = set()
+        values["__index_reuse__"] = (*index_reuse, overrides or {}, replaced)
+        values["__operator_counts__"] = index_reuse[0]
     if reuse is not None:
         values["__reuse__"] = reuse
+        proof_groups = OPTIMIZATION["reuse_groups"]
+        if proof_groups is not None and isinstance(reuse[0], runtime.FormulaReuse):
+            values["__reuse_groups__"] = proof_groups.get(selected["variant_id"] if selected else "", {})
     if selected is None:
         if modules is None:
             from pricing import run_pricing
             from formula_families import FAMILY_FUNCTIONS
         else:
-            FAMILY_FUNCTIONS = _batch_module(base, assets[0], "formula_families", modules)["FAMILY_FUNCTIONS"]
+            FAMILY_FUNCTIONS = _batch_module(
+                base, assets[0], "formula_families", modules, bounded=bounded)["FAMILY_FUNCTIONS"]
             run_pricing = _batch_module(base, assets[0], "pricing", modules)["run_pricing"]
         values = run_pricing(values, FAMILY_FUNCTIONS)
     else:
@@ -2129,6 +2141,11 @@ __HYBRID_BIND__    selected = contract.get("selected_variant") if contract is no
                     or values["__source_values__"][address] != binding["value"]):
                 raise runtime.CalculationBlocked("selected formula variant fixed source literal differs")
             _assign(values, binding["variable_id"], binding["indices"], binding["value"])
+        if index_reuse is not None:
+            for field in ("fixed_raw_bindings", "formula_cells"):
+                replaced.update(item["variable_id"] for item in metadata.get(field, ()))
+            replaced.update(metadata["extra_variable_shapes"])
+            replaced.update(metadata.get("resized_derived_shapes", {}))
         values["__names__"] = metadata["named_bindings"]
         values["__worksheet_bindings__"] = metadata.get("worksheet_bindings", {})
         if "criteria_epoch" in metadata:
@@ -2142,7 +2159,8 @@ __HYBRID_BIND__    selected = contract.get("selected_variant") if contract is no
             variant_pricing = importlib.import_module(f"pricing_{variant_id}").run_pricing
         else:
             files = assets[0]
-            variant_families = _batch_module(base, files, f"formula_families_{variant_id}", modules)["FAMILY_FUNCTIONS"]
+            variant_families = _batch_module(
+                base, files, f"formula_families_{variant_id}", modules, bounded=bounded)["FAMILY_FUNCTIONS"]
             variant_pricing = _batch_module(base, files, f"pricing_{variant_id}", modules)["run_pricing"]
         values = variant_pricing(values, variant_families)
         layout = {**layout, "formula_cells": metadata["formula_cells"],
@@ -2211,23 +2229,40 @@ def _worker_layout(path, digest):
     return json.loads(_checked_source(path, digest))
 
 def _batch_chunk(jobs, assets, include_cells, layout=None):
+    return _batch_chunk_with_stats(jobs, assets, include_cells, None, layout)[:3]
+
+def _batch_chunk_with_stats(jobs, assets, include_cells, cache_bytes, layout=None):
     import os
     base = Path(__file__).resolve().parent
     if layout is None:
         layout = _worker_layout(base / "input_layout.json", assets[0]["input_layout.json"])
     modules = {} if OPTIMIZATION["deduplicate_modules"] or OPTIMIZATION["reuse_shared_formulas"] else None
     counts = {}
-    reuse = ({}, counts) if OPTIMIZATION["reuse_shared_formulas"] else None
+    cache = {} if cache_bytes is None else runtime.FormulaReuse(cache_bytes)
+    reuse = (cache, counts) if cache_bytes != 0 and OPTIMIZATION["reuse_shared_formulas"] else None
+    index_reuse = None
+    if cache_bytes is not None:
+        written = {row["variable_id"] for name in ("formula_cells", "external_bindings", "metadata_seed_bindings")
+                   for row in layout.get(name, ())}
+        raw_slots = {(row["variable_id"], tuple(row["indices"])): row["address"]
+                     for row in layout["raw_bindings"] if row["variable_id"] not in written}
+        version = (layout["source_sha256"], assets[0]["source_values.json"])
+        index_reuse = (cache, version, assets[1], raw_slots)
     rows = [_run_model(base, layout, None, None, None, assets=assets, modules=modules,
-                       include_cells=include_cells, checked=job, reuse=reuse) for job in jobs]
-    return rows, os.getpid(), counts
+                       include_cells=include_cells, checked=job, reuse=reuse, index_reuse=index_reuse)
+            for job in jobs]
+    operators = ({key: getattr(cache, key) for key in ("rounds", "index_reads", "lookup_reuses", "interval_updates")}
+                 if index_reuse is not None else {})
+    return rows, os.getpid(), counts, getattr(cache, "peak_bytes", 0), operators
 
-def run_batch(requests, *, include_cells=True, workers=1, stats=None):
-    """Run named, independent variable requests in their supplied order."""
+def run_batch(requests, *, include_cells=True, workers=1, stats=None, cache_bytes=None):
+    """Run independent requests in order. Pass a byte budget to retain nonadjacent formula results."""
     if type(workers) is not int or workers < 1:
         raise runtime.CalculationBlocked("batch workers must be a positive integer")
     if stats is not None and not isinstance(stats, dict):
         raise runtime.CalculationBlocked("batch stats must be a dictionary")
+    if cache_bytes is not None and (type(cache_bytes) is not int or cache_bytes < 0):
+        raise runtime.CalculationBlocked("batch formula cache bytes must be a nonnegative integer")
     if type(include_cells) is not bool or not isinstance(requests, list):
         raise runtime.CalculationBlocked("batch requires a list of requests and a boolean include_cells")
     ids = set()
@@ -2257,27 +2292,34 @@ def run_batch(requests, *, include_cells=True, workers=1, stats=None):
         order.append((request["case_id"], seen[key], duplicate))
     workers = min(workers, len(jobs), 61)
     chunks = []
+    if cache_bytes is not None:
+        cache_bytes //= max(workers, 1)
     if workers == 1:
-        chunks = [_batch_chunk(jobs, assets, include_cells, layout)]
+        chunks = [_batch_chunk_with_stats(jobs, assets, include_cells, cache_bytes, layout)]
     elif workers > 1:
         from concurrent.futures.process import BrokenProcessPool
         pool = _worker_pool(workers)
         try:
             parts = [jobs[i * len(jobs) // workers:(i + 1) * len(jobs) // workers] for i in range(workers)]
-            futures = [pool.submit(_batch_chunk, part, assets, include_cells) for part in parts]
+            futures = [pool.submit(_batch_chunk_with_stats, part, assets, include_cells, cache_bytes) for part in parts]
             chunks = [future.result() for future in futures]
         except BrokenProcessPool:
             _worker_pool.cache_clear()
             raise
-    rows = [row for chunk, _, _ in chunks for row in chunk]
+    rows = [row for chunk, _, _, _, _ in chunks for row in chunk]
     if stats is not None:
-        pids = sorted({pid for _, pid, _ in chunks})
-        counts = {}
-        for _, _, hits in chunks:
+        pids = sorted({pid for _, pid, _, _, _ in chunks})
+        counts, operators = {}, {}
+        for _, _, hits, _, measured in chunks:
             for axis, count in hits.items():
                 counts[axis] = counts.get(axis, 0) + count
+            for key, count in measured.items():
+                operators[key] = operators.get(key, 0) + count
         stats.update(worker_pids=pids, workers_used=len(pids), request_reuses=len(order) - len(jobs),
-                     formula_reuses=sum(counts.values()), formula_reuses_by_axes=counts)
+                     formula_reuses=sum(counts.values()), formula_reuses_by_axes=counts,
+                     formula_cache_peak_bytes=sum(peak for _, _, _, peak, _ in chunks))
+        for key in ("rounds", "index_reads", "lookup_reuses", "interval_updates"):
+            stats[key] = operators.get(key, 0) if cache_bytes is not None else None
     results = []
     for case_id, index, duplicate in order:
         row = deepcopy(rows[index]) if duplicate else rows[index]
@@ -2313,6 +2355,7 @@ if __name__ == "__main__":
                 "reuse_shared_formulas", "reuse_identical_requests",
                 "compact_formula_families", "share_identical_modules")}
     enabled["reuse_axes"] = (optimization or {}).get("reuse_axes")
+    enabled["reuse_groups"] = (optimization or {}).get("reuse_groups")
     enabled["module_aliases"] = (module_aliases or {}) if enabled["share_identical_modules"] else {}
     return (template.replace("__SCENARIO_IDS__", repr(scenario_ids))
             .replace("__HYBRID_PARAM__", ", hybrid=None" if hybrid else "")
@@ -2375,7 +2418,8 @@ def _compact_family_source(functions: dict[str, str], optimization: dict) -> tup
                 reader = modular_runtime._family_reader(body, f"_read{number}")
                 if reader:
                     definitions.append(reader)
-                    arguments += f", _read{number}, {axis!r}, {_canonical_hash(key)!r}"
+                    rounding = "runtime._rounding_context()" in reader
+                    arguments += f", _read{number}, {axis!r}, {_canonical_hash(key)!r}, {family!r}, {rounding!r}"
             definitions.append(f"{function} = runtime.family_bindings({arguments})")
         bindings.append(f"    {name!r}: {implementations[key]}{shifts!r},")
     source = "\n\n".join(definitions) + "\n\nFAMILY_FUNCTIONS = {\n" + "\n".join(bindings) + "\n}\n"
@@ -2737,6 +2781,29 @@ def build_modular_bundle_files(
                       "\ndef run(values):\n    return run_pricing(values, FAMILY_FUNCTIONS)\n")
     optimization = _function_optimization((calculation_plan or {}).get("optimization") or {},
                                           compiled, *(variant["compiled"] for variant in variant_sources))
+    if constraints is not None:
+        proofs = {"": base_constraints, **constraints["variants"]}
+        compilations = {"": compiled, **{row["variant_id"]: row["compiled"] for row in variant_sources}}
+        reuse_groups = {}
+        for variant, proof in proofs.items():
+            eligible = set(proof["candidates"]["reuse"]["eligible"])
+            if variant:
+                # An exact-case trace alone cannot authorize reuse. Carry the closed Step 4
+                # dependencies forward only for objects also eligible in the approved base.
+                eligible.update(owner for owner in base_constraints["candidates"]["reuse"]["eligible"]
+                                if (group := proof["groups"].get(owner))
+                                and "array_binding" not in group["ordered_barriers"]
+                                and (step4 := group.get("step4"))
+                                and step4["reuse"]["status"] == "candidate"
+                                and set(group["dependencies"]) <= set(step4["dependencies"]["direct"]))
+            program = compilations[variant]
+            reuse_groups[variant] = {
+                _function_family(function): constraint_digest(proof["groups"][owner])
+                for source, names in program["source_family_variants"].items()
+                if (owner := program["source_family_owners"][source]) in eligible
+                for function in names
+            }
+        optimization = {**optimization, "reuse_groups": reuse_groups}
     modules = [("", compiled["functions"], pricing_source)]
     for variant in variant_sources:
         variant_id = variant["variant_id"]
