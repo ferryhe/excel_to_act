@@ -4,7 +4,9 @@ import math
 from time import perf_counter
 
 from excel_to_act.steps.step3.operators import SIGNED_UNARY, reference_sum, sumproduct_rectangles
-from excel_to_act.steps.step4.exact_case_schedule import range_cells, scalar_bindings, scheduled_cells
+from excel_to_act.steps.step4.exact_case_schedule import (
+    check_constrained_order, range_cells, scalar_bindings, scheduled_cells,
+)
 from excel_to_act.steps.step4.modular_compiler import _address_key
 from excel_to_act.steps.step4.modular_runtime import binary_values, excel_sum
 
@@ -127,6 +129,8 @@ def lower(plan, layout, cases, programs):
     for case in cases:
         metadata = case['metadata']
         ordered, _ = scheduled_cells(plan, metadata['formula_cells'], case['trace']['edges'], backend='CUDA')
+        if proof := case.get("execution_constraints"):
+            check_constrained_order(ordered, proof)
         if cells is not None and ordered != cells:
             raise ValueError(f'{case["id"]}: CUDA requires the same active formula coordinates in every scenario.')
         cells = ordered

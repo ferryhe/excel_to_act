@@ -9,6 +9,9 @@ from excel_to_act.schemas.step3_ontology import ModelOntology
 from excel_to_act.steps import calculation_plan, conversion_workflow as workflow
 from excel_to_act.steps.step3.exact_cases import verify_case_semantic_pair
 from excel_to_act.steps.step3.execution_design import execution_context, validate_execution_plan
+from excel_to_act.steps.step4.execution_plan import (
+    CONSTRAINTS_VERSION, OPERATOR_SEMANTICS_VERSION, bound_operations, constraint_digest,
+)
 from excel_to_act.steps.step4.modular_bundle import _canonical_hash, _formula_cell_bindings, _source_index, _target_bindings
 from excel_to_act.steps.step5 import workflow as comparison
 
@@ -61,6 +64,56 @@ def _calculation_steps(bundle, files, variant, case_id):
     if not isinstance(steps, list):
         raise ValueError(f'{case_id}: invalid calculation schedule.')
     return steps
+
+
+def _execution_constraints(model, bundle, files, cases, programs, layout):
+    info = model.get("execution_constraints")
+    if info is None:
+        return  # Approved bundles produced before the constraints report used the existing case receipts.
+    payload = workflow.read_json(_track(files, bundle / info["file"], info["sha256"]))
+    variants = payload["variants"]
+    if (payload["schema_version"] != CONSTRAINTS_VERSION
+            or payload["base"]["operator_semantics_version"] != OPERATOR_SEMANTICS_VERSION
+            or info["binding"]["source_sha256"] != model["source_sha256"]
+            or info["binding"]["design_sha256"] != model["design_sha256"]
+            or info["binding"]["calculation_plan"] != {
+                kind: model["calculation_plan"]["artifact"][f"{kind}_sha256"]
+                for kind in calculation_plan.artifact_kinds(model["calculation_plan"])
+            }
+            or variants.keys() != {case["variant"]["variant_id"] for case in cases}):
+        raise ValueError("generated execution constraints are stale for the approved exact cases")
+    targets = [{"name": name, "variable_id": owner, "ordinal": ordinal,
+                "indices": layout.get("target_indices", {}).get(name, [])}
+               for ordinal, (name, owner) in enumerate(layout["target_bindings"].items())]
+    for case in cases:
+        variant = case["variant"]
+        proof = variants[variant["variant_id"]]
+        metadata = case["metadata"]
+        cells = metadata["formula_cells"]
+        binding = proof["binding"]
+        if (proof["schema_version"] != CONSTRAINTS_VERSION
+                or proof["operator_semantics_version"] != OPERATOR_SEMANTICS_VERSION
+                or proof["scope"] != {"kind": "exact_case", "variant_id": variant["variant_id"],
+                                      "request_sha256": case["request_sha256"]}
+                or any(binding[key] != metadata[key]
+                       for key in ("source_sha256", "trace_sha256", "driver_sha256"))
+                or binding["semantic_plan_sha256"] != metadata["plan_sha256"]
+                or binding["source_profile_sha256"] != metadata["profile_sha256"]
+                or binding["schedule_sha256"] != variant["schedule_sha256"]
+                or binding["members_sha256"] != constraint_digest(cells)
+                or binding["operations_sha256"] != constraint_digest(
+                    bound_operations(programs, (cell["address"] for cell in cells)))
+                or proof["targets"] != targets
+                or sorted(proof["candidates"]) != info["candidate_ids"]):
+            raise ValueError(f'{case["id"]}: execution constraints differ from the bound formula, order or targets.')
+        if steps := metadata.get("calculation_steps"):
+            from excel_to_act.steps.step4.exact_case_schedule import grouped_cell_order
+
+            ordered = grouped_cell_order(steps, cells)
+            if [cell["address"] for cell in ordered] != proof["schedule"]["ordered_members"]:
+                raise ValueError(f'{case["id"]}: execution constraints differ from the approved calculation order.')
+        case["execution_constraints"] = proof
+        case["execution_constraints_sha256"] = constraint_digest(proof)
 
 
 def bound_cases(root, manifest, files, backend, bind):
@@ -135,8 +188,9 @@ def bound_cases(root, manifest, files, backend, bind):
                 or any(metadata[key + '_sha256'] != source[key]['sha256']
                        for key in ('trace', 'profile', 'plan'))):
             raise ValueError(f'{case_id}: generated formula coordinate evidence changed.')
-        steps = _calculation_steps(bundle, model['bundle']['files'], variant, case_id) if backend == 'Rust' else None
-        if backend == 'Rust' and 'calculation_steps' in metadata:
+        needs_schedule = backend == 'Rust' or 'execution_constraints' in model
+        steps = _calculation_steps(bundle, model['bundle']['files'], variant, case_id) if needs_schedule else None
+        if needs_schedule and 'calculation_steps' in metadata:
             raise ValueError(f'{case_id}: unexpected inline calculation schedule.')
         if steps is not None:
             if metadata['driver_sha256'] != variant['driver_sha256']:
@@ -163,6 +217,7 @@ def bound_cases(root, manifest, files, backend, bind):
                 raise ValueError(f'{item["variable_id"]} at {item["address"]}: {reason}')
             active.add(item['address'])
     programs = bind(ontology, base, semantic['sha256'], observed_formulas=active)
+    _execution_constraints(model, bundle, files, cases, programs, layout)
     return plan, layout, cases, programs, model, bundle, targets
 
 

@@ -2,11 +2,221 @@
 
 import ast
 from collections import defaultdict
+from hashlib import sha256
+import json
 
 from openpyxl.utils.cell import get_column_letter
 
+from excel_to_act.references import static_range
+from excel_to_act.steps.calculation_scope import VERSION as SCOPE_EVIDENCE_VERSION
+from excel_to_act.steps.step3.calculation import CalculationBlocked, ExcelError, OPERATOR_SEMANTICS_VERSION
 from excel_to_act.steps.step3.operators import ARRAY_AGGREGATES
 from excel_to_act.steps.step4.modular_runtime import CONDITIONAL_AGGREGATES, criteria_range_operand
+
+
+CONSTRAINTS_VERSION = "step5.execution_constraints.v1"
+
+
+def constraint_json(value):
+    return json.dumps(value, allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def constraint_digest(value):
+    return sha256(constraint_json(value).encode()).hexdigest()
+
+
+def operation_facts(tree):
+    """Record both conditional arms, physical reads, and the operations that constrain order."""
+    reads, barriers = [], set()
+
+    def visit(node, guard=()):
+        kind, *args = node
+        if kind in {"reference", "columns"}:
+            address = args[0].address.casefold()
+            reads.append({"address": address, "guard": guard})
+            return kind, address
+        if kind == "range":
+            barriers.add("dynamic_read")
+            return kind, *(visit(child, guard) for child in args)
+        if kind == "name":
+            return kind, args[0].casefold()
+        if kind == "literal" and isinstance(args[0], ExcelError):
+            barriers.add("possible_error")
+            return "error", args[0].code
+        if kind in {"unary", "binary"}:
+            if args[0] in {"/", "^"}:
+                barriers.add("possible_error")
+            return kind, args[0], *(visit(child, guard) for child in args[1:])
+        if kind == "array":
+            return kind, tuple(tuple(visit(child, guard) for child in row) for row in args[0])
+        if kind != "call":
+            return node
+        op, children = args[:2]
+        op = op.upper().removeprefix("_XLFN.")
+        if op in {"IF", "IFERROR", "IFNA"}:
+            barriers.add("short_circuit")
+            paths = ("condition", "true", "false") if op == "IF" else ("value", "on_error")
+            return kind, op, tuple(visit(child, (*guard, f"{op}.{paths[index]}"))
+                                   for index, child in enumerate(children))
+        if op in {"INDEX", "INDIRECT", "OFFSET", "LOOKUP", "MATCH", "VLOOKUP", "HLOOKUP", "XLOOKUP"}:
+            barriers.add("dynamic_read")
+        if op.startswith(("SUM", "COUNT", "AVERAGE")):
+            barriers.add("aggregation_order")
+        if op in {"MOD", "ROUND"}:
+            barriers.add("possible_error")
+        return kind, op, tuple(visit(child, guard) for child in children)
+
+    operation = visit(tree)
+    return {"operation_sha256": constraint_digest(operation),
+            "reads": [{"address": read["address"], "guard": list(read["guard"])} for read in reads],
+            "ordered_barriers": sorted(barriers)}
+
+
+def execution_constraints(scope, binding, groups, targets, schedule, candidates):
+    """Keep potential strategies versioned and separate from the selected execution."""
+    return {"schema_version": CONSTRAINTS_VERSION, "operator_semantics_version": OPERATOR_SEMANTICS_VERSION,
+            "scope": scope, "binding": binding, "groups": groups, "targets": targets,
+            "schedule": schedule, "candidates": candidates}
+
+
+def bound_operations(programs, addresses):
+    return {address: operation_facts(programs[address]) for address in sorted(addresses)}
+
+
+def _contains(outer, inner):
+    return (outer is not None and inner is not None and outer.sheet.casefold() == inner.sheet.casefold()
+            and outer.min_row <= inner.min_row <= inner.max_row <= outer.max_row
+            and outer.min_col <= inner.min_col <= inner.max_col <= outer.max_col)
+
+
+def formal_execution_constraints(scope, binding, calculation, compiled, cells, targets):
+    """Project Step 4 evidence only onto matching cells and logical bindings in this variant."""
+    from excel_to_act.steps.step4.exact_case_schedule import grouped_cell_order
+    from excel_to_act.steps.step4.modular_compiler import _RectangleBinding
+
+    members = compiled["formula_members"]
+    ordinary = [cell for cell in cells if cell["role"] == "ordinary_formula"]
+    grouped_steps = compiled["calculation_steps"]
+    steps = compiled.get("rendered_hybrid_steps", grouped_steps)
+    python_order = compiled.get("python_group_order", {})
+    ordered = grouped_cell_order(steps, ordinary, python_order=python_order)
+    programs = {address: member["formula"] for address, member in members.items()}
+    operations = bound_operations(programs, members)
+    groups = {}
+    for cell in ordered:
+        address, owner = cell["address"], cell["variable_id"]
+        member = members[address]
+        group = groups.setdefault(owner, {"members": [], "dependencies": set(), "ordered_barriers": set()})
+        bound_refs = {}
+        for ref, refs in member["reference_bindings"].items():
+            if isinstance(refs, _RectangleBinding):
+                points = (refs.first,)
+                geometry = [refs.logical_shape, refs.dimensions]
+            else:
+                points = tuple(point for row in refs for point in row)
+                geometry = list(ref.shape)
+            group["dependencies"].update(point.variable_id for point in points
+                                         if point.role not in {"source_literal", "adapter_metadata"})
+            bound_refs[ref.address.casefold()] = [geometry, [
+                [point.variable_id, list(point.indices), point.role, point.source_address] for point in points]]
+        group["dependencies"].update(_variables(member["named_bindings"]))
+        facts = operations[address]
+        group["members"].append({**cell, **facts, "family": member["source_family_id"],
+                                 "reference_bindings": bound_refs, "named_bindings": member["named_bindings"]})
+        group["ordered_barriers"].update(facts["ordered_barriers"])
+    for cell in cells:
+        if cell["role"] == "array_follower":
+            group = groups[cell["variable_id"]]
+            group["members"].append(cell)
+            group["ordered_barriers"].add("array_binding")
+
+    classification = calculation.get("objects", {})
+    scope_evidence = calculation.get("scope_evidence") or {}
+    inputs = scope_evidence.get("inputs", {})
+    if (scope_evidence.get("basis") == "approved_static_programs"
+            and calculation.get("summary", {}).get("operator_semantics_version") != OPERATOR_SEMANTICS_VERSION):
+        raise CalculationBlocked("Step 4 execution evidence uses stale operator semantics")
+    reuse, rejected = [], {}
+    for owner, group in groups.items():
+        actual = group["dependencies"]
+        group.update(dependencies=sorted(actual), ordered_barriers=sorted(group["ordered_barriers"]))
+        evidence = classification.get(owner, {}).get("scope_evidence") or {}
+        locations = tuple(static_range(address, "") for address in evidence.get("sources", ()))
+        if (evidence.get("schema_version") != SCOPE_EVIDENCE_VERSION
+                or not all(any(_contains(region, static_range(cell["address"], "")) for region in locations)
+                           for cell in group["members"])):
+            rejected[owner] = ["no Step 4 evidence for the bound source extent and object"]
+            continue
+        dependency = evidence["dependencies"]
+        known = classification.keys() | inputs.keys()
+        unlisted = actual - set(dependency["direct"])
+        if unlisted & known and evidence["reuse"]["status"] == "candidate" and scope["kind"] != "exact_case":
+            raise CalculationBlocked(f"{owner}: Step 4 dependencies conflict with current formula bindings")
+        group["step4"] = {key: value for key, value in evidence.items()
+                          if key in {"dependencies", "geometry", "schedule", "variation", "reuse", "retention"}}
+        if "array_binding" in group["ordered_barriers"]:
+            rejected[owner] = ["array binding retained"]
+        elif evidence["reuse"]["status"] != "candidate":
+            rejected[owner] = evidence["reuse"]["reasons"]
+        elif unlisted or scope["kind"] == "exact_case":
+            rejected[owner] = ["bound reads are outside the Step 4 proof for this request"]
+        else:
+            reuse.append(owner)
+
+    output_bounds = scope_evidence.get("outputs", {})
+    output_rows, bounded, denied = [], [], {}
+    for ordinal, (name, (owner, indices)) in enumerate(targets.items()):
+        output = {"name": name, "variable_id": owner, "indices": list(indices), "ordinal": ordinal}
+        record = next((row for row in output_bounds.values() if owner in row["refs"] and any(
+            _contains(static_range(start, ""), static_range(cell["address"], ""))
+            for cell in groups.get(owner, {}).get("members", ()) if cell["indices"] == list(indices)
+            for start in row["start_cells"])), None)
+        candidate = record["target_only"] if record else {}
+        used_groups = {owner}
+        if record:
+            used_groups.update(classification.keys() & set(record["upstream_objects"]))
+        proved_groups = all("step4" in groups.get(key, {}) for key in used_groups)
+        if candidate.get("status") == "candidate" and proved_groups and scope["kind"] != "exact_case":
+            output["target_only"] = candidate
+            bounded.append(name)
+        else:
+            denied[name] = candidate.get("reasons") or ["no bound termination proof for this output"]
+        output_rows.append(output)
+
+    loop_fields = ("loop_axis", "loop_dimension", "loop_start", "loop_stop")
+    schedule = {"ordered_members": [cell["address"] for cell in ordered],
+                "loop_steps": [{field: step[field] for field in loop_fields}
+                               for step in steps if step["loop_axis"] is not None],
+                "array_followers": [cell for cell in cells if cell["role"] == "array_follower"],
+                "request_position": "retain original request and output order",
+                "shard_boundaries": "existing runtime boundaries",
+                "buffers": "request-local calculation values"}
+    if "rendered_hybrid_steps" in compiled:
+        schedule["grouped_ordered_members"] = [
+            cell["address"] for cell in grouped_cell_order(grouped_steps, ordinary, python_order=python_order)]
+        segments, start = [], 0
+        for step in steps:
+            stop = start + sum(len(calls) for node in step["nodes"] for _, calls in node["families"])
+            segment = {"start": start, "stop": stop, "pass_id": step["pass_id"], "device": "cpu"}
+            if step["loop_axis"] is not None:
+                segment["loop"] = {field: step[field] for field in loop_fields}
+            if "hybrid_group" in step:
+                segment.update(device="cuda", hybrid_group=step["hybrid_group"], fallback="cpu")
+            segments.append(segment)
+            start = stop
+        schedule["segments"] = segments
+    candidates = {
+        "reuse": {"eligible": sorted(reuse), "rejections": rejected,
+                  "requires": ["same bound sources and values", "same guards and observations",
+                               "same verified axis and period coordinates"]},
+        "terminate": {"eligible": bounded, "rejections": denied,
+                      "requires": ["same verified target-only observation and original reduction order"]},
+        "reorder": {"eligible": [], "rejections": ["preserve reviewed dependency and observation order"],
+                    "requires": ["independent paths and observation order"]},
+    }
+    sealed = {**binding, "members_sha256": constraint_digest(cells),
+              "operations_sha256": constraint_digest(operations)}
+    return execution_constraints(scope, sealed, groups, output_rows, schedule, candidates)
 
 
 def _predicate(node):
