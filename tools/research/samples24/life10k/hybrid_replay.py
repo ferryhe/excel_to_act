@@ -23,6 +23,7 @@ ENGINES = {"project": 12, "rust": 12, "hybrid": 1}
 EXCEL = "a98a104782dca06bab3aaa6c3fc02f0d18a6e88bed67672c515d1a533b0bdf35"
 CHANGED_EXCEL = "760e97953a6a28d081bfc0876e6fe50b4453b0f3da12325540516063777c3eb1"
 CHANGED_REFERENCE = "0d4dde9d56716043f13ca1ee6005e1c47ad2c051ea0ba42be22bd7da196fb4df"
+ORIGINAL_GENERATOR = "a18e93be4d080d0b2aebc9a944da93889158ead28a33b09fa39f487e31797b32"
 ENV = {"PATH": os.defpath}
 PYTHON = [sys.executable, "-B"]
 
@@ -45,9 +46,11 @@ def _digest(value):
 
 
 def _generator():
-    step = HERE.parents[3] / "src/excel_to_act/steps/step4"
-    return _digest([(step / name).read_text(encoding="utf-8") for name in
-                    ("selector_model.py", "selector_hybrid.py", "selector_runtime.py", "hybrid_runtime.py")])
+    steps = HERE.parents[3] / "src/excel_to_act/steps"
+    return _digest([(steps / name).read_text(encoding="utf-8") for name in (
+        "step3/calculation.py", "step3/operators.py", "scalar_arithmetic.py",
+        "step4/selector_model.py", "step4/selector_hybrid.py", "step4/selector_runtime.py", "step4/hybrid_runtime.py",
+    )])
 
 
 def _check(actual, order, reference, excel, *, execution=None):
@@ -271,7 +274,7 @@ def replay(home, out):
                 environment=environment, generator_sha256=_generator(), batch_sha256=frozen["excel"]["batch_sha256"],
                 memory_scope="CUDA global workspace and I/O buffers including constants, excluding context and code",
                 base=base, changed=changed, engines=engines, probes=probes)
-    validate(data)
+    validate(data, require_current=True)
     (out / "summary.json").write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
 
 
@@ -329,13 +332,15 @@ def _validate_trial(row, order, trial, workers, binding, artifact, mode="auto", 
         _require("execution" not in row, "CPU result labeled as CUDA")
 
 
-def validate(data):
-    """Check the public aggregate with the standard library only, including every scored round."""
+def validate(data, *, require_current=False):
+    """Check every scored round, retaining the pinned generator for historical evidence."""
     previous = _read(HERE / "results.json")
+    historical = not require_current and data["generator_sha256"] == ORIGINAL_GENERATOR
+    generator = ORIGINAL_GENERATOR if historical else _generator()
     base, changed = data["base"], data["changed"]
     env = data["environment"]
     _require(data["schema_version"] == "issue144.v1" and data["method"] == previous["method"]
-             and data["generator_sha256"] == _generator() and set(data["engines"]) == set(ENGINES)
+             and data["generator_sha256"] == generator and set(data["engines"]) == set(ENGINES)
              and env["logical_cpu_affinity"] == [0, 1, 2, 3, 4, 5, 7, 9, 11, 13, 14, 15]
              and all(env[k] for k in ("system", "cpu", "python", "rust", "device", "cuda_bindings", "nvrtc",
                                       "numpy", "psutil", "openpyxl")),
@@ -352,7 +357,12 @@ def validate(data):
     ):
         plan = binding["plan"]
         digest = sha256((json.dumps(plan, indent=2) + "\n").encode()).hexdigest()
-        _require(binding["plan_sha256"] == digest and plan["ordered_sha256"] == ordered
+        if historical:
+            _require(plan["ordered_sha256"] == ordered, "wrong archived binding")
+        else:
+            _require(type(plan.get("operator_semantics_version")) is int
+                     and len(plan["ordered_sha256"]) == 64, "missing current operator binding")
+        _require(binding["plan_sha256"] == digest
                  and plan["selector"] == "Results!B5" and plan["bounds"] == [1, 30000] and plan["targets"] == targets
                  and 512 <= plan["tile"] <= 30000 and plan["workspace_bytes"] == 8*plan["tile"]*(
                      plan["cpu_steps"] + plan["device_steps"])

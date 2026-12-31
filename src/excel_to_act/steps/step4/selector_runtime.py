@@ -18,6 +18,9 @@ class SelectorModel:
         raw = (base / "plan.json").read_bytes()
         self.digest = sha256(raw).hexdigest()
         self.plan = json.loads(raw)
+        version = self.plan.get("operator_semantics_version")
+        if version is None or version != getattr(model, "OPERATOR_SEMANTICS_VERSION", None):
+            raise ValueError("selector plan uses a different operator semantics version; regenerate the package")
         for name, digest in self.plan["files"].items():
             if sha256((base / name).read_bytes()).hexdigest() != digest:
                 raise ValueError(f"{name} differs from the selector plan")
@@ -86,7 +89,14 @@ class SelectorModel:
             packed = self.constants[:]
             packed.append(len(part))
             for n in part:
-                row, inputs = model.route(n)
+                try:
+                    row, inputs = model.route(n)
+                except (ArithmeticError, ValueError):
+                    # An earlier row or a device output can precede this host error.
+                    for selector in part[:len(rows) - start + 1]:
+                        if not all(map(math.isfinite, model.calculate(selector))):
+                            raise ValueError("non-finite output")
+                    raise
                 rows.append(row)
                 packed.extend(inputs)
             packed.extend([0.] * ((capacity - len(part)) * self.plan["inputs"]))
@@ -100,6 +110,11 @@ class SelectorModel:
             for i, row in enumerate(rows[start:]):
                 offset = i * width
                 if result[offset + width - 1]:
+                    # Replay only the rejected lane to locate the first active error.
+                    try:
+                        model.calculate(part[i])
+                    except (ArithmeticError, ValueError) as exc:
+                        raise ValueError(f"CUDA selector calculation failed: {exc}") from exc
                     raise ValueError("CUDA selector calculation failed")
                 for j, ordinal in enumerate(direct):
                     row[ordinal] = result[offset+j]

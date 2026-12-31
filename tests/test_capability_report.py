@@ -786,3 +786,50 @@ def test_rust_recommendation_reports_the_formal_single_cell_cse_boundary(tmp_pat
                for row in gaps)
     scalar = capability_report(path, targets=["Sheet!D3"])
     assert "rust_generic" in scalar["recommendation"]["candidates"]
+
+
+def test_selector_zero_to_zero_reports_reachable_error_and_keeps_percent_formal(tmp_path):
+    path = tmp_path / "operator-status.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet["A1"] = 1
+    sheet["B1"] = "=(A1-2)^0"
+    sheet["B2"] = "=IF(A1=2,7,(A1-2)^0)"
+    sheet["B3"] = "=A1%"
+    book.save(path)
+    book.close()
+
+    for address, status in {"B1": "unsupported", "B2": "supported", "B3": "unsupported"}.items():
+        report = capability_report(path, targets=[f"Sheet!{address}"], selector="Sheet!A1", bounds=(1, 2))
+        for backend in ("python_selector", "rust_selector"):
+            assert report["backends"][backend]["selected_targets"][status] == 1
+        if address == "B3":
+            for backend in ("python_modular", "rust_generic"):
+                assert report["backends"][backend]["selected_targets"]["supported"] == 1
+
+
+def test_power_decision_report_preserves_pure_amounts(tmp_path):
+    path = tmp_path / "power-decisions.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet["C12"], sheet["J15"] = 3, 0.4
+    sheet["J16"] = "=(C12/10)^0.5^2"
+    sheet["K16"], sheet["K17"] = 33, 44
+    sheet["L16"] = '=SUMIF(J16,">=0.3",K16)'
+    sheet["L17"] = '=SUMIF(J15,">=0.3",J16)'
+    sheet["L18"] = '=SUMIFS(K16:K17,J15:J16,">=0.3")'
+    sheet["L19"] = "=IF(OFFSET(J15,1,0)>=0.3,7,0)"
+    sheet["L20"] = "=IF(OFFSET(J15,0,0)>=0.3,7,0)"
+    book.save(path)
+    book.close()
+
+    for row in (16, 18, 19):
+        target = f"Sheet!L{row}"
+        report = capability_report(path, targets=[target])
+        assert report["backends"]["python_modular"]["selected_targets"]["unsupported"] == 1
+        assert any(target in gap["examples"] and "unparenthesized power chain" in gap["reason"]
+                   for gap in report["gaps"] if gap["backend"] == "python_modular")
+    for row, status in ((17, "supported"), (20, "unverified")):
+        target = f"Sheet!L{row}"
+        report = capability_report(path, targets=[target])
+        assert report["backends"]["python_modular"]["selected_targets"][status] == 1

@@ -20,12 +20,15 @@ from openpyxl.utils.cell import (
 
 from excel_to_act.references import approved_reference_geometry, if_arm_shape, static_range, traced_table_column
 from excel_to_act.schemas.step3_ontology import TEXT_ARITY, ModelOntology
-from excel_to_act.steps.step3.calculation import CalculationBlocked, CellRange, ExcelError, _Parser, _parse_reference
+from excel_to_act.steps.step3.calculation import (
+    CalculationBlocked, CellRange, ExcelError, _Parser, _parse_reference, stale_operator_formula,
+)
 from excel_to_act.steps.step3.operators import (
     ARRAY_AGGREGATES, CALLS, DATE_FUNCTIONS, ERROR_HANDLERS, array_offset_error_handler, decision_sites, lower_program,
     materializes_scalar_formula,
     reference_sumproduct, valid_call_arguments,
 )
+from excel_to_act.steps.step3.power_consumers import POWER_CONSUMER_ERROR, bound_dynamic_ranges, power_consumer_cells
 from excel_to_act.steps.step4.modular_runtime import CONDITIONAL_AGGREGATES, criteria_range_operand, vlookup_mode
 
 
@@ -550,6 +553,11 @@ def bind_ontology(model: ModelOntology, plan: dict, plan_sha256: str, *,
     if (model.source_sha256 != plan["source"]["source_sha256"]
             or model.semantic_plan_sha256 != plan_sha256):
         raise CalculationBlocked("Ontology belongs to a different workbook or semantic plan")
+    stale = stale_operator_formula(model.operator_semantics_version,
+                                   ((formula.origin, formula.expression) for calc in model.calculations.values()
+                                    for formula in calc.formulas))
+    if stale:
+        raise CalculationBlocked(f"{stale}: operator semantics changed; refresh the design ontology")
     if model.inputs.keys() | model.calculations.keys() != plan["variables"].keys():
         raise CalculationBlocked("Ontology object IDs differ from the plan")
     for key, variable in plan["variables"].items():
@@ -956,9 +964,11 @@ def bind_mapped_families(
         and isinstance(item.get("formula"), str)
     }
     formula_by_address = {}
+    source_addresses = {}
     for mapping in semantic_plan.get("source_mappings", []):
         for address in mapping.get("source_members", []):
             key = _address_key(address)
+            source_addresses[key] = address
             if not portable and key not in source_formulas:
                 raise CalculationBlocked(f"active trace formula is missing for semantic member: {address}")
             if programs is None:
@@ -975,6 +985,38 @@ def bind_mapped_families(
                 formula_by_address[key] = programs[key]
             else:
                 raise CalculationBlocked(f"Missing ontology program at {address}")
+    if portable or any(item["formula"].count("^") >= 2 for item in source_formulas.values()):
+        sources = {}
+        for key, formula in formula_by_address.items():
+            address = source_addresses[key]
+            reference = _parse_reference(address, "Main")
+            if reference is not None and reference.single:
+                sources[reference.sheet.casefold(), reference.min_row, reference.min_col] = address, formula
+        configured_names = {item["name"].casefold(): item.get("source_ref")
+                            for item in semantic_plan.get("reference_resolution", {}).get("named_references", ())
+                            if isinstance(item.get("name"), str)}
+
+        def name_tree(sheet, name):
+            name = name.casefold()
+            binding = (named_bindings or {}).get(name, {})
+            if binding.get("kind") in {"variable", "coordinate"}:
+                variable_id = binding["variable_id"]
+                indices = tuple(binding.get("indices", ()))
+                references = [
+                    ("reference", CellRange(table, row, col, row, col))
+                    for (table, row, col), cells in source_index.items()
+                    if any(cell.variable_id == variable_id and cell.indices == indices for cell in cells)
+                ]
+                return "array", (references,)
+            source_ref = configured_names.get(name)
+            reference = static_range(source_ref, sheet) if isinstance(source_ref, str) else None
+            return ("reference", reference) if reference is not None else None
+
+        source_trees = {key: tree for key, (_, tree) in sources.items()}
+        resolved = bound_dynamic_ranges(source_trees, trace.get("dynamic_ranges", ()))
+        unsupported = next(power_consumer_cells(source_trees, name_tree, resolved=resolved), None)
+        if unsupported is not None:
+            raise CalculationBlocked(f"{sources[unsupported][0]}: {POWER_CONSUMER_ERROR}")
     source_literals = {_address_key(address) for address in semantic_plan.get("adapter_source_literals", [])
                        if isinstance(address, str)}
 

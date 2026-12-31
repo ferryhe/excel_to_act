@@ -27,7 +27,7 @@ from excel_to_act.steps.conversion_workflow import (
     read_json,
     require_stage_approved,
 )
-from excel_to_act.steps.step3.calculation import CalculationBlocked, _parse_reference
+from excel_to_act.steps.step3.calculation import CalculationBlocked, _parse_reference, stale_operator_trace
 from excel_to_act.steps.step3.tools.interface import export_tool_interface
 from excel_to_act.steps.step4.implementation import (
     _apply_family_execution_refinements,
@@ -330,6 +330,8 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
     if (not isinstance(trace, dict) or trace.get("source_sha256") != source_hash
             or not isinstance(trace.get("cells"), list)):
         raise ValueError("trace source identity or cell list does not match the approved workbook")
+    if reason := stale_operator_trace(trace):
+        raise ValueError(reason)
     if trace_source == "stage4_discovery" and trace.get("design_sha256") != stage3_payload.get("_artifact_sha256"):
         raise ValueError("Stage 4 discovery trace was produced from a different approved design")
 

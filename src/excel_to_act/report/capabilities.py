@@ -17,13 +17,16 @@ from excel_to_act.references import (
     a1_columns, a1_reference, a1_rows, geometry_operands, static_name_definition,
     workbook_table_column, workbook_tables,
 )
-from excel_to_act.steps.step3.calculation import CalculationBlocked, ExcelError, _Parser
+from excel_to_act.steps.step3.calculation import OPERATOR_SEMANTICS_VERSION, CalculationBlocked, ExcelError, _Parser
 from excel_to_act.steps.step3.operators import (
     ARITHMETIC_BINARY, COMPARISONS, DATE_FUNCTIONS, ERROR_HANDLERS, FINITE_BINARY, FINITE_UNARY,
     SIGNED_UNARY, VERSIONED_TEXT_FUNCTIONS,
     finite_scalar_call, finite_sumproduct, materializes_scalar_formula,
     reference_sum, reference_sumproduct, rust_geometry_form, rust_range_call, sumproduct_rectangles,
     valid_call_arguments,
+)
+from excel_to_act.steps.step3.power_consumers import (
+    POWER_CONSUMER_ERROR, bound_dynamic_ranges, cell_address, power_consumer_cells, worksheet_name_tree,
 )
 from excel_to_act.steps.step3.workflow import _scc
 from excel_to_act.steps.step4.exact_case_schedule import is_vector
@@ -35,7 +38,9 @@ from excel_to_act.steps.step4.modular_runtime import (
 )
 from excel_to_act.steps.step4.ruby_project import ruby_operand
 from excel_to_act.steps.step4.rust_project import check_aggregate_arguments
-from excel_to_act.steps.step4.selector_model import selector_fixed_condition, selector_formula_number, selector_if
+from excel_to_act.steps.step4.selector_model import (
+    ROUND_PLACES_ERROR, selector_fixed_condition, selector_formula_number, selector_if, selector_round_places,
+)
 
 
 _LIMITS = {
@@ -197,6 +202,7 @@ class _Scan:
         self.operations = {}
         self.gaps = {}
         self.results = {}
+        self.source_expressions = {}
         self.selector_risks = {}
         self.precedents = {}
         self.arrays = defaultdict(dict)
@@ -204,10 +210,17 @@ class _Scan:
         self.range_facts = {}
         self.operand_facts = {}
         self.arithmetic_checked = set()
+        may_have_power_chain = any(
+            isinstance(definition.attr_text, str) and definition.attr_text.count("^") >= 2
+            for scope in (book, *book.worksheets) for definition in scope.defined_names.values()
+        )
         for sheet, ws in self.sheets.items():
             for (row, col), cell in ws._cells.items():
                 if cell.value is not None:
                     self.columns[sheet][col].append(row)
+                text = getattr(cell.value, "text", cell.value)
+                if cell.data_type == "f" and isinstance(text, str) and text.count("^") >= 2:
+                    may_have_power_chain = True
                 if isinstance(cell.value, ArrayFormula):
                     self.coverage["array_anchors"] += 1
                     area = a1_reference(cell.value.ref or "", ws.title)
@@ -217,6 +230,7 @@ class _Scan:
                         self.coverage["array_followers"] += height * width - 1
             for rows in self.columns[sheet].values():
                 rows.sort()
+        self.may_have_power_chain = may_have_power_chain
 
     def cell_type(self, key):
         cell = self.sheets[key[0]]._cells.get(key[1:])
@@ -505,7 +519,10 @@ class _Scan:
         certain = domain[2] if domain is not None else not guarded
         if low < 0 and not integer:
             return 2 if certain and first == last else 1
-        if first < 0 and low < 0 < high:
+        if first <= 0 and low <= 0 <= high:
+            known_zero = low == 0 or high == 0 or base[2]
+            if known_zero and certain and (last <= 0 or low == high):
+                return 2
             return 1
         try:
             # On a constant-sign base, the extrema of absolute power lie at the range endpoints.
@@ -741,14 +758,16 @@ class _Scan:
                 range_call = sum_reference is not None or product is not None
                 index_call = op == "INDEX" and len(args) in (2, 3)
                 range_form = range_call or index_call and args[0][0] == "reference"
-                round_form = (op == "ROUND" and len(args) == 2 and args[1][0] == "literal"
-                              and _type(args[1][1]) == "number" and float(args[1][1]).is_integer())
+                round_places = selector_round_places(op, args)
+                round_form = round_places is not None
                 if value == "SUMPRODUCT" and (product is None or product[1] is None):
                     try:
                         sumproduct_rectangles(args)
                     except ValueError as exc:
                         code = "unsupported_shape" if valid_call_arguments(op, len(args)) else "unsupported_arguments"
                         gap(_SELECTORS, code, op, str(exc))
+                elif value == "ROUND" and not round_form:
+                    gap(_SELECTORS, "unsupported_arguments", op, ROUND_PLACES_ERROR)
                 elif not (value == op and (range_form or round_form or selector_if(op, args)
                                          or op in {"MIN", "MAX", "MOD"} and len(args) == 2)):
                     gap(_SELECTORS, "unsupported_operation", op, "Outside the numeric selector emitter's function and argument forms.")
@@ -764,7 +783,7 @@ class _Scan:
                             "Verify that SUMPRODUCT produces a finite numeric result for each reachable selector input.",
                             1, structural=False)
                     selector_risk = max(selector_risk, status)
-                if round_form and not -(2**31) <= args[1][1] < 2**31:
+                if round_places is not None and not -(2**31) <= round_places < 2**31:
                     gap((_SELECT_RS,), "unsupported_arguments", op, "Rust selector ROUND requires a 32-bit integer place count.")
                 if value == "MOD" and len(args) == 2:
                     check_divisor(op, args[1], domain, guarded)
@@ -973,6 +992,8 @@ class _Scan:
                         self.record(self.operations, ("token_operator", token.value), address)
         else:
             self.coverage["parsed_formula_cells"] += 1
+            if self.may_have_power_chain:
+                self.source_expressions[key] = tree
             range_consumers = (_RUST,) if single_cell_cse and tree[0] == "reference" and rust_geometry_form(tree) else ()
             pending.append((tree, "", -1, range_consumers, False, self.selector_domain, False, True, 2))
         while pending:
@@ -1009,6 +1030,25 @@ class _Scan:
                         gap(affected, "unsupported_type", op, "This path requires finite numeric values.")
 
     def target_status(self, *, scoped):
+        if self.source_expressions:
+            sheet_names = {sheet: ws.title for sheet, ws in self.sheets.items()}
+
+            def names(sheet, name):
+                return worksheet_name_tree(self.book, sheet_names[sheet], name)
+
+            resolved = bound_dynamic_ranges(self.source_expressions)
+            blocked = {key: _BACKENDS for key in power_consumer_cells(
+                self.source_expressions, names, resolved=resolved)}
+            for key in power_consumer_cells(self.source_expressions, names, index_selection=True):
+                blocked.setdefault(key, _SELECTORS)
+            for key, backends in blocked.items():
+                address = cell_address(key, sheet_names)
+                status = list(self.results[key])
+                for backend in backends:
+                    self.record(self.gaps, (backend, "unsupported_context", "^", POWER_CONSUMER_ERROR,
+                                            _STATUSES[2]), address)
+                    status[_BACKENDS.index(backend)] = 2
+                self.results[key] = tuple(status)
         # Propagate static gaps once through reverse edges, including dependencies in unselected branches.
         dependents = defaultdict(dict)
 
@@ -1189,6 +1229,7 @@ def capability_report(workbook: str | Path, *, targets: list[str] | None = None,
 
     return {
         "schema_version": "excel.formula_capabilities.v1", "workbook": {"sha256": digest},
+        "operator_semantics_version": OPERATOR_SEMANTICS_VERSION,
         "method": "static_expression_screen",
         "coverage": dict(scan.coverage),
         "targets": {"status": "provided" if selected else "unspecified", "total": len(selected),

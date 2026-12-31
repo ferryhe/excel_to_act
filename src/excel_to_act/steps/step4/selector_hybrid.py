@@ -5,22 +5,22 @@ import json
 from pathlib import Path
 import shutil
 
-from excel_to_act.steps.step4.selector_model import _bind, _expression, _source
+from excel_to_act.steps.step3.calculation import OPERATOR_SEMANTICS_VERSION
+from excel_to_act.steps.step4.selector_model import _bind, _expression, _source, _walk
 
 
 def _digest(value):
     return sha256(json.dumps(value, allow_nan=False).encode()).hexdigest()
 
 
-def _walk(node):
-    yield node
-    for child in node[1:]:
-        if isinstance(child, tuple):
-            yield from _walk(child)
-
-
 def _slots(node):
     return {item[1] for item in _walk(node) if item[0] == "slot"}
+
+
+def _bound_literal(steps, node):
+    while node[0] == "slot":
+        node = steps[node[1]][1]
+    return node if node[0] == "literal" else None
 
 
 def _partition(steps, outputs):
@@ -38,8 +38,10 @@ def _partition(steps, outputs):
     # Keep exact decimal rounding and unguarded table routing with their prerequisites.
     # An INDEX inside IF stays inline, including any error from an active branch.
     host = closure(i for i, (_, expr) in enumerate(steps)
-                   if expr[0] in ("INDEX", "input", "literal")
+                   if expr[0] in ("INDEX", "input")
                    or any(node[0] == "ROUND" for node in _walk(expr)))
+    # Keep literal outputs on the host while loading constants from device data.
+    host.update(closure(i for output in outputs if _bound_literal(steps, output) for i in _slots(output)))
     for i, (_, expr) in enumerate(steps):
         if expr[0] == "slot" and expr[1] in host:
             host.add(i)
@@ -50,8 +52,11 @@ def _partition(steps, outputs):
             direct.append(ordinal)
         links.append(dict(cpu_steps=len(ancestors & host), device_steps=len(ancestors - host),
                           closure_sha256=_digest([output, sorted(ancestors)])))
-    inputs = sorted({dep for i, deps in enumerate(dependencies) if i not in host for dep in deps & host})
-    return host, inputs, direct, links
+    device_reads = {dep for i, deps in enumerate(dependencies) if i not in host for dep in deps & host}
+    fixed_inputs = {dep: literal[1] for dep in sorted(device_reads)
+                    if (literal := _bound_literal(steps, ("slot", dep))) is not None}
+    inputs = sorted(device_reads - fixed_inputs.keys())
+    return host, inputs, fixed_inputs, direct, links
 
 
 def _route(plan, host, inputs, direct):
@@ -65,9 +70,9 @@ def _route(plan, host, inputs, direct):
     return "\n".join(lines) + "\n"
 
 
-def _kernel(plan, host, inputs, direct, tile):
+def _kernel(plan, host, inputs, fixed_inputs, direct, tile):
     tables, steps, outputs = plan
-    static, offsets, code, templates = [], {}, [], {}
+    static, offsets, code, templates = list(fixed_inputs.values()), {}, [], {}
 
     def emit(node):
         op, *args = node
@@ -92,7 +97,7 @@ def _kernel(plan, host, inputs, direct, tile):
             return f"({emit(args[1])} {args[0]} {emit(args[2])})"
         if op == "IF":
             test, yes, no = map(emit, args)
-            return f"({test} ? {yes} : {no})"
+            return f"({test} ? (bad ? 0.0 : {yes}) : (bad ? 0.0 : {no}))"
         if op == "SUM":
             return "(" + "+".join(map(emit, args)) + ")"
         if op == "product":
@@ -104,10 +109,12 @@ def _kernel(plan, host, inputs, direct, tile):
                 operands.extend(child[1] for term in args for child in term[1:])
                 return f"dot(v,p+{start},{len(args)},{len(args[0])-1},bad)"
             return "checked(0.0+" + "+".join(map(emit, args)) + ",bad)"
-        a, b = map(emit, args)
         if op == "^":
+            return f"power({emit(args[0])},{emit(args[1])},bad)"
+        a, b = map(emit, args[:2])
+        if op == "power_positive_exponent":
             return f"checked(pow({a},{b}),bad)"
-        if op == "MOD":
+        if op in {"MOD", "checked_mod"}:
             return f"excel_mod({a},{b},bad)"
         if op in ("MIN", "MAX"):
             return f"f{op.lower()}({a},{b})"
@@ -128,6 +135,7 @@ def _kernel(plan, host, inputs, direct, tile):
              f"    const double *row = x + {len(static)+len(code)+1} + lane * {len(inputs)+1};",
              "    Row v{lane};", "    bool bad = false;"]
     lines.extend(f"    v[{slot}] = row[{j}];" for j, slot in enumerate(inputs, 1))
+    lines.extend(f"    v[{slot}] = x[{j}];" for j, slot in enumerate(fixed_inputs))
     lines += [f"    const double *p = x + {len(static)};", f"    for (int i=0; i<{len(steps)-len(host)}; ++i) {{",
               "        const int dst = (int)*p++;", "        switch ((int)*p++) {"]
     for (body, count), opcode in templates.items():
@@ -145,10 +153,10 @@ def write_selector_hybrid(source, output, selector, targets, lower, upper):
         raise ValueError("expected distinct outputs")
     plan = _bind(source, selector, targets, lower, upper)
     tables, steps, _ = plan
-    host, inputs, direct, links = _partition(steps, plan[2])
+    host, inputs, fixed_inputs, direct, links = _partition(steps, plan[2])
     # Explicitly bound the shared workspace instead of reserving a large local array per thread.
     tile = min(4096, max(128, upper - lower + 1))
-    kernel, constants, shapes = _kernel(plan, host, inputs, direct, tile)
+    kernel, constants, shapes = _kernel(plan, host, inputs, fixed_inputs, direct, tile)
     output = Path(output)
     output.mkdir()
     python = _source(plan, selector, targets, lower, upper) + _route(plan, host, inputs, direct)
@@ -158,6 +166,7 @@ def write_selector_hybrid(source, output, selector, targets, lower, upper):
     shutil.copyfile(Path(__file__).with_name("hybrid_runtime.py"), output / "device.py")
     shutil.copyfile(Path(__file__).with_name("selector_runtime.py"), output / "batch.py")
     metadata = dict(source_sha256=sha256(Path(source).read_bytes()).hexdigest(), selector=selector,
+                    operator_semantics_version=OPERATOR_SEMANTICS_VERSION,
                     targets=targets, bounds=[lower, upper], ordered_sha256=_digest(plan), tables_sha256=_digest(tables),
                     cpu_steps=len(host), device_steps=len(steps)-len(host), device_targets=direct,
                     dependencies=links, inputs=len(inputs)+1, cached=len(constants), templates=shapes,
@@ -174,6 +183,10 @@ struct Row {
 __device__ double checked(double value, bool &bad) {
     bad |= !isfinite(value);
     return value;
+}
+__device__ double power(double base, double exponent, bool &bad) {
+    bad |= !isfinite(base) || !isfinite(exponent) || (base == 0.0 && exponent <= 0.0);
+    return checked(pow(base, exponent), bad);
 }
 __device__ int index_of(double value, int size, bool &bad) {
     if (value >= 1.0 && value < size + 1.0) return (int)value - 1;

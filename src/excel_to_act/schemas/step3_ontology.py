@@ -105,7 +105,7 @@ ARITY = {
 
 class Apply(Record):
     op: Literal[
-        "positive", "negative", "percent", "add", "subtract", "multiply", "divide", "power",
+        "positive", "negative", "percent", "add", "subtract", "multiply", "divide", "power", "power_chain",
         "concat", "eq", "ne", "lt", "le", "gt", "ge", "area", "range", "discount",
         "if", "iferror", "ifna", "and", "or", "min", "max", "sum", "sumproduct",
         "average", "row", "small", "large", "sumif", "irr", "xirr", "round",
@@ -178,6 +178,7 @@ class Result(Record):
 
 class ModelOntology(Record):
     schema_version: Literal["step3.ontology.v2"]
+    operator_semantics_version: int | None = None
     source_sha256: str = Field(pattern="^[0-9a-f]{64}$")
     semantic_plan_sha256: str = Field(pattern="^[0-9a-f]{64}$")
     formula_language: Literal["act.operators.v1"]

@@ -7,15 +7,20 @@ from pathlib import Path
 import re
 
 from excel_to_act.ingest.shared_formulas import load_formula_workbook
-from excel_to_act.steps.step3.calculation import _parse_formula, _parse_reference
+from excel_to_act.steps.scalar_arithmetic import POWER_ZERO_ERROR, ZERO_DIVISOR_ERROR, numeric_binary
+from excel_to_act.steps.step3.calculation import (
+    OPERATOR_SEMANTICS_VERSION, ExcelError, _parse_formula, _parse_reference,
+)
 from excel_to_act.steps.step3.operators import (
     ARITHMETIC_BINARY, COMPARISONS, SIGNED_UNARY, reference_sum, sumproduct_rectangles,
 )
+from excel_to_act.steps.step3.power_consumers import POWER_CONSUMER_ERROR, cell_address, power_consumer_cells
 from excel_to_act.steps.step4.modular_runtime import _COMPARISONS as _NUMERIC_COMPARISONS
-from excel_to_act.steps.step4.rust_project import mod_source
+from excel_to_act.steps.step4.rust_project import _string, mod_source
 
 
 _NUMERIC_ARITHMETIC = {"+": add, "-": sub, "*": mul, "/": truediv}
+ROUND_PLACES_ERROR = "ROUND requires an integer literal for places"
 _NUMBER_FORMULA = re.compile(r"=\s*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)\s*")
 
 
@@ -47,6 +52,14 @@ def _fixed_leaf(node, fixed_cell_value):
     return sign * float(value) if type(value) in (int, float) and math.isfinite(value) else None
 
 
+def selector_round_places(name, args):
+    if name == "ROUND" and len(args) == 2 and args[1][0] == "literal":
+        places = args[1][1]
+        if type(places) in (int, float) and math.isfinite(places) and float(places).is_integer():
+            return int(places)
+    return None
+
+
 def _fixed_operand(node, fixed_cell_value):
     if node[0] == "binary" and node[1] in _NUMERIC_ARITHMETIC:
         left, right = (_fixed_leaf(child, fixed_cell_value) for child in node[2:])
@@ -75,6 +88,19 @@ def write_selector_model(source, output, selector, targets, lower, upper):
     output.write_text(_source(plan, selector, targets, lower, upper, output.suffix == ".rs"), encoding="utf-8")
 
 
+def _walk(node):
+    yield node
+    for child in node[1:]:
+        if isinstance(child, tuple):
+            yield from _walk(child)
+
+
+def _can_fail(expr):
+    return (expr[0] in {"^", "power_positive_exponent", "checked_div", "INDEX", "MOD", "checked_mod",
+                       "ROUND", "SUMPRODUCT"}
+            or any(_can_fail(child) for child in expr[1:] if isinstance(child, tuple)))
+
+
 def _bind(source, selector, targets, lower, upper):
     """Bind once, retaining guarded expressions inline and all other cells in dependency order."""
     if type(lower) is not int or type(upper) is not int or not 1 <= lower <= upper < 2**53:
@@ -82,6 +108,8 @@ def _bind(source, selector, targets, lower, upper):
     book = load_formula_workbook(source, date_serials=True)
     sheets = {ws.title.casefold(): ws for ws in book}
     tables, computed, active, steps = {}, {}, set(), []
+    source_expressions = {}
+    may_have_power_chain = False
 
     def cells(ref):
         sheet = sheets[ref.sheet.casefold()]
@@ -110,8 +138,29 @@ def _bind(source, selector, targets, lower, upper):
             return None
         return selector_formula_number(cell.value) if cell.data_type == "f" else cell.value
 
+    def may_bind_formula(node):
+        kind, op, *args = node
+        if kind == "reference":
+            if not op.single:
+                return True
+            cell = next(cells(op))[0]
+            return cell.data_type == "f" and cell is not input_cell and cell not in computed
+        if kind == "call":
+            operands = args[0]
+            if op == "INDEX":
+                operands = operands[1:]
+            elif selector_if(op, operands):
+                operands = operands[:1]
+            return any(map(may_bind_formula, operands))
+        return kind in {"binary", "unary"} and any(map(may_bind_formula, args))
+
+    def store(address, expr):
+        slot = ("slot", len(steps))
+        steps.append((address, expr))
+        return slot
+
     def read(cell):
-        nonlocal used
+        nonlocal used, may_have_power_chain
         if cell is input_cell:
             used = True
             return ("input",)
@@ -122,18 +171,23 @@ def _bind(source, selector, targets, lower, upper):
         if cell in active:
             raise ValueError(f"circular reference at {cell}")
         active.add(cell)
-        tree, _ = _parse_formula(cell.value, cell.parent.title, False)
-        expr = emit(tree)
-        active.remove(cell)
+        address = f"{cell.parent.title}!{cell.coordinate}"
+        try:
+            tree, _ = _parse_formula(cell.value, cell.parent.title, False)
+            source_expressions[cell.parent.title.casefold(), cell.row, cell.column] = tree
+            may_have_power_chain |= cell.value.count("^") >= 2
+            expr = emit(tree, address)
+        except ValueError as exc:
+            raise ValueError(f"{address}: {exc}") from exc
+        finally:
+            active.remove(cell)
         # A guarded dependency can be invalid for inputs that skip this branch.
         if branch_depth:
             return expr
-        slot = ("slot", len(steps))
-        steps.append((f"{cell.parent.title}!{cell.coordinate}", expr))
-        computed[cell] = slot
-        return slot
+        computed[cell] = store(address, expr)
+        return computed[cell]
 
-    def lookup(args):
+    def lookup(args, lower_args):
         ref = args[0][1]
         if ref not in tables:
             data = []
@@ -145,23 +199,45 @@ def _bind(source, selector, targets, lower, upper):
         name, data = tables[ref]
         if len(args) == 2 and len(data[0]) != 1:
             raise ValueError("INDEX requires a column")
-        return ("INDEX", name, *map(emit, args[1:]))
+        return ("INDEX", name, *lower_args(args[1:]))
 
-    def emit(node, *, condition=False):
+    def emit(node, address, *, condition=False):
         nonlocal branch_depth, used
+
+        def lower_arg(arg):
+            return emit(arg, address)
+
+        def lower_args(operands):
+            for index, arg in enumerate(operands):
+                expr = lower_arg(arg)
+                if (not branch_depth and index + 1 < len(operands) and _can_fail(expr)
+                        and any(map(may_bind_formula, operands[index + 1:]))):
+                    # Schedule a possible left fault before binding a later formula dependency.
+                    expr = store(address, expr)
+                yield expr
+
         kind, op, *args = node
         if kind == "literal":
             return ("literal", number(op))
         if kind == "reference" and op.single:
             return read(next(cells(op))[0])
         if kind == "unary" and op in SIGNED_UNARY:
-            expr = emit(args[0])
+            expr = lower_arg(args[0])
             return ("negate", expr) if op == "-" else expr
         if kind == "binary":
-            a, b = map(emit, args)
-            if op == "^" or op in ARITHMETIC_BINARY:
+            a, b = lower_args(args)
+            if op == "^":
+                base, exponent = (_fixed_operand(arg, fixed_cell_value) for arg in args)
+                if base is not None and exponent is not None:
+                    value = numeric_binary(op, base, exponent, ExcelError)
+                    if not isinstance(value, ExcelError):
+                        return ("literal", value)
+                if exponent is not None and exponent > 0:
+                    return ("power_positive_exponent", a, ("literal", exponent), address)
+                return (op, a, b, address)
+            if op in ARITHMETIC_BINARY:
                 if op == "/" and not (args[1][0] == "literal" and args[1][1] != 0):
-                    op = "checked_div"
+                    return ("checked_div", a, b, address)
                 return (op, a, b)
             if op in COMPARISONS:
                 if not condition:
@@ -171,7 +247,7 @@ def _bind(source, selector, targets, lower, upper):
         if kind == "call":
             children = args[0]
             if op == "INDEX" and len(children) in (2, 3) and children[0][0] == "reference":
-                return lookup(children)
+                return lookup(children, lower_args)
             if (ref := reference_sum(op, children)) is not None:
                 return ("SUM", *(read(c) for row in cells(ref) for c in row))
             if op == "SUMPRODUCT":
@@ -179,28 +255,38 @@ def _bind(source, selector, targets, lower, upper):
                 columns = [[read(c) for row in cells(ref) for c in row] for ref in refs]
                 return ("SUMPRODUCT", *(("product", *term) for term in zip(*columns, strict=True)))
             if selector_if(op, children):
-                test = emit(children[0], condition=True)
+                test = emit(children[0], address, condition=True)
                 selected = selector_fixed_condition(children[0], fixed_cell_value)
                 branch_depth += 1
                 # Both arms must lower, even when one cannot establish an input dependency.
                 used_before = used
-                yes = emit(children[1])
+                yes = lower_arg(children[1])
                 yes_used = used
                 used = used_before
-                no = emit(children[2])
+                no = lower_arg(children[2])
                 used = used_before or (selected is not False and yes_used) or (selected is not True and used)
                 branch_depth -= 1
                 return ("IF", test, yes, no)
-            if len(children) == 2:
-                a, b = map(emit, children)
-                if op in ("MIN", "MAX", "MOD"):
-                    return (op, a, b)
-                if op == "ROUND" and children[1][0] == "literal" and b[1].is_integer():
-                    return ("ROUND", a, int(b[1]))
+            if op == "ROUND":
+                places = selector_round_places(op, children)
+                if places is None:
+                    raise ValueError(ROUND_PLACES_ERROR)
+                return (op, lower_arg(children[0]), places)
+            if len(children) == 2 and op in {"MIN", "MAX", "MOD"}:
+                a, b = lower_args(children)
+                if op == "MOD" and _fixed_operand(children[1], fixed_cell_value) in (None, 0):
+                    return ("checked_mod", a, b, address)
+                return (op, a, b)
         raise ValueError(f"unsupported selector expression {kind} {op}")
 
-    outputs = [read(single(target)) for target in targets]
-    book.close()
+    try:
+        outputs = [read(single(target)) for target in targets]
+        if may_have_power_chain and (key := next(power_consumer_cells(
+                source_expressions, index_selection=True), None)) is not None:
+            address = cell_address(key, {key: ws.title for key, ws in sheets.items()})
+            raise ValueError(f"{address}: {POWER_CONSUMER_ERROR}")
+    finally:
+        book.close()
     if not used:
         raise ValueError("no output depends on the selector")
     return dict(tables.values()), steps, outputs
@@ -242,12 +328,12 @@ def _expression(node, tables, rust=False):
         return " * ".join(map(render, args))
     if op == "SUMPRODUCT":
         return "finite_sumproduct(0.0 + " + " + ".join(map(render, args)) + ")"
+    if op in {"^", "power_positive_exponent", "checked_div", "checked_mod"}:
+        a, b = map(render, args[:2])
+        address = _string(args[2]) if rust else repr(args[2])
+        function = {"^": "power", "checked_div": "divide", "power_positive_exponent": "checked_power"}.get(op, op)
+        return f"{function}({a}, {b}, {address})"
     a, b = map(render, args)
-    if op == "^":
-        return f"f64::powf({a}, {b})" if rust else f"({a} ** {b})"
-    if op == "checked_div":
-        # A later MIN or MAX could otherwise hide an infinite quotient.
-        return f'({a} / {{ let d = {b}; assert!(d != 0.0, "#DIV/0!"); d }})' if rust else f"({a} / {b})"
     if op == "MOD":
         return f"excel_mod({a}, {b})" if rust else f"({a} % {b})"
     if op in ("MIN", "MAX"):
@@ -260,15 +346,26 @@ def _source(plan, selector, targets, lower, upper, rust=False):
     steps = [f"    v[{i}] = {_expression(node, tables, rust)}" + (";" if rust else "")
              for i, (_, node) in enumerate(bound)]
     outputs = [_expression(node, tables, rust) for node in targets_expr]
+    checked_mod = any(node[0] == "checked_mod" for _, expr in bound for node in _walk(expr))
     lines = []
     if rust:
         for name, data in tables.items():
             lines.append(f"static {name}: [[f64; {len(data[0])}]; {len(data)}] = {data};")
-        lines += [mod_source(), _RUST, f"fn calculate(input: u64) -> [f64; {len(outputs)}] {{",
+        lines += [mod_source(), _RUST,
+                  f'const DIVISION_ERROR: &str = "{ZERO_DIVISOR_ERROR["/"]}";',
+                  f'const ZERO_POWER_ERRORS: [&str; 2] = [{", ".join(map(_string, POWER_ZERO_ERROR))}];',
+                  f"// Operator semantics: {OPERATOR_SEMANTICS_VERSION}",
+                  f"fn calculate(input: u64) -> [f64; {len(outputs)}] {{",
                   f"    assert!(({lower}..={upper}).contains(&input));", "    let n = input as f64;",
                   f"    let mut v = [0.0_f64; {len(steps)}];", *steps, f"    [{', '.join(outputs)}]", "}"]
+        if checked_mod:
+            lines += [f'const MOD_ERROR: &str = "{ZERO_DIVISOR_ERROR["MOD"]}";', _RUST_MOD]
     else:
-        lines += [_PYTHON, f"SELECTOR = {selector!r}", f"TARGETS = {tuple(targets)!r}"]
+        lines += [_PYTHON, f"SELECTOR = {selector!r}", f"TARGETS = {tuple(targets)!r}",
+                  f"OPERATOR_SEMANTICS_VERSION = {OPERATOR_SEMANTICS_VERSION}",
+                  f'DIVISION_ERROR = {ZERO_DIVISOR_ERROR["/"]!r}', f"ZERO_POWER_ERRORS = {POWER_ZERO_ERROR!r}"]
+        if checked_mod:
+            lines += [f'MOD_ERROR = {ZERO_DIVISOR_ERROR["MOD"]!r}', _PYTHON_MOD]
         for name, data in tables.items():
             lines.append(f"{name} = json.loads({json.dumps(data)!r})")
         lines += ["def calculate(n):", f"    if type(n) is not int or not {lower} <= n <= {upper}:",
@@ -279,6 +376,27 @@ def _source(plan, selector, targets, lower, upper, rust=False):
 
 _PYTHON = """import json, math, sys
 from decimal import Decimal, ROUND_HALF_UP
+
+def power(base, exponent, address):
+    if base == 0 and exponent <= 0:
+        raise ValueError(f'{address}: ^ {ZERO_POWER_ERRORS[exponent == 0]}')
+    if not (math.isfinite(base) and math.isfinite(exponent)):
+        raise ValueError(f'{address}: ^ #NUM!')
+    return checked_power(base, exponent, address)
+
+def checked_power(base, exponent, address):
+    try:
+        value = math.pow(base, exponent)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError(f'{address}: ^ #NUM!') from exc
+    if not math.isfinite(value):
+        raise ValueError(f'{address}: ^ #NUM!')
+    return value
+
+def divide(left, right, address):
+    if right == 0:
+        raise ZeroDivisionError(f'{address}: / {DIVISION_ERROR}')
+    return left / right
 
 def finite_sumproduct(value):
     if not math.isfinite(value):
@@ -292,6 +410,20 @@ def idx(value, size):
 
 def rounded(value, places):
     return float(Decimal(str(value)).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP))
+"""
+
+_PYTHON_MOD = """
+def checked_mod(left, right, address):
+    if right == 0:
+        raise ZeroDivisionError(f'{address}: MOD {MOD_ERROR}')
+    return left % right
+"""
+
+_RUST_MOD = """
+fn checked_mod(left: f64, right: f64, address: &str) -> f64 {
+    assert!(right != 0.0, "{address}: MOD {MOD_ERROR}");
+    excel_mod(left, right)
+}
 """
 
 _ENTRY = """
@@ -310,6 +442,23 @@ if __name__ == '__main__':
 
 _RUST = """
 use std::io::{self, BufRead, Write};
+fn power(base: f64, exponent: f64, address: &str) -> f64 {
+    if base == 0.0 && exponent <= 0.0 {
+        panic!("{address}: ^ {}", ZERO_POWER_ERRORS[usize::from(exponent == 0.0)]);
+    }
+    assert!(base.is_finite() && exponent.is_finite(), "{address}: ^ #NUM!");
+    checked_power(base, exponent, address)
+}
+#[inline]
+fn checked_power(base: f64, exponent: f64, address: &str) -> f64 {
+    let value = base.powf(exponent);
+    assert!(value.is_finite(), "{address}: ^ #NUM!");
+    value
+}
+fn divide(left: f64, right: f64, address: &str) -> f64 {
+    assert!(right != 0.0, "{address}: / {DIVISION_ERROR}");
+    left / right
+}
 fn finite_sumproduct(value: f64) -> f64 {
     assert!(value.is_finite(), "SUMPRODUCT requires a finite numeric result");
     value
