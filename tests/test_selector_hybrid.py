@@ -527,3 +527,233 @@ with batch.SelectorModel() as runner:
         scope.run([2, 1], 'cpu')
         assert (runner.stats['writeback_rows'], runner.stats['writeback_cells']) == (0, 0)
 """ % with_numpy, cuda=with_numpy)
+
+@pytest.mark.parametrize("cuda", [False, pytest.param(True, marks=pytest.mark.skipif(
+    not os.environ.get("EXCEL_TO_ACT_TEST_HYBRID"), reason="requires CUDA"))])
+def test_explicit_device_layouts_use_current_period_bounds_and_order(tmp_path, cuda):
+    from excel_to_act.steps.step4.selector_evidence import prepare_selector_evidence
+    from tools.research.issue157.fixtures import TERMS, fixture
+
+    source = tmp_path / "source.xlsx"
+    args, declaration = fixture(source, loan=True, terms=(*TERMS[:-1], 1.5))
+    proof = prepare_selector_evidence(source, *args, declaration)
+    bundle = tmp_path / "layout"
+    write_selector_hybrid(source, bundle, *args, evidence=proof, device_layouts=True)
+    _isolated(bundle, f"""
+from array import array
+import math
+
+class Fake:
+    def __init__(self):
+        self.modules = {{}}
+        self.reserved = 0
+
+    def layout_geometry(self):
+        return 4, 8, 'simulated'
+
+    def execute(self, group, packed, stats):
+        layout = runner.plan['device_layouts']
+        direct = runner.plan['device_targets']
+        full = sum(g['end'] - g['start'] + 1 for g in layout['groups'])
+        result = array('d')
+        self.modules[group['kernel']] = True
+        generation = group.get('generation')
+        input_width = layout['inputs'] if generation else runner.plan['inputs']
+        for lane in range(group['lanes']):
+            start = group['cached'] + (2 if generation else 1) + lane * input_width
+            n = int(packed[start])
+            expected = batch.model.calculate(n)
+            result.extend(expected[i] for i in direct)
+            result.append(0)
+            if generation:
+                bounds = packed[start + runner.plan['inputs']:start + layout['inputs']]
+                result.extend([generation,
+                               full - sum(limit - g['start'] + 1 for limit, g in zip(bounds, layout['groups'], strict=True))])
+        result.extend([math.nan] * (group['members'] - len(result)))
+        if defect != 'no_sync':
+            stats['synchronized_round_trips'] += 1
+            stats['kernel_count'] += 1
+        if defect is None:
+            return result
+        return {{'short': result[:-1], 'stale': array('d', [*result[:len(direct)+1],
+                  generation-1, *result[len(direct)+2:]]),
+                  'missing_value': array('d', [math.nan, *result[1:]])}}.get(defect, result)
+
+    def close(self):
+        pass
+
+if not {cuda}:
+    batch._Device = Fake
+
+with batch.SelectorModel() as runner:
+    requests = [14, 17, 8, 7] * 34 + [17, 8, 8, 24]
+    baseline = runner.run(requests, 'cpu')
+    useful = set()
+    defect = None
+    for layout in ('original', 'sorted', 'bounded', 'sorted-bounded', 'policy', 'combined'):
+        actual = runner.run(requests, 'require-device', layout=layout)
+        assert all(math.isclose(x, y, abs_tol=1e-8, rel_tol=0)
+                   for row, reference in zip(actual, baseline, strict=True)
+                   for x, y in zip(row, reference, strict=True))
+        stats = runner.stats
+        assert stats['device'] == 'cuda' and stats['device_rows'] == len(requests)
+        assert stats['kernel_count'] == stats['synchronized_round_trips'] == 2
+        assert stats['device_targets'] == runner.plan['device_targets']
+        assert stats['unused_lanes'] >= 0 and stats['reordered_rows'] >= 0
+        assert stats['unproved_group_requests'] == stats['period_groups']
+        assert stats['dispatched_device_slots'] == runner.plan['device_steps'] * len(requests)
+        if layout in ('sorted', 'sorted-bounded', 'combined'):
+            assert stats['reordered_rows'] > 0
+        if {cuda}:
+            assert stats['cuda_event_ns'] > 0 and stats['device_buffer_reset_bytes'] > 0
+            assert stats['device_sampled_peak_used_bytes'] >= stats['device_sampled_start_used_bytes']
+        assert stats['omitted_group_periods'] > 0 if layout in ('bounded', 'sorted-bounded', 'combined') else stats['omitted_group_periods'] == 0
+        assert stats['full_group_periods'] == stats['omitted_group_periods'] + stats['processed_group_periods']
+        useful.add(stats['useful_group_periods'])
+    assert len(useful) == 1 and next(iter(useful)) > 0
+
+    assert runner.stats['reserved_peak_bytes'] == runner.device.reserved + runner.plan['workspace_bytes']
+    assert runner.run([8, 17, 8], 'require-device') == [baseline[2], baseline[1], baseline[2]]
+    assert runner.stats['reserved_peak_bytes'] == runner.device.reserved + 2 * runner.plan['workspace_bytes']
+    runner.run([8, 17, 8], 'require-device', layout='bounded')
+    assert runner.stats['reserved_peak_bytes'] == runner.device.reserved + 2 * runner.plan['workspace_bytes']
+
+    for defect in ([] if {cuda} else ['no_sync', 'short', 'stale', 'missing_value']):
+        try:
+            runner.run(requests, 'require-device', layout='sorted-bounded')
+        except (RuntimeError, ValueError) as exc:
+            assert ('non-finite output' if defect == 'missing_value' else 'CUDA') in str(exc)
+            assert runner.stats['device'] == 'cpu' and runner.stats['device_targets'] == []
+        else:
+            raise AssertionError(defect)
+        defect = None
+        assert runner.run([8, 17, 8], 'require-device', layout='sorted-bounded') == [baseline[2], baseline[1], baseline[2]]
+""", cuda=cuda)
+
+
+def test_explicit_layout_has_no_unverified_coordinates(tmp_path):
+    source = tmp_path / "source.xlsx"
+    book = Workbook()
+    book.active.append([1, "=A1+1"])
+    book.save(source)
+    book.close()
+    bundle = tmp_path / "layout"
+    write_selector_hybrid(source, bundle, "Sheet!A1", ["Sheet!B1"], 1, 2, device_layouts=True)
+    _isolated(bundle, """
+class Missing:
+    def __init__(self):
+        raise batch._Unavailable('simulated absent card')
+
+batch._Device = Missing
+with batch.SelectorModel() as runner:
+    assert not runner.plan['device_layouts']['groups']
+    assert runner.plan['device_layouts']['coordinates'] is None
+    try:
+        runner.run([2, 1, 2], 'require-device', layout='combined')
+    except RuntimeError as exc:
+        assert 'cuda_unavailable' in str(exc)
+    else:
+        raise AssertionError('absent card accepted')
+    assert runner.run([2, 1, 2], 'cpu') == [[3], [2], [3]]
+""")
+
+
+
+@pytest.mark.skipif(not os.environ.get("EXCEL_TO_ACT_TEST_HYBRID"), reason="requires CUDA")
+def test_cutoff_retains_late_error_and_original_error_precedence(tmp_path):
+    from excel_to_act.steps.step4.selector_evidence import prepare_selector_evidence
+    from tools.research.issue157.fixtures import fixture
+
+    source = tmp_path / "challenged.xlsx"
+    args, declaration = fixture(source, challenge=True)
+    proof = prepare_selector_evidence(source, *args, declaration)
+    bundle = tmp_path / "layout"
+    write_selector_hybrid(source, bundle, *args, evidence=proof, device_layouts=True)
+    _isolated(bundle, """
+with batch.SelectorModel() as runner:
+    # Long valid lanes and two different late errors are interleaved across warps.
+    for first, second, address in ((17, 19, 'H18'), (19, 17, 'H29')):
+        requests = [14, first, 8, second] * 16
+        try:
+            runner.run(requests, 'require-device', layout='sorted-bounded')
+        except ValueError as exc:
+            assert address in str(exc), str(exc)
+            assert runner.stats['kernel_count'] == runner.stats['synchronized_round_trips'] == 1
+            assert runner.stats['device_targets'] == []
+        else:
+            raise AssertionError('late active error suppressed')
+        expected = runner.run([8, 7, 14, 8], 'cpu')
+        assert runner.run([8, 7, 14, 8], 'require-device', layout='combined') == expected
+""", cuda=True)
+
+
+def test_device_endpoint_keeps_unshifted_group_periods(tmp_path):
+    from openpyxl import load_workbook
+
+    from excel_to_act.steps.step4.selector_evidence import prepare_selector_evidence
+    from tools.research.issue157.fixtures import fixture
+
+    source = tmp_path / "source.xlsx"
+    args, declaration = fixture(source, loan=True)
+    workbook = load_workbook(source)
+    sheet = workbook.active
+    for address in ("D1", "E1"):
+        sheet[address] = sheet[address].value + "+0"
+    workbook.save(source)
+    workbook.close()
+    proof = prepare_selector_evidence(source, *args, declaration)
+    bundle = tmp_path / "layout"
+    write_selector_hybrid(source, bundle, *args, evidence=proof, device_layouts=True)
+    _isolated(bundle, """
+from array import array
+
+class Fake:
+    def layout_geometry(self):
+        return 4, 8, 'simulated'
+
+    def execute(self, group, packed, stats):
+        base = group['cached'] + 2
+        targets = runner.plan['device_targets']
+        result = array('d')
+        for i in range(group['lanes']):
+            selector = int(packed[base + i*runner.plan['device_layouts']['inputs']])
+            row = batch.model.calculate(selector)
+            result.extend([*(row[j] for j in targets), 0, group['generation'], 0])
+        result.extend([0] * (group['members'] - len(result)))
+        stats['synchronized_round_trips'] += 1
+        stats['kernel_count'] += 1
+        return result
+
+    def close(self):
+        pass
+
+batch._Device = Fake
+with batch.SelectorModel() as runner:
+    requests = [17, 7, 8, 17, 14]
+    expected = runner.run(requests, 'cpu')
+    assert runner.run(requests, 'require-device', layout='combined') == expected
+    stats = runner.stats
+    assert stats['period_groups'] == 0 and stats['retained_period_groups'] == 3
+    assert stats['omitted_group_periods'] == stats['reordered_rows'] == 0
+    assert stats['processed_group_periods'] == stats['useful_group_periods'] == stats['full_group_periods'] == 3600
+    assert 'endpoint_needs_device_values' in stats['retention_reasons']
+""")
+
+
+def test_layout_keeps_original_order_when_work_is_equal(tmp_path):
+    _isolated(_build(tmp_path), """
+original = list(range(8))
+policies = [2, 1] * 4
+warp = 4
+assert batch._device_order('policy', [(22, 9)] * len(original), policies, warp) == original
+assert batch._device_order('policy', [()] * len(original), policies, warp) == original
+
+near_equal = [(239,) * 3, (240,) * 3] * 32
+for layout in ('sorted', 'sorted-bounded', 'policy', 'combined'):
+    assert batch._device_order(layout, near_equal, [2, 1] * 32, 32) == list(range(64))
+
+mixed = [(22, 9), (0, 0)] * 4
+grouped = batch._device_order('policy', mixed, policies, warp)
+assert grouped == [1, 3, 5, 7, 0, 2, 4, 6]
+assert batch._same_policy_neighbors(policies, grouped, warp) > batch._same_policy_neighbors(policies, original, warp)
+""")

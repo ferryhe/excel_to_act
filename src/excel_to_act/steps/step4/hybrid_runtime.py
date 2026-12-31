@@ -37,6 +37,18 @@ class _Device:
         self.arch = f"--gpu-architecture=sm_{major}{minor}".encode()
         self.modules, self.buffers, self.constants = {}, {}, {}
         self.reserved = 0
+        self.events = []
+        self.geometry = None
+
+    def layout_geometry(self):
+        if self.geometry is None:
+            cu = self.cu
+            attributes = cu.CUdevice_attribute
+            warp = _ok(cu.cuDeviceGetAttribute(attributes.CU_DEVICE_ATTRIBUTE_WARP_SIZE, self.device))
+            maximum = _ok(cu.cuDeviceGetAttribute(attributes.CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK, self.device))
+            name = _ok(cu.cuDeviceGetName(256, self.device)).split(b"\0", 1)[0].decode()
+            self.geometry = warp, min(maximum // warp, 4) * warp, name
+        return self.geometry
 
     def _function(self, source, stats):
         if source not in self.modules:
@@ -65,12 +77,22 @@ class _Device:
         cu = self.cu
         _ok(cu.cuCtxPushCurrent(self.context))
         try:
+            layout = "generation" in group
+            if layout and "device_sampled_peak_used_bytes" not in stats:
+                free, total = _ok(cu.cuMemGetInfo())
+                stats["device_sampled_start_used_bytes"] = total - free
             fn = self._function(group["kernel"], stats)
             index, lanes = group["id"], group["lanes"]
             if index not in self.buffers:
+                tick = perf_counter_ns() if layout else 0
                 size = group["input_bytes"] + group["output_bytes"]
                 self.buffers[index] = _ok(cu.cuMemAlloc(size))
                 self.reserved += size
+                if layout:
+                    stats["allocation_ns"] = stats.get("allocation_ns", 0) + perf_counter_ns() - tick
+            if layout:
+                while len(self.events) < 2:
+                    self.events.append(_ok(cu.cuEventCreate(0)))
             stats["reserved_peak_bytes"] = self.reserved
             inputs = int(self.buffers[index])
             output = inputs + group["input_bytes"]
@@ -84,19 +106,41 @@ class _Device:
                 self.constants[index] = prefix
                 stats["host_to_device_bytes"] += length
                 stats["host_to_device_calls"] += 1
-            launch = perf_counter_ns()
-            _ok(cu.cuLaunchKernel(fn, (lanes + 127) // 128, 1, 1, 128, 1, 1, 0, None,
+            uploaded = perf_counter_ns()
+            block = group.get("block", 128)
+            if layout:
+                # Require each active amount and receipt to be written on this launch.
+                valid_bytes = group["valid_output_bytes"]
+                _ok(cu.cuMemsetD8(output, 255, valid_bytes))
+                stats["device_buffer_reset_ns"] = stats.get("device_buffer_reset_ns", 0) + perf_counter_ns() - uploaded
+                stats["device_buffer_reset_bytes"] = stats.get("device_buffer_reset_bytes", 0) + valid_bytes
+            launch = perf_counter_ns() if layout else uploaded
+            if layout:
+                _ok(cu.cuEventRecord(self.events[0], 0))
+            _ok(cu.cuLaunchKernel(fn, (lanes + block - 1) // block, 1, 1, block, 1, 1, 0, None,
                                   ((inputs, output), (c_void_p, c_void_p)), 0))
             stats["kernel_count"] += 1
+            if layout:
+                _ok(cu.cuEventRecord(self.events[1], 0))
             _ok(cu.cuCtxSynchronize())
-            download = perf_counter_ns()
+            synchronized = perf_counter_ns()
+            if layout:
+                elapsed = _ok(cu.cuEventElapsedTime(*self.events))
+                if not math.isfinite(elapsed) or elapsed < 0:
+                    raise RuntimeError("invalid CUDA event duration")
+                stats["cuda_event_ns"] = stats.get("cuda_event_ns", 0) + round(elapsed * 1_000_000)
+            download = perf_counter_ns() if layout else synchronized
             _ok(cu.cuMemcpyDtoH(host.buffer_info()[0], output, group["output_bytes"]))
-            stats["host_to_device_ns"] += launch - start
-            stats["kernel_sync_ns"] += download - launch
+            stats["host_to_device_ns"] += uploaded - start
+            stats["kernel_sync_ns"] += synchronized - launch
             stats["device_to_host_ns"] += perf_counter_ns() - download
             stats["device_to_host_bytes"] += group["output_bytes"]
             stats["device_to_host_calls"] += 1
             stats["synchronized_round_trips"] += 1
+            if layout:
+                free, total = _ok(cu.cuMemGetInfo())
+                stats["device_sampled_peak_used_bytes"] = max(stats.get("device_sampled_peak_used_bytes", 0),
+                                                              stats["device_sampled_start_used_bytes"], total - free)
             return host
         finally:
             _ok(cu.cuCtxPopCurrent())
@@ -105,6 +149,8 @@ class _Device:
         cu = self.cu
         _ok(cu.cuCtxPushCurrent(self.context))
         try:
+            for event in self.events:
+                _ok(cu.cuEventDestroy(event))
             for pointer in self.buffers.values():
                 _ok(cu.cuMemFree(pointer))
             for module, _ in self.modules.values():

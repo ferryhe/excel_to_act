@@ -9,24 +9,26 @@ TERMS = (0, 1, 11, 12, 13, 239, 240, 245, -2)
 PROJECTION = 240
 
 
-def fixture(path, *, loan=False, challenge=False, all_long=False):
+def fixture(path, *, loan=False, challenge=False, all_long=False, terms=TERMS, scenarios=2):
     book = Workbook()
     sheet = book.active
     sheet.title = "Ledger" if loan else "Cash flows"
     address = sheet.title + "!"
-    lower, size = 7, len(TERMS)
+    lower, size = 7, len(terms)
+    grid = sheet if scenarios == 2 else book.create_sheet("Terms")
+    grid_prefix = "" if grid is sheet else grid.title + "!"
+    p_range = f"A4:A{3 + size}"
+    ps_range = f"B4:{get_column_letter(scenarios + 1)}{3 + size}"
+    effective = [245] * size if all_long else terms
     sheet["A1"] = lower
     sheet["B1"] = f"=MOD(A1-{lower},{size})+1"
     sheet["C1"] = f"=(A1-B1-{lower - 1})/{size}+1"
-    for row, term in enumerate(TERMS, 4):
-        for column, lag in ((2, 0), (3, 2)):
-            sheet.cell(row, column, max(0, term) + lag if term > 0 else term)
-        sheet.cell(row, 1, 245 if all_long else term)
-        if all_long:
-            sheet.cell(row, 2, 245)
-            sheet.cell(row, 3, 247)
-    sheet["D1"] = "=INDEX(A4:A12,B1)"
-    sheet["E1"] = "=INDEX(B4:C12,B1,C1)"
+    for row, term in enumerate(effective, 4):
+        grid.cell(row, 1, term)
+        for scenario in range(scenarios):
+            grid.cell(row, scenario + 2, term + 2 * scenario if term > 0 else term)
+    sheet["D1"] = f"=INDEX({grid_prefix}{p_range},B1)"
+    sheet["E1"] = f"=INDEX({grid_prefix}{ps_range},B1,C1)"
     if loan:
         def column(period):
             return get_column_letter(period + 10)
@@ -81,11 +83,12 @@ def fixture(path, *, loan=False, challenge=False, all_long=False):
     path = Path(path)
     book.save(path)
     book.close()
-    args = (address + "A1", targets, lower, lower + 2 * size - 1)
+    args = (address + "A1", targets, lower, lower + scenarios * size - 1)
     declaration = {
         "source": "Public synthetic projection orders",
-        "axes": {"P": {"position": targets[0], "size": size}, "S": {"position": targets[1], "size": 2}},
+        "axes": {"P": {"position": targets[0], "size": size}, "S": {"position": targets[1], "size": scenarios}},
         "mapping": {"quotient_remainder": "P"},
-        "lookups": {address + "A4:A12": ["P", None], address + "B4:C12": ["P", "S"]},
+        "lookups": {(grid_prefix or address) + p_range: ["P", None],
+                    (grid_prefix or address) + ps_range: ["P", "S"]},
     }
     return args, declaration

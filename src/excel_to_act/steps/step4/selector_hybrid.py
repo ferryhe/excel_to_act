@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 
 from excel_to_act.steps.step3.calculation import OPERATOR_SEMANTICS_VERSION
+from excel_to_act.steps.step4.period_bounds import selector_period_bounds
 from excel_to_act.steps.step4.selector_model import (
     _batch_steps, _coordinate_source, _expression, _selector_binding, _source, _walk,
 )
@@ -67,7 +68,7 @@ def _partition(steps, outputs, *, period_groups=()):
     return host, inputs, fixed_inputs, direct, links
 
 
-def _route(plan, host, inputs, direct, constraints=None, *, reuse=None):
+def _route(plan, host, inputs, direct, constraints=None, *, reuse=None, groups=None):
     tables, steps, outputs = plan
     lines = ["def route(n):", f"    v = [0.0] * {max(host, default=-1) + 1}"]
     if reuse is None:
@@ -79,11 +80,18 @@ def _route(plan, host, inputs, direct, constraints=None, *, reuse=None):
         lines.extend(_batch_steps(plan, reuse, sorted(host)))
     row = ["None" if i in direct else _expression(o, tables) for i, o in enumerate(outputs)]
     values = ["n", *(f"v[{i}]" for i in inputs)]
-    lines.append(f"    return [{', '.join(row)}], [{', '.join(values)}]")
+    extra = ""
+    if groups is not None:
+        lines[0] = ("def route_layout(n):" if reuse is None else "def route_layout_batch(n, scope):")
+        endpoints = [_expression(group["endpoint"], tables) for group in groups]
+        extra = f", [{', '.join(endpoints)}]"
+    lines.append(f"    return [{', '.join(row)}], [{', '.join(values)}]{extra}")
     return "\n".join(lines) + "\n"
 
 
-def _kernel(plan, host, inputs, fixed_inputs, direct, tile):
+def _kernel(plan, host, inputs, fixed_inputs, direct, tile, *, groups=None):
+    period_members = {slot: (number, period) for number, group in enumerate(groups or ())
+                      for slot, period in group["members"]}
     tables, steps, outputs = plan
     static, offsets, code, templates = list(fixed_inputs.values()), {}, [], {}
 
@@ -141,12 +149,27 @@ def _kernel(plan, host, inputs, fixed_inputs, direct, tile):
         if i not in host:
             operands = []
             body = emit(expr)
+            if i in period_members:
+                number, period = period_members[i]
+                bound = len(inputs) + 1 + number
+                operands.append(period)
+                body = f"(row[{bound}] < p[{len(operands)-1}] ? (++omitted, 0.0) : {body})"
             opcode = templates.setdefault((body, len(operands)), len(templates))
             code.extend([i, opcode, *operands])
+    prefix = len(static) + len(code)
+    input_width = len(inputs) + 1
+    row_start = prefix + 1
+    output_width = len(direct) + 1
+    if groups is not None:
+        input_width += len(groups)
+        row_start += 1
+        output_width += 2
     lines = [f'extern "C" {{ __device__ double workspace[{max(len(steps), 1)}][{tile}]; }}',
-             _CUDA, f"    if (lane >= x[{len(static)+len(code)}]) return;",
-             f"    const double *row = x + {len(static)+len(code)+1} + lane * {len(inputs)+1};",
+             _CUDA, f"    if (lane >= x[{prefix}]) return;",
+             f"    const double *row = x + {row_start} + lane * {input_width};",
              "    Row v{lane};", "    bool bad = false;"]
+    if groups is not None:
+        lines.append("    int omitted = 0;")
     lines.extend(f"    v[{slot}] = row[{j}];" for j, slot in enumerate(inputs, 1))
     lines.extend(f"    v[{slot}] = x[{j}];" for j, slot in enumerate(fixed_inputs))
     lines += [f"    const double *p = x + {len(static)};", f"    for (int i=0; i<{len(steps)-len(host)}; ++i) {{",
@@ -154,14 +177,38 @@ def _kernel(plan, host, inputs, fixed_inputs, direct, tile):
     for (body, count), opcode in templates.items():
         lines.append(f"        case {opcode}: v[dst] = {body}; p += {count}; break;")
     lines += ["        }", "        bad |= !isfinite(v[dst]);", "    }",
-              f"    out += lane * {len(direct)+1};"]
+              f"    out += lane * {output_width};"]
     lines.extend(f"    out[{j}] = v[{outputs[i][1]}];" for j, i in enumerate(direct))
-    lines += [f"    out[{len(direct)}] = bad;", "}"]
+    lines.append(f"    out[{len(direct)}] = bad;")
+    if groups is not None:
+        lines.extend((f"    out[{len(direct)+1}] = x[{prefix+1}];",
+                      f"    out[{len(direct)+2}] = omitted;"))
+    lines.append("}")
     return "\n".join(lines) + "\n", static + code, len(templates)
 
 
-def write_selector_hybrid(source, output, selector, targets, lower, upper, *, evidence=None):
+def _layout_period_groups(proof, host):
+    if proof is None:
+        return [], [], ["no_verified_selector_coordinates"]
+    groups, retained, reasons = [], [], set(proof["retention_reasons"])
+    for group in proof["groups"]:
+        device_members = sum(slot not in host for slot, _ in group["members"])
+        if device_members != len(group["members"]):
+            reasons.add("group_has_host_members")
+        elif _slots(group["endpoint"]) - host:
+            reasons.add("endpoint_needs_device_values")
+        else:
+            groups.append(group)
+            continue
+        if device_members:
+            retained.append(device_members)
+    return groups, retained, sorted(reasons)
+
+
+def write_selector_hybrid(source, output, selector, targets, lower, upper, *, evidence=None, device_layouts=False):
     """Write a new self-contained selector package, with optional CUDA bindings at run time."""
+    if type(device_layouts) is not bool:
+        raise ValueError("device_layouts must be a boolean")
     if not targets or len(set(targets)) != len(targets):
         raise ValueError("expected distinct outputs")
     plan, constraints, reuse = _selector_binding(source, selector, targets, lower, upper, evidence)
@@ -172,10 +219,29 @@ def write_selector_hybrid(source, output, selector, targets, lower, upper, *, ev
     kernel, constants, shapes = _kernel(plan, host, inputs, fixed_inputs, direct, tile)
     output = Path(output)
     output.mkdir()
-    python = _source(plan, selector, targets, lower, upper, constraints=constraints, reuse=reuse)
+    periods = selector_period_bounds(plan, constraints) if device_layouts and constraints is not None else None
+    python = _source(plan, selector, targets, lower, upper, constraints=constraints, reuse=reuse, periods=periods)
     python += _route(plan, host, inputs, direct)
     if reuse is not None:
         python += _route(plan, host, inputs, direct, constraints, reuse=reuse)
+    layout = None
+    if device_layouts:
+        groups, retained, reasons = _layout_period_groups(periods, host)
+        python += _route(plan, host, inputs, direct, groups=groups)
+        if reuse is not None:
+            python += _route(plan, host, inputs, direct, constraints, reuse=reuse, groups=groups)
+        layout_kernel, layout_constants, _ = _kernel(plan, host, inputs, fixed_inputs, direct, tile, groups=groups)
+        (output / "layout.cu").write_text(layout_kernel, encoding="utf-8")
+        (output / "layout_constants.json").write_text(json.dumps(layout_constants, allow_nan=False), encoding="utf-8")
+        device_tables = sorted({node[1] for i, (_, expr) in enumerate(steps) if i not in host
+                                for node in _walk(expr) if node[0] == "INDEX"})
+        layout = {
+            "groups": groups, "retained_group_periods": retained, "retention_reasons": reasons,
+            "coordinates": constraints["scope"]["coordinate_map"] if constraints is not None else None,
+            "inputs": len(inputs) + 1 + len(groups),
+            "retained_device_slots": len(steps) - len(host) - sum(len(group["members"]) for group in groups),
+            "device_tables": {name: [len(tables[name]), len(tables[name][0])] for name in device_tables},
+        }
     (output / "model.py").write_text(python, encoding="utf-8")
     (output / "kernel.cu").write_text(kernel, encoding="utf-8")
     (output / "constants.json").write_text(json.dumps(constants, allow_nan=False), encoding="utf-8")
@@ -191,6 +257,8 @@ def write_selector_hybrid(source, output, selector, targets, lower, upper, *, ev
                     dependencies=links, inputs=len(inputs)+1, cached=len(constants), templates=shapes,
                     tile=tile, workspace_bytes=8*tile*len(steps),
                     files={p.name: sha256(p.read_bytes()).hexdigest() for p in sorted(output.iterdir())})
+    if layout is not None:
+        metadata["device_layouts"] = layout
     if constraints is not None:
         metadata["execution_constraints"] = constraints
         metadata["effective_reuse"] = reuse
