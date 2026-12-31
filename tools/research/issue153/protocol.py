@@ -7,11 +7,24 @@ import json
 import math
 
 
+def _diagnostic_value(value):
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _diagnostic_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_diagnostic_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(map(_diagnostic_value, value))
+    return value
+
+
 class Difference(ValueError):
     """First discrepant position, field and value in a frozen comparison."""
 
     def __init__(self, position, field, expected, actual):
-        self.detail = {"position": position, "field": field, "expected": expected, "actual": actual}
+        self.detail = {"position": position, "field": field,
+                       "expected": _diagnostic_value(expected), "actual": _diagnostic_value(actual)}
         super().__init__(f"position {position}, {field}: expected {expected!r}, got {actual!r}")
 
 
@@ -30,9 +43,11 @@ def write_rows(path, rows):
             stream.write(json_line(row))
 
 
-def read_rows(path):
+def read_rows(path, *, digest=None):
     with path.open("rb") as stream:
         for position, line in enumerate(stream, 1):
+            if digest is not None:
+                digest.update(line)
             try:
                 yield json.loads(line)
             except (ValueError, UnicodeError) as exc:
@@ -55,7 +70,7 @@ def _finite(value):
         return False
 
 
-def compare_selector(actual, reference, order, contract, columns):
+def compare_selector(actual, reference, order, contract, columns, *, project_ids=None):
     """Check each column and row in order, consuming only the current row."""
     names = contract["columns"]
     if list(columns) != names:
@@ -74,7 +89,12 @@ def compare_selector(actual, reference, order, contract, columns):
                              len(row) if isinstance(row, list) else type(row).__name__)
         if not isinstance(expected, (list, tuple)) or len(expected) != len(names):
             raise Difference(position, "reference columns", names, expected)
-        if contract["id_columns"] == 2:
+        if project_ids is not None:
+            identifiers = tuple(project_ids(selector))
+            observed = tuple(expected[:contract["id_columns"]])
+            if observed != identifiers:
+                raise Difference(position, "reference identifiers", identifiers, observed)
+        elif contract["id_columns"] == 2:
             policy, scenario = (selector - 1) % contract["policies"] + 1, (
                 selector - 1) // contract["policies"] + 1
             if not 1 <= scenario <= contract["scenarios"] or expected[:2] not in (

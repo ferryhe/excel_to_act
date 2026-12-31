@@ -99,9 +99,9 @@ def write_selector_model(source, output, selector, targets, lower, upper, *, evi
                               reuse=reuse, periods=periods), encoding="utf-8")
 
 
-def _selector_binding(source, selector, targets, lower, upper, evidence):
+def _selector_binding(source, selector, targets, lower, upper, evidence, *, facts=None):
     if evidence is None:
-        return _bind(source, selector, targets, lower, upper), None, None
+        return _bind(source, selector, targets, lower, upper, evidence_facts=facts), None, None
     from excel_to_act.steps.step4.selector_evidence import selector_preflight
 
     plan, constraints, table_sources = selector_preflight(
@@ -493,7 +493,7 @@ def _stream_source(template, trace_record, rust):
             .replace("__STREAM_SUMMARY__", summary))
 
 
-def _source(plan, selector, targets, lower, upper, rust=False, constraints=None, *, reuse=None, periods=None):
+def _source(plan, selector, targets, lower, upper, rust=False, constraints=None, *, reuse=None, periods=None, native=False):
     tables, bound, targets_expr = plan
     steps = [f"    v[{i}] = {_expression(node, tables, rust)}" + (";" if rust else "")
              for i, (_, node) in enumerate(bound)]
@@ -508,12 +508,13 @@ def _source(plan, selector, targets, lower, upper, rust=False, constraints=None,
         for name, data in tables.items():
             lines.append(f"static {name}: [[f64; {len(data[0])}]; {len(data)}] = {data};")
         main_batch = "    if let Some(result) = batch_main() { return result; }\n" if reuse is not None else ""
-        stream = _stream_source(_RUST, trace_record, rust=True)
+        stream = _RUST if native else _stream_source(_RUST + _RUST_MAIN, trace_record, rust=True)
+        calculate = "calculate_cpu" if native else "calculate"
         lines += [mod_source(), stream.replace("__BATCH_MAIN__\n", main_batch),
                   f'const DIVISION_ERROR: &str = "{ZERO_DIVISOR_ERROR["/"]}";',
                   f'const ZERO_POWER_ERRORS: [&str; 2] = [{", ".join(map(_string, POWER_ZERO_ERROR))}];',
                   f"// Operator semantics: {OPERATOR_SEMANTICS_VERSION}",
-                  f"fn calculate(input: u64) -> [f64; {len(outputs)}] {{",
+                  f"fn {calculate}(input: u64) -> [f64; {len(outputs)}] {{",
                   f"    assert!(({lower}..={upper}).contains(&input));", "    let n = input as f64;",
                   f"    let mut v = [0.0_f64; {len(steps)}];", *steps, f"    [{', '.join(outputs)}]", "}"]
         if checked_mod:
@@ -687,7 +688,8 @@ fn rounded(value: f64, places: i32) -> f64 {
     let scaled: f64 = format!("{value}e{places}").parse().unwrap();
     scaled.round() / 10.0_f64.powi(places)
 }
-fn main() -> io::Result<()> {
+"""
+_RUST_MAIN = """fn main() -> io::Result<()> {
 __BATCH_MAIN__
 __STREAM_TRACE_OPTION__    let mut out = io::BufWriter::new(io::stdout().lock());
     for line in io::stdin().lock().lines() {
