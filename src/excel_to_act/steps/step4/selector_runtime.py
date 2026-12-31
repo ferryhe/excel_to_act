@@ -11,16 +11,21 @@ from pathlib import Path
 import sys
 from time import perf_counter_ns
 
-from device import _Device, _Unavailable
-import model
+_STREAM_CLI = __name__ == "__main__" and sys.argv[1:2] == ["--stream"]
+if not _STREAM_CLI:
+    from device import _Device, _Unavailable
+    import model
+
+
+def _plan_snapshot(base):
+    raw = (base / "plan.json").read_bytes()
+    return json.loads(raw), sha256(raw).hexdigest()
 
 
 class SelectorModel:
-    def __init__(self):
+    def __init__(self, *, _snapshot=None):
         base = Path(__file__).resolve().parent
-        raw = (base / "plan.json").read_bytes()
-        self.digest = sha256(raw).hexdigest()
-        self.plan = json.loads(raw)
+        self.plan, self.digest = _plan_snapshot(base) if _snapshot is None else _snapshot
         version = self.plan.get("operator_semantics_version")
         if version is None or version != getattr(model, "OPERATOR_SEMANTICS_VERSION", None):
             raise ValueError("selector plan uses a different operator semantics version; regenerate the package")
@@ -87,6 +92,20 @@ class SelectorModel:
         lower, upper = self.plan["bounds"]
         if not count or any(type(n) is not int or not lower <= n <= upper for n in selectors):
             raise ValueError("invalid selector batch")
+        direct = self._start(count, mode, numpy)
+        if direct:
+            return self._execute(selectors, direct, scope, numpy)
+        calculate = model.calculate if scope is None else partial(model.calculate_batch, scope=scope)
+        rows = [calculate(n) for n in selectors]
+        self._check_finite(rows)
+        return rows
+
+    @staticmethod
+    def _check_finite(rows):
+        if not all(all(map(math.isfinite, row)) for row in rows):
+            raise ValueError("non-finite output")
+
+    def _start(self, count, mode, numpy=None):
         stats = self.stats = dict.fromkeys((
             "initialization_ns", "compile_ns", "module_load_ns", "pack_ns", "writeback_ns",
             "host_to_device_ns", "kernel_sync_ns", "device_to_host_ns", "reserved_peak_bytes",
@@ -112,28 +131,56 @@ class SelectorModel:
                     reason = "cuda_unavailable"
                 stats["initialization_ns"] = perf_counter_ns() - start
             if self.device is not None:
-                return self._execute(selectors, direct, scope, numpy)
+                return direct
         if mode == "require-device":
             raise RuntimeError(f"selector requires CUDA: {reason}")
         stats["reason"] = reason
-        calculate = model.calculate if scope is None else partial(model.calculate_batch, scope=scope)
-        rows = [calculate(n) for n in selectors]
-        if not all(all(map(math.isfinite, row)) for row in rows):
-            raise ValueError("non-finite output")
-        return rows
+        return []
 
     def _execute(self, selectors, direct, scope, numpy):
+        capacity = self._device_capacity(len(selectors))
+        groups = (selectors[start:start+capacity] for start in range(0, len(selectors), capacity))
+        rows = []
+        for part in self._device_rows(groups, capacity, direct, scope, numpy):
+            rows.extend(part)
+        return rows
+
+    def _device_capacity(self, count):
+        return min(self.plan["tile"], 1 << (count - 1).bit_length())
+
+    def _ordered_rows(self, chunks, count, mode, chunk_rows):
+        direct = self._start(count, mode)
+        if direct:
+            capacity = self._device_capacity(count)
+            for part in self._device_rows(chunks(capacity), capacity, direct, None, None):
+                for start in range(0, len(part), chunk_rows):
+                    yield part[start:start+chunk_rows]
+            return
+        finite_error = None
+        for part in chunks(chunk_rows):
+            rows = [model.calculate(n) for n in part]
+            # Legacy CPU reports any calculation failure before checking output finiteness.
+            if finite_error is None:
+                try:
+                    self._check_finite(rows)
+                except (ValueError, OverflowError, TypeError) as exc:
+                    finite_error = (type(exc), exc.args)
+                else:
+                    yield rows
+        if finite_error is not None:
+            error, arguments = finite_error
+            raise error(*arguments)
+
+    def _device_rows(self, groups, capacity, direct, scope, numpy):
         stats = self.stats
         route = model.route if scope is None else partial(model.route_batch, scope=scope)
         input_width = self.plan["inputs"]
-        capacity = min(self.plan["tile"], 1 << (len(selectors) - 1).bit_length())
         width = len(direct) + 1
         stats["capacity"] = capacity
-        rows = []
         # A buffer ID always has the same capacity. Tail lanes are never evaluated.
-        for start in range(0, len(selectors), capacity):
+        for group_number, part in enumerate(groups, 1):
             tick = perf_counter_ns()
-            part = selectors[start:start+capacity]
+            rows = []
             packed = self.constants[:]
             packed.append(len(part))
             staged = []
@@ -142,7 +189,7 @@ class SelectorModel:
                     row, inputs = route(n)
                 except (ArithmeticError, ValueError):
                     # An earlier row or a device output can precede this host error.
-                    for selector in part[:len(rows) - start + 1]:
+                    for selector in part[:len(rows) + 1]:
                         if not all(map(math.isfinite, model.calculate(selector))):
                             raise ValueError("non-finite output")
                     raise
@@ -166,7 +213,7 @@ class SelectorModel:
             stats["pack_ns"] += perf_counter_ns() - tick
             result = self.device.execute(group, packed, stats)
             tick = perf_counter_ns()
-            if stats["synchronized_round_trips"] != start // capacity + 1 or len(result) != group["members"]:
+            if stats["synchronized_round_trips"] != group_number or len(result) != group["members"]:
                 raise RuntimeError("incomplete CUDA execution")
             if numpy is not None:
                 outputs = numpy.frombuffer(result, dtype=numpy.float64).reshape(capacity, width)[:len(part)]
@@ -176,16 +223,16 @@ class SelectorModel:
                 stats["host_buffer_peak_bytes"] = max(
                     stats["host_buffer_peak_bytes"], group["input_bytes"] + group["output_bytes"])
                 host = [j for j in range(len(self.plan["targets"])) if j not in direct]
-                for i, row in enumerate(rows[start:]):
+                for i, row in enumerate(rows):
                     if errors[i]:
                         self._device_error(part[i])
                     if not finite[i] or not all(math.isfinite(row[j]) for j in host):
                         raise ValueError("non-finite output")
                 for j, ordinal in enumerate(direct):
-                    for row, value in zip(rows[start:], outputs[:, j].tolist(), strict=True):
+                    for row, value in zip(rows, outputs[:, j].tolist(), strict=True):
                         row[ordinal] = value
             else:
-                for i, row in enumerate(rows[start:]):
+                for i, row in enumerate(rows):
                     offset = i * width
                     if result[offset + width - 1]:
                         self._device_error(part[i])
@@ -196,9 +243,9 @@ class SelectorModel:
             stats["writeback_rows"] += len(part)
             stats["writeback_cells"] += len(part) * len(direct)
             stats["writeback_ns"] += perf_counter_ns() - tick
+            yield rows
         stats["reserved_peak_bytes"] += self.plan["workspace_bytes"]
         stats.update(device_targets=direct, device="cuda", reason="parallel_numeric")
-        return rows
 
     @staticmethod
     def _device_error(selector):
@@ -210,8 +257,12 @@ class SelectorModel:
         raise ValueError("CUDA selector calculation failed")
 
 
-def write_rows(rows, stream):
+def write_rows(rows, stream, *, chunk_rows=None, width=None):
     """Fingerprint the ordered binary64 values the parent will read back from JSON."""
+    if chunk_rows is not None:
+        from ordered_output import write_chunks
+
+        return write_chunks(rows, stream, chunk_rows, width)
     digest = sha256()
     for row in rows:
         print(json.dumps(row, allow_nan=False), file=stream)
@@ -219,7 +270,23 @@ def write_rows(rows, stream):
     return digest.hexdigest()
 
 
-if __name__ == "__main__":
+def _stream_main():
+    from ordered_output import cli_options, run_stream
+
+    def open_model(snapshot):
+        global model, _Device, _Unavailable
+        from device import _Device, _Unavailable
+        import model
+
+        return SelectorModel(_snapshot=snapshot)
+
+    read_plan = partial(_plan_snapshot, Path(__file__).resolve().parent)
+    run_stream(read_plan, open_model, cli_options(sys.argv[2:]))
+
+
+if _STREAM_CLI:
+    _stream_main()
+elif __name__ == "__main__":
     with SelectorModel() as runner:
         rows = runner.run(map(int, sys.stdin), sys.argv[1] if len(sys.argv) > 1 else "auto")
         runner.stats["output_sha256"] = write_rows(rows, sys.stdout)

@@ -175,6 +175,7 @@ def write_selector_hybrid(source, output, selector, targets, lower, upper, *, ev
     (output / "constants.json").write_text(json.dumps(constants, allow_nan=False), encoding="utf-8")
     shutil.copyfile(Path(__file__).with_name("hybrid_runtime.py"), output / "device.py")
     shutil.copyfile(Path(__file__).with_name("selector_runtime.py"), output / "batch.py")
+    shutil.copyfile(Path(__file__).with_name("ordered_output.py"), output / "ordered_output.py")
     source_sha = (constraints["binding"]["source_sha256"] if constraints is not None
                   else sha256(Path(source).read_bytes()).hexdigest())
     metadata = dict(source_sha256=source_sha, selector=selector,
