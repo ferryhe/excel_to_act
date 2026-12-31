@@ -125,7 +125,7 @@ def _stop(process):
                 pipe.close()
 
 
-def _encode_in_order(chunks, width, newline, encoders, stats):
+def _encode_in_order(chunks, width, newline, encoders, stats, *, inline_exchange=False):
     if encoders == 0:
         for rows in chunks:
             stats["production_peak_rows"] = max(stats["production_peak_rows"], len(rows))
@@ -133,7 +133,8 @@ def _encode_in_order(chunks, width, newline, encoders, stats):
             yield len(rows), _encode(rows, width, newline)
         return
 
-    with ThreadPoolExecutor(max_workers=encoders) as pool, ExitStack() as cleanup:
+    with ExitStack() as cleanup:
+        pool = None if inline_exchange else cleanup.enter_context(ThreadPoolExecutor(max_workers=encoders))
         processes = []
         for _ in range(encoders):
             process = subprocess.Popen(
@@ -159,9 +160,15 @@ def _encode_in_order(chunks, width, newline, encoders, stats):
 
         for number, rows in enumerate(chunks):
             stats["production_peak_rows"] = max(stats["production_peak_rows"], len(rows))
+            process = processes[number % encoders]
+            if pool is None:
+                encoded, _, exchange_ns = _exchange(process, number, rows, width, newline)
+                stats["encoder_exchange_ns"] += exchange_ns
+                stats["encoder_queue_peak_blocks"] = 1
+                yield len(rows), encoded
+                continue
             if len(pending) == encoders:
                 yield collect()
-            process = processes[number % encoders]
             pending.append((len(rows), pool.submit(_exchange, process, number, rows, width, newline)))
             stats["encoder_queue_peak_blocks"] = max(stats["encoder_queue_peak_blocks"], len(pending))
         while pending:
@@ -435,7 +442,7 @@ def _pipe_io(stream, memory_limit, memory_used):
             api.CloseHandle(handle)
 
 
-def _admit_memory(runner, options, count, encoders, limits, memory_used):
+def _admit_memory(runner, options, count, encoders, exchange_threads, limits, memory_used):
     plan = runner.plan
     width = len(plan["targets"])
     block_rows = min(count, options.chunk_rows)
@@ -454,7 +461,7 @@ def _admit_memory(runner, options, count, encoders, limits, memory_used):
     thread_bytes = (8 if per_process is not None else 1) << 20
     worker_base = _proc_memory(1) if limits["memory_accounting"] == "linux_cgroup_memory_max" else memory_now
     worker_bytes = worker_base + block_rows * row_bytes + codec_bytes + (1 << 20) if encoders else 0
-    parent_bytes = (memory_now + (1 << 20) + encoders * thread_bytes + device_buffers
+    parent_bytes = (memory_now + (1 << 20) + exchange_threads * thread_bytes + device_buffers
                     + (plan["cpu_steps"] + plan["device_steps"]) * (scalar + pointer)
                     + calculation_rows * (row_bytes + 24)
                     + (encoders + 1) * (block_rows * row_bytes + codec_bytes))
@@ -497,13 +504,18 @@ def _write_batch(snapshot, open_model, source, consumer, options, limits, memory
         if not shared_volume and receipt_upper > disk_usage(options.stats.parent).free:
             raise ValueError("selector receipt exceeds available temporary space on the receipt volume")
         encoders = min(options.encoders, (count + options.chunk_rows - 1) // options.chunk_rows)
+        # A single block has no exchange to overlap and need not map a pthread stack under RLIMIT_AS.
+        inline_exchange = (limits["memory_accounting"] == "address_space" and encoders == 1
+                           and count <= options.chunk_rows
+                           and (options.mode == "cpu" or not plan["device_targets"] or count <= plan["tile"]))
         if limits["memory_accounting"] == "address_space":
             limits["per_process_limit_bytes"] = _address_space_limit(options.memory_bytes // (encoders + 1))
         model_scope = cleanup.enter_context(ExitStack())
         load_started = perf_counter_ns()
         runner = model_scope.enter_context(open_model(snapshot))
         model_load_ns = perf_counter_ns() - load_started
-        metrics.update(_admit_memory(runner, options, count, encoders, limits, memory_used))
+        metrics.update(_admit_memory(runner, options, count, encoders, 0 if inline_exchange else encoders,
+                                     limits, memory_used))
         metrics.update(preflight_ns=perf_counter_ns() - started - model_load_ns, model_load_ns=model_load_ns,
                        input_spool_bytes=input_bytes,
                        output_upper_bytes=output_upper, receipt_upper_bytes=receipt_upper,
@@ -524,7 +536,7 @@ def _write_batch(snapshot, open_model, source, consumer, options, limits, memory
         value_digest, file_hash = sha256(), sha256()
         output_bytes = 0
         encoded = cleanup.enter_context(closing(
-            _encode_in_order(calculate(), width, newline, encoders, metrics)))
+            _encode_in_order(calculate(), width, newline, encoders, metrics, inline_exchange=inline_exchange)))
         for size, (payload, raw, encode_ns, pack_ns) in encoded:
             if output_bytes + len(payload) > output_upper:
                 raise ValueError("selector output exceeds the temporary byte budget")

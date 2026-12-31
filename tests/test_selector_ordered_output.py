@@ -266,9 +266,14 @@ with open("model.address-limit", "w") as marker:
     _change_writer(bundle, before, """    from resource import getrlimit, RLIMIT_AS
     Path("requests.address-limit").write_text(str(getrlimit(RLIMIT_AS)[0]))
 """ + before)
+    before = "    inp, out = sys.stdin.buffer, sys.stdout.buffer"
+    _change_writer(bundle, before, """    from resource import getrlimit, RLIMIT_AS
+    Path("encoder.address-limit").write_text(str(getrlimit(RLIMIT_AS)[0]))
+""" + before)
     recorded = []
     for requested in (1, 3):
         receipt = tmp_path / f"receipt-{requested}.json"
+        (bundle / "encoder.address-limit").unlink(missing_ok=True)
         run = _cli(bundle, b"2\n", "--stats", receipt,
                    encoders=requested, cpus=4, memory=96 << 20, temporary=1 << 20, chunk=128)
         assert run.returncode == 0, run.stderr
@@ -276,11 +281,40 @@ with open("model.address-limit", "w") as marker:
         if record["memory_accounting"] != "address_space":
             pytest.skip("host has a sufficiently small cgroup hard limit")
         assert record["encoders"] == 1
+        assert record["encoder_exchange_ns"] > 0 and record["encoder_queue_peak_blocks"] == 1
         assert record["per_process_limit_bytes"] == 48 << 20
         assert (bundle / "requests.address-limit").read_text() == str(96 << 20)
         assert (bundle / "model.address-limit").read_text() == str(48 << 20)
+        assert (bundle / "encoder.address-limit").read_text() == str(48 << 20)
         recorded.append(run.stdout)
     assert recorded[0] == recorded[1] and len(recorded[0].splitlines()) == 1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux address-space encoder")
+def test_encoder_keeps_coordinator_when_device_tile_splits_request(tmp_path):
+    bundle = _build(tmp_path)
+    _change_file(bundle, "device.py", "class _Device:", """class _Device:
+    def execute(self, group, packed, stats):
+        stats["synchronized_round_trips"] += 1
+        return array("d", [11, 12, 13, 0]) * (group["members"] // 4)
+
+    def close(self):
+        pass
+
+
+class _OriginalDevice:""")
+    tile = json.loads((bundle / "plan.json").read_bytes())["tile"]
+    request = b"2\n1\n" * (tile // 2) + b"2\n"
+    legacy = subprocess.check_output([sys.executable, "-B", "-S", "batch.py", "require-device"],
+                                     input=request, cwd=bundle)
+    receipt = tmp_path / "receipt.json"
+    run = _cli(bundle, request, "--mode", "require-device", "--stats", receipt,
+               encoders=1, chunk=tile + 1)
+    assert run.returncode == 0, run.stderr
+    assert run.stdout == legacy
+    record = json.loads(receipt.read_bytes())
+    assert record["capacity"] == tile and record["blocks"] == record["synchronized_round_trips"] == 2
+    assert record["encoders"] == 1 and record["ordered_wait_ns"] > 0
 
 
 def test_stream_rejects_late_input_before_calculation_and_preserves_target(tmp_path):
@@ -1012,7 +1046,8 @@ def test_slow_consumer_keeps_fixed_block_peaks_at_tenfold_input(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="external cooperative SIGTERM on Linux")
-def test_sigterm_aborts_pending_encoder_and_cleans_the_stage(tmp_path):
+@pytest.mark.parametrize("request_size", [1, 3])
+def test_sigterm_aborts_pending_encoder_and_cleans_the_stage(tmp_path, request_size):
     bundle = _build(tmp_path)
     before = "        response = (number, _encode(rows, width, newline), perf_counter_ns())"
     _change_writer(bundle, before, """        from time import sleep
@@ -1024,7 +1059,7 @@ def test_sigterm_aborts_pending_encoder_and_cleans_the_stage(tmp_path):
     path.write_bytes(b"existing")
     with subprocess.Popen(_command("--output", path, encoders=1), cwd=bundle,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-        process.stdin.write(b"1\n2\n1\n")
+        process.stdin.write(b"1\n" * request_size)
         process.stdin.close()
         marker = bundle / "encoder.pid"
         deadline = monotonic() + 10
