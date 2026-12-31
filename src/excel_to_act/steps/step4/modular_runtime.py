@@ -763,6 +763,37 @@ def at(values: dict[str, Any], variable_id: str, indices: Iterable[int]) -> Any:
     return literal(value)
 
 
+def period_stop(values, owner, rule):
+    """Apply a verified logical loop bound to the effective scalars of this request."""
+    stop = rule["stop"]
+    work = values.get("__period_work__")
+    if work is None:
+        return stop
+    last = None
+    if work["enabled"] and "__branches__" in values and rule["branch_hit"] is None:
+        work["retention_reasons"].append("observable_branches")
+    elif work["enabled"]:
+        limit = rule["constant"] - rule["strict"]
+        for key, (coefficient, minimum, maximum) in rule["inputs"].items():
+            value = values[key]
+            if (type(value) not in (int, float) or not minimum <= value <= maximum or int(value) != value):
+                work["retention_reasons"].append("effective_input_outside_bound_domain")
+                break
+            limit += coefficient * int(value)
+        else:
+            last = max(rule["period_start"] - 1, min(rule["period_end"], limit))
+            stop = rule["start"] + last - rule["period_start"] + 1
+    work["last_required_by_group"][owner] = last
+    work["processed_group_periods"] += stop - rule["start"]
+    work["omitted_group_periods"] += rule["stop"] - stop
+    return stop
+
+
+def record_branch_hit(hits, site, mask):
+    if hits is not None and mask:
+        hits[site] = hits.get(site, 0) | mask
+
+
 def _error(value: Any) -> bool:
     return isinstance(reference_value(value), ExcelError)
 
@@ -1813,8 +1844,7 @@ def array_if(conditions, branch, record, error_type=ExcelError, *, arm_shape=(1,
 def excel_if(test: Callable[[], Any], yes: Callable[[], Any], no: Callable[[], Any],
              *, hits=None, site=None, arm_shape=(1, 1)) -> Any:
     def record(mask):
-        if hits is not None and mask:
-            hits[site] = hits.get(site, 0) | mask
+        record_branch_hit(hits, site, mask)
 
     def branch(selected):
         return force(yes if selected else no)
