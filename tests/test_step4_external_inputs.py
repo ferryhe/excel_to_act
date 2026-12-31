@@ -545,6 +545,25 @@ def test_step4_generation_runs_only_through_current_modular_preflight(
     assert bundle_manifest["formula_cache_inputs"] is False
     assert _sha(source) == bundle_manifest["source_sha256"]
     report = json.loads((workflow / generated["artifact"]["json"]).read_text(encoding="utf-8"))
+    constraints = report["execution_constraints"]
+    assert constraints == bundle_manifest["execution_constraints"]
+    assert constraints["binding"]["external_capture_sha256"] == bundle_manifest["external_capture_artifact_sha256"]
+    assert constraints["binding"]["implementation_plan_sha256"] == bundle_manifest["implementation_plan_sha256"]
+    assert constraints["candidate_ids"] == ["reorder", "reuse", "terminate"]
+    ledger = bundle / constraints["file"]
+    assert _sha(ledger) == constraints["sha256"]
+    bound = json.loads(ledger.read_bytes())["base"]
+    assert bound["scope"]["kind"] == "approved_saved_scenario"
+    assert bound["targets"][0]["name"] == target_name
+    assert set(bound["schedule"]["ordered_members"]) == set(bundle_manifest["formula_addresses"])
+    assert bound["binding"]["design_md_sha256"] == constraints["binding"]["design_md_sha256"]
+    if not external and not with_scope and calendar is None and offset_selector is None:
+        plan_md = workflow / report["calculation_plan"]["artifact"]["md"]
+        original = plan_md.read_bytes()
+        plan_md.write_bytes(original + b" ")
+        rejected = generate_model(workflow)
+        assert rejected["status"] == "blocked" and "Calculation plan is stale" in rejected["reason"]
+        plan_md.write_bytes(original)
     assert report["smoke_execution"] == "pass"
     assert report["smoke"]["targets"][target_name] == expected
     assert report["formula_cache_inputs"] is False

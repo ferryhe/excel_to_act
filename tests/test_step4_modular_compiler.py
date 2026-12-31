@@ -1723,7 +1723,11 @@ def test_grouped_driver_runs_a_named_projection_loop_without_source_addresses() 
     assert values["model.premium"] == [11, 12, 13]
 
 
-def test_range_read_schedules_every_same_year_formula_member_before_aggregate() -> None:
+@pytest.mark.parametrize("dimension", [0, 1])
+def test_range_read_schedules_every_same_year_formula_member_before_aggregate(dimension) -> None:
+    from excel_to_act.steps.step4.execution_plan import formal_execution_constraints
+    from excel_to_act.steps.step4.modular_bundle import _formula_cell_bindings
+
     component_members = [f"Main!{column}{row}" for row in (1, 2) for column in ("B", "C", "D")]
     total_members = ["Main!E1", "Main!E2"]
     plan = {
@@ -1769,7 +1773,7 @@ def test_range_read_schedules_every_same_year_formula_member_before_aggregate() 
              "index_mapping": {"axes": [{"axis": "year", "dimension": 0,
                  "source_coordinate": "row", "origin": 1, "index_origin": 0}]}},
             {"source_family_id": "source.components", "equation_family_id": "eq.components",
-             "variable_id": "model.components", "source_members": component_members,
+             "variable_id": "model.components", "source_members": component_members[::-1],
              "index_mapping": {"axes": [{"axis": "year", "dimension": 0,
                  "source_coordinate": "row", "origin": 1, "index_origin": 0}]}},
         ],
@@ -1777,6 +1781,20 @@ def test_range_read_schedules_every_same_year_formula_member_before_aggregate() 
             # Put the aggregate first so only traced range prerequisites can order it safely.
             "source_family_ids": ["source.total", "source.components"]}]},
     }
+    if dimension == 1:
+        components = plan["variables"]["model.components"]
+        components["shape"].reverse()
+        components["axes"].reverse()
+        component_axes = components["source_extents"][0]["coordinate_mapping"]["axes"]
+        for axis in component_axes:
+            axis["dimension"] = 1 - axis["dimension"]
+        total = plan["variables"]["model.total"]
+        total.update(shape=[1, 2], axes=[{"name": "section"}, {"name": "year"}])
+        total_coordinates = total["source_extents"][0]["coordinate_mapping"]
+        total_coordinates["axes"][0]["dimension"] = 1
+        total_coordinates["fixed_axes"] = [{"axis": "section", "dimension": 0, "index": 0}]
+        for mapping in plan["source_mappings"]:
+            mapping["index_mapping"]["axes"][0]["dimension"] = 1
     trace = {"cells": [
         *[{"address": address, "formula": f"=A{address.split('!')[1][1:]}+1",
            "role": "calculated_formula"} for address in component_members],
@@ -1799,10 +1817,32 @@ def test_range_read_schedules_every_same_year_formula_member_before_aggregate() 
     exec(compile(driver, "pricing.py", "exec"), namespace)
     values = {"input.base": [1, 2], "model.components": [[None] * 3 for _ in range(2)],
               "model.total": [None, None]}
-    family_functions = {name: namespace[name] for name in compilation["functions"]}
+    if dimension == 1:
+        values.update({"model.components": [[None] * 2 for _ in range(3)], "model.total": [[None, None]]})
+    observed = []
+
+    def track(name):
+        def calculate(values, bindings, *indices):
+            observed.append((name, indices))
+            return namespace[name](values, bindings, *indices)
+
+        return calculate
+
+    family_functions = {name: track(name) for name in compilation["functions"]}
     namespace["run_pricing"](values, family_functions)
-    assert values["model.components"] == [[2, 2, 2], [3, 3, 3]]
-    assert values["model.total"] == [6, 9]
+    assert values["model.components"] == ([[2, 3]] * 3 if dimension else [[2, 2, 2], [3, 3, 3]])
+    assert values["model.total"] == ([[6, 9]] if dimension else [6, 9])
+
+    cells = _formula_cell_bindings(plan, trace, build_source_cell_index(plan))
+    constraints = formal_execution_constraints({"kind": "approved_saved_scenario"}, {}, {}, compilation, cells, {})
+    assert constraints["schedule"]["ordered_members"] == [f"main!{col}{row}" for row in (1, 2) for col in "BCDE"]
+    assert constraints["schedule"]["loop_steps"][0]["loop_dimension"] == dimension
+    calls = {cell["address"]: (compilation["source_family_to_function"][cell["family"]], tuple(cell["indices"]))
+             for group in constraints["groups"].values() for cell in group["members"]}
+    assert observed == [calls[address] for address in constraints["schedule"]["ordered_members"]]
+    members = constraints["groups"]["model.components"]["members"]
+    assert members[-1]["address"] == "main!D2"
+    assert members[-1]["indices"] == ([2, 1] if dimension else [1, 2])
 
 
 def test_lookup_table_schedules_only_key_and_selected_return_columns() -> None:

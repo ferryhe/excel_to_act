@@ -85,6 +85,13 @@ def _run_cpu(bundle, model, cases):
     return outputs, {'end_to_end_seconds': perf_counter() - start, 'kernel_count': 0}
 
 
+def _constraint_order(cases, lowered_order):
+    addresses = [step["address"] for step in lowered_order]
+    return {"lowered_order": lowered_order, "relationship": {
+        case["id"]: ("grouped_order" if addresses == case["execution_constraints"]["schedule"]["ordered_members"]
+                     else "compatible_v6a") for case in cases}}
+
+
 def run(root, log, *, expected_manifest=None, fallback=False):
     root, manifest = workflow.load_workflow(root)
     if expected_manifest and workflow.hash_file(root / workflow.MANIFEST_NAME) != expected_manifest:
@@ -109,6 +116,7 @@ def run(root, log, *, expected_manifest=None, fallback=False):
         if not fallback:
             tick = perf_counter()
             steps, inputs, selectors = gpu_program.lower(plan, layout, cases, programs)
+            lowered_order = [{'partition': part, 'address': address} for part, address, _ in steps]
             build['lowering_seconds'] = perf_counter() - tick
             tick = perf_counter()
             cuda = gpu_program.cuda_device()
@@ -125,6 +133,12 @@ def run(root, log, *, expected_manifest=None, fallback=False):
                     'source_sha256': model['source_sha256'], 'toolchain': build['toolchain'],
                     'kernel_sha256': _canonical_hash(sources), 'input_evidence': files.copy(),
                     'cases': [{'case_id': case['id'], 'request_sha256': case['request_sha256']} for case in cases]}
+        if "execution_constraints" in model:
+            revision["execution_constraints"] = {
+                "sha256": model["execution_constraints"]["sha256"],
+                "cases": {case["id"]: case["execution_constraints_sha256"] for case in cases},
+                "order": {"strategy": "approved_python_fallback"} if fallback else _constraint_order(cases, lowered_order),
+            }
         revision_path = trial / 'revision.json'
         _write(revision_path, revision)
         files[str(revision_path)] = workflow.hash_file(revision_path)
@@ -144,7 +158,7 @@ def run(root, log, *, expected_manifest=None, fallback=False):
                 outputs, timing = gpu_program.execute(steps, inputs, selectors, cuda, {}, observed)
                 if timing['kernel_count'] == 0:
                     raise ValueError('No CUDA kernel ran. The GPU trial cannot pass.')
-                execution['order'] = [{'partition': part, 'address': address} for part, address, _ in steps]
+                execution['order'] = lowered_order
             execution.update(status='pass', timing=timing, backend='cpu' if fallback else 'cuda',
                              cases=[{'case_id': case['id'], 'request_sha256': case['request_sha256'],
                                      'status': 'pass', 'targets': output['targets']}

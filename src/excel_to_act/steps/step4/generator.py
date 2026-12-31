@@ -291,7 +291,7 @@ def _modular_oracle_ranges(manifest: dict[str, Any]) -> list[str]:
 
 
 def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
-                  revision_dir: Path, workflow_root: Path | None = None, *, plan=None, hybrid=False) -> dict[str, Any]:
+                  revision_dir: Path, workflow_root: Path | None = None, *, plan=None, pointer=None, hybrid=False) -> dict[str, Any]:
     if hybrid:
         design = stage3_payload["design"]
         if (any("partitions" in (owner.get("execution_plan") or {}) for owner in (stage3_payload, design))
@@ -511,7 +511,26 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
                 raise CalculationBlocked("current approved exact-case interface has no verified support domain")
         elif exact_cases:
             raise CalculationBlocked("current approved exact-case interface cannot be exported")
+    constraint_binding = None
+    if plan is not None:
+        if pointer is None:
+            plan_hashes = {kind: conversion.hash_bytes(payload) for kind, payload in
+                           calculation_plan._plan_payloads(plan, stage3_payload.get("ontology")).items()}
+        else:
+            plan_hashes = {kind: pointer["artifact"][f"{kind}_sha256"]
+                           for kind in calculation_plan.artifact_kinds(pointer)}
+        constraint_binding = {
+            **plan["binding"], "calculation_plan": plan_hashes,
+            "semantic_plan_sha256": hash_file(semantic_plan_path),
+            "semantic_check_sha256": hash_file(validated["semantic_check_path"]),
+            "source_profile_sha256": hash_file(source_profile_path),
+            "external_capture_sha256": external_capture_artifact_sha256,
+            "implementation_plan_sha256": implementation_sha256,
+            "implementation_input_sha256": implementation_record["implementation_input"]["sha256"],
+            "trace_sha256": trace_hash,
+        }
     built = build_modular_bundle_files(
+        constraint_binding=constraint_binding,
         calculation_plan=plan, hybrid=hybrid,
         semantic_plan=semantic_plan, source_profile=source_profile, trace=trace,
         raw_source_values=raw_values, source_path=source_path,
@@ -594,10 +613,11 @@ def generate_model(workflow_dir: Path, trace_path: Path | None = None, *, hybrid
             raise ValueError("Generation output path resolves outside this workflow's stage4 folder")
         if report_revision_dir.exists() or bundle_revision_dir.exists():
             raise ValueError("Generation output directory already exists. Preserve it and use a new workflow root")
+        plan, pointer = calculation_plan.for_generation(root, _manifest, stage3_revision, stage3_payload)
         bundle_revision_dir.mkdir(parents=True)
         created_bundle_dir = True
-        plan, pointer = calculation_plan.for_generation(root, _manifest, stage3_revision, stage3_payload)
-        built = _bundle_files(stage3_payload, trace_path, bundle_revision_dir, root, plan=plan, hybrid=hybrid)
+        built = _bundle_files(stage3_payload, trace_path, bundle_revision_dir, root,
+                             plan=plan, pointer=pointer, hybrid=hybrid)
         smoke = _smoke_bundle(Path(built["bundle"]), bundle_revision_dir / "smoke", built["manifest"]["target_names"])
         if pointer is None:
             # A first CLI generation can register its own exact-case interface during the build.
@@ -653,6 +673,12 @@ def generate_model(workflow_dir: Path, trace_path: Path | None = None, *, hybrid
                    "runtime_dependencies": built["manifest"]["runtime_dependencies"],
                    "source_workbook_at_runtime": False, "project_package_at_runtime": False,
                    "formula_cache_inputs": False, "smoke_execution": "pass", "smoke": smoke}
+        if "execution_constraints" in built["manifest"]:
+            constraints = built["manifest"]["execution_constraints"]
+            if any(constraints["binding"]["calculation_plan"].get(kind) != pointer["artifact"][f"{kind}_sha256"]
+                   for kind in calculation_plan.artifact_kinds(pointer)):
+                raise ValueError("Execution constraints differ from the current calculation plan.")
+            payload["execution_constraints"] = constraints
         if hybrid:
             payload["hybrid"] = built["manifest"]["hybrid"]
             if payload["hybrid"]["calculation_plan_sha256"] != pointer["artifact"]["json_sha256"]:

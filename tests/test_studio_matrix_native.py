@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 from threading import Event
 from types import SimpleNamespace
 
@@ -14,6 +16,7 @@ from openpyxl.workbook.defined_name import DefinedName
 from excel_to_act.steps import calculation_batch, conversion_workflow as workflow, seven_stage
 from excel_to_act.steps.native_policy import has_native_macro_policy
 from excel_to_act.steps.step3 import calculation
+from excel_to_act.steps.step5 import workflow as comparison
 from excel_to_act.steps.step7 import workflow as final_report
 from excel_to_act.views import studio_actions, studio_matrix, studio_matrix_native
 from excel_to_act.views.studio_live import Studio
@@ -320,6 +323,40 @@ def _reconcile_scalar_matrix(root, monkeypatch, selector):
     assert f"{stats['unique_pricing_modules']} distinct pricing drivers out of {stats['pricing_modules']}" in markdown
     assert report["verified_request_variant_count"] == 2
     assert report["target_names"] == [selector]
+    bundle = Path(generated["bundle"]["path"])
+    constraints = report["execution_constraints"]
+    assert workflow.read_json(bundle / "model_manifest.json")["execution_constraints"] == constraints
+    assert all((bundle / name).is_file() for variant in constraints["variants"].values() for name in variant["files"])
+    programs = workflow.read_json(bundle / constraints["file"])["variants"]
+    assert sorted(programs) == ["v0001", "v0002"]
+    assert all(proof["schedule"]["ordered_members"] == ["model!B1"] for proof in programs.values())
+    assert all(proof["targets"][0]["name"] == selector for proof in programs.values())
+    assert all(group["ordered_barriers"] == ["short_circuit"]
+               for proof in programs.values() for group in proof["groups"].values())
+    assert len({proof["scope"]["request_sha256"] for proof in programs.values()}) == 2
+    cases, _ = comparison._exact_case_matrix(comparison._exact_case_contract(bundle))
+    shared = constraints["package_assets"]
+    names = {shared["manifest"], *workflow.read_json(bundle / shared["manifest"])[shared["ledger"]]}
+    assert {"family_manifest.json", "source_map.json", "schedule_v0002.json.gz"} <= names
+    assert set(constraints["variants"]["v0001"]["files"]).isdisjoint(constraints["variants"]["v0002"]["files"])
+    assert set(constraints["variants"]["v0001"]["imports"]) <= names
+    detached = bundle.parent / "detached"
+    detached.mkdir()
+    for name in names:
+        shutil.copyfile(bundle / name, detached / name)
+    request, output = detached / "request.json", detached / "result.json"
+    command = [sys.executable, "-E", "-S", str(detached / "model.py"),
+               "--inputs", str(request), "--out", str(output)]
+    for case, expected in zip(cases, (12, 30), strict=True):
+        shutil.copyfile(case["public_request"]["path"], request)
+        process = subprocess.run(command, cwd=detached, capture_output=True, text=True)
+        assert process.returncode == 0, process.stderr
+        assert workflow.read_json(output)["targets"] == {selector: expected}
+    unsigned = workflow.read_json(request)
+    next(iter(unsigned["inputs"].values()))["values"] = 13
+    request.write_bytes(workflow.json_bytes(unsigned))
+    rejected = subprocess.run(command, cwd=detached, capture_output=True, text=True)
+    assert rejected.returncode and "approved" in rejected.stderr
     _approve(root, 4)
     app = Studio(root.parent.parent, root.parent.name)
     snapshot = app.snapshot(root.parent.name)

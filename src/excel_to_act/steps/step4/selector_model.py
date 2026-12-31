@@ -79,13 +79,22 @@ def selector_fixed_condition(node, fixed_cell_value):
     return bool(value) if value is not None else None
 
 
-def write_selector_model(source, output, selector, targets, lower, upper):
+def write_selector_model(source, output, selector, targets, lower, upper, *, evidence=None):
     """Generate a .py or .rs model. The CLI reads one selector per line and writes ordered JSON arrays."""
     output = Path(output)
     if output.suffix not in (".py", ".rs") or not targets or len(set(targets)) != len(targets):
         raise ValueError("expected .py or .rs and distinct outputs")
-    plan = _bind(source, selector, targets, lower, upper)
-    output.write_text(_source(plan, selector, targets, lower, upper, output.suffix == ".rs"), encoding="utf-8")
+    plan, constraints = _selector_binding(source, selector, targets, lower, upper, evidence)
+    rust = output.suffix == ".rs"
+    output.write_text(_source(plan, selector, targets, lower, upper, rust, constraints), encoding="utf-8")
+
+
+def _selector_binding(source, selector, targets, lower, upper, evidence):
+    if evidence is None:
+        return _bind(source, selector, targets, lower, upper), None
+    from excel_to_act.steps.step4.selector_evidence import selector_preflight
+
+    return selector_preflight(source, selector, targets, lower, upper, evidence)
 
 
 def _walk(node):
@@ -101,7 +110,7 @@ def _can_fail(expr):
             or any(_can_fail(child) for child in expr[1:] if isinstance(child, tuple)))
 
 
-def _bind(source, selector, targets, lower, upper):
+def _bind(source, selector, targets, lower, upper, *, evidence_facts=None):
     """Bind once, retaining guarded expressions inline and all other cells in dependency order."""
     if type(lower) is not int or type(upper) is not int or not 1 <= lower <= upper < 2**53:
         raise ValueError("invalid selector bounds")
@@ -131,6 +140,7 @@ def _bind(source, selector, targets, lower, upper):
     number(input_cell.value)
     used = False
     branch_depth = 0
+    inline_formulas, execution_owner, guard_path = {}, None, ()
 
     def fixed_cell_value(ref):
         cell = next(cells(ref))[0]
@@ -160,7 +170,7 @@ def _bind(source, selector, targets, lower, upper):
         return slot
 
     def read(cell):
-        nonlocal used, may_have_power_chain
+        nonlocal used, may_have_power_chain, execution_owner, guard_path
         if cell is input_cell:
             used = True
             return ("input",)
@@ -172,6 +182,12 @@ def _bind(source, selector, targets, lower, upper):
             raise ValueError(f"circular reference at {cell}")
         active.add(cell)
         address = f"{cell.parent.title}!{cell.coordinate}"
+        prior_owner, prior_path = execution_owner, guard_path
+        if evidence_facts is not None:
+            if branch_depth:
+                inline_formulas.setdefault(execution_owner, []).append((address.casefold(), guard_path))
+            else:
+                execution_owner, guard_path = address.casefold(), ()
         try:
             tree, _ = _parse_formula(cell.value, cell.parent.title, False)
             source_expressions[cell.parent.title.casefold(), cell.row, cell.column] = tree
@@ -181,6 +197,7 @@ def _bind(source, selector, targets, lower, upper):
             raise ValueError(f"{address}: {exc}") from exc
         finally:
             active.remove(cell)
+            execution_owner, guard_path = prior_owner, prior_path
         # A guarded dependency can be invalid for inputs that skip this branch.
         if branch_depth:
             return expr
@@ -202,7 +219,7 @@ def _bind(source, selector, targets, lower, upper):
         return ("INDEX", name, *lower_args(args[1:]))
 
     def emit(node, address, *, condition=False):
-        nonlocal branch_depth, used
+        nonlocal branch_depth, used, guard_path
 
         def lower_arg(arg):
             return emit(arg, address)
@@ -255,15 +272,23 @@ def _bind(source, selector, targets, lower, upper):
                 columns = [[read(c) for row in cells(ref) for c in row] for ref in refs]
                 return ("SUMPRODUCT", *(("product", *term) for term in zip(*columns, strict=True)))
             if selector_if(op, children):
+                prior_path = guard_path
+                if evidence_facts is not None:
+                    guard_path = (*prior_path, (address.casefold(), "IF.condition", children[0]))
                 test = emit(children[0], address, condition=True)
                 selected = selector_fixed_condition(children[0], fixed_cell_value)
                 branch_depth += 1
                 # Both arms must lower, even when one cannot establish an input dependency.
                 used_before = used
+                if evidence_facts is not None:
+                    guard_path = (*prior_path, (address.casefold(), "IF.true", children[0]))
                 yes = lower_arg(children[1])
                 yes_used = used
                 used = used_before
+                if evidence_facts is not None:
+                    guard_path = (*prior_path, (address.casefold(), "IF.false", children[0]))
                 no = lower_arg(children[2])
+                guard_path = prior_path
                 used = used_before or (selected is not False and yes_used) or (selected is not True and used)
                 branch_depth -= 1
                 return ("IF", test, yes, no)
@@ -289,6 +314,10 @@ def _bind(source, selector, targets, lower, upper):
         book.close()
     if not used:
         raise ValueError("no output depends on the selector")
+    if evidence_facts is not None:
+        selected = f"{input_cell.parent.title}!{input_cell.coordinate}".casefold()
+        evidence_facts.update(selector=selected, programs=source_expressions, inline_formulas=inline_formulas,
+                              tables={name: ref.address.casefold() for ref, (name, _) in tables.items()})
     return dict(tables.values()), steps, outputs
 
 
@@ -341,7 +370,7 @@ def _expression(node, tables, rust=False):
     return f"({a} {op} {b})"
 
 
-def _source(plan, selector, targets, lower, upper, rust=False):
+def _source(plan, selector, targets, lower, upper, rust=False, constraints=None):
     tables, bound, targets_expr = plan
     steps = [f"    v[{i}] = {_expression(node, tables, rust)}" + (";" if rust else "")
              for i, (_, node) in enumerate(bound)]
@@ -371,6 +400,11 @@ def _source(plan, selector, targets, lower, upper, rust=False):
         lines += ["def calculate(n):", f"    if type(n) is not int or not {lower} <= n <= {upper}:",
                   "        raise ValueError('invalid selector')", f"    v = [0.0] * {len(steps)}",
                   *steps, f"    return [{', '.join(outputs)}]", _ENTRY]
+    if constraints is not None:
+        from excel_to_act.steps.step4.execution_plan import constraint_json
+
+        comment = "//" if rust else "#"
+        lines.insert(0, f"{comment} EXECUTION_CONSTRAINTS {constraint_json(constraints)}")
     return "\n".join(lines) + "\n"
 
 

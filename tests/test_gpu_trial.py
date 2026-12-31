@@ -38,6 +38,54 @@ def test_gpu_lowering_limits_operations_and_lanes():
         gpu_program.lower(plan, {}, [{}, {}], {})
 
 
+@pytest.mark.parametrize("fault", [None, "physical_read", "observable_order"])
+def test_gpu_v6a_order_consumes_shared_formula_constraints(fault):
+    from excel_to_act.steps.step3.execution_design import validate_execution_plan
+    from excel_to_act.steps.step4.execution_plan import formal_execution_constraints
+
+    a, b = [("reference", CellRange("M", 1, col, 1, col)) for col in (1, 2)]
+    left, right = "m!B1", "m!C1"
+    programs = {left: ("binary", "+", a, ("literal", 1)),
+                right: ("binary", "*", a, ("literal", 2))}
+    if fault == "physical_read":
+        programs[right] = ("binary", "*", b, ("literal", 2))
+    elif fault == "observable_order":
+        programs[left] = ("call", "IF", [a, ("literal", 1), ("literal", 0)])
+        programs[right] = ("binary", "/", a, ("literal", 1))
+    cells = [{"address": address, "variable_id": owner, "indices": [], "role": "ordinary_formula"}
+             for address, owner in ((left, "left"), (right, "right"))]
+    targets = {"Left": ("left", []), "Right": ("right", [])}
+    compiled = {"formula_members": {
+        cell["address"]: {"formula": programs[cell["address"]], "source_family_id": cell["variable_id"],
+                          "reference_bindings": {}, "named_bindings": {}} for cell in cells},
+        "calculation_steps": [{"loop_axis": None, "nodes": [{"families": [
+            (cell["variable_id"], [cell]) for cell in cells]}]}]}
+    proof = formal_execution_constraints({"kind": "exact_case"}, {}, {}, compiled, cells, targets)
+    context = {"objects": {key: {"prerequisites": [], "review": []} for key in ("left", "right")},
+               "inputs": ["input"], "outputs": {"Left": ["left"], "Right": ["right"]},
+               "declared_recurrences": [], "schedule_issues": [], "review": [], "dependency_basis": "static"}
+    plan = validate_execution_plan(context, {"order": ["right", "left"], "partitions": [
+        {"id": "device", "device": "gpu", "objects": ["right", "left"]}]})
+    layout = {"raw_bindings": [], "target_bindings": {"Left": "left", "Right": "right"},
+              "variable_shapes": {"left": [], "right": []}}
+    cases = [{"id": str(value), "metadata": {"formula_cells": cells, "fixed_raw_bindings": []},
+              "trace": {"cells": [{"role": "source_value", "address": "M!A1", "value": value}],
+                        "edges": []},
+              "raw_request": {"input_overrides": []}, "execution_constraints": proof} for value in (1, 2)]
+
+    if fault:
+        expected = "shared physical dependency" if fault == "physical_read" else "observable barrier"
+        with pytest.raises(ValueError, match=expected):
+            gpu_program.lower(plan, layout, cases, programs)
+        return
+    steps, _, _ = gpu_program.lower(plan, layout, cases, programs)
+    lowered = [{"partition": part, "address": address} for part, address, _ in steps]
+    assert proof["schedule"]["ordered_members"] == [left, right]
+    assert [item["address"] for item in lowered] == [right, left]
+    assert gpu_trial._constraint_order(cases, lowered)["relationship"] == {
+        "1": "compatible_v6a", "2": "compatible_v6a"}
+
+
 def test_gpu_device_requires_available_nvidia_cuda(monkeypatch):
     cuda = SimpleNamespace(jiterator=None, is_available=lambda: False)
     monkeypatch.setitem(sys.modules, 'torch', SimpleNamespace(version=SimpleNamespace(cuda='13.0'), cuda=cuda))
@@ -247,6 +295,36 @@ def approved_gpu_fixture(tmp_path, monkeypatch, request):
     return root, formal
 
 
+@pytest.mark.skipif(os.environ.get("EXCEL_TO_ACT_TEST_NATIVE") != "1",
+                    reason="Set EXCEL_TO_ACT_TEST_NATIVE=1 on Windows with Microsoft Excel")
+def test_formal_exact_case_constraints_gate_existing_trial(tmp_path, approved_gpu_fixture):
+    from excel_to_act.steps.step5 import exact_case_trial
+
+    root, _ = approved_gpu_fixture
+    manifest = workflow.load_workflow(root)[1]
+    plan, layout, cases, programs, model, bundle, _ = exact_case_trial.bound_cases(
+        root, manifest, {}, "CUDA", gpu_trial.bind_ontology)
+    assert len(cases) == 2
+    assert model["execution_constraints"]["candidate_ids"] == ["reorder", "reuse", "terminate"]
+    assert len({case["execution_constraints_sha256"] for case in cases}) == 2
+    steps, inputs, outputs = gpu_program.lower(plan, layout, cases, programs)
+    assert steps and len(inputs) == len(outputs) == 2
+    changed = dict(programs)
+    changed[next(iter(changed))] = ("literal", 999)
+    with pytest.raises(ValueError, match="execution constraints differ"):
+        exact_case_trial._execution_constraints(model, bundle, {}, cases, changed, layout)
+
+    request = json.loads(cases[0]["request"])
+    first = next(iter(request["inputs"].values()))
+    first["values"] += 1
+    third = tmp_path / "unapproved.json"
+    third.write_bytes(workflow.json_bytes(request))
+    result = subprocess.run([sys.executable, "-E", "-B", "-S", str(bundle / "model.py"), "--inputs",
+                             str(third), "--out", str(tmp_path / "unapproved-result.json")],
+                            capture_output=True, text=True)
+    assert result.returncode and "approved" in result.stderr
+
+
 @pytest.mark.parametrize(('approved_gpu_fixture', 'reads', 'expected'), [
     ('sumproduct', 8, {'saved': (255.75, 95.25), 'increased': (390.75, 145.25)}),
     ('sumproduct-three', 6, {'saved': (-82.5, -17.5), 'increased': (-123.75, -26.25)}),
@@ -311,6 +389,9 @@ def test_gpu_trial_with_real_excel_cuda_and_studio(approved_gpu_fixture, tmp_pat
     assert result['run']['timing']['device_to_host_bytes'] == 16
     assert [step['address'] for step in result['run']['order']] == [f'model!{address}' for address in (
         'B1', 'C1', 'B3', 'B4', 'B5', 'D1')]
+    trial_choice = workflow.read_json(Path(result["trial"]) / "revision.json")["execution_constraints"]
+    assert trial_choice["order"]["lowered_order"] == result["run"]["order"]
+    assert set(trial_choice["order"]["relationship"]) == {"saved", "increased"}
     assert result['reconciliation']['mismatch_count'] == 0
     assert {case['case_id']: {row['selector']: row['actual'] for row in case['outputs']}
             for case in result['reconciliation']['cases']} == {
@@ -335,16 +416,23 @@ def test_gpu_trial_with_real_excel_cuda_and_studio(approved_gpu_fixture, tmp_pat
 
     bind = gpu_trial.bind_ontology
 
-    def unsupported(*args, **kwargs):
+    def changed_program(*args, **kwargs):
         programs = bind(*args, **kwargs)
         original = programs['model!C1']
         return {**programs, 'model!C1': ('binary', '/', original, ('literal', 2))}
 
+    def forbidden_dispatch(*args, **kwargs):
+        pytest.fail("A changed program must be rejected before CUDA lowering or device dispatch")
+
     with monkeypatch.context() as patch:
-        patch.setattr(gpu_trial, 'bind_ontology', unsupported)
+        patch.setattr(gpu_trial, 'bind_ontology', changed_program)
+        patch.setattr(gpu_program, 'lower', forbidden_dispatch)
+        patch.setattr(gpu_program, 'cuda_device', forbidden_dispatch)
         blocked = gpu_trial.run(root, print)
-        assert blocked['status'] == 'blocked' and 'model!C1: unsupported CUDA operation /' in blocked['build']['message']
-        assert all(part['actual'] is None for part in blocked['run']['partitions'])
+        assert blocked['status'] == 'blocked'
+        assert 'execution constraints differ from the bound formula, order or targets' in blocked['build']['message']
+        assert blocked['run']['status'] == 'blocked'
+        assert not (Path(blocked['trial']) / 'kernels.json').exists()
 
     execute = gpu_program.execute
 

@@ -129,6 +129,12 @@ def _stage4(root: Path) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any],
             raise ValueError(f"generation report and model manifest disagree on bundle file: {name}")
     if manifest.get("source_sha256") != workflow["source"].get("workbook_sha256"):
         raise ValueError("generated bundle source identity differs from this workflow")
+    constraints = report.get("execution_constraints")
+    if (constraints != manifest.get("execution_constraints")
+            or constraints is not None and (
+                not isinstance(constraints, dict) or constraints.get("file") != "execution_constraints.json"
+                or constraints.get("sha256") != manifest_files.get("execution_constraints.json"))):
+        raise ValueError("generation report and model manifest disagree on execution constraints")
     if "hybrid" in report or "hybrid" in manifest:
         inputs = revision["input_files"]
         binding = {"source_sha256": workflow["source"]["workbook_sha256"],

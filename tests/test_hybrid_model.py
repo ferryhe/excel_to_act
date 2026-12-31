@@ -99,6 +99,102 @@ with hybrid.HybridModel() as runner:
 """)
 
 
+def test_formal_hybrid_constraints_track_actual_segmented_driver(tmp_path, monkeypatch):
+    import excel_parity_support as parity
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Grid"
+    count = 1024
+    for row in range(1, count + 1):
+        sheet.cell(row, 1, row)
+        sheet.cell(row, 2, f"=A{row}*2")
+        sheet.cell(row, 3, f"=IF(B{row}>0,B{row},0)")
+    source = tmp_path / "source.xlsx"
+    book.save(source)
+    book.close()
+    addresses = [f"Grid!{col}{row}" for col in "BC" for row in range(1, count + 1)]
+    _, trace = read_source(source, addresses, complete_arrays=True)
+    raw = {cell["address"]: cell["value"] for cell in trace["cells"] if cell["role"] == "source_value"}
+    plan = standalone_plan(trace, raw)
+    plan["execution_plan"]["passes"] = [{
+        "pass_id": "projection", "order": 0,
+        "source_family_ids": [mapping["source_family_id"] for mapping in plan["source_mappings"]],
+    }]
+    build = parity.build_modular_bundle_files
+
+    def build_with_constraints(**kwargs):
+        binding = {key: kwargs.get(key) for key in (
+            "source_sha256", "design_sha256", "semantic_plan_sha256", "source_profile_sha256",
+            "trace_sha256", "implementation_plan_sha256",
+        )}
+        binding["external_capture_sha256"] = kwargs.get("external_capture_artifact_sha256")
+        return build(**kwargs, constraint_binding=binding, calculation_plan={"binding": binding})
+
+    monkeypatch.setattr(parity, "build_modular_bundle_files", build_with_constraints)
+    bundles = {}
+    for hybrid in (False, True):
+        folder = tmp_path / ("hybrid" if hybrid else "ordered")
+        folder.mkdir()
+        result = generate_standalone(source, plan, trace, source_programs(trace), raw,
+                                     ["Grid!B1024", "Grid!C1024"], "fixed", folder, hybrid=hybrid)
+        bundles[hybrid] = Path(result["bundle"])
+
+    plain, hybrid = (json.loads((bundle / "execution_constraints.json").read_bytes())["base"]
+                     for bundle in bundles.values())
+    assert {key: plain[key] for key in ("scope", "targets", "candidates")} == {
+        key: hybrid[key] for key in ("scope", "targets", "candidates")}
+    assert plain["schedule"]["ordered_members"] == [
+        f"grid!{col}{row}" for row in range(1, count + 1) for col in "BC"]
+    source.unlink()
+    _isolated(bundles[True], """
+import formula_families
+
+schedule = json.loads(pathlib.Path("execution_constraints.json").read_bytes())["base"]["schedule"]
+plan = json.loads(pathlib.Path("hybrid_plan.json").read_bytes())
+assert [group["device"] for group in plan["groups"]] == ["cuda", "cpu"]
+observed = []
+
+def track(col, function):
+    def traced(values, refs, row):
+        observed.append("grid!" + col + str(row + 1))
+        return function(values, refs, row)
+    return traced
+
+for name, col in (("calculate_y0", "B"), ("calculate_y1", "C")):
+    formula_families.FAMILY_FUNCTIONS[name] = track(col, formula_families.FAMILY_FUNCTIONS[name])
+with hybrid.HybridModel() as runner:
+    result = runner.run_model("cpu")
+    assert result["targets"] == {"Grid!B1024": 2048, "Grid!C1024": 2048}
+    assert observed == schedule["ordered_members"], (observed[:4], schedule["ordered_members"][:4])
+segments = schedule["segments"]
+loop = {"loop_axis": "row", "loop_dimension": 0, "loop_start": 0, "loop_stop": 1024}
+assert segments == [
+    {"start": 0, "stop": 1024, "pass_id": "projection", "loop": loop,
+     "device": "cuda", "hybrid_group": 0, "fallback": "cpu"},
+    {"start": 1024, "stop": 2048, "pass_id": "projection", "loop": loop, "device": "cpu"},
+]
+
+class Device:
+    def execute(self, group, packed, stats):
+        observed.append(group["id"])
+        stats["kernel_count"] += 1
+        return [value * 2 for value in packed]
+    def close(self):
+        pass
+
+hybrid._Device = Device
+observed.clear()
+with hybrid.HybridModel() as runner:
+    result = runner.run_model("require-device")
+    assert result["targets"] == {"Grid!B1024": 2048, "Grid!C1024": 2048}
+    assert result["hybrid"]["kernel_count"] == 1
+    assert observed == [segments[0]["hybrid_group"], *schedule["ordered_members"][1024:]]
+""")
+    assert hybrid["schedule"]["grouped_ordered_members"] == plain["schedule"]["ordered_members"]
+    assert len(hybrid["schedule"]["loop_steps"]) == 2
+
+
 def test_default_bundle_has_no_hybrid_files(tmp_path):
     bundle = _build(tmp_path, 6, hybrid=False)
     assert not list(bundle.glob("hybrid*"))

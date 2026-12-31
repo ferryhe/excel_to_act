@@ -437,6 +437,30 @@ def _observed_axes(objects, analysis, inputs, values, time, indexed):
                             observed_axis_risks=sorted(risks[key]))
 
 
+def propagate_variation(graph, varying, risks):
+    """Close P/S dependencies and unresolved reads across the same bound graph."""
+    blocked = {key for key, reasons in risks.items() if reasons}
+    for key in graph:
+        varying.setdefault(key, set())
+    changed = True
+    while changed:
+        changed = False
+        for key, deps in graph.items():
+            prior = len(varying[key]), key in blocked
+            for dep in deps & varying.keys():
+                varying[key].update(varying[dep])
+            if key not in blocked and blocked.intersection(deps):
+                blocked.add(key)
+                risks.setdefault(key, set()).add(
+                    "An upstream object's dimensions or dependencies are unresolved.")
+            changed |= prior != (len(varying[key]), key in blocked)
+    return blocked
+
+
+def reuse_candidate(axis):
+    return axis != "review" and not {"P", "S"} <= set(axis)
+
+
 def annotate_axes(design, binding, objects):
     """Add conservative axis evidence; never authorize execution or caching."""
     ontology = design.get("ontology") or {}
@@ -630,27 +654,15 @@ def annotate_axes(design, binding, objects):
 
     # Propagate path variation independently of output time shape. This also covers checked cycles.
     varying = {key: set(axis) & {"P", "S"} for key, axis in axes.items()}
-    varying.update({key: set() for key in graph})
     scope_risks = {k: sorted(v) for k, v in local_risks.items() if v} if scope is not None else {}
-    blocked = {key for key, risks in local_risks.items() if risks}
-    changed = True
-    while changed:
-        changed = False
-        for key, deps in graph.items():
-            prior = len(varying[key]), key in blocked
-            for dep in deps & varying.keys():
-                varying[key].update(varying[dep])
-            if key not in blocked and blocked.intersection(deps):
-                blocked.add(key)
-                local_risks[key].add("An upstream object's dimensions or dependencies are unresolved.")
-            changed |= prior != (len(varying[key]), key in blocked)
+    blocked = propagate_variation(graph, varying, local_risks)
 
     for key, item in objects.items():
         if key in uncertain_shape:
             local_risks[key].add("Physical source rows have no verified projection-time alignment.")
         axis = "review" if key in blocked | uncertain_shape else _axes(varying[key] | ({"T"} if key in time else set()))
         item.update(axes=axis, axis_evidence=evidence[key], axis_risks=sorted(local_risks[key]),
-                    reuse_candidate=axis != "review" and not {"P", "S"} <= set(axis))
+                    reuse_candidate=reuse_candidate(axis))
     if (design.get("object_analysis") or {}).get("basis") == "observed_union":
         _observed_axes(objects, analysis, axes, values, time, indexed)
     details = None

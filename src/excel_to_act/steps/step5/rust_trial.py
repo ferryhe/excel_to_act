@@ -120,6 +120,11 @@ def run(root, log, *, expected_manifest=None):
                     'cases': [{'case_id': case['id'], 'request_sha256': case['request_sha256']} for case in cases],
                     'outputs': {selector: {key: spec[key] for key in ('target_id', 'shape')}
                                 for selector, spec in targets.items()}}
+        if "execution_constraints" in model:
+            revision["execution_constraints"] = {
+                "sha256": model["execution_constraints"]["sha256"],
+                "cases": {case["id"]: case["execution_constraints_sha256"] for case in cases},
+            }
         revision['artifact_sha256'] = _canonical_hash(revision)
         revision_path = project / 'revision.json'
         _write(revision_path, revision)

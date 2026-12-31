@@ -1887,11 +1887,13 @@ def grouped_execution(semantic_plan: dict[str, Any], compilation: dict[str, Any]
 
 def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, Any], *,
                           hybrid=None) -> str:
+    compilation.pop("rendered_hybrid_steps", None)
     steps = grouped_execution(semantic_plan, compilation)
     compilation["calculation_steps"] = steps
     steps = _python_calculation_steps(steps, compilation)
     if hybrid is not None:
         steps = hybrid(steps, compilation)
+        compilation["rendered_hybrid_steps"] = steps
     variables = semantic_plan.get("variables", {})
     if isinstance(variables, list):
         variables = {item["variable_id"]: item for item in variables}
@@ -1914,6 +1916,7 @@ def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, 
     ]
 
     last_pass = None
+    python_order = {}
     for step in steps:
         if step["pass_id"] != last_pass:
             if last_pass is not None:
@@ -1921,7 +1924,9 @@ def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, 
             last_pass = step["pass_id"]
             lines.append(f"    # Pass: {last_pass}")
         if step["loop_axis"] is not None:
-            body = _render_axis_cluster(step)
+            multi_axis = any(len(calls[0]["indices"]) > 1 for node in step["nodes"]
+                             for _, calls in node["families"] if calls)
+            body = _render_axis_cluster(step, python_order=python_order if multi_axis else None)
         else:
             family_id, calls = step["nodes"][0]["families"][0]
             context = compilation["execution_schedule"]["family_contexts"][family_id]
@@ -1930,6 +1935,7 @@ def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, 
             lines.append(f"    if '__hybrid__' not in values or not values['__hybrid__'].execute({step['hybrid_group']}, values):")
             body = ["    " + line if line else "" for line in body]
         lines.extend("    " + line if line else "" for line in body)
+    compilation["python_group_order"] = python_order
     if steps:
         lines.append("")
     rendered = "\n".join(lines + ["    return values", ""])
@@ -2201,7 +2207,7 @@ def _python_calculation_steps(steps, compilation):
         for node in step["nodes"]]} for step in steps]
 
 
-def _render_axis_cluster(step: dict) -> list[str]:
+def _render_axis_cluster(step: dict, *, python_order: dict | None = None) -> list[str]:
     axis = _python_name(step["loop_axis"])
     start, stop, dimension = step["loop_start"], step["loop_stop"], step["loop_dimension"]
     lines = [f"for {axis} in range({start}, {stop}):"]
@@ -2211,6 +2217,7 @@ def _render_axis_cluster(step: dict) -> list[str]:
             lines.append("    _pending = []")
         for _family_id, calls in node["families"]:
             point_groups: dict[tuple[Any, ...], set[int]] = {}
+            group_addresses: dict[tuple[Any, ...], list[str]] = {}
             for call in calls:
                 indices = call["indices"]
                 fixed_indices = tuple(value for index, value in enumerate(indices) if index != dimension)
@@ -2218,8 +2225,13 @@ def _render_axis_cluster(step: dict) -> list[str]:
                              call["logical_offset"],
                              call["variable_id"], call.get("group"))
                 point_groups.setdefault(signature, set()).add(call["schedule_point"])
-            for (function_name, bindings, fixed_indices, logical_offset, variable_id, _group), points in sorted(
-                    point_groups.items(), key=lambda item: (item[0][0], item[0][1], item[0][2], item[0][3])):
+                if python_order is not None:
+                    group_addresses.setdefault(signature, []).append(call["address"])
+            for signature, points in sorted(point_groups.items(), key=lambda item: item[0][:4]):
+                function_name, bindings, fixed_indices, logical_offset, variable_id, _group = signature
+                if python_order is not None:
+                    for address in group_addresses[signature]:
+                        python_order[address] = len(python_order)
                 ordered_points = sorted(points)
                 contiguous = ordered_points == list(range(ordered_points[0], ordered_points[-1] + 1))
                 if ordered_points == list(range(start, stop)):

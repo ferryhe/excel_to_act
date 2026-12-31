@@ -25,7 +25,9 @@ from excel_to_act.steps.step3.exact_cases import (
     trace_calculation_version, verify_case_semantic_pair, verify_native_case_producer,
 )
 from excel_to_act.steps.step4 import modular_runtime
-from excel_to_act.steps.step4.execution_plan import execution_plan
+from excel_to_act.steps.step4.execution_plan import (
+    CONSTRAINTS_VERSION, constraint_json, execution_plan, formal_execution_constraints,
+)
 from excel_to_act.steps.step4.modular_compiler import (
     SourceCell,
     build_source_cell_index,
@@ -367,6 +369,7 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                           external_specs: dict[str, dict[str, Any]] | None = None,
                           programs: dict[str, tuple] | None = None,
                           implementation: dict[str, Any] | None = None,
+                          constraint_inputs: tuple[dict, dict] | None = None,
                           execution_refiner: Callable[[dict[str, Any], dict[str, Any], dict[str, Any]],
                                                       list[dict[str, Any]]] | None = None) -> list[dict[str, str]]:
     """Replay exact requests from source formulas before admitting finite bundle variants."""
@@ -685,10 +688,20 @@ def _verified_case_layout(cases: Any, mutable: dict[str, Any],
                           "schedule_version": "step4.calculation_steps.v2",
                           "schedule_sha256": hash_bytes(schedule),
                           "driver_sha256": driver_sha})
+            variant = {"variant_id": variant_id, "metadata": metadata,
+                       "driver": driver, "compiled": compiled, "schedule": schedule}
+            if constraint_inputs is not None:
+                calculation, binding = constraint_inputs
+                variant["execution_constraints"] = formal_execution_constraints(
+                    {"kind": "exact_case", "variant_id": variant_id, "request_sha256": case["public_request"]["sha256"]},
+                    {**binding, "trace_sha256": case["trace"]["sha256"], "semantic_plan_sha256": case["plan"]["sha256"],
+                     "source_profile_sha256": case["profile"]["sha256"], "producer_sha256": case["producer"]["sha256"],
+                     "driver_sha256": driver_sha, "schedule_sha256": proof["schedule_sha256"]},
+                    calculation, compiled, metadata["formula_cells"],
+                    _target_bindings(target_names, case_index, case_variables, case_names))
             compiled.pop("formula_members", None)
             compiled.pop("group_signatures", None)
-            variant_sources.append({"variant_id": variant_id, "metadata": metadata,
-                                    "driver": driver, "compiled": compiled, "schedule": schedule})
+            variant_sources.append(variant)
         proofs.append(proof)
     if (len({(item["input_sha256"], item["dependency_sha256"]) for item in proofs}) != len(proofs)
             or hash_file(source_path) != source_hash):
@@ -760,6 +773,7 @@ def _variable_contract_layout(definition: dict[str, Any], raw_bindings: list[dic
                               private_fixed_literals: list[dict[str, Any]] | None = None,
                               programs: dict[str, tuple] | None = None,
                               implementation: dict[str, Any] | None = None,
+                              constraint_inputs: tuple[dict, dict] | None = None,
                               execution_refiner: Callable[[dict[str, Any], dict[str, Any], dict[str, Any]],
                                                           list[dict[str, Any]]] | None = None) -> dict[str, Any]:
     domain = definition.get("support_domain")
@@ -941,7 +955,8 @@ def _variable_contract_layout(definition: dict[str, Any], raw_bindings: list[dic
                 "input_boundary", {}).get("artifact", {}).get("json_sha256"),
             external_specs=external_specs,
             programs=programs,
-            implementation=implementation, execution_refiner=execution_refiner,
+            implementation=implementation, constraint_inputs=constraint_inputs,
+            execution_refiner=execution_refiner,
         )
         if certificate is not None:
             certificate = {**certificate, "verified_cases_sha256": _canonical_hash(verified_cases)}
@@ -2443,11 +2458,21 @@ def build_modular_bundle_files(
     legacy_calculation: bool = False,
     branch_catalog: dict[str, Any] | None = None,
     calculation_plan: dict[str, Any] | None = None,
+    constraint_binding: dict[str, Any] | None = None,
     hybrid: bool = False,
     execution_refiner: Callable[[dict[str, Any], dict[str, Any], dict[str, Any]],
                                 list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Compile, package, and report a source-bound logical-variable bundle."""
+    if constraint_binding is not None:
+        expected = {"source_sha256": source_sha256, "design_sha256": design_sha256,
+                    "semantic_plan_sha256": semantic_plan_sha256, "source_profile_sha256": source_profile_sha256,
+                    "trace_sha256": trace_sha256, "external_capture_sha256": external_capture_artifact_sha256,
+                    "implementation_plan_sha256": implementation_plan_sha256}
+        if (calculation_plan is None
+                or any(constraint_binding.get(key) != value for key, value in expected.items())
+                or any(constraint_binding.get(key) != value for key, value in calculation_plan["binding"].items())):
+            raise CalculationBlocked("execution constraints have a mismatched calculation plan binding")
     if hybrid:
         if (len(scenario_ids) != 1 or variable_interface is not None or external_capture is not None
                 or legacy_calculation or any("partitions" in plan for plan in (
@@ -2541,6 +2566,8 @@ def build_modular_bundle_files(
                                                     private_fixed_literals=private_fixed_literals,
                                                     programs=programs,
                                                     implementation=implementation_plan_record,
+                                                    constraint_inputs=(calculation_plan, constraint_binding)
+                                                    if constraint_binding is not None else None,
                                                     execution_refiner=execution_refiner)
                          if variable_interface is not None else None)
     if variable_contract is not None and variable_contract["source_sha256"] != source_sha256:
@@ -2651,6 +2678,14 @@ def build_modular_bundle_files(
         "families": semantic_plan.get("source_mappings", []),
         "arrays": semantic_plan.get("array_mappings", []),
     }
+    constraints = None
+    if constraint_binding is not None:
+        base_constraints = formal_execution_constraints(
+            {"kind": "approved_saved_scenario", "scenario_ids": scenario_ids},
+            constraint_binding, calculation_plan, compiled, formula_cells, target_coordinates)
+        constraints = {"schema_version": CONSTRAINTS_VERSION, "base": base_constraints,
+                       "variants": {row["variant_id"]: row["execution_constraints"] for row in variant_sources}}
+
     bundle = revision_dir / "bundle"
     bundle.mkdir(parents=True)
     (bundle / "modular_runtime.py").write_text(_runtime_source(), encoding="utf-8", newline="\n")
@@ -2724,6 +2759,9 @@ def build_modular_bundle_files(
         allocation.write(bundle, compiled, binding)
     (bundle / "family_manifest.json").write_text(
         json.dumps(family_manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+    if constraints is not None:
+        constraints_file = bundle / "execution_constraints.json"
+        constraints_file.write_text(constraint_json(constraints) + "\n", encoding="utf-8", newline="\n")
     files = {path.name: hash_file(path) for path in sorted(bundle.iterdir()) if path.is_file()}
     raw_business_input_count = sum(item.get("role") == "raw" for item in variables.values())
     external_business_input_count = sum(item.get("role") == "external" for item in variables.values())
@@ -2791,6 +2829,22 @@ def build_modular_bundle_files(
                                        if variable_contract is not None
                                        and "support_certificate" in variable_contract else None),
     }
+    if constraints is not None:
+        identifier = constraints_file.name
+        variants = {"base": {"strategy": "existing_hybrid" if hybrid else "ordered",
+                             "files": ["pricing.py", "formula_families.py"]}}
+        for item in variant_sources:
+            variant = item["variant_id"]
+            owned = [name for name in files if name.split(".", 1)[0].endswith(f"_{variant}")]
+            variants[variant] = {"strategy": "exact_case_ordered", "files": owned,
+                                 "imports": [aliases[Path(name).stem] + ".py" for name in owned
+                                             if Path(name).stem in aliases]}
+        manifest["execution_constraints"] = {
+            "file": identifier, "sha256": files[identifier], "scope": "approved",
+            "binding": constraint_binding, "candidate_ids": sorted(constraints["base"]["candidates"]),
+            "package_assets": {"manifest": "model_manifest.json", "ledger": "files"},
+            "variants": variants,
+        }
     if allocation is not None:
         manifest["hybrid"] = binding
     (bundle / "model_manifest.json").write_text(

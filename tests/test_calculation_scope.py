@@ -130,6 +130,42 @@ def life_and_loan(tmp_path):
     return bound_model(tmp_path, inputs, calcs, {"pv_total": "total", "loan_total": "loan", "fee_total": "fees"})
 
 
+def test_generation_projects_opt11_reuse_onto_the_bound_object_and_precedent(tmp_path):
+    from excel_to_act.steps.step3.calculation import CellRange, _parse_formula
+    from excel_to_act.steps.step4.execution_plan import formal_execution_constraints
+    from excel_to_act.steps.step4.modular_compiler import SourceCell
+
+    design, binding = bound_model(
+        tmp_path, {"amount": input_value("M!A1", "policy"), "other": input_value("M!B1", "scenario")},
+        {"value": calculation("M!C1", ("M!C1", "=IF(A1>0,A1*2,0)"))}, {"answer": "value"})
+    plan = calculation_plan.build_plan(design, binding)
+    assert plan["scope_evidence"]["basis"] == "approved_static_programs"
+    assert plan["objects"]["value"]["scope_evidence"]["reuse"]["status"] == "candidate"
+    member = {"address": "m!C1", "variable_id": "value", "indices": [], "role": "ordinary_formula"}
+    reference = CellRange("M", 1, 1, 1, 1)
+    operand_bindings = {reference: [[SourceCell("amount", (), (), "raw_input")]]}
+    compiled = {
+        "formula_members": {"m!C1": {
+            "formula": _parse_formula("=IF(A1>0,A1*2,0)", "M", False)[0],
+            "source_family_id": "value", "reference_bindings": operand_bindings, "named_bindings": {}}},
+        "calculation_steps": [{"loop_axis": None, "nodes": [{"families": [("value", [member])]}]}],
+    }
+    scope, targets = {"kind": "approved_saved_scenario"}, {"answer": ("value", [])}
+    constraints = formal_execution_constraints(scope, binding, plan, compiled, [member], targets)
+    group = constraints["groups"]["value"]
+    assert constraints["candidates"]["reuse"]["eligible"] == ["value"]
+    assert group["dependencies"] == ["amount"]
+    assert group["members"][0]["reads"] == [
+        {"address": "m!a1", "guard": ["IF.condition"]}, {"address": "m!a1", "guard": ["IF.true"]}]
+    plan["summary"]["operator_semantics_version"] -= 1
+    with pytest.raises(ValueError, match="stale operator semantics"):
+        formal_execution_constraints(scope, binding, plan, compiled, [member], targets)
+    plan["summary"]["operator_semantics_version"] += 1
+    operand_bindings[reference] = [[SourceCell("other", (), (), "raw_input")]]
+    with pytest.raises(ValueError, match="dependencies conflict"):
+        formal_execution_constraints(scope, binding, plan, compiled, [member], targets)
+
+
 def test_bound_dependency_axes_reuse_and_fixed_lookup_segments(tmp_path):
     design, binding = life_and_loan(tmp_path)
     original = deepcopy(design)
