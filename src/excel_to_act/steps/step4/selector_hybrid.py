@@ -25,7 +25,7 @@ def _bound_literal(steps, node):
     return node if node[0] == "literal" else None
 
 
-def _partition(steps, outputs):
+def _partition(steps, outputs, *, period_groups=()):
     dependencies = [_slots(expr) for _, expr in steps]
 
     def closure(roots):
@@ -44,9 +44,15 @@ def _partition(steps, outputs):
                    or any(node[0] == "ROUND" for node in _walk(expr)))
     # Keep literal outputs on the host while loading constants from device data.
     host.update(closure(i for output in outputs if _bound_literal(steps, output) for i in _slots(output)))
-    for i, (_, expr) in enumerate(steps):
-        if expr[0] == "slot" and expr[1] in host:
-            host.add(i)
+    while True:
+        for i, (_, expr) in enumerate(steps):
+            if expr[0] == "slot" and expr[1] in host:
+                host.add(i)
+        # Keep a split verified period group and its prerequisites together.
+        split = [slot for group in period_groups if group & host and group - host for slot in group]
+        if not split:
+            break
+        host.update(closure(split))
     direct, links = [], []
     for ordinal, output in enumerate(outputs):
         ancestors = closure(_slots(output))
