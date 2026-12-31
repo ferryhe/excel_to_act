@@ -1886,10 +1886,13 @@ def grouped_execution(semantic_plan: dict[str, Any], compilation: dict[str, Any]
 
 
 def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, Any], *,
-                          hybrid=None) -> str:
+                          hybrid=None, period_bounds=None) -> str:
     compilation.pop("rendered_hybrid_steps", None)
-    steps = grouped_execution(semantic_plan, compilation)
-    compilation["calculation_steps"] = steps
+    if period_bounds is None:
+        steps = grouped_execution(semantic_plan, compilation)
+        compilation["calculation_steps"] = steps
+    else:
+        steps = compilation["calculation_steps"]
     steps = _python_calculation_steps(steps, compilation)
     if hybrid is not None:
         steps = hybrid(steps, compilation)
@@ -1926,7 +1929,11 @@ def render_grouped_driver(semantic_plan: dict[str, Any], compilation: dict[str, 
         if step["loop_axis"] is not None:
             multi_axis = any(len(calls[0]["indices"]) > 1 for node in step["nodes"]
                              for _, calls in node["families"] if calls)
-            body = _render_axis_cluster(step, python_order=python_order if multi_axis else None)
+            first_call = next((calls[0] for node in step["nodes"]
+                               for _, calls in node["families"] if calls), None)
+            bound = ((period_bounds or {}).get(first_call["variable_id"])
+                     if first_call is not None else None)
+            body = _render_axis_cluster(step, python_order=python_order if multi_axis else None, bound=bound)
         else:
             family_id, calls = step["nodes"][0]["families"][0]
             context = compilation["execution_schedule"]["family_contexts"][family_id]
@@ -2207,10 +2214,17 @@ def _python_calculation_steps(steps, compilation):
         for node in step["nodes"]]} for step in steps]
 
 
-def _render_axis_cluster(step: dict, *, python_order: dict | None = None) -> list[str]:
+def _render_axis_cluster(step: dict, *, python_order: dict | None = None, bound=None) -> list[str]:
     axis = _python_name(step["loop_axis"])
     start, stop, dimension = step["loop_start"], step["loop_stop"], step["loop_dimension"]
-    lines = [f"for {axis} in range({start}, {stop}):"]
+    if bound is None:
+        lines = [f"for {axis} in range({start}, {stop}):"]
+    else:
+        owner = step["nodes"][0]["families"][0][1][0]["variable_id"]
+        rule = {key: item for key, item in bound.items() if key not in {"members", "targets"}}
+        lines = [f"_period_stop = {stop} if '__period_work__' not in values else "
+                 f"runtime.period_stop(values, {owner!r}, {rule!r})",
+                 f"for {axis} in range({start}, _period_stop):"]
     for node in step["nodes"]:
         recurrence = node["snapshot"]
         if recurrence:
@@ -2265,6 +2279,12 @@ def _render_axis_cluster(step: dict, *, python_order: dict | None = None) -> lis
         if recurrence:
             lines.append("    for _variable_id, _indices, _value in _pending:")
             lines.append("        _store(_variable_id, _indices, _value)")
+    if bound is not None:
+        lines.extend([f"if _period_stop < {stop}:",
+                      f"    values[{owner!r}][_period_stop:{stop}] = [{bound['zero']!r}] * ({stop} - _period_stop)"])
+        if bound["branch_hit"] is not None:
+            site, mask = bound["branch_hit"]
+            lines.append(f"    runtime.record_branch_hit(values.get('__branches__'), {site!r}, {mask})")
     lines.append("")
     return lines
 

@@ -16,8 +16,9 @@ from excel_to_act.steps.step3.operators import (
 )
 from excel_to_act.steps.step3.power_consumers import POWER_CONSUMER_ERROR, cell_address, power_consumer_cells
 from excel_to_act.steps.step4.modular_runtime import _COMPARISONS as _NUMERIC_COMPARISONS
+from excel_to_act.steps.step4.period_bounds import selector_period_bounds
 from excel_to_act.steps.step4.rust_project import _string, mod_source
-from excel_to_act.steps.step4.selector_batch_source import PYTHON_BATCH, RUST_BATCH, selector_reuse
+from excel_to_act.steps.step4.selector_batch_source import RUST_PERIOD_TRACE, selector_batch_source, selector_reuse
 
 
 _NUMERIC_ARITHMETIC = {"+": add, "-": sub, "*": mul, "/": truediv}
@@ -80,15 +81,22 @@ def selector_fixed_condition(node, fixed_cell_value):
     return bool(value) if value is not None else None
 
 
-def write_selector_model(source, output, selector, targets, lower, upper, *, evidence=None):
+def write_selector_model(source, output, selector, targets, lower, upper, *, evidence=None, bounded=False):
     """Generate a .py or .rs model. The CLI reads one selector per line and writes ordered JSON arrays."""
     output = Path(output)
     if output.suffix not in (".py", ".rs") or not targets or len(set(targets)) != len(targets):
         raise ValueError("expected .py or .rs and distinct outputs")
+    if type(bounded) is not bool:
+        raise ValueError("bounded must be a boolean")
     plan, constraints, reuse = _selector_binding(source, selector, targets, lower, upper, evidence)
-    rust = output.suffix == ".rs"
-    output.write_text(_source(plan, selector, targets, lower, upper, rust, constraints,
-                              reuse=reuse), encoding="utf-8")
+    periods = None
+    if bounded:
+        periods = (selector_period_bounds(plan, constraints) if constraints is not None else
+                   {"schema_version": "step5.period_bounds.v1", "scope": "unproved", "groups": [],
+                    "binding": None, "retained_formula_slots": len(plan[1]), "path_last_required_upper_bound": None,
+                    "retention_reasons": ["no_verified_selector_coordinates"]})
+    output.write_text(_source(plan, selector, targets, lower, upper, output.suffix == ".rs", constraints,
+                              reuse=reuse, periods=periods), encoding="utf-8")
 
 
 def _selector_binding(source, selector, targets, lower, upper, evidence):
@@ -383,12 +391,15 @@ def _expression(node, tables, rust=False, physical_indexes=None):
     return f"({a} {op} {b})"
 
 
-def _batch_steps(plan, reuse, members, rust=False):
+def _batch_steps(plan, reuse, members, rust=False, periods=None):
     tables, steps, _ = plan
     axes = {address: axis for axis, addresses in reuse["groups_by_axis"].items() for address in addresses}
     physical_indexes = reuse["physical_indexes"]
     lines = []
     mixed = 0
+    groups = (periods or {}).get("groups", ())
+    period_members = {slot: (number, period) for number, group in enumerate(groups)
+                      for slot, period in group["members"]}
     for i in members:
         address, node = steps[i]
         expr = _expression(node, tables, rust, physical_indexes)
@@ -398,9 +409,34 @@ def _batch_steps(plan, reuse, members, rust=False):
             closure = "|| " if rust else "lambda: "
             tag = {"fixed": 0, "P": 1, "S": 2}[axis]
             expr = f"scope.group({i}, {tag}, {coordinate}, {closure}{expr})"
+        member = period_members.get(i)
+        if member is None:
+            mixed += axis is None
+            lines.append(f"    v[{i}] = {expr}" + (";" if rust else ""))
+            continue
+        number, period = member
+        group = groups[number]
+        limit = f"period_limit_{number}"
+        if i == group["members"][0][0]:
+            endpoint = _expression(group["endpoint"], tables, rust)
+            args = f"{number}, {endpoint}, {group['start']}, {group['end']}, "
+            strict = group["comparison"] == "<"
+            mixed_periods = tuple(sorted(p for member, p in group["members"] if steps[member][0].casefold() not in axes))
+            if rust:
+                lines.append(f"    let {limit} = scope.period_limit({args}{str(strict).lower()});")
+            else:
+                lines.append(f"    {limit} = scope.period_limit({args}{strict})")
+            if mixed_periods:
+                count = (f"({limit} - {group['start'] - 1}) as usize" if rust else
+                         f"{limit} - ({group['start'] - 1})")
+                if len(mixed_periods) != len(group["members"]):
+                    count = (f"{list(mixed_periods)}.partition_point(|period| *period <= {limit})" if rust else
+                             f"bisect_right({mixed_periods!r}, {limit})")
+                lines.append(f"    scope.count(3, {count})" + (";" if rust else ""))
+        if rust:
+            lines.append(f"    v[{i}] = if {period} <= {limit} {{ {expr} }} else {{ 0.0 }};")
         else:
-            mixed += 1
-        lines.append(f"    v[{i}] = {expr}" + (";" if rust else ""))
+            lines.append(f"    v[{i}] = {expr} if {period} <= {limit} else 0.0")
     if mixed:
         lines.append(f"    scope.count(3, {mixed})" + (";" if rust else ""))
     return lines
@@ -422,18 +458,58 @@ def _coordinate_source(constraints, rust):
     return "", f"    {major}, {minor} = divmod(n - {lower}, {size})\n    {major} += 1\n    {minor} += 1"
 
 
-def _source(plan, selector, targets, lower, upper, rust=False, constraints=None, *, reuse=None):
+def _stream_source(template, trace_record, rust):
+    """Add missing-proof diagnostics to the existing standalone input loop."""
+    selector = 'line?.trim().parse().expect("integer selector")' if rust else "int(line)"
+    option = assignment = trace = summary = ""
+    if trace_record is not None:
+        work = {"period_work": {"processed_group_periods": 0, "omitted_group_periods": 0,
+                                "last_request_bounds": [], "path_last_required_upper_bound": None,
+                                "retention_reasons": trace_record["retention_reasons"], "enabled": False}}
+        if rust:
+            option = ('    let mut args = std::env::args_os().skip(1);\n'
+                      '    let batch = args.next().is_some_and(|arg| arg == "--batch");\n'
+                      '    let trace = batch && args.skip(1).any(|arg| arg == "--period-trace");\n')
+            payload = _string(json.dumps(trace_record)[1:-1])
+            trace = ('        if trace {\n'
+                     '            eprintln!("{{\\"selector\\":{selector},{}}}", ' + payload + ');\n'
+                     '        }\n')
+            assignment = f"        let selector = {selector};\n"
+            summary = ('    if batch {\n'
+                       f'        eprintln!("{{}}", {_string(json.dumps(work))});\n'
+                       '    }\n')
+        else:
+            option = ('    batch = sys.argv[1:2] == ["--batch"]\n'
+                      '    trace = batch and "--period-trace" in sys.argv[3:]\n')
+            trace = ('        if trace:\n'
+                     f'            print(json.dumps({{"selector": selector, **{trace_record!r}}}), file=sys.stderr)\n')
+            assignment = f"        selector = {selector}\n"
+            summary = f"    if batch:\n        print(json.dumps({work!r}), file=sys.stderr)\n"
+        selector = "selector"
+    if rust:
+        summary = ("    out.flush()?;\n" + summary + "    Ok(())\n" if summary else "    out.flush()\n")
+    return (template.replace("__STREAM_TRACE_OPTION__", option).replace("__STREAM_INPUT__", assignment)
+            .replace("__STREAM_SELECTOR__", selector).replace("__STREAM_TRACE__", trace)
+            .replace("__STREAM_SUMMARY__", summary))
+
+
+def _source(plan, selector, targets, lower, upper, rust=False, constraints=None, *, reuse=None, periods=None):
     tables, bound, targets_expr = plan
     steps = [f"    v[{i}] = {_expression(node, tables, rust)}" + (";" if rust else "")
              for i, (_, node) in enumerate(bound)]
     outputs = [_expression(node, tables, rust) for node in targets_expr]
     checked_mod = any(node[0] == "checked_mod" for _, expr in bound for node in _walk(expr))
     lines = []
+    trace_record = None
+    if periods is not None and reuse is None:
+        trace_record = {"last_required_by_group": [], "path_last_required_upper_bound": None,
+                        "retention_reasons": periods["retention_reasons"]}
     if rust:
         for name, data in tables.items():
             lines.append(f"static {name}: [[f64; {len(data[0])}]; {len(data)}] = {data};")
         main_batch = "    if let Some(result) = batch_main() { return result; }\n" if reuse is not None else ""
-        lines += [mod_source(), _RUST.replace("__BATCH_MAIN__\n", main_batch),
+        stream = _stream_source(_RUST, trace_record, rust=True)
+        lines += [mod_source(), stream.replace("__BATCH_MAIN__\n", main_batch),
                   f'const DIVISION_ERROR: &str = "{ZERO_DIVISOR_ERROR["/"]}";',
                   f'const ZERO_POWER_ERRORS: [&str; 2] = [{", ".join(map(_string, POWER_ZERO_ERROR))}];',
                   f"// Operator semantics: {OPERATOR_SEMANTICS_VERSION}",
@@ -455,28 +531,42 @@ def _source(plan, selector, targets, lower, upper, rust=False, constraints=None,
                 lines.append(f"{name} = json.loads({json.dumps(data)!r})")
         lines += ["def calculate(n):", f"    if type(n) is not int or not {lower} <= n <= {upper}:",
                   "        raise ValueError('invalid selector')", f"    v = [0.0] * {len(steps)}",
-                  *steps, f"    return [{', '.join(outputs)}]", _ENTRY]
+                  *steps, f"    return [{', '.join(outputs)}]",
+                  _ENTRY + (_stream_source(_STREAM_ENTRY, trace_record, rust=False)
+                            if periods is None or reuse is None else "")]
     if reuse is not None:
         coordinates, digits = _coordinate_source(constraints, rust)
-        batch = _batch_steps(plan, reuse, range(len(bound)), rust)
-        if rust:
-            batch_runtime = RUST_BATCH.replace("__BOUNDS__", f"{lower}..={upper}").replace(
-                "__OUTPUTS__", str(len(outputs)))
-            lines += [coordinates, batch_runtime,
-                      f"fn calculate_batch(input: u64, scope: &SelectorBatch) -> [f64; {len(outputs)}] {{",
-                      "    let n = input as f64;", digits, f"    let mut v = [0.0_f64; {len(steps)}];",
-                      *batch, f"    [{', '.join(outputs)}]", "}"]
-        else:
-            lines += [coordinates, PYTHON_BATCH.replace("__LOWER__", str(lower)).replace("__UPPER__", str(upper)),
-                      "def calculate_batch(n, scope):", digits, f"    v = [0.0] * {len(steps)}",
-                      *batch, f"    return [{', '.join(outputs)}]"]
-    if constraints is not None:
+        lines += [coordinates, selector_batch_source(rust=rust, lower=lower, upper=upper,
+                                                    output_count=len(outputs), periods=periods)]
+        for name, bounded in (("calculate_batch", None), ("calculate_bounded_batch", periods)):
+            if name == "calculate_bounded_batch" and bounded is None:
+                continue
+            batch = _batch_steps(plan, reuse, range(len(bound)), rust, bounded)
+            if rust:
+                lines += [f"fn {name}(input: u64, scope: &SelectorBatch) -> [f64; {len(outputs)}] {{",
+                          "    let n = input as f64;", digits, f"    let mut v = [0.0_f64; {len(steps)}];",
+                          *batch, f"    [{', '.join(outputs)}]", "}"]
+            else:
+                lines += [f"def {name}(n, scope):", digits, f"    v = [0.0] * {len(steps)}",
+                          *batch, f"    return [{', '.join(outputs)}]"]
+        if periods is not None:
+            if rust:
+                reasons = ", ".join(map(_string, periods["retention_reasons"]))
+                lines += [f"const PERIOD_REASONS: &[&str] = &[{reasons}];", RUST_PERIOD_TRACE]
+            else:
+                lines += ["from bisect import bisect_right",
+                          f"PERIOD_BOUNDS = {{'retention_reasons': {periods['retention_reasons']!r}}}",
+                          _PYTHON_ENTRY]
+    if constraints is not None or periods is not None:
         from excel_to_act.steps.step4.execution_plan import constraint_json
 
         comment = "//" if rust else "#"
+        if periods is not None:
+            lines.insert(0, f"{comment} EFFECTIVE_PERIOD_BOUNDS {constraint_json(periods)}")
         if reuse is not None:
             lines.insert(0, f"{comment} EFFECTIVE_REUSE {constraint_json(reuse)}")
-        lines.insert(0, f"{comment} EXECUTION_CONSTRAINTS {constraint_json(constraints)}")
+        if constraints is not None:
+            lines.insert(0, f"{comment} EXECUTION_CONSTRAINTS {constraint_json(constraints)}")
     return "\n".join(lines) + "\n"
 
 
@@ -541,9 +631,28 @@ def run_model(inputs):
         raise ValueError('non-finite output')
     return {'targets': dict(zip(TARGETS, values))}
 
+"""
+
+_STREAM_ENTRY = """if __name__ == '__main__':
+__STREAM_TRACE_OPTION__    for line in sys.stdin:
+__STREAM_INPUT__        print(json.dumps(calculate(__STREAM_SELECTOR__), allow_nan=False))
+__STREAM_TRACE____STREAM_SUMMARY__"""
+
+_PYTHON_ENTRY = """
 if __name__ == '__main__':
-    for line in sys.stdin:
-        print(json.dumps(calculate(int(line)), allow_nan=False))
+    if len(sys.argv) > 1 and sys.argv[1] == "--batch":
+        limit = int(sys.argv[2]) if len(sys.argv) > 2 else 65536
+        options = sys.argv[3:]
+        def trace(record):
+            print(json.dumps(record), file=sys.stderr)
+        with batch(cache_entries=limit, bounded="--bounded" in options,
+                   period_trace=trace if "--period-trace" in options else None) as scope:
+            for result in scope.run(int(line) for line in sys.stdin):
+                print(json.dumps(result, allow_nan=False))
+            print(json.dumps(scope.stats), file=sys.stderr)
+    else:
+        for line in sys.stdin:
+            print(json.dumps(calculate(int(line)), allow_nan=False))
 """
 
 _RUST = """
@@ -580,12 +689,11 @@ fn rounded(value: f64, places: i32) -> f64 {
 }
 fn main() -> io::Result<()> {
 __BATCH_MAIN__
-    let mut out = io::BufWriter::new(io::stdout().lock());
+__STREAM_TRACE_OPTION__    let mut out = io::BufWriter::new(io::stdout().lock());
     for line in io::stdin().lock().lines() {
-        let values = calculate(line?.trim().parse().expect("integer selector"));
+__STREAM_INPUT__        let values = calculate(__STREAM_SELECTOR__);
         assert!(values.iter().all(|v| v.is_finite()));
         writeln!(out, "{values:?}")?;
-    }
-    out.flush()
-}
+__STREAM_TRACE__    }
+__STREAM_SUMMARY__}
 """

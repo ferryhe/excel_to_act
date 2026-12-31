@@ -32,9 +32,11 @@ from excel_to_act.steps.step4.modular_compiler import (
     SourceCell,
     build_source_cell_index,
     compile_mapped_families,
+    render_grouped_driver,
     render_trace_driver,
     validate_family_coverage,
 )
+from excel_to_act.steps.step4.period_bounds import formal_period_bounds
 
 
 def _address_key(address: str) -> str:
@@ -1886,7 +1888,9 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 import modular_runtime as runtime
+import input_adapter
 from input_adapter import build_values, _allocate, _assign, _canonical_hash
 
 SCENARIO_IDS = __SCENARIO_IDS__
@@ -1896,18 +1900,15 @@ VARIABLE_CONTRACT_SHA256 = __VARIABLE_CONTRACT_SHA256__
 OPTIMIZATION = __OPTIMIZATION__
 
 ''' + _value_checks_source() + '''
-def _variable_assets(base, layout, layout_bytes=None):
-    contract = layout.get("variable_contract")
-    if (not isinstance(contract, dict) or _canonical_hash(contract) != VARIABLE_CONTRACT_SHA256
-            or contract.get("source_sha256") != layout.get("source_sha256")):
-        raise runtime.CalculationBlocked("variable-input contract is absent or stale")
+def _bundle_assets(base, layout, layout_bytes=None):
     manifest = json.loads((base / "model_manifest.json").read_text(encoding="utf-8"))
     files = manifest.get("files")
     if (not isinstance(files, dict) or not {"model.py", "input_layout.json", "source_values.json",
                                                "pricing.py", "formula_families.py"} <= set(files)
             or any(target + ".py" not in files for target in OPTIMIZATION["module_aliases"].values())
-            or manifest.get("source_sha256") != contract["source_sha256"]):
-        raise runtime.CalculationBlocked("variable-input bundle manifest is incomplete or stale")
+            or manifest.get("source_sha256") != layout.get("source_sha256")):
+        subject = "variable-input bundle" if layout.get("variable_contract") is not None else "saved-scenario bundle"
+        raise runtime.CalculationBlocked(f"{subject} manifest is incomplete or stale")
     payloads = {}
     for filename, expected in files.items():
         path = base / filename
@@ -1923,6 +1924,19 @@ def _variable_assets(base, layout, layout_bytes=None):
                 actual = hashlib.file_digest(stream, "sha256").hexdigest()
         if actual != expected:
             raise runtime.CalculationBlocked(f"variable-input bundle asset changed: {filename}")
+    return manifest, payloads
+
+def _asset_values(manifest, payloads):
+    metadata = payloads.get("adapter_metadata.json")
+    return (manifest["files"], json.loads(payloads["source_values.json"]),
+            json.loads(metadata) if metadata is not None else None)
+
+def _variable_assets(base, layout, layout_bytes=None):
+    contract = layout.get("variable_contract")
+    if (not isinstance(contract, dict) or _canonical_hash(contract) != VARIABLE_CONTRACT_SHA256
+            or contract.get("source_sha256") != layout.get("source_sha256")):
+        raise runtime.CalculationBlocked("variable-input contract is absent or stale")
+    manifest, payloads = _bundle_assets(base, layout, layout_bytes)
     if manifest.get("variable_input_contract_sha256") != VARIABLE_CONTRACT_SHA256:
         raise runtime.CalculationBlocked("variable-input manifest is stale")
     if contract.get("private_fixed_literals"):
@@ -1943,8 +1957,7 @@ def _variable_assets(base, layout, layout_bytes=None):
             or certificate.get("active_trace_sha256") != manifest.get("trace_sha256")
             or certificate.get("capture_artifact_sha256") != manifest.get("external_capture_artifact_sha256")):
         raise runtime.CalculationBlocked("post-discovery support certificate is stale")
-    metadata = payloads.get("adapter_metadata.json")
-    return files, json.loads(payloads["source_values.json"]), json.loads(metadata) if metadata is not None else None
+    return _asset_values(manifest, payloads)
 
 def _variable_inputs(layout, inputs, external_data, assets=None):
     if not isinstance(inputs, dict) or not isinstance(external_data, dict):
@@ -2033,6 +2046,18 @@ def _checked_source(path, digest):
         raise runtime.CalculationBlocked(f"variable-input bundle asset changed: {path.name}")
     return source
 
+def _require_period_support(files):
+    for module in (runtime, input_adapter):
+        name = module.__name__
+        origin = getattr(module, "__file__", None)
+        message = f"period execution has incompatible loaded {name}; use a fresh Python process for this bundle"
+        if not origin or sys.modules.get(name) is not module:
+            raise runtime.CalculationBlocked(message)
+        try:
+            _checked_source(Path(origin), files[name + ".py"])
+        except (KeyError, OSError, runtime.CalculationBlocked) as exc:
+            raise runtime.CalculationBlocked(message) from exc
+
 @lru_cache(maxsize=40)
 def _checked_code(path, digest):
     return compile(_checked_source(path, digest), str(path), "exec", dont_inherit=True)
@@ -2064,8 +2089,14 @@ def _batch_module(base, files, name, modules, *, bounded=False):
         modules[digest] = namespace
     return modules[digest]
 
+def _period_modules(base, files):
+    modules = {}
+    adapter = _batch_module(base, files, "input_adapter", modules)
+    return modules, adapter["build_values"]
+
 def _run_model(base, layout, layout_bytes, inputs, external_data, rates=None,
-               assets=None, modules=None, include_cells=True, checked=None, reuse=None, index_reuse=None__HYBRID_PARAM__):
+               assets=None, modules=None, include_cells=True, checked=None, reuse=None, index_reuse=None,
+               period_work=None, build_input_values=None__HYBRID_PARAM__):
     rate_digest = None
     if checked is not None:
         overrides, external_values, input_digest, dependency_digest, contract = checked
@@ -2087,14 +2118,22 @@ def _run_model(base, layout, layout_bytes, inputs, external_data, rates=None,
             rates, layout["source_sha256"], capture["scenario_sha256"], capture["age_keys"],
             {item["variable_id"]: item["shape"][0] for item in layout["external_bindings"]})
         rate_digest = _canonical_hash(rates)
-    values = build_values(layout=layout, source_values=assets[1] if assets is not None else None,
-                          metadata_payload=assets[2] if assets is not None else None,
-                          scenario_guard_sha256=SCENARIO_GUARD_SHA256, scenario_ids=SCENARIO_IDS,
-                          metadata_seed_bindings_sha256=METADATA_SEED_BINDINGS_SHA256,
-                          raw_overrides=overrides, external_overrides=external_values)
+    value_builder = build_values if build_input_values is None else build_input_values
+    values = value_builder(layout=layout, source_values=assets[1] if assets is not None else None,
+                           metadata_payload=assets[2] if assets is not None else None,
+                           scenario_guard_sha256=SCENARIO_GUARD_SHA256, scenario_ids=SCENARIO_IDS,
+                           metadata_seed_bindings_sha256=METADATA_SEED_BINDINGS_SHA256,
+                           raw_overrides=overrides, external_overrides=external_values)
 __HYBRID_BIND__    selected = contract.get("selected_variant") if contract is not None else None
     if "branch_catalog" in layout:
         values["__branches__"] = {}
+    if period_work is not None:
+        reason = ("observable_detail" if include_cells else
+                  "exact_case_variant" if selected is not None else None)
+        if reason:
+            period_work["enabled"] = False
+            period_work["retention_reasons"].append(reason)
+        values["__period_work__"] = period_work
     bounded = index_reuse is not None and index_reuse[0].max_bytes > 0
     if index_reuse is not None:
         replaced = set()
@@ -2213,10 +2252,45 @@ __HYBRID_BIND__    selected = contract.get("selected_variant") if contract is no
             "calculated_value_count": len(layout["formula_cells"]),
             "formula_count": len(layout["formula_cells"]), "cell_count": len(layout["formula_cells"])}
 
-def run_model(inputs=None, external_data=None, *, rates=None):
+def _new_period_work(bounded):
+    plan = OPTIMIZATION["period_bounds"]
+    reasons = list(plan["retention_reasons"]) if plan else ["no_approved_period_evidence"]
+    if not bounded:
+        reasons.append("disabled")
+    return {"enabled": bounded, "processed_group_periods": 0, "omitted_group_periods": 0,
+            "last_required_by_group": {}, "path_last_required_upper_bound": None, "retention_reasons": reasons}
+
+def _finish_period_work(work):
+    plan = OPTIMIZATION["period_bounds"]
+    limits = work["last_required_by_group"]
+    if (plan and plan["scope"] == "path" and limits and limits.keys() == plan["groups"].keys()
+            and all(last is not None for last in limits.values())):
+        work["path_last_required_upper_bound"] = max(limits.values())
+    return work
+
+def run_model(inputs=None, external_data=None, *, rates=None, include_cells=True, bounded=False, stats=None):
+    if type(bounded) is not bool or type(include_cells) is not bool:
+        raise runtime.CalculationBlocked("bounded and include_cells must be booleans")
+    if stats is not None and not isinstance(stats, dict):
+        raise runtime.CalculationBlocked("period stats must be a dictionary")
+    if bounded and any(arg is not None for arg in (inputs, external_data, rates)):
+        raise runtime.CalculationBlocked("bounded run_model uses the approved saved scenario")
     base = Path(__file__).resolve().parent
     layout_bytes = (base / "input_layout.json").read_bytes()
-    return _run_model(base, json.loads(layout_bytes), layout_bytes, inputs, external_data, rates)
+    layout = json.loads(layout_bytes)
+    work = _new_period_work(bounded) if bounded or stats is not None else None
+    assets = modules = build_input_values = None
+    if work is not None:
+        assets = (_variable_assets(base, layout, layout_bytes) if inputs is not None else
+                  _asset_values(*_bundle_assets(base, layout, layout_bytes)))
+        _require_period_support(assets[0])
+        modules, build_input_values = _period_modules(base, assets[0])
+    result = _run_model(base, layout, layout_bytes, inputs, external_data, rates,
+                        include_cells=include_cells, assets=assets, modules=modules,
+                        period_work=work, build_input_values=build_input_values)
+    if stats is not None:
+        stats["period_work"] = _finish_period_work(work)
+    return result
 
 @lru_cache(maxsize=1)
 def _worker_pool(workers):
@@ -2231,12 +2305,19 @@ def _worker_layout(path, digest):
 def _batch_chunk(jobs, assets, include_cells, layout=None):
     return _batch_chunk_with_stats(jobs, assets, include_cells, None, layout)[:3]
 
-def _batch_chunk_with_stats(jobs, assets, include_cells, cache_bytes, layout=None):
+def _batch_chunk_with_stats(jobs, assets, include_cells, cache_bytes, layout=None, bounded=False, track_periods=False):
     import os
     base = Path(__file__).resolve().parent
+    period_requested = bounded or track_periods
     if layout is None:
         layout = _worker_layout(base / "input_layout.json", assets[0]["input_layout.json"])
-    modules = {} if OPTIMIZATION["deduplicate_modules"] or OPTIMIZATION["reuse_shared_formulas"] else None
+        if period_requested:
+            _require_period_support(assets[0])
+    build_input_values = None
+    if period_requested:
+        modules, build_input_values = _period_modules(base, assets[0])
+    else:
+        modules = {} if OPTIMIZATION["deduplicate_modules"] or OPTIMIZATION["reuse_shared_formulas"] else None
     counts = {}
     cache = {} if cache_bytes is None else runtime.FormulaReuse(cache_bytes)
     reuse = (cache, counts) if cache_bytes != 0 and OPTIMIZATION["reuse_shared_formulas"] else None
@@ -2248,14 +2329,20 @@ def _batch_chunk_with_stats(jobs, assets, include_cells, cache_bytes, layout=Non
                      for row in layout["raw_bindings"] if row["variable_id"] not in written}
         version = (layout["source_sha256"], assets[0]["source_values.json"])
         index_reuse = (cache, version, assets[1], raw_slots)
-    rows = [_run_model(base, layout, None, None, None, assets=assets, modules=modules,
-                       include_cells=include_cells, checked=job, reuse=reuse, index_reuse=index_reuse)
-            for job in jobs]
+    rows, work_by_request = [], []
+    for job in jobs:
+        work = _new_period_work(bounded) if period_requested else None
+        rows.append(_run_model(base, layout, None, None, None, assets=assets, modules=modules,
+                               include_cells=include_cells, checked=job, reuse=reuse, index_reuse=index_reuse,
+                               period_work=work, build_input_values=build_input_values))
+        if track_periods:
+            work_by_request.append(_finish_period_work(work))
     operators = ({key: getattr(cache, key) for key in ("rounds", "index_reads", "lookup_reuses", "interval_updates")}
                  if index_reuse is not None else {})
-    return rows, os.getpid(), counts, getattr(cache, "peak_bytes", 0), operators
+    return rows, os.getpid(), counts, getattr(cache, "peak_bytes", 0), operators, work_by_request
 
-def run_batch(requests, *, include_cells=True, workers=1, stats=None, cache_bytes=None):
+def run_batch(requests, *, include_cells=True, workers=1, stats=None, cache_bytes=None,
+              bounded=False, track_periods=False):
     """Run independent requests in order. Pass a byte budget to retain nonadjacent formula results."""
     if type(workers) is not int or workers < 1:
         raise runtime.CalculationBlocked("batch workers must be a positive integer")
@@ -2265,6 +2352,9 @@ def run_batch(requests, *, include_cells=True, workers=1, stats=None, cache_byte
         raise runtime.CalculationBlocked("batch formula cache bytes must be a nonnegative integer")
     if type(include_cells) is not bool or not isinstance(requests, list):
         raise runtime.CalculationBlocked("batch requires a list of requests and a boolean include_cells")
+    if type(bounded) is not bool or type(track_periods) is not bool:
+        raise runtime.CalculationBlocked("bounded and track_periods must be booleans")
+    track_periods = stats is not None and (bounded or track_periods)
     ids = set()
     for request in requests:
         if (not isinstance(request, dict) or set(request) != {"case_id", "inputs", "external_data"}
@@ -2282,6 +2372,8 @@ def run_batch(requests, *, include_cells=True, workers=1, stats=None, cache_byte
             layout_bytes = (base / "input_layout.json").read_bytes()
             layout = json.loads(layout_bytes)
             assets = _variable_assets(base, layout, layout_bytes)
+            if (bounded or track_periods) and not jobs:
+                _require_period_support(assets[0])
         checked = _variable_inputs(layout, request["inputs"], request["external_data"], assets)
         selected = checked[4].get("selected_variant", {})
         key = (selected.get("variant_id"), checked[2], checked[3])
@@ -2295,35 +2387,46 @@ def run_batch(requests, *, include_cells=True, workers=1, stats=None, cache_byte
     if cache_bytes is not None:
         cache_bytes //= max(workers, 1)
     if workers == 1:
-        chunks = [_batch_chunk_with_stats(jobs, assets, include_cells, cache_bytes, layout)]
+        chunks = [_batch_chunk_with_stats(jobs, assets, include_cells, cache_bytes, layout, bounded, track_periods)]
     elif workers > 1:
         from concurrent.futures.process import BrokenProcessPool
         pool = _worker_pool(workers)
         try:
             parts = [jobs[i * len(jobs) // workers:(i + 1) * len(jobs) // workers] for i in range(workers)]
-            futures = [pool.submit(_batch_chunk_with_stats, part, assets, include_cells, cache_bytes) for part in parts]
+            futures = [pool.submit(_batch_chunk_with_stats, part, assets, include_cells, cache_bytes,
+                                   None, bounded, track_periods) for part in parts]
             chunks = [future.result() for future in futures]
         except BrokenProcessPool:
             _worker_pool.cache_clear()
             raise
-    rows = [row for chunk, _, _, _, _ in chunks for row in chunk]
+    rows = [row for chunk, _, _, _, _, _ in chunks for row in chunk]
     if stats is not None:
-        pids = sorted({pid for _, pid, _, _, _ in chunks})
+        pids = sorted({pid for _, pid, _, _, _, _ in chunks})
         counts, operators = {}, {}
-        for _, _, hits, _, measured in chunks:
+        for _, _, hits, _, measured, _ in chunks:
             for axis, count in hits.items():
                 counts[axis] = counts.get(axis, 0) + count
             for key, count in measured.items():
                 operators[key] = operators.get(key, 0) + count
         stats.update(worker_pids=pids, workers_used=len(pids), request_reuses=len(order) - len(jobs),
                      formula_reuses=sum(counts.values()), formula_reuses_by_axes=counts,
-                     formula_cache_peak_bytes=sum(peak for _, _, _, peak, _ in chunks))
+                     formula_cache_peak_bytes=sum(peak for _, _, _, peak, _, _ in chunks))
         for key in ("rounds", "index_reads", "lookup_reuses", "interval_updates"):
             stats[key] = operators.get(key, 0) if cache_bytes is not None else None
+    if track_periods:
+        work = [item for _, _, _, _, _, batch_work in chunks for item in batch_work]
+        counts = ("processed_group_periods", "omitted_group_periods")
+        stats["period_work"] = {key: sum(item[key] for item in work) for key in counts}
+        stats["period_work"]["requests"] = [
+            {"case_id": case_id, **work[index], **(dict.fromkeys(counts, 0) if duplicate else {}),
+             "reused_request": duplicate}
+            for case_id, index, duplicate in order]
     results = []
     for case_id, index, duplicate in order:
         row = deepcopy(rows[index]) if duplicate else rows[index]
         results.append({"case_id": case_id, **row})
+    if stats is not None and not track_periods:
+        stats.pop("period_work", None)
     return results
 
 def main():
@@ -2332,6 +2435,7 @@ def main():
     request_options = parser.add_mutually_exclusive_group()
     request_options.add_argument("--inputs", type=Path, help="JSON request with inputs and same-request external_data")
     request_options.add_argument("--rates", type=Path, help="Replace the directly bound rate vectors from JSON")
+    request_options.add_argument("--bounded", action="store_true", help="Run the approved saved scenario and return targets with period statistics")
     args = parser.parse_args()
     request = json.loads(args.inputs.read_text(encoding="utf-8")) if args.inputs is not None else None
     if args.inputs is not None and (not isinstance(request, dict) or set(request) != {"inputs", "external_data"}):
@@ -2343,6 +2447,10 @@ def main():
         if not isinstance(rates, dict):
             raise runtime.CalculationBlocked("rate file must be a JSON object")
         result = run_model(rates=rates)
+    elif args.bounded:
+        stats = {}
+        result = run_model(bounded=True, include_cells=False, stats=stats)
+        print(json.dumps(stats), file=sys.stderr)
     else:
         result = run_model()
     args.out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
@@ -2356,6 +2464,7 @@ if __name__ == "__main__":
                 "compact_formula_families", "share_identical_modules")}
     enabled["reuse_axes"] = (optimization or {}).get("reuse_axes")
     enabled["reuse_groups"] = (optimization or {}).get("reuse_groups")
+    enabled["period_bounds"] = (optimization or {}).get("period_bounds")
     enabled["module_aliases"] = (module_aliases or {}) if enabled["share_identical_modules"] else {}
     return (template.replace("__SCENARIO_IDS__", repr(scenario_ids))
             .replace("__HYBRID_PARAM__", ", hybrid=None" if hybrid else "")
@@ -2723,12 +2832,19 @@ def build_modular_bundle_files(
         "arrays": semantic_plan.get("array_mappings", []),
     }
     constraints = None
+    periods = None
     if constraint_binding is not None:
         base_constraints = formal_execution_constraints(
             {"kind": "approved_saved_scenario", "scenario_ids": scenario_ids},
             constraint_binding, calculation_plan, compiled, formula_cells, target_coordinates)
         constraints = {"schema_version": CONSTRAINTS_VERSION, "base": base_constraints,
                        "variants": {row["variant_id"]: row["execution_constraints"] for row in variant_sources}}
+        periods = formal_period_bounds(base_constraints, compiled, calculation_plan, variable_contract, branch_catalog,
+                                       raw_bindings=raw_bindings, scenario_guard=scenario_guard)
+        constraints["base"]["candidates"]["terminate"]["effective"] = periods
+        if periods["groups"]:
+            driver = "import modular_runtime as runtime\n\n" + render_grouped_driver(
+                semantic_plan, compiled, period_bounds=periods["groups"])
 
     bundle = revision_dir / "bundle"
     bundle.mkdir(parents=True)
@@ -2782,6 +2898,9 @@ def build_modular_bundle_files(
     optimization = _function_optimization((calculation_plan or {}).get("optimization") or {},
                                           compiled, *(variant["compiled"] for variant in variant_sources))
     if constraints is not None:
+        period_summary = {**{key: periods[key] for key in ("scope", "retention_reasons")},
+                          "groups": dict.fromkeys(periods["groups"])}
+        optimization = {**optimization, "period_bounds": period_summary}
         proofs = {"": base_constraints, **constraints["variants"]}
         compilations = {"": compiled, **{row["variant_id"]: row["compiled"] for row in variant_sources}}
         reuse_groups = {}
