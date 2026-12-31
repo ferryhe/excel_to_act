@@ -51,7 +51,7 @@ def build_plan(design: dict, binding: dict) -> dict:
     result["observed"] = len(observed)
     result["observed_classified"] = sum(row["method"] != "review" for row in observed)
     result["ready"] = sum(row["previous_method"] != "review" and not row["risks"] for row in observed)
-    input_counts, input_axes = annotate_axes(design, binding, objects)
+    input_counts, input_axes, scope = annotate_axes(design, binding, objects)
     axes = Counter(row["axes"] for row in objects.values())
     observed_axes = Counter(row["observed_axes"] for row in observed if "observed_axes" in row)
     optimization = _optimization(objects)
@@ -72,7 +72,7 @@ def build_plan(design: dict, binding: dict) -> dict:
         result["operator_semantics_version"] = OPERATOR_SEMANTICS_VERSION
     return {"schema_version": "calculation.plan.v2", "binding": binding,
             "summary": result, "objects": objects, "input_axes": input_axes,
-            "optimization": optimization}
+            "optimization": optimization, **({"scope_evidence": scope} if scope is not None else {})}
 
 
 def classified_ontology(ontology: dict, plan: dict) -> dict:
@@ -141,6 +141,35 @@ def plan_markdown(plan):
         for key, item in plan["input_axes"].items():
             notes = " · ".join([*item["axis_evidence"], *item["axis_risks"]])
             lines.append(f"- `{item['axes']}` · `{key}` · {notes}")
+    if scope := plan.get("scope_evidence"):
+        lines += ["", "## Reuse and period bounds / 复用与期间边界", "",
+                  f"Evidence / 证据 `{scope['schema_version']}` · `{scope['basis']}`",
+                  "Keep complete cell, branch and error evidence. 保留完整的单元格、分支和错误证据。"]
+        for name in ("target_only", "full_detail"):
+            row = scope["path"][name]
+            end = row["last_required_upper_bound"]
+            notes = ", ".join(row["reasons"])
+            lines.append(f"- Path / 路径 `{name}` · `{row['status']}` · "
+                         f"period / 期间 {end if end is not None else '?'}" + (f" · {notes}" if notes else ""))
+        for name, row in scope["outputs"].items():
+            cutoff = row["target_only"]
+            bound = cutoff["last_required_upper_bound"]
+            notes = ", ".join(cutoff["reasons"])
+            lines.append(f"- Output / 输出 `{name}` · `{cutoff['status']}` · "
+                         f"period / 期间 {bound if bound is not None else '?'}" + (f" · {notes}" if notes else ""))
+        for key, item in plan["objects"].items():
+            reuse = item["scope_evidence"]["reuse"]
+            if reuse["status"] == "candidate":
+                equal = ", ".join(reuse["requires_equal"]) or "—"
+                tables = ", ".join(reuse["fixed_sources"]) or "—"
+                lines.append(f"- Object / 对象 `{key}` · equal inputs / 相同输入 {equal} · "
+                             f"fixed sources / 固定来源 {tables}")
+                for segment in reuse["lookup_segments"]:
+                    interval = segment["periods"]
+                    lines.append(f"  - Key / 键 `{segment['key']}` · "
+                                 f"[{interval['start']}, {interval['end']}]")
+            else:
+                lines.append(f"- Object / 对象 `{key}` · keep / 保留 · " + ", ".join(reuse["reasons"]))
     return "\n".join(lines) + "\n"
 
 
@@ -396,18 +425,40 @@ def design_plan(manifest, revision, design):
     return build_plan(design, _binding(manifest, revision))
 
 
-def save_plan(root, manifest, plan, ontology=None, *, refresh=False):
-    """Publish only after standalone planning or a successful generation preflight."""
-    binding = plan["binding"]
+def _plan_payloads(plan, ontology):
     payloads = {"json": workflow.json_bytes(plan), "md": plan_markdown(plan).encode("utf-8")}
     if plan["summary"]["classified_ontology"]:
         payloads["ontology"] = workflow.json_bytes(classified_ontology(ontology, plan))
+    return payloads
+
+
+def _matches_saved_payloads(pointer, payloads):
+    return all(pointer["artifact"].get(k + "_sha256") == workflow.hash_bytes(data)
+               for k, data in payloads.items())
+
+
+def _model_uses_saved_plan(manifest, pointer):
+    revision = workflow.current_revision(manifest, 4) or {}
+    inputs = revision.get("input_files", {})
+    return all(kind in pointer["artifact"] and inputs.get("calculation_plan_" + kind, {}).get("sha256")
+               == pointer["artifact"][kind + "_sha256"] for kind in artifact_kinds(pointer))
+
+
+def save_plan(root, manifest, plan, ontology=None, *, refresh=False):
+    """Publish only after standalone planning or a successful generation preflight."""
+    binding = plan["binding"]
+    payloads = _plan_payloads(plan, ontology)
     pointer = manifest.get("calculation_plan") or {}
     if pointer.get("binding") == binding:
-        if (plan_status(root, manifest)["status"] == "pass"
-                and pointer["summary"] == plan["summary"]
-                and all(pointer["artifact"][k + "_sha256"] == workflow.hash_bytes(data)
-                        for k, data in payloads.items())):
+        same = _matches_saved_payloads(pointer, payloads)
+        if not same and "scope_evidence" in plan and _model_uses_saved_plan(manifest, pointer):
+            # An optional reporting upgrade must not stale a model bound to a valid pre-scope plan.
+            earlier = {k: v for k, v in plan.items() if k != "scope_evidence"}
+            earlier["objects"] = {key: {k: v for k, v in row.items() if k != "scope_evidence"}
+                                  for key, row in plan["objects"].items()}
+            same = _matches_saved_payloads(pointer, _plan_payloads(earlier, ontology))
+        if (same and pointer["summary"] == plan["summary"]
+                and plan_status(root, manifest)["status"] == "pass"):
             with workflow._manifest_commit_lock(root):
                 if workflow.load_workflow(root)[1] != manifest:
                     raise ValueError("Workflow changed during calculation planning.")

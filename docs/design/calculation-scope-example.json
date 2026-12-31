@@ -1,0 +1,749 @@
+{
+  "objects": {
+    "balance": {
+      "reuse": {
+        "affected_outputs": [
+          "loan_total"
+        ],
+        "fixed_sources": [],
+        "lookup_segments": [],
+        "reasons": [],
+        "requires_equal": [
+          "interest",
+          "opening"
+        ],
+        "status": "candidate"
+      },
+      "schedule": {
+        "independent_path_axes": [
+          "P",
+          "S"
+        ],
+        "initial_condition": null,
+        "period_offsets": {
+          "balance": [
+            -1,
+            -1
+          ]
+        },
+        "recurrence_group": [
+          "balance"
+        ],
+        "same_period_wait_for": [],
+        "seed_fills": [
+          "M!C5"
+        ],
+        "status": "ordered_recurrence",
+        "wait_for": []
+      }
+    },
+    "cash": {
+      "geometry": {
+        "axes": [],
+        "index_axis": null,
+        "periods": {
+          "end": 5,
+          "end_inclusive": true,
+          "start": 1,
+          "start_inclusive": true
+        },
+        "shape": [
+          5
+        ],
+        "time_origin_row": 5
+      },
+      "reuse": {
+        "affected_outputs": [
+          "pv_total"
+        ],
+        "fixed_sources": [],
+        "lookup_segments": [],
+        "reasons": [],
+        "requires_equal": [
+          "lapse",
+          "mortality",
+          "opening"
+        ],
+        "status": "candidate"
+      },
+      "sources": [
+        "M!A5:A9"
+      ],
+      "variation": {
+        "axes": "PS"
+      }
+    },
+    "fee": {
+      "geometry": {
+        "axes": [],
+        "index_axis": null,
+        "periods": {
+          "end": 5,
+          "end_inclusive": true,
+          "start": 1,
+          "start_inclusive": true
+        },
+        "shape": [
+          5
+        ],
+        "time_origin_row": 5
+      },
+      "reuse": {
+        "affected_outputs": [
+          "fee_total"
+        ],
+        "fixed_sources": [
+          "table"
+        ],
+        "lookup_segments": [
+          {
+            "column": 1,
+            "key": 1,
+            "operator": "index",
+            "periods": {
+              "end": 2,
+              "end_inclusive": true,
+              "start": 1,
+              "start_inclusive": true
+            },
+            "recheck_at_period": 3,
+            "table_objects": [
+              "table"
+            ],
+            "table_range": "'m'!F1:F2"
+          },
+          {
+            "column": 1,
+            "key": 2,
+            "operator": "index",
+            "periods": {
+              "end": 5,
+              "end_inclusive": true,
+              "start": 3,
+              "start_inclusive": true
+            },
+            "recheck_at_period": null,
+            "table_objects": [
+              "table"
+            ],
+            "table_range": "'m'!F1:F2"
+          }
+        ],
+        "reasons": [],
+        "requires_equal": [],
+        "status": "candidate"
+      },
+      "sources": [
+        "M!D5:D9"
+      ]
+    },
+    "total": {
+      "schedule": {
+        "independent_path_axes": [
+          "P",
+          "S"
+        ],
+        "initial_condition": null,
+        "status": "dependency_order",
+        "wait_for": [
+          "pv"
+        ]
+      },
+      "variation": {
+        "axes": "PST"
+      }
+    }
+  },
+  "reuse_contract": {
+    "affects_evidence": [
+      "cells",
+      "branches",
+      "errors"
+    ],
+    "eligible_periods": "object.geometry.periods",
+    "invalidated_by": [
+      "binding",
+      "effective_inputs",
+      "period_or_index",
+      "observation_contract"
+    ],
+    "match_across_periods": "lookup_segments_only"
+  },
+  "schema_version": "calculation.scope_evidence.v1",
+  "sumif_amount_extent": {
+    "output": {
+      "period_reads": [
+        "early",
+        "later"
+      ],
+      "refs": [
+        "total"
+      ],
+      "start_cells": [
+        "M!A3"
+      ],
+      "target_only": {
+        "conditions": {},
+        "last_required_upper_bound": 3,
+        "reasons": [
+          "unproved_reduction"
+        ],
+        "status": "retain"
+      },
+      "upstream_objects": [
+        "early",
+        "first",
+        "included",
+        "later"
+      ]
+    },
+    "path": {
+      "full_detail": {
+        "last_required_upper_bound": 3,
+        "reasons": [
+          "observable_detail"
+        ],
+        "status": "retain"
+      },
+      "target_only": {
+        "last_required_upper_bound": 3,
+        "reasons": [
+          "unproved_reduction"
+        ],
+        "status": "retain"
+      }
+    },
+    "reads": {
+      "'m'!A3": [
+        [
+          "'m'!H5:H6",
+          [
+            "early"
+          ],
+          [
+            2,
+            3
+          ]
+        ],
+        [
+          "'m'!F5:F7",
+          [
+            "included"
+          ],
+          [
+            2,
+            4
+          ]
+        ],
+        [
+          "'m'!G5:G7",
+          [
+            "first",
+            "later"
+          ],
+          [
+            2,
+            4
+          ]
+        ]
+      ]
+    },
+    "reuse": {
+      "affected_outputs": [
+        "total"
+      ],
+      "fixed_sources": [
+        "first",
+        "included"
+      ],
+      "lookup_segments": [],
+      "reasons": [],
+      "requires_equal": [
+        "later"
+      ],
+      "status": "candidate"
+    }
+  },
+  "tail_examples": {
+    "active_formula_reads_curve_tail": {
+      "curve_periods": {
+        "end": 6,
+        "end_inclusive": true,
+        "start": 1,
+        "start_inclusive": true
+      },
+      "local_work": {
+        "neutral_suffix": {
+          "end": 6,
+          "end_inclusive": true,
+          "start": 3,
+          "start_inclusive": true
+        },
+        "reasons": [],
+        "work_items": "prove_neutral_arm"
+      },
+      "path": {
+        "full_detail": {
+          "last_required_upper_bound": 6,
+          "reasons": [
+            "observable_detail"
+          ],
+          "status": "retain"
+        },
+        "target_only": {
+          "last_required_upper_bound": 6,
+          "reasons": [
+            "upstream_period_reads_require_original_range"
+          ],
+          "status": "retain"
+        }
+      },
+      "total": {
+        "period_reads": [
+          "curve",
+          "event"
+        ],
+        "refs": [
+          "sum"
+        ],
+        "start_cells": [
+          "M!D3"
+        ],
+        "target_only": {
+          "conditions": {},
+          "last_required_upper_bound": 6,
+          "reasons": [
+            "upstream_period_reads_require_original_range"
+          ],
+          "status": "retain"
+        },
+        "upstream_objects": [
+          "bound",
+          "curve",
+          "event"
+        ]
+      }
+    },
+    "complete_period_detail": {
+      "path": {
+        "full_detail": {
+          "last_required_upper_bound": 6,
+          "reasons": [
+            "observable_detail"
+          ],
+          "status": "retain"
+        },
+        "target_only": {
+          "last_required_upper_bound": 6,
+          "reasons": [
+            "observable_detail"
+          ],
+          "status": "retain"
+        }
+      },
+      "total": {
+        "conditions": {
+          "event": [
+            {
+              "active_when": "eq",
+              "fill": "M!A5:A10",
+              "neutral_arm": "false",
+              "period": {
+                "constant": 0,
+                "inputs": {
+                  "boundary": 1,
+                  "lag": 1
+                }
+              }
+            }
+          ]
+        },
+        "last_required_upper_bound": 4,
+        "reasons": [],
+        "status": "candidate"
+      }
+    },
+    "late_scalar_error": {
+      "objects": {
+        "event": {
+          "neutral_suffix": null,
+          "reasons": [
+            "no_proven_neutral_suffix",
+            "possible_error"
+          ],
+          "work_items": "retain"
+        },
+        "late_fee": {
+          "neutral_suffix": null,
+          "reasons": [
+            "possible_error"
+          ],
+          "work_items": "retain"
+        }
+      },
+      "outputs": {
+        "total": {
+          "period_reads": [
+            "event"
+          ],
+          "refs": [
+            "sum"
+          ],
+          "start_cells": [
+            "M!D3"
+          ],
+          "target_only": {
+            "conditions": {},
+            "last_required_upper_bound": 6,
+            "reasons": [
+              "no_proven_neutral_suffix",
+              "possible_error"
+            ],
+            "status": "retain"
+          },
+          "upstream_objects": [
+            "event",
+            "factor",
+            "late_fee"
+          ]
+        }
+      },
+      "path": {
+        "full_detail": {
+          "last_required_upper_bound": 6,
+          "reasons": [
+            "observable_detail",
+            "possible_error"
+          ],
+          "status": "retain"
+        },
+        "target_only": {
+          "last_required_upper_bound": 6,
+          "reasons": [
+            "no_proven_neutral_suffix",
+            "possible_error"
+          ],
+          "status": "retain"
+        }
+      }
+    },
+    "post_term_error": {
+      "path": {
+        "full_detail": {
+          "last_required_upper_bound": 6,
+          "reasons": [
+            "observable_detail",
+            "possible_error"
+          ],
+          "status": "retain"
+        },
+        "target_only": {
+          "last_required_upper_bound": 6,
+          "reasons": [
+            "no_proven_neutral_suffix",
+            "possible_error"
+          ],
+          "status": "retain"
+        }
+      },
+      "total": {
+        "conditions": {},
+        "last_required_upper_bound": 6,
+        "reasons": [
+          "no_proven_neutral_suffix",
+          "possible_error"
+        ],
+        "status": "retain"
+      }
+    },
+    "same_term_delayed_claim": {
+      "path": {
+        "full_detail": {
+          "last_required_upper_bound": 6,
+          "reasons": [
+            "observable_detail"
+          ],
+          "status": "retain"
+        },
+        "target_only": {
+          "last_required_upper_bound": 4,
+          "reasons": [],
+          "status": "candidate"
+        }
+      },
+      "total": {
+        "conditions": {
+          "event": [
+            {
+              "active_when": "eq",
+              "fill": "M!A5:A10",
+              "neutral_arm": "false",
+              "period": {
+                "constant": 0,
+                "inputs": {
+                  "boundary": 1,
+                  "lag": 1
+                }
+              }
+            }
+          ]
+        },
+        "last_required_upper_bound": 4,
+        "reasons": [],
+        "status": "candidate"
+      }
+    },
+    "same_term_immediate_claim": {
+      "path": {
+        "full_detail": {
+          "last_required_upper_bound": 6,
+          "reasons": [
+            "observable_detail"
+          ],
+          "status": "retain"
+        },
+        "target_only": {
+          "last_required_upper_bound": 2,
+          "reasons": [],
+          "status": "candidate"
+        }
+      },
+      "total": {
+        "conditions": {
+          "event": [
+            {
+              "active_when": "eq",
+              "fill": "M!A5:A10",
+              "neutral_arm": "false",
+              "period": {
+                "constant": 0,
+                "inputs": {
+                  "boundary": 1,
+                  "lag": 1
+                }
+              }
+            }
+          ]
+        },
+        "last_required_upper_bound": 2,
+        "reasons": [],
+        "status": "candidate"
+      }
+    },
+    "text_fee_arithmetic": {
+      "event": {
+        "neutral_suffix": null,
+        "reasons": [
+          "no_proven_neutral_suffix",
+          "possible_error"
+        ],
+        "work_items": "retain"
+      },
+      "output": {
+        "period_reads": [
+          "event"
+        ],
+        "refs": [
+          "total"
+        ],
+        "start_cells": [
+          "M!A3"
+        ],
+        "target_only": {
+          "conditions": {},
+          "last_required_upper_bound": 6,
+          "reasons": [
+            "no_proven_neutral_suffix",
+            "possible_error"
+          ],
+          "status": "retain"
+        },
+        "upstream_objects": [
+          "event",
+          "rate"
+        ]
+      },
+      "path": {
+        "full_detail": {
+          "last_required_upper_bound": 6,
+          "reasons": [
+            "observable_detail",
+            "possible_error"
+          ],
+          "status": "retain"
+        },
+        "target_only": {
+          "last_required_upper_bound": 6,
+          "reasons": [
+            "no_proven_neutral_suffix",
+            "possible_error"
+          ],
+          "status": "retain"
+        }
+      }
+    },
+    "unbound_later_read": {
+      "outputs": {
+        "other": {
+          "period_reads": [
+            "late"
+          ],
+          "refs": [
+            "late"
+          ],
+          "start_cells": [
+            "M!C5:C12"
+          ],
+          "target_only": {
+            "conditions": {},
+            "last_required_upper_bound": 8,
+            "reasons": [
+              "observable_detail"
+            ],
+            "status": "retain"
+          },
+          "upstream_objects": []
+        },
+        "total": {
+          "period_reads": [
+            "event"
+          ],
+          "refs": [
+            "sum"
+          ],
+          "start_cells": [
+            "M!D3"
+          ],
+          "target_only": {
+            "conditions": {},
+            "last_required_upper_bound": null,
+            "reasons": [
+              "no_proven_neutral_suffix",
+              "unproved_period_read_bound",
+              "unresolved_reference",
+              "unresolved_step3_evidence"
+            ],
+            "status": "retain"
+          },
+          "upstream_objects": [
+            "address",
+            "event"
+          ]
+        }
+      },
+      "path": {
+        "full_detail": {
+          "last_required_upper_bound": null,
+          "reasons": [
+            "observable_detail",
+            "unproved_period_read_bound"
+          ],
+          "status": "retain"
+        },
+        "target_only": {
+          "last_required_upper_bound": null,
+          "reasons": [
+            "no_proven_neutral_suffix",
+            "observable_detail",
+            "unproved_period_read_bound",
+            "unresolved_reference",
+            "unresolved_step3_evidence"
+          ],
+          "status": "retain"
+        }
+      }
+    },
+    "unknown_period_origin": {
+      "long_geometry": {
+        "axes": [],
+        "index_axis": null,
+        "periods": null,
+        "retained_source_ranges": [
+          "M!C5:C10"
+        ],
+        "row_alignment": "inferred",
+        "shape": [
+          6
+        ],
+        "time_origin_row": null
+      },
+      "path": {
+        "full_detail": {
+          "last_required_upper_bound": null,
+          "reasons": [
+            "observable_detail",
+            "unconfirmed_time_grid"
+          ],
+          "status": "retain"
+        },
+        "target_only": {
+          "last_required_upper_bound": null,
+          "reasons": [
+            "unconfirmed_time_grid",
+            "unproved_reduction"
+          ],
+          "status": "retain"
+        }
+      },
+      "total": {
+        "period_reads": [
+          "long",
+          "short"
+        ],
+        "refs": [
+          "total"
+        ],
+        "start_cells": [
+          "M!D3"
+        ],
+        "target_only": {
+          "conditions": {},
+          "last_required_upper_bound": null,
+          "reasons": [
+            "unconfirmed_time_grid",
+            "unproved_reduction"
+          ],
+          "status": "retain"
+        },
+        "upstream_objects": [
+          "clock",
+          "long",
+          "short"
+        ]
+      }
+    },
+    "unresolved_dynamic_read": {
+      "path": {
+        "full_detail": {
+          "last_required_upper_bound": null,
+          "reasons": [
+            "observable_detail",
+            "unproved_period_read_bound"
+          ],
+          "status": "retain"
+        },
+        "target_only": {
+          "last_required_upper_bound": null,
+          "reasons": [
+            "no_proven_neutral_suffix",
+            "unproved_period_read_bound",
+            "unresolved_reference",
+            "unresolved_step3_evidence"
+          ],
+          "status": "retain"
+        }
+      },
+      "total": {
+        "conditions": {},
+        "last_required_upper_bound": null,
+        "reasons": [
+          "no_proven_neutral_suffix",
+          "unproved_period_read_bound",
+          "unresolved_reference",
+          "unresolved_step3_evidence"
+        ],
+        "status": "retain"
+      }
+    }
+  }
+}

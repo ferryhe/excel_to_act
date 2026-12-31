@@ -21,6 +21,9 @@ def _program_nodes(program):
     yield program
     for arg in program.get("args", ()):
         yield from _program_nodes(arg)
+    if program["op"] == "array":
+        for row in program.get("rows", ()):
+            yield from row
 
 
 def _area_at(node, row):

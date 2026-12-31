@@ -13,7 +13,8 @@ from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 
 from excel_to_act.ingest.shared_formulas import load_formula_workbook
-from .calculation import _bounds
+from .calculation import _area_at, _bounds
+from .calculation_scope import _REDUCTIONS, build_scope_evidence
 from .step3.objects import _axes
 from .step3.workflow import _scc
 
@@ -31,6 +32,7 @@ _PERIOD_LABELS = {
 }
 _INDEX_LABELS = {"age", "agelast", "agelastbirthday", "年龄"}
 _PROFILE_AXES = {"fixed", "P", "S", "PS", "T", "PT", "ST", "PST"}
+_UNMAPPED_READ = "A formula reference can read unmapped or ambiguous coordinates."
 
 
 def _label(value):
@@ -42,11 +44,11 @@ def _bound_source(design, binding, sheet_limits):
     path = design.get("source", {}).get("step1_source_copy_path")
     expected = binding.get("source_sha256")
     if not path or not expected or not sheet_limits:
-        return {}, {}
+        return {}, {}, False
     try:
         with Path(path).open("rb") as stream:
             if file_digest(stream, "sha256").hexdigest() != expected:
-                return {}, {}
+                return {}, {}, False
             stream.seek(0)
             book = load_formula_workbook(stream, read_only=True, keep_links=False,
                                          row_limit=min(10000, max(row for _, row in sheet_limits.values())))
@@ -59,11 +61,11 @@ def _bound_source(design, binding, sheet_limits):
                     if key in sheet_limits:
                         col, row = sheet_limits[key]
                         clocks[key] = _labeled_grids(sheet, min(col, 128), min(row, 10000))
-                return names, clocks
+                return names, clocks, True
             finally:
                 book.close()
-    except (OSError, BadZipFile, InvalidFileException, ValueError, KeyError):
-        return {}, {}
+    except (OSError, BadZipFile, InvalidFileException, ValueError, KeyError, ParseError):
+        return {}, {}, False
 
 
 def _closed_input_contract(design, binding, extents):
@@ -178,27 +180,38 @@ def _labeled_grids(sheet, max_col, max_row):
     return runs
 
 
-def _input_axes(item, explicit, source):
+def _has_input_period_axis(value, source):
+    return bool(value.get("shape")) and (
+        source.get("time_origin") is not None
+        or any(_label(axis.get("name")) in _PERIOD_LABELS | {"time", "projectiontime"}
+               for axis in value.get("axes", ()))
+    )
+
+
+def _declared_input_axes(value, explicit):
+    if explicit and set(explicit) <= {"P", "S", "PS"}:
+        return set("".join(explicit)), "Combined dimensions from the declared Step 3 profiles."
+    axis_names = {_label(axis.get("name")) for axis in value.get("axes", ())}
+    if "scenario" in axis_names and axis_names & {"policy", "modelpoint"}:
+        return {"P", "S"}, "The input declares both policy and scenario axes."
+    if "scenario" in axis_names:
+        return {"S"}, "The input declares a scenario axis."
+    if axis_names & {"policy", "modelpoint"}:
+        return {"P"}, "The input declares a policy axis."
+    return set(), None
+
+
+def _input_axes(item, declared, source):
     value = item.get("value", {})
     binding = item.get("binding")
     risks = []
-    axis_names = {_label(axis.get("name")) for axis in value.get("axes", ())}
-    temporal = bool(value.get("shape")) and (
-        source.get("time_origin") is not None or bool(axis_names & (_PERIOD_LABELS | {"time", "projectiontime"}))
-    )
-    time = {"T"} if temporal else set()
+    dimensions, basis = declared
     if binding == "fixed_source":
-        return _axes(time), ["The ontology binds this input to the workbook version."], risks
+        return _axes(dimensions & {"T"}), ["The ontology binds this input to the workbook version."], risks
     if binding not in {"request", "direct_external"}:
         return "review", [], ["The input boundary is unclassified."]
-    if explicit and set(explicit) <= {"P", "S", "PS"}:
-        return _axes(set("".join(explicit)) | time), ["Combined dimensions from the declared Step 3 profiles."], risks
-    if "scenario" in axis_names and axis_names & {"policy", "modelpoint"}:
-        return _axes({"P", "S"} | time), ["The input declares both policy and scenario axes."], risks
-    if "scenario" in axis_names:
-        return _axes({"S"} | time), ["The input declares a scenario axis."], risks
-    if axis_names & {"policy", "modelpoint"}:
-        return _axes({"P"} | time), ["The input declares a policy axis."], risks
+    if basis:
+        return _axes(dimensions), [basis], risks
     if binding == "request" and not value.get("shape") and (
             _label(value.get("name")) in _POLICY_FIELDS or _label(source.get("name")) in _POLICY_FIELDS):
         return "P", ["The request supplies a recognized policy field."], risks
@@ -254,8 +267,54 @@ def _point(node, row):
     return row + node["row"] if node["relative"] else node["row"]
 
 
-def _formula_reads(node, fill, names, refs, risks):
+def _sumif_reference(node, row):
+    if node["op"] == "area":
+        if area := _area_at(node, row):
+            return (*area[:4], node["args"][0]["sheet"].casefold())
+    elif node["op"] in {"cell", "previous"}:
+        col = column_index_from_string(node["column"])
+        position = _point(node, row)
+        if col <= 16_384 and 1 <= position <= 1_048_576:
+            return col, position, col, position, node["sheet"].casefold()
+    return None
+
+
+def _sumif_amounts(condition, amounts, fill):
+    _, top, _, bottom, sheet = fill
+    tests = [_sumif_reference(condition, row) for row in (top, bottom)]
+    anchors = [_sumif_reference(amounts, row) for row in (top, bottom)]
+    if any(area is None for area in (*tests, *anchors)):
+        return None
+    shapes = [(area[3] - area[1] + 1, area[2] - area[0] + 1) for area in tests]
+    # shortcut: one stable criteria shape across the fill, extend when a varying shape can be bounded.
+    if shapes[0] != shapes[1]:
+        return None
+    height, width = shapes[0]
+    col, start, _, _, target = anchors[0]
+    last = anchors[1][1]
+    # The worksheet range starts at the amount anchor and takes the criteria shape.
+    first_end, last_end = (min(row + height - 1, 1_048_576) for row in (start, last))
+    offsets = ((min(start - top, last - bottom), max(first_end - top, last_end - bottom))
+               if sheet == target else None)
+    return (col, start, min(col + width - 1, 16_384), last_end, target), offsets
+
+
+def _formula_reads(node, fill, names, refs, risks, reductions=None, sumifs=None, *, effective_sumif=False):
     op = node["op"]
+    if reductions is not None and op in _REDUCTIONS:
+        reductions = (*reductions, id(node))
+    if op == "sumif" and len(node["args"]) == 3:
+        if sumifs is not None:
+            sumifs.add(id(node))
+        if effective_sumif:
+            condition, criterion, amounts = node["args"]
+            if effective := _sumif_amounts(condition, amounts, fill):
+                for arg in (condition, criterion):
+                    yield from _formula_reads(arg, fill, names, refs, risks, reductions, effective_sumif=True)
+                area, timing = effective
+                yield area, timing, reductions, {"op": "area"}
+                return
+            risks.add("A SUMIF amount range has no verified reference and criteria shape.")
     _, top, _, bottom, sheet = fill
     if op in {"cell", "previous"}:
         col = column_index_from_string(node["column"])
@@ -263,7 +322,9 @@ def _formula_reads(node, fill, names, refs, risks):
         first, last = _point(node, top), _point(node, bottom)
         if op == "cell" and node["relative"] and node["row"] == 0:
             refs[target, col].append((first, last))
-        yield (col, first, col, last, target), max(first - top, last - bottom) if target == sheet else None
+        shifts = (first - top, last - bottom)
+        offsets = (min(shifts), max(shifts)) if target == sheet else None
+        yield (col, first, col, last, target), offsets, reductions, node
         return
     if op == "area":
         a, b = node["args"]
@@ -275,8 +336,9 @@ def _formula_reads(node, fill, names, refs, risks):
                     refs[target, col].append((top, bottom))
             first = min(_point(n, top) for n in (a, b))
             last = max(_point(n, bottom) for n in (a, b))
-            shift = max(_point(n, row) - row for n in (a, b) for row in (top, bottom))
-            yield (lcol, first, rcol, last, target), shift if target == sheet else None
+            shifts = [_point(n, row) - row for n in (a, b) for row in (top, bottom)]
+            offsets = (min(shifts), max(shifts)) if target == sheet else None
+            yield (lcol, first, rcol, last, target), offsets, reductions, node
         else:
             risks.add("A range crosses worksheets.")
         return
@@ -289,7 +351,8 @@ def _formula_reads(node, fill, names, refs, risks):
                 reference = value if "!" in value else f"{sheet}!{value}"
             area = _bounds(reference)
             if area:
-                yield area, area[3] - top if area[4] == sheet else None
+                offsets = (area[1] - bottom, area[3] - top) if area[4] == sheet else None
+                yield area, offsets, reductions, node
                 return
         risks.add("An Excel name or literal reference has no verified binding.")
         return
@@ -298,7 +361,7 @@ def _formula_reads(node, fill, names, refs, risks):
     if op == "unsupported":
         risks.add("An unsupported formula can introduce unresolved dependencies.")
     for arg in node.get("args", ()):
-        yield from _formula_reads(arg, fill, names, refs, risks)
+        yield from _formula_reads(arg, fill, names, refs, risks, reductions, sumifs, effective_sumif=effective_sumif)
 
 
 def _coverage(calculation, extents, reads, risks):
@@ -398,8 +461,9 @@ def annotate_axes(design, binding, objects):
         for _, _, col, row, sheet in extents[key]:
             prior_col, prior_row = sheet_limits.get(sheet, (0, 0))
             sheet_limits[sheet] = max(col, prior_col), max(row, prior_row)
-    names, clocks = _bound_source(design, binding, sheet_limits)
+    names, clocks, verified_source = _bound_source(design, binding, sheet_limits)
     check_blanks = _closed_input_contract(design, binding, extents)
+    scope = {} if ontology.get("schema_version") == "step3.ontology.v2" else None
 
     @lru_cache(maxsize=8192)
     def dependencies(area):
@@ -413,12 +477,19 @@ def annotate_axes(design, binding, objects):
                 bool(ambiguous.intersection(cells) or (unowned and not check_blanks)),
                 unowned if check_blanks else set())
 
-    axes = {}
+    axes, confirmed_inputs = {}, {}
     evidence = defaultdict(list)
     local_risks = defaultdict(set)
     for key, item in inputs.items():
+        value = item.get("value", {})
+        source = analysis.get(key, {})
         explicit = [profile.get(key) for profile in profiles.values()]
-        axes[key], evidence[key], risks = _input_axes(item, explicit, analysis.get(key, {}))
+        dimensions, basis = _declared_input_axes(value, explicit)
+        if _has_input_period_axis(value, source):
+            dimensions.add("T")
+        axes[key], evidence[key], risks = _input_axes(item, (dimensions, basis), source)
+        if scope is not None:
+            confirmed_inputs[key] = dimensions
         local_risks[key].update(risks)
 
     graph = {}
@@ -427,6 +498,8 @@ def annotate_axes(design, binding, objects):
     time = set()
     indexed = set()
     unowned_reads = defaultdict(set)
+    scoped_sumif_graph, scoped_sumif_risks = {}, {}
+    scoped_sumif_unowned = defaultdict(set)
     for key in objects:
         calculation = calculations.get(key, {})
         observed = analysis.get(key, {})
@@ -440,17 +513,48 @@ def annotate_axes(design, binding, objects):
             continue
         reads = []
         _coverage(calculation, regions, reads, risks)
+        sumifs = None
+        if scope is not None:
+            scope[key] = []
+            scope_deps = declared.copy()
+            scope_notes = risks.copy()
+            sumifs = set()
         for program, fill in reads:
-            for area, shift in _formula_reads(program, fill, names, refs[key], risks):
+            resolved = []
+            if scope is not None:
+                scope[key].append((program, fill, resolved))
+            tracked = () if scope is not None else None
+            for area, timing, reductions, node in _formula_reads(program, fill, names, refs[key], risks,
+                                                                 tracked, sumifs):
                 deps, unmapped, unowned = dependencies(area)
+                if scope is not None:
+                    resolved.append((area, timing, deps, reductions, node))
                 declared.update(deps)
                 if unmapped:
-                    risks.add("A formula reference can read unmapped or ambiguous coordinates.")
+                    risks.add(_UNMAPPED_READ)
                 if unowned:
                     unowned_reads[key].update(unowned)
+                shift = timing[1] if timing is not None else None
                 for dep in deps & objects.keys():
                     previous = offsets[key].get(dep, shift)
                     offsets[key][dep] = None if previous is None or shift is None else max(previous, shift)
+        if sumifs:
+            # Expanded reads belong only to the optional scope report.
+            scope[key] = []
+            scoped_sumif_graph[key], scoped_sumif_risks[key] = scope_deps, scope_notes
+            scoped_refs = defaultdict(list)
+            for program, fill in reads:
+                effective_reads = []
+                scope[key].append((program, fill, effective_reads))
+                for area, timing, reductions, node in _formula_reads(
+                        program, fill, names, scoped_refs, scope_notes, (), effective_sumif=True):
+                    deps, unmapped, unowned = dependencies(area)
+                    effective_reads.append((area, timing, deps, reductions, node))
+                    scope_deps.update(deps)
+                    if unmapped:
+                        scope_notes.add(_UNMAPPED_READ)
+                    if unowned:
+                        scoped_sumif_unowned[key].update(unowned)
         if declared:
             evidence[key].append("Uses declared and statically resolved formula dependencies, including guards.")
         if calculation.get("index_axis") or observed.get("index_axis"):
@@ -469,7 +573,10 @@ def annotate_axes(design, binding, objects):
         if positions <= blanks:
             evidence[key].append("Unowned reads are blank in the verified workbook and outside the declared inputs.")
         else:
-            local_risks[key].add("A formula reference can read unmapped or ambiguous coordinates.")
+            local_risks[key].add(_UNMAPPED_READ)
+    for key, positions in scoped_sumif_unowned.items():
+        if not positions <= blanks:
+            scoped_sumif_risks[key].add(_UNMAPPED_READ)
 
     changed = True
     while changed:
@@ -503,6 +610,8 @@ def annotate_axes(design, binding, objects):
             local_risks[key].add("The dependency graph refers to an unknown object.")
         if values.get(key, {}).get("kind") == "projection_series" and key not in time | indexed:
             uncertain_shape.add(key)
+    open_reads = ({key for key in graph if scoped_sumif_risks.get(key, local_risks.get(key))}
+                  if scope is not None else set())
     calculated = {key: deps & graph.keys() for key, deps in graph.items()}
     for group in _scc(sorted(calculated), calculated):
         if len(group) == 1 and group[0] not in calculated[group[0]]:
@@ -522,6 +631,7 @@ def annotate_axes(design, binding, objects):
     # Propagate path variation independently of output time shape. This also covers checked cycles.
     varying = {key: set(axis) & {"P", "S"} for key, axis in axes.items()}
     varying.update({key: set() for key in graph})
+    scope_risks = {k: sorted(v) for k, v in local_risks.items() if v} if scope is not None else {}
     blocked = {key for key, risks in local_risks.items() if risks}
     changed = True
     while changed:
@@ -543,10 +653,17 @@ def annotate_axes(design, binding, objects):
                     reuse_candidate=axis != "review" and not {"P", "S"} <= set(axis))
     if (design.get("object_analysis") or {}).get("basis") == "observed_union":
         _observed_axes(objects, analysis, axes, values, time, indexed)
+    details = None
+    if scope is not None:
+        scope_risks.update({key: sorted(notes) for key, notes in scoped_sumif_risks.items()})
+        scope_graph = graph | scoped_sumif_graph if scoped_sumif_graph else graph
+        details = build_scope_evidence(design, binding, objects, extents, scope_graph,
+                                       scope, scope_risks, open_reads, time, indexed, confirmed_inputs,
+                                       verified_source, check_blanks)
     return dict(Counter(axes.values())), {
         key: dict(axes=axis, axis_evidence=evidence[key], axis_risks=sorted(local_risks[key]))
         for key, axis in axes.items() if axis != "fixed"
-    }
+    }, details
 
 
 def previously_classified_axes(design, objects):
