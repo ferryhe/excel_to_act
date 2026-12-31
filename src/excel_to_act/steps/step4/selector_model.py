@@ -17,6 +17,7 @@ from excel_to_act.steps.step3.operators import (
 from excel_to_act.steps.step3.power_consumers import POWER_CONSUMER_ERROR, cell_address, power_consumer_cells
 from excel_to_act.steps.step4.modular_runtime import _COMPARISONS as _NUMERIC_COMPARISONS
 from excel_to_act.steps.step4.rust_project import _string, mod_source
+from excel_to_act.steps.step4.selector_batch_source import PYTHON_BATCH, RUST_BATCH, selector_reuse
 
 
 _NUMERIC_ARITHMETIC = {"+": add, "-": sub, "*": mul, "/": truediv}
@@ -84,17 +85,20 @@ def write_selector_model(source, output, selector, targets, lower, upper, *, evi
     output = Path(output)
     if output.suffix not in (".py", ".rs") or not targets or len(set(targets)) != len(targets):
         raise ValueError("expected .py or .rs and distinct outputs")
-    plan, constraints = _selector_binding(source, selector, targets, lower, upper, evidence)
+    plan, constraints, reuse = _selector_binding(source, selector, targets, lower, upper, evidence)
     rust = output.suffix == ".rs"
-    output.write_text(_source(plan, selector, targets, lower, upper, rust, constraints), encoding="utf-8")
+    output.write_text(_source(plan, selector, targets, lower, upper, rust, constraints,
+                              reuse=reuse), encoding="utf-8")
 
 
 def _selector_binding(source, selector, targets, lower, upper, evidence):
     if evidence is None:
-        return _bind(source, selector, targets, lower, upper), None
+        return _bind(source, selector, targets, lower, upper), None, None
     from excel_to_act.steps.step4.selector_evidence import selector_preflight
 
-    return selector_preflight(source, selector, targets, lower, upper, evidence)
+    plan, constraints, table_sources = selector_preflight(
+        source, selector, targets, lower, upper, evidence, include_table_sources=True)
+    return plan, constraints, selector_reuse(plan, constraints, table_sources, evidence["sha256"])
 
 
 def _walk(node):
@@ -321,7 +325,7 @@ def _bind(source, selector, targets, lower, upper, *, evidence_facts=None):
     return dict(tables.values()), steps, outputs
 
 
-def _expression(node, tables, rust=False):
+def _expression(node, tables, rust=False, physical_indexes=None):
     op, *args = node
     if op == "literal":
         return repr(args[0])
@@ -331,13 +335,21 @@ def _expression(node, tables, rust=False):
         return f"v[{args[0]}]"
 
     def render(child):
-        return _expression(child, tables, rust)
+        return _expression(child, tables, rust, physical_indexes)
 
     if op == "INDEX":
         name, row, *column = args
         data = tables[name]
-        col = f"idx({render(column[0])}, {len(data[0])})" if column else "0"
-        return f"{name}[idx({render(row)}, {len(data)})][{col}]"
+        authorization = physical_indexes.get(name) if physical_indexes is not None else None
+        height, width = authorization["shape"] if authorization else (len(data), len(data[0]))
+        col = f"idx({render(column[0])}, {width})" if column else "0"
+        row = f"idx({render(row)}, {height})"
+        if physical_indexes is not None:
+            table = f"&{name}" if rust else name
+            if authorization is None or authorization["mode"] != "checked_immutable_cell":
+                return f"scope.index_unproved({table}, {row}, {col})"
+            return f"scope.indexed({name[1:]}, {table}, {row}, {col})"
+        return f"{name}[{row}][{col}]"
     if op == "compare":
         sign, a, b = args
         test = f"{render(a)} {sign} {render(b)}"
@@ -345,7 +357,8 @@ def _expression(node, tables, rust=False):
     if op == "negate":
         return f"(-{render(args[0])})"
     if op == "ROUND":
-        return f"rounded({render(args[0])}, {args[1]})"
+        helper = "scope.rounded" if physical_indexes is not None else "rounded"
+        return f"{helper}({render(args[0])}, {args[1]})"
     if op == "IF":
         test, yes, no = map(render, args)
         if rust:
@@ -370,7 +383,46 @@ def _expression(node, tables, rust=False):
     return f"({a} {op} {b})"
 
 
-def _source(plan, selector, targets, lower, upper, rust=False, constraints=None):
+def _batch_steps(plan, reuse, members, rust=False):
+    tables, steps, _ = plan
+    axes = {address: axis for axis, addresses in reuse["groups_by_axis"].items() for address in addresses}
+    physical_indexes = reuse["physical_indexes"]
+    lines = []
+    mixed = 0
+    for i in members:
+        address, node = steps[i]
+        expr = _expression(node, tables, rust, physical_indexes)
+        axis = axes.get(address.casefold())
+        if axis is not None:
+            coordinate = {"fixed": "0", "P": "p", "S": "s"}[axis]
+            closure = "|| " if rust else "lambda: "
+            tag = {"fixed": 0, "P": 1, "S": 2}[axis]
+            expr = f"scope.group({i}, {tag}, {coordinate}, {closure}{expr})"
+        else:
+            mixed += 1
+        lines.append(f"    v[{i}] = {expr}" + (";" if rust else ""))
+    if mixed:
+        lines.append(f"    scope.count(3, {mixed})" + (";" if rust else ""))
+    return lines
+
+
+def _coordinate_source(constraints, rust):
+    mapping = constraints["scope"]["coordinate_map"]
+    lower = constraints["scope"]["bounds"][0]
+    if "explicit" in mapping:
+        values = [tuple(row[1:]) for row in mapping["explicit"]]
+        table = f"COORDINATES[{f'(input - {lower}) as usize' if rust else f'n - {lower}'}]"
+        return (f"const COORDINATES: [(u64, u64); {len(values)}] = [{', '.join(map(str, values))}];",
+                f"    let (p, s) = {table};") if rust else (f"COORDINATES = {tuple(values)!r}", f"    p, s = {table}")
+    minor = mapping["quotient_remainder"]
+    size = mapping["sizes"][minor]
+    major, minor = ("s", "p") if minor == "P" else ("p", "s")
+    if rust:
+        return "", f"    let ({major}, {minor}) = ((input - {lower}) / {size} + 1, (input - {lower}) % {size} + 1);"
+    return "", f"    {major}, {minor} = divmod(n - {lower}, {size})\n    {major} += 1\n    {minor} += 1"
+
+
+def _source(plan, selector, targets, lower, upper, rust=False, constraints=None, *, reuse=None):
     tables, bound, targets_expr = plan
     steps = [f"    v[{i}] = {_expression(node, tables, rust)}" + (";" if rust else "")
              for i, (_, node) in enumerate(bound)]
@@ -380,7 +432,8 @@ def _source(plan, selector, targets, lower, upper, rust=False, constraints=None)
     if rust:
         for name, data in tables.items():
             lines.append(f"static {name}: [[f64; {len(data[0])}]; {len(data)}] = {data};")
-        lines += [mod_source(), _RUST,
+        main_batch = "    if let Some(result) = batch_main() { return result; }\n" if reuse is not None else ""
+        lines += [mod_source(), _RUST.replace("__BATCH_MAIN__\n", main_batch),
                   f'const DIVISION_ERROR: &str = "{ZERO_DIVISOR_ERROR["/"]}";',
                   f'const ZERO_POWER_ERRORS: [&str; 2] = [{", ".join(map(_string, POWER_ZERO_ERROR))}];',
                   f"// Operator semantics: {OPERATOR_SEMANTICS_VERSION}",
@@ -396,14 +449,33 @@ def _source(plan, selector, targets, lower, upper, rust=False, constraints=None)
         if checked_mod:
             lines += [f'MOD_ERROR = {ZERO_DIVISOR_ERROR["MOD"]!r}', _PYTHON_MOD]
         for name, data in tables.items():
-            lines.append(f"{name} = json.loads({json.dumps(data)!r})")
+            if reuse is not None:
+                lines.append(f"{name} = tuple(map(tuple, json.loads({json.dumps(data)!r})))")
+            else:
+                lines.append(f"{name} = json.loads({json.dumps(data)!r})")
         lines += ["def calculate(n):", f"    if type(n) is not int or not {lower} <= n <= {upper}:",
                   "        raise ValueError('invalid selector')", f"    v = [0.0] * {len(steps)}",
                   *steps, f"    return [{', '.join(outputs)}]", _ENTRY]
+    if reuse is not None:
+        coordinates, digits = _coordinate_source(constraints, rust)
+        batch = _batch_steps(plan, reuse, range(len(bound)), rust)
+        if rust:
+            batch_runtime = RUST_BATCH.replace("__BOUNDS__", f"{lower}..={upper}").replace(
+                "__OUTPUTS__", str(len(outputs)))
+            lines += [coordinates, batch_runtime,
+                      f"fn calculate_batch(input: u64, scope: &SelectorBatch) -> [f64; {len(outputs)}] {{",
+                      "    let n = input as f64;", digits, f"    let mut v = [0.0_f64; {len(steps)}];",
+                      *batch, f"    [{', '.join(outputs)}]", "}"]
+        else:
+            lines += [coordinates, PYTHON_BATCH.replace("__LOWER__", str(lower)).replace("__UPPER__", str(upper)),
+                      "def calculate_batch(n, scope):", digits, f"    v = [0.0] * {len(steps)}",
+                      *batch, f"    return [{', '.join(outputs)}]"]
     if constraints is not None:
         from excel_to_act.steps.step4.execution_plan import constraint_json
 
         comment = "//" if rust else "#"
+        if reuse is not None:
+            lines.insert(0, f"{comment} EFFECTIVE_REUSE {constraint_json(reuse)}")
         lines.insert(0, f"{comment} EXECUTION_CONSTRAINTS {constraint_json(constraints)}")
     return "\n".join(lines) + "\n"
 
@@ -507,6 +579,7 @@ fn rounded(value: f64, places: i32) -> f64 {
     scaled.round() / 10.0_f64.powi(places)
 }
 fn main() -> io::Result<()> {
+__BATCH_MAIN__
     let mut out = io::BufWriter::new(io::stdout().lock());
     for line in io::stdin().lock().lines() {
         let values = calculate(line?.trim().parse().expect("integer selector"));
