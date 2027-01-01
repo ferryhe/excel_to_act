@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 
 from excel_to_act.steps.step3.calculation import OPERATOR_SEMANTICS_VERSION
-from excel_to_act.steps.step4.period_bounds import selector_period_bounds
+from excel_to_act.steps.step4.period_bounds import selector_period_bounds, selector_segment_starts
 from excel_to_act.steps.step4.selector_model import (
     _batch_steps, _coordinate_source, _expression, _selector_binding, _source, _walk,
 )
@@ -89,11 +89,14 @@ def _route(plan, host, inputs, direct, constraints=None, *, reuse=None, groups=N
     return "\n".join(lines) + "\n"
 
 
-def _kernel(plan, host, inputs, fixed_inputs, direct, tile, *, groups=None):
+def _kernel(plan, host, inputs, fixed_inputs, direct, tile, *, groups=None, segments=None):
     period_members = {slot: (number, period) for number, group in enumerate(groups or ())
                       for slot, period in group["members"]}
     tables, steps, outputs = plan
     static, offsets, code, templates = list(fixed_inputs.values()), {}, [], {}
+    starts = selector_segment_starts(segments) if segments is not None else {}
+    jumps, segment_cases = {}, {}
+    workspace = max(len(steps), 1) + (len(segments["groups"]) if segments is not None else 0)
 
     def emit(node):
         op, *args = node
@@ -145,9 +148,64 @@ def _kernel(plan, host, inputs, fixed_inputs, direct, tile, *, groups=None):
             return f"({a}{op}{b})"
         raise ValueError(f"unsupported CUDA expression {op}")
 
+    def mark_segment(number, group, run, first):
+        begin, end = run["span"]
+        count = end - begin
+
+        def operand(value):
+            operand_index = len(operands)
+            operands.append(value)
+            return f"p[{operand_index}]"
+
+        def location(slot):
+            return f"v[(int){operand(slot)}]"
+
+        cutoff = location(len(steps) + number)
+        lines = []
+        if first:
+            limit = segments["integer_limit"]
+            domain = (
+                " && ".join(
+                    f"period_integer({emit(expr)}, {limit}.0)" for expr in group["domain_operands"]
+                )
+                or "true"
+            )
+            start, endpoint = (emit(group[key]) for key in ("origin", "endpoint"))
+            strict = int(group["comparison"] == "<")
+            lines.append(
+                f"if (cut) {cutoff} = ({domain}) ? ({endpoint}) - ({start}) - {strict}.0"
+                f" : {group['end']}.0;"
+            )
+        tests = [f"cut && {cutoff} < {operand(run['period'])}"]
+        tests.extend(f"isfinite({location(slot)})" for slot in run["finite_slots"])
+        lines.append(f"if ({' && '.join(tests)}) {{")
+        lines.extend(
+            f"{location(slot)} = {emit(expr)};"
+            for slot, expr in zip(range(begin, end), run["fill"], strict=True)
+        )
+        jump = operand(0)
+        lines.extend(
+            [
+                f"p += (int){jump}; i += {count};",
+                f"++skipped_periods; skipped_slots += {count};",
+                "continue;",
+                "}",
+                f"p += {len(operands)};",
+                "continue;",
+            ]
+        )
+        # A negative opcode jumps over the original dispatches after writing their proved values.
+        opcode = segment_cases.setdefault(tuple(lines), -1 - len(segment_cases))
+        operand_start = len(code) + 2
+        code.extend((-1, opcode, *operands))
+        jumps[end - 1] = (operand_start, len(code) - 1)
+
     for i, (_, expr) in enumerate(steps):
         if i not in host:
             operands = []
+            if i in starts:
+                mark_segment(*starts[i])
+                operands = []
             body = emit(expr)
             if i in period_members:
                 number, period = period_members[i]
@@ -156,6 +214,9 @@ def _kernel(plan, host, inputs, fixed_inputs, direct, tile, *, groups=None):
                 body = f"(row[{bound}] < p[{len(operands)-1}] ? (++omitted, 0.0) : {body})"
             opcode = templates.setdefault((body, len(operands)), len(templates))
             code.extend([i, opcode, *operands])
+            if i in jumps:
+                operand_start, jump = jumps[i]
+                code[jump] = len(code) - operand_start
     prefix = len(static) + len(code)
     input_width = len(inputs) + 1
     row_start = prefix + 1
@@ -164,16 +225,39 @@ def _kernel(plan, host, inputs, fixed_inputs, direct, tile, *, groups=None):
         input_width += len(groups)
         row_start += 1
         output_width += 2
-    lines = [f'extern "C" {{ __device__ double workspace[{max(len(steps), 1)}][{tile}]; }}',
-             _CUDA, f"    if (lane >= x[{prefix}]) return;",
-             f"    const double *row = x + {row_start} + lane * {input_width};",
-             "    Row v{lane};", "    bool bad = false;"]
+    if segments is not None:
+        row_start += 1
+        output_width += 2
+    lines = [
+        f'extern "C" {{ __device__ double workspace[{workspace}][{tile}]; }}',
+        *([_CUDA_SEGMENT_DOMAIN] if segments is not None else []),
+        _CUDA,
+        f"    if (lane >= x[{prefix}]) return;",
+        f"    const double *row = x + {row_start} + lane * {input_width};",
+        "    Row v{lane};",
+        "    bool bad = false;",
+    ]
     if groups is not None:
         lines.append("    int omitted = 0;")
+    if segments is not None:
+        lines.extend(
+            (
+                f"    const bool cut = x[{prefix + 1}] != 0.0;",
+                "    int skipped_periods = 0, skipped_slots = 0;",
+            )
+        )
     lines.extend(f"    v[{slot}] = row[{j}];" for j, slot in enumerate(inputs, 1))
     lines.extend(f"    v[{slot}] = x[{j}];" for j, slot in enumerate(fixed_inputs))
-    lines += [f"    const double *p = x + {len(static)};", f"    for (int i=0; i<{len(steps)-len(host)}; ++i) {{",
-              "        const int dst = (int)*p++;", "        switch ((int)*p++) {"]
+    lines += [
+        f"    const double *p = x + {len(static)};",
+        f"    for (int i=0; i<{len(steps) - len(host) + len(starts)}; ++i) {{",
+        "        const int dst = (int)*p++;",
+        "        switch ((int)*p++) {",
+    ]
+    for statements, opcode in segment_cases.items():
+        lines.append(f"        case {opcode}: {{")
+        lines.extend(f"            {statement}" for statement in statements)
+        lines.append("        }")
     for (body, count), opcode in templates.items():
         lines.append(f"        case {opcode}: v[dst] = {body}; p += {count}; break;")
     lines += ["        }", "        bad |= !isfinite(v[dst]);", "    }",
@@ -183,8 +267,15 @@ def _kernel(plan, host, inputs, fixed_inputs, direct, tile, *, groups=None):
     if groups is not None:
         lines.extend((f"    out[{len(direct)+1}] = x[{prefix+1}];",
                       f"    out[{len(direct)+2}] = omitted;"))
+    if segments is not None:
+        lines.extend(
+            (
+                f"    out[{len(direct) + 1}] = skipped_periods;",
+                f"    out[{len(direct) + 2}] = skipped_slots;",
+            )
+        )
     lines.append("}")
-    return "\n".join(lines) + "\n", static + code, len(templates)
+    return "\n".join(lines) + "\n", static + code, len(templates) + len(segment_cases)
 
 
 def _layout_period_groups(proof, host):
@@ -288,6 +379,13 @@ def write_selector_hybrid(source, output, selector, targets, lower, upper, *, ev
                 "buffer_ownership": "one workspace lane per request in each shard",
             }
         (output / "plan.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+
+
+_CUDA_SEGMENT_DOMAIN = """
+__device__ bool period_integer(double value, double limit) {
+    return fabs(value) <= limit && trunc(value) == value;
+}
+"""
 
 
 _CUDA = """

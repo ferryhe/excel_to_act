@@ -3,7 +3,8 @@
 #[cfg(target_os = "linux")]
 mod linux {
     use crate::selector_runtime::{Outcome, Stats};
-    use crate::{CONSTANTS, INPUT_WIDTH, TARGETS, TILE, WORKSPACE_BYTES};
+    use crate::{CONSTANTS, INPUT_WIDTH, SEGMENT_CONSTANTS, SEGMENT_KERNEL, SEGMENT_WORKSPACE_BYTES,
+                TARGETS, TILE, WORKSPACE_BYTES};
     use std::collections::BTreeMap;
     use std::ffi::{c_char, c_int, c_void, CStr, CString};
     use std::mem::size_of_val;
@@ -166,10 +167,11 @@ mod linux {
         end: Handle,
         buffers: BTreeMap<usize, Buffer>,
         reserved: usize,
+        segments: bool,
     }
 
     impl Device {
-        pub fn open() -> Outcome<Self> {
+        pub fn open(segments: bool) -> Outcome<Self> {
             let cu = Driver::open(&[c"libcuda.so.1"])?;
             let nv = Nvrtc::open(&[c"libnvrtc.so.13", c"libnvrtc.so.12", c"libnvrtc.so.11.2", c"libnvrtc.so"])?;
             let (mut ordinal, mut major, mut minor, mut nv_major, mut nv_minor) = (0, 0, 0, 0, 0);
@@ -190,7 +192,7 @@ mod linux {
                 let mut opened = Self {
                     cu, nv, ordinal, identity, architecture, context_current: false,
                     module: null_mut(), function: null_mut(), start: null_mut(), end: null_mut(),
-                    buffers: BTreeMap::new(), reserved: 0,
+                    buffers: BTreeMap::new(), reserved: 0, segments,
                 };
                 check((opened.cu.push)(context), "cuCtxPushCurrent")?;
                 opened.context_current = true;
@@ -209,7 +211,7 @@ mod linux {
                 return Ok(());
             }
             let start = Instant::now();
-            let kernel = CString::new(include_str!("kernel.cu"))?;
+            let kernel = CString::new(if self.segments { SEGMENT_KERNEL } else { include_str!("kernel.cu") })?;
             let mut handle = null_mut();
             let binary = unsafe {
                 check((self.nv.create)(&mut handle, kernel.as_ptr(), c"hybrid.cu".as_ptr(),
@@ -240,10 +242,14 @@ mod linux {
         pub fn execute(
             &mut self, packed: &[f64], capacity: usize, lanes: usize, generation: u64, stats: &mut Stats,
         ) -> Outcome<(u64, &[f64])> {
-            let width = TARGETS.len() + 1;
+            let (constants, control, width, workspace) = if self.segments {
+                (SEGMENT_CONSTANTS, 1, TARGETS.len() + 3, SEGMENT_WORKSPACE_BYTES)
+            } else {
+                (CONSTANTS, 0, TARGETS.len() + 1, WORKSPACE_BYTES)
+            };
             if TARGETS.is_empty() || lanes == 0 || lanes > capacity || capacity > TILE
-                || packed.len() != CONSTANTS.len() + 1 + capacity * INPUT_WIDTH
-                || packed[CONSTANTS.len()] != lanes as f64
+                || packed.len() != constants.len() + 1 + control + capacity * INPUT_WIDTH
+                || packed[constants.len()] != lanes as f64
             {
                 return Err("invalid CUDA buffer dimensions or lane count".into());
             }
@@ -259,10 +265,10 @@ mod linux {
                 entry.insert(Buffer { address, download: vec![f64::NAN; capacity * width], uploaded: false });
                 stats.time("allocation_ns", tick);
             }
-            stats.peak("reserved_peak_bytes", self.reserved + WORKSPACE_BYTES);
+            stats.peak("reserved_peak_bytes", self.reserved + workspace);
             let buffer = self.buffers.get_mut(&capacity).unwrap();
             let (mut input, mut output) = (buffer.address, buffer.address + input_bytes as u64);
-            let skip_values = if buffer.uploaded { CONSTANTS.len() } else { 0 };
+            let skip_values = if buffer.uploaded { constants.len() } else { 0 };
             let upload = &packed[skip_values..];
             let upload_bytes = size_of_val(upload);
             let skip_bytes = skip_values * size_of::<f64>();
@@ -341,7 +347,7 @@ pub struct Device;
 
 #[cfg(not(target_os = "linux"))]
 impl Device {
-    pub fn open() -> crate::selector_runtime::Outcome<Self> {
+    pub fn open(_: bool) -> crate::selector_runtime::Outcome<Self> {
         Err("native selector CUDA requires Linux or WSL".into())
     }
 
