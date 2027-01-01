@@ -89,7 +89,9 @@ def _route(plan, host, inputs, direct, constraints=None, *, reuse=None, groups=N
     return "\n".join(lines) + "\n"
 
 
-def _kernel(plan, host, inputs, fixed_inputs, direct, tile, *, groups=None, segments=None):
+def _kernel(
+    plan, host, inputs, fixed_inputs, direct, tile, *, groups=None, segments=None, ticket=False
+):
     period_members = {slot: (number, period) for number, group in enumerate(groups or ())
                       for slot, period in group["members"]}
     tables, steps, outputs = plan
@@ -228,6 +230,9 @@ def _kernel(plan, host, inputs, fixed_inputs, direct, tile, *, groups=None, segm
     if segments is not None:
         row_start += 1
         output_width += 2
+    if ticket:
+        row_start += 1
+        output_width += 1
     lines = [
         f'extern "C" {{ __device__ double workspace[{workspace}][{tile}]; }}',
         *([_CUDA_SEGMENT_DOMAIN] if segments is not None else []),
@@ -274,6 +279,8 @@ def _kernel(plan, host, inputs, fixed_inputs, direct, tile, *, groups=None, segm
                 f"    out[{len(direct) + 2}] = skipped_slots;",
             )
         )
+    if ticket:
+        lines.append(f"    out[{output_width - 1}] = x[{row_start - 1}];")
     lines.append("}")
     return "\n".join(lines) + "\n", static + code, len(templates) + len(segment_cases)
 

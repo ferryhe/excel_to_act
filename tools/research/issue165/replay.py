@@ -17,7 +17,7 @@ from excel_to_act.steps.step4.period_bounds import SEGMENT_SCHEMA
 from excel_to_act.steps.step4.selector_evidence import _address, _proof_limit, _proof_phase
 from tools.research.issue153.fixtures import B_COLUMNS, B_INPUT, B_TARGETS
 from tools.research.issue153.protocol import Difference, _finite, compare_selector, file_sha, json_line, read_rows
-from tools.research.issue165.generate import generate
+from tools.research.issue165.generate import generate, native_contract
 
 
 def read_json(path):
@@ -56,6 +56,12 @@ def checked_plan(bundle):
             or proof["mapping_sha256"] != plan["mapping_sha256"]
         ):
             raise ValueError("selector period segments do not match the verified plan or version")
+    if "native_contract_sha256" in plan:
+        layouts = plan["device_layouts"]
+        if native_contract(plan) != plan["native_contract_sha256"] or any(
+            plan["files"].get(name) != digest for name, digest in layouts["kernels"].items()
+        ):
+            raise ValueError("native execution constraints do not match the generated plan")
     return plan
 
 
@@ -84,13 +90,71 @@ def compile_bundle(bundle, binary, rustc):
     return receipt
 
 
-def _check_execution(stats, plan):
+def _check_launch_width(stats, plan):
+    tile = plan["tile"]
+    cuda = plan["cuda"]
+    sms = stats.get("device_multiprocessors", -1)
+    warp = stats["warp_width"]
+    width, count = None, 0
+    if sms is not None:
+        if (
+            type(sms) is not int
+            or sms < 1
+            or type(warp) is not int
+            or warp < 1
+            or stats["variant"] != "full"
+            or stats.get("layout") is not None
+            or stats["timeline_bytes"]
+            or stats["capacity"] != tile
+            or stats["rows"] < tile
+        ):
+            raise Difference(0, "device multiprocessors", "serial full tile", sms)
+        default = cuda["threads_per_block"]
+        if (tile + default - 1) // default < sms <= tile // warp:
+            # Serial windows can only shrink. A partial window always keeps the default.
+            end = next(
+                (a["after_rows"] for a in stats["adjustments"] if a["after"]["block_rows"] < tile),
+                stats["rows"],
+            )
+            if stats["initial_config"]["block_rows"] == tile and end >= tile:
+                for candidate in cuda["serial_full_tile_sm_widths"]:
+                    if candidate % warp == 0 and (tile + candidate - 1) // candidate >= sms:
+                        width, count = candidate, end // tile
+                        break
+    actual = stats.get("adjusted_threads_per_block", -1), stats.get("adjusted_launches")
+    if actual != (width, count) or type(actual[1]) is not int or type(actual[0]) is not type(width):
+        raise Difference(0, "CUDA launch width and count", (width, count), actual)
+
+
+def _check_execution(stats, plan, complete=None):
     planned = plan["device_targets"]
+    launches = None
+    layout = stats.get("layout")
+    if "native_contract_sha256" in plan:
+        if stats.get("native_contract_sha256") != plan["native_contract_sha256"]:
+            raise Difference(
+                0,
+                "native execution constraints",
+                plan["native_contract_sha256"],
+                stats.get("native_contract_sha256"),
+            )
+        if sum(stats["encode_rows"]) != stats["rows"] or (
+            sum(stats["compute_rows"]) + stats["prepare_rows"] != stats["rows"]
+            or stats["worker_threads_peak"] > stats["worker_limit"]
+            or not 0 < stats["peak_in_flight"] <= stats["initial_config"]["in_flight"]
+        ):
+            raise Difference(0, "native pipeline workers", "bounded complete work", stats)
+        if stats["timeline_bytes"]:
+            launches = _check_timeline(complete / "timeline.jsonl", stats)
     if stats["failures"] != 0 or stats["fallbacks"] != 0 or stats["processes"] != 1:
         raise Difference(0, "execution", "one successful native process without fallback", stats)
     if stats["rows"] < 1 or stats["written_rows"] != stats["rows"]:
         raise Difference(0, "written rows", stats["rows"], stats["written_rows"])
-    segments = stats["variant"] in ("segment-full", "segmented")
+    if stats["variant"] not in plan["variants"][stats["requested"]]:
+        raise Difference(
+            0, "native variant", plan["variants"][stats["requested"]], stats["variant"]
+        )
+    segments = stats["variant"] in ("segment-full", "segmented", "reuse-segmented")
     if segments:
         _check_segment_work(stats, plan)
     if stats["actual"] == "cpu" and stats["requested"] in ("cpu", "auto"):
@@ -108,18 +172,125 @@ def _check_execution(stats, plan):
         capacity = stats["capacity"]
         if not 1 <= capacity <= plan["tile"]:
             raise Difference(0, "device capacity", plan["tile"], capacity)
-        launches = (stats["rows"] + capacity - 1) // capacity
+        if launches is None:
+            minimum = (stats["rows"] + capacity - 1) // capacity
+            if "native_contract_sha256" in plan:
+                # The serial host can shrink its blocks without resizing the device buffer.
+                # Each nonempty shard fills one launch, including its recorded padding.
+                launches = stats["shards"]
+                if type(launches) is not int or not minimum <= launches <= stats["rows"]:
+                    raise Difference(0, "shards", [minimum, stats["rows"]], launches)
+                if "resource_checks" in stats and stats["resource_checks"] != launches:
+                    raise Difference(0, "resource_checks", launches, stats["resource_checks"])
+            else:
+                launches = minimum
+        if "native_contract_sha256" in plan:
+            expected = (
+                plan["period_segments"]["kernel_sha256"] if segments else plan["kernel_sha256"]
+            )
+            if layout is not None:
+                layouts = plan["device_layouts"]
+                if layout not in layouts["names"]:
+                    raise Difference(0, "device layout", layouts["names"], layout)
+                filename = "kernel-segments-layout.cu" if segments else "kernel-layout.cu"
+                expected = layouts["kernels"][filename]
+                if stats["group_cut"] is not (not segments and layout in layouts["group_cut"]):
+                    raise Difference(0, "group cut", layout, stats["group_cut"])
+            if expected != stats["active_kernel_sha256"]:
+                raise Difference(0, "active CUDA kernel", expected, stats["active_kernel_sha256"])
+            if "serial_full_tile_sm_widths" in plan.get("cuda", {}):
+                _check_launch_width(stats, plan)
+            workspace = plan["period_segments"] if segments else plan
+            expected_bytes = workspace["workspace_bytes"] // plan["tile"] * capacity
+            if stats["device_workspace_bytes"] != expected_bytes or (
+                stats["device_limit_bytes"] is not None
+                and stats["reserved_peak_bytes"] > stats["device_limit_bytes"]
+            ):
+                raise Difference(
+                    0, "device workspace", expected_bytes, stats["device_workspace_bytes"]
+                )
+            if stats["padded_rows"] + stats["rows"] != capacity * launches:
+                raise Difference(
+                    0, "device lanes", capacity * launches, stats["padded_rows"] + stats["rows"]
+                )
         for key in ("shards", "kernel_count", "synchronized_round_trips",
                     "device_to_host_calls", "host_to_device_calls"):
             if stats[key] != launches:
                 raise Difference(0, key, launches, stats[key])
         if stats["writeback_cells"] != stats["rows"] * len(planned):
             raise Difference(0, "device target cells", stats["rows"] * len(planned), stats["writeback_cells"])
-        returned = launches * capacity * (len(planned) + 1 + 2 * segments) * 8
+        extra = (1 if segments else 2) if layout is not None else 0
+        returned = launches * capacity * (len(planned) + 1 + 2 * segments + extra) * 8
         if stats["device_to_host_bytes"] != returned:
             raise Difference(0, "device-to-host bytes", returned, stats["device_to_host_bytes"])
+        if "native_contract_sha256" in plan:
+            # Every image uploads a lane count. Layouts add a ticket, segments a cut flag.
+            # Only the non-segment layout image packs group endpoints into each input row.
+            inputs = (
+                plan["device_layouts"]["inputs"]
+                if layout is not None and not segments
+                else plan["input_width"]
+            )
+            upload = 8 * (1 + segments + (layout is not None) + capacity * inputs)
+            # Constants occupy the remaining allocation and upload only on a fresh buffer.
+            buffers = stats["reserved_peak_bytes"] - stats["device_workspace_bytes"]
+            constants = buffers - returned // launches - upload
+            sent = stats["host_to_device_bytes"]
+            if constants < 0 or sent - launches * upload not in (0, constants):
+                raise Difference(
+                    0,
+                    "host-to-device bytes",
+                    [launches * upload, launches * upload + constants],
+                    sent,
+                )
     else:
         raise Difference(0, "requested/actual mode", stats["requested"], stats["actual"])
+
+
+def _check_timeline(path, stats):
+    if path.stat().st_size != stats["timeline_bytes"]:
+        raise Difference(0, "native timeline bytes", stats["timeline_bytes"], path.stat().st_size)
+    rows = launches = end = cuda_ns = 0
+    compute, encode = [0] * len(stats["compute_rows"]), [0] * len(stats["encode_rows"])
+    for event in read_rows(path):
+        count = event["rows"]
+        if event["first"] != rows + 1 or not 1 <= count <= stats["block_rows"]:
+            raise Difference(rows + 1, "native timeline position", rows + 1, event["first"])
+        stages = ["prepare", "device"] if stats["actual"] == "hybrid" else ["compute"]
+        previous = 0
+        for stage in [*stages, "encode", "write"]:
+            start, stop = event[stage]
+            if not previous <= start <= stop <= stats["api_ns"] or (
+                stage == "write" and start < end
+            ):
+                raise Difference(rows + 1, stage, "ordered stage interval", [start, stop])
+            previous = stop
+        end = previous
+        if compute:
+            compute[event["worker"]] += count
+        elif "cuda_launches" in event:
+            last = event["device"][0]
+            for start, stop, duration in event["cuda_launches"]:
+                if not last <= start <= stop <= event["device"][1] or duration < 0:
+                    raise Difference(
+                        rows + 1, "launch interval", "ordered", [start, stop, duration]
+                    )
+                last = stop
+                cuda_ns += duration
+            if len(event["cuda_launches"]) != (count + stats["capacity"] - 1) // stats["capacity"]:
+                raise Difference(rows + 1, "launch count", count, event["cuda_launches"])
+        encode[event["encoder"]] += count
+        rows += count
+        launches += (count + stats["capacity"] - 1) // stats["capacity"]
+    if rows != stats["rows"] or compute != stats["compute_rows"] or encode != stats["encode_rows"]:
+        raise Difference(0, "timeline rows", stats["rows"], rows)
+    if (
+        stats["actual"] == "hybrid"
+        and "cuda_launches" in event
+        and cuda_ns != stats["cuda_event_ns"]
+    ):
+        raise Difference(0, "CUDA events", stats["cuda_event_ns"], cuda_ns)
+    return launches
 
 
 def _check_segment_work(stats, plan):
@@ -128,16 +299,12 @@ def _check_segment_work(stats, plan):
         raise Difference(
             0, "period segment binding", (proof or {}).get("sha256"), stats["segment_sha256"]
         )
-    if stats["variant"] not in plan["variants"][stats["requested"]]:
-        raise Difference(
-            0, "period segment variant", plan["variants"][stats["requested"]], stats["variant"]
-        )
     device = stats["requested"] == "require-device"
     if device and stats["segment_kernel_sha256"] != proof["kernel_sha256"]:
         raise Difference(
             0, "period segment kernel", proof["kernel_sha256"], stats["segment_kernel_sha256"]
         )
-    cut = stats["variant"] == "segmented"
+    cut = stats["variant"] in ("segmented", "reuse-segmented")
     rows = stats["rows"]
     periods = stats["omitted_segment_periods"]
     instructions = stats["skipped_formula_instructions"]
@@ -327,7 +494,7 @@ def _reconcile(bundle, plan, attempt, receipt, requests, contract, references, f
     try:
         raw_stats = (complete / "stats.json").read_bytes()
         stats = json.loads(raw_stats)
-        _check_execution(stats, plan)
+        _check_execution(stats, plan, complete)
         check_contract(contract, plan)
         binding = read_json(bundle / "binding.json")
         project_ids = _identifier_projection(contract, plan, binding.get("identity_keys"))
@@ -396,11 +563,19 @@ def _reconcile(bundle, plan, attempt, receipt, requests, contract, references, f
             "request_sha256": request_sha, "output_sha256": output_sha,
             "readback_and_digest_ns": initial_readback_ns + perf_counter_ns() - started,
         }
-    except (OSError, ValueError, KeyError, TypeError) as problem:
-        error = (problem if isinstance(problem, Difference) else
-                 Difference(0, "reconciliation evidence", "readable bound attempt", str(problem)))
-        report = {**identity, "status": "reconciliation_failed", "first_difference": error.detail,
-                  "checks_before_failure": checks, "execution": stats}
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as problem:
+        error = (
+            problem
+            if isinstance(problem, Difference)
+            else Difference(0, "reconciliation evidence", "readable bound attempt", str(problem))
+        )
+        report = {
+            **identity,
+            "status": "reconciliation_failed",
+            "first_difference": error.detail,
+            "checks_before_failure": checks,
+            "execution": stats,
+        }
         failure = receipt if previous is None else later_failure
         try:
             _save_reconciliation(failure, report)

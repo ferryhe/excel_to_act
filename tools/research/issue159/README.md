@@ -107,12 +107,11 @@ outcomes carry no default-selection eligibility.
 
 ## Native Rust eligibility
 
-The #165 Rust program keeps its original/full CUDA variant. Its host validates a
-compile-time row width and a packed buffer of `CONSTANTS + lane count + rows`, launches
-consecutive requests, and reads one status cell after the requested device targets.
-The layout kernel adds per-request bounds, a launch generation, and two receipt
-cells. The native host does not supply those fields or restore a permutation.
-Consequently the six layout candidates are available through the generated Python
-host only and are excluded from #161 Rust comparison until the same native program
-explicitly exposes and reconciles them. The original/full Rust candidate continues
-to have its own existing contract and evidence. [Native selector protocol](../issue165/README.md)
+The original #159 results above use the Python host. The [#178 native
+replay](../issue165/README.md#178-组合回放) now runs the six layouts in the
+same #165 binary as the original full-order kernel. Its layout image consumes a
+generation number and verified request bounds, and the host checks the returned
+generation, omissions and original positions. An optional segmented image uses
+the #177 cutoff and reports its skipped dispatches separately. The evidence for
+a particular host, plan or scale still needs its own reconciliation and paired
+measurement before selection.
