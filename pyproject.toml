@@ -43,7 +43,7 @@ dev = [
 ]
 
 [dependency-groups]
-studio = ["playwright==1.59.0"]
+studio = ["playwright==1.59.0", "pytest-xdist>=3.8"]
 
 [project.scripts]
 excel-to-act = "excel_to_act.interfaces.cli:app"

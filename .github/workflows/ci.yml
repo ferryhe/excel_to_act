@@ -75,8 +75,40 @@ jobs:
         run: |
           .venv/bin/python tools/check_formulas_oracle.py
 
+  tests:
+    name: Python ${{ matrix.python-version }} / ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.13', '3.14']
+        suite: [core, rust-loops, selectors-studio]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.14.0'
+          python-version: ${{ matrix.python-version }}
+
+      - name: Tests
+        shell: bash
+        run: |
+          uv sync --locked --extra dev --extra mcp
+          source .venv/bin/activate
+          # Isolate the ~175s Rust compile tests. Discover unassigned files in core.
+          loops=(tests/test_rust_loops.py)
+          selectors=(tests/test_rust_selector_research.py tests/test_selector_*.py tests/test_studio_*.py)
+          case "${{ matrix.suite }}" in
+            rust-loops) python -m pytest "${loops[@]}" ;;
+            selectors-studio) python -m pytest "${selectors[@]}" ;;
+            core) python -m pytest "${loops[@]/#/--ignore=}" "${selectors[@]/#/--ignore=}" ;;
+            *) exit 1 ;;
+          esac
+
   python:
     name: Python ${{ matrix.python-version }}
+    needs: tests
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -122,9 +154,6 @@ jobs:
                   fi
                 done
             done
-
-      - name: Tests
-        run: pytest
 
       - name: CLI smoke test
         run: excel-to-act --help
@@ -190,12 +219,12 @@ jobs:
       - name: Install Studio test dependencies and Chromium
         run: |
           uv sync --locked --extra dev --extra mcp --group studio
-          .venv/bin/python -m playwright install --with-deps chromium
+          .venv/bin/python -m playwright install --with-deps --only-shell chromium
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Run the Studio browser regressions
         run: |
-          python -m pytest --junitxml="$RUNNER_TEMP/studio-browser.xml" \
+          python -m pytest -n 2 --dist loadfile --junitxml="$RUNNER_TEMP/studio-browser.xml" \
             tests/test_capability_report.py::test_studio_capabilities_loading_report_and_stale_binding \
             tests/test_execution_design.py::test_execution_plan_in_chromium \
             tests/test_gpu_trial.py::test_studio_backend_trial_reenables_visible_pane_in_chromium \
