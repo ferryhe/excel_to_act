@@ -219,7 +219,7 @@ jobs:
       - name: Install Studio test dependencies and Chromium
         run: |
           uv sync --locked --extra dev --extra mcp --group studio
-          .venv/bin/python -m playwright install --with-deps --only-shell chromium
+          .venv/bin/python -m playwright install --with-deps chromium
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Run the Studio browser regressions
