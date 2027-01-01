@@ -11,13 +11,21 @@ from time import perf_counter_ns
 
 from excel_to_act.steps.step4.resource_budget import BUDGET_VERSION
 from tools.research.issue153.protocol import Difference, file_sha, json_line
-from tools.research.issue165.replay import check_contract, checked_plan, read_json, require_references, verify_attempt
+from tools.research.issue165.replay import (
+    check_contract,
+    checked_plan,
+    math_environment,
+    read_json,
+    require_references,
+    verify_attempt,
+)
 
 
-def _wait_for_process(command, log, timeout):
+def _wait_for_process(command, log, timeout, *, env=None):
     started = perf_counter_ns()
     expired = False
-    with subprocess.Popen(command, stdout=log, stderr=log) as process:
+    with subprocess.Popen(command, stdout=log, stderr=log, env=env) as process:
+
         def stop():
             nonlocal expired
             if process.poll() is None:
@@ -135,8 +143,9 @@ def run_pairs(bundle, binary, root, requests, contract, references, *, cpu_ids,
         launch_error = None
         with log.open("xb") as stream:
             try:
-                exit_status, wall, expired = _wait_for_process(command, stream, timeout)
-            except OSError as error:
+                launch = {"env": math_environment(bundle, binary)} if "cpu_math" in plan else {}
+                exit_status, wall, expired = _wait_for_process(command, stream, timeout, **launch)
+            except (OSError, ValueError) as error:
                 exit_status, wall, expired = None, None, False
                 launch_error = str(error)
                 stream.write(f"{launch_error}\n".encode())
@@ -156,8 +165,17 @@ def run_pairs(bundle, binary, root, requests, contract, references, *, cpu_ids,
                 record["failure"] = read_json(attempt / "failure.json")
             elif (attempt / "complete").exists():
                 try:
-                    record.update(verify_attempt(bundle, attempt, requests, contract, references,
-                                                 frozen=frozen))
+                    record.update(
+                        verify_attempt(
+                            bundle,
+                            attempt,
+                            requests,
+                            contract,
+                            references,
+                            frozen=frozen,
+                            binary=binary,
+                        )
+                    )
                     execution = record["execution"]
                     peak = execution.get("peak_rss_bytes")
                     observed = execution["cpu_affinity"]

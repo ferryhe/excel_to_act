@@ -359,7 +359,9 @@ def _bind(source, selector, targets, lower, upper, *, evidence_facts=None):
     return dict(tables.values()), steps, outputs
 
 
-def _expression(node, tables, rust=False, physical_indexes=None, *, index_address=None):
+def _expression(
+    node, tables, rust=False, physical_indexes=None, *, index_address=None, math_sites=()
+):
     op, *args = node
     if op == "literal":
         return repr(args[0])
@@ -369,7 +371,14 @@ def _expression(node, tables, rust=False, physical_indexes=None, *, index_addres
         return f"v[{args[0]}]"
 
     def render(child):
-        return _expression(child, tables, rust, physical_indexes, index_address=index_address)
+        return _expression(
+            child,
+            tables,
+            rust,
+            physical_indexes,
+            index_address=index_address,
+            math_sites=math_sites,
+        )
 
     if op == "INDEX":
         name, row, *column = args
@@ -414,16 +423,20 @@ def _expression(node, tables, rust=False, physical_indexes=None, *, index_addres
         a, b = map(render, args[:2])
         address = _string(args[2]) if rust else repr(args[2])
         function = {"^": "power", "checked_div": "divide", "power_positive_exponent": "checked_power"}.get(op, op)
-        return f"{function}({a}, {b}, {address})"
+        prefix = "trial_math::" if id(node) in math_sites else ""
+        return f"{prefix}{function}({a}, {b}, {address})"
     a, b = map(render, args)
     if op == "MOD":
-        return f"excel_mod({a}, {b})" if rust else f"({a} % {b})"
+        prefix = "trial_math::" if id(node) in math_sites else ""
+        return f"{prefix}excel_mod({a}, {b})" if rust else f"({a} % {b})"
     if op in ("MIN", "MAX"):
         return ("f64::" if rust else "") + f"{op.lower()}({a}, {b})"
     return f"({a} {op} {b})"
 
 
-def _batch_steps(plan, reuse, members, rust=False, periods=None, *, trace_indexes=False):
+def _batch_steps(
+    plan, reuse, members, rust=False, periods=None, *, trace_indexes=False, math_sites=()
+):
     tables, steps, _ = plan
     axes = {address: axis for axis, addresses in reuse["groups_by_axis"].items() for address in addresses}
     physical_indexes = reuse["physical_indexes"]
@@ -435,7 +448,12 @@ def _batch_steps(plan, reuse, members, rust=False, periods=None, *, trace_indexe
     for i in members:
         address, node = steps[i]
         expr = _expression(
-            node, tables, rust, physical_indexes, index_address=address if trace_indexes else None
+            node,
+            tables,
+            rust,
+            physical_indexes,
+            index_address=address if trace_indexes else None,
+            math_sites=math_sites,
         )
         axis = axes.get(address.casefold())
         if axis is not None:
@@ -527,10 +545,26 @@ def _stream_source(template, trace_record, rust):
             .replace("__STREAM_SUMMARY__", summary))
 
 
-def _source(plan, selector, targets, lower, upper, rust=False, constraints=None, *, reuse=None, periods=None, native=False):
+def _source(
+    plan,
+    selector,
+    targets,
+    lower,
+    upper,
+    rust=False,
+    constraints=None,
+    *,
+    reuse=None,
+    periods=None,
+    native=False,
+    math_sites=(),
+):
     tables, bound, targets_expr = plan
-    steps = [f"    v[{i}] = {_expression(node, tables, rust)}" + (";" if rust else "")
-             for i, (_, node) in enumerate(bound)]
+    steps = [
+        f"    v[{i}] = {_expression(node, tables, rust, math_sites=math_sites)}"
+        + (";" if rust else "")
+        for i, (_, node) in enumerate(bound)
+    ]
     outputs = [_expression(node, tables, rust) for node in targets_expr]
     checked_mod = any(node[0] == "checked_mod" for _, expr in bound for node in _walk(expr))
     lines = []
@@ -583,7 +617,9 @@ def _source(plan, selector, targets, lower, upper, rust=False, constraints=None,
         for name, bounded in (("calculate_batch", None), ("calculate_bounded_batch", periods)):
             if name == "calculate_bounded_batch" and bounded is None:
                 continue
-            batch = _batch_steps(plan, reuse, range(len(bound)), rust, bounded)
+            batch = _batch_steps(
+                plan, reuse, range(len(bound)), rust, bounded, math_sites=math_sites
+            )
             if rust:
                 lines += [f"fn {name}(input: u64, scope: &SelectorBatch) -> [f64; {len(outputs)}] {{",
                           "    let n = input as f64;", digits, f"    let mut v = [0.0_f64; {len(steps)}];",
@@ -737,9 +773,7 @@ if __name__ == '__main__':
 """
 
 
-_RUST = """
-use std::io::{self, BufRead, Write};
-fn power(base: f64, exponent: f64, address: &str) -> f64 {
+_RUST_POWER = """__VISIBILITY__fn power(base: f64, exponent: f64, address: &str) -> f64 {
     if base == 0.0 && exponent <= 0.0 {
         panic!("{address}: ^ {}", ZERO_POWER_ERRORS[usize::from(exponent == 0.0)]);
     }
@@ -747,12 +781,24 @@ fn power(base: f64, exponent: f64, address: &str) -> f64 {
     checked_power(base, exponent, address)
 }
 #[inline]
-fn checked_power(base: f64, exponent: f64, address: &str) -> f64 {
-    let value = base.powf(exponent);
+__VISIBILITY__fn checked_power(base: f64, exponent: f64, address: &str) -> f64 {
+    let value = __POW__;
     assert!(value.is_finite(), "{address}: ^ #NUM!");
     value
 }
-fn divide(left: f64, right: f64, address: &str) -> f64 {
+"""
+
+
+def rust_power_source(operation="base.powf(exponent)", visibility=""):
+    return _RUST_POWER.replace("__POW__", operation).replace("__VISIBILITY__", visibility)
+
+
+_RUST = (
+    """
+use std::io::{self, BufRead, Write};
+"""
+    + rust_power_source()
+    + """fn divide(left: f64, right: f64, address: &str) -> f64 {
     assert!(right != 0.0, "{address}: / {DIVISION_ERROR}");
     left / right
 }
@@ -770,6 +816,7 @@ fn rounded(value: f64, places: i32) -> f64 {
     scaled.round() / 10.0_f64.powi(places)
 }
 """
+)
 _RUST_MAIN = """fn main() -> io::Result<()> {
 __BATCH_MAIN__
     if std::env::args_os().skip(1).any(|arg| arg.to_str().is_some_and(

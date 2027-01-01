@@ -1,0 +1,403 @@
+{
+  "schema_version": "selector.cpu_math_handoff.v1",
+  "issue": 180,
+  "host_baseline": "1c0bdb7169fd47169a32c521a240a1f0a3d2bdc2",
+  "consumers": [179, 161],
+  "stage": "engineering_regression",
+  "approval": false,
+  "automatic_selection": false,
+  "independent_confirmation": "not_run",
+  "eligible_for_179": [],
+  "scope": {
+    "entry": "tools.research.issue165.replay",
+    "mode": "cpu",
+    "plan_schema": "selector.cpu_math.v1",
+    "precision": "binary64",
+    "site_rules": "Bound dynamic arithmetic only. Retain values that can affect identifiers, predicates, indexes, decimal rounding, checked operators or unproved finite arithmetic.",
+    "identifier_columns": "Protect verified identity and position outputs. Bind the declared leading count (0, 1 or 2) to verification. Without either declaration or coordinate evidence, protect both possible leading identifiers.",
+    "power_edges": "Use original powf for non-normal or near-overflow results. Count these separately from replacement results.",
+    "unsupported_functions": ["POWER", "EXP", "LN"],
+    "unchanged": ["ROUND", "Excel MOD sign correction", "operator semantics", "Python", "general Rust", "CUDA", "auto"],
+    "invalidate_on_change": ["source", "ordered binding", "constraints", "plan", "generated files", "target", "compiler", "flags", "executable", "library or static member", "inputs", "resource budget", "reference", "output contract"],
+    "evidence": ["plan.json", "binding.json", "*.build.json", "*.map", "complete/stats.json", "reconciliation.json"]
+  },
+  "replay": [
+    "python -B -m tools.research.issue165.math_fixture public.xlsx",
+    "python -B -m tools.research.issue165.replay build public.xlsx native --selector 'Math!A1' --lower 1 --upper 16 --cpu-math --id-columns 0 --period-segments --target 'Math!E1' --target 'Math!F1' --target 'Math!G1' --target 'Math!H1' --target 'Math!I1' --target 'Math!J1' --target 'Math!K1' --target 'Math!L1' --target 'Math!M1' --target 'Math!N1' --target 'Math!O1' --target 'Math!P1'",
+    "python -B -m tools.research.issue165.replay compile native framework.exe --cpu-math framework --trace-math",
+    "python -B -m tools.research.issue165.replay run native framework.exe cpu full run 1 1048576 valid.txt",
+    "python -B -m pytest -q tests/test_selector_cpu_math.py tests/test_selector_probe24.py"
+  ],
+  "public_fixture": {
+    "source": "math_fixture.py",
+    "selector": "Math!A1",
+    "targets": "Math!E1:P1",
+    "valid_txt_one_integer_per_line": [1, 2, 3, 4, 5, 6, 7, 8, 9, 16],
+    "cli_reconciliation": {
+      "arm": "both",
+      "target": "x86_64-pc-windows-gnu",
+      "variant": "segmented",
+      "requests": [2,3,4,5,6,7,16,2],
+      "checked_per_reference": 96,
+      "independent_max_absolute_error": 1.1102230246251565e-16,
+      "native_excel_max_absolute_error": 0,
+      "scope": "Additional subset only. The full 10-row cohort below includes two known Excel differences."
+    },
+    "fault_order": [2, "case", 12],
+    "first_fault": {
+      "10": ["Math!E1", "#NUM!"],
+      "11": ["Math!E1", "#NUM!"],
+      "12": ["Math!E1", "#DIV/0!"],
+      "13": ["Math!E1", "#NUM!"],
+      "14": ["Math!H1", "#DIV/0!"],
+      "15": ["Math!E1", "#NUM!"]
+    },
+    "native_excel": {
+      "engine": "Microsoft Excel 16.0 build 20625.0",
+      "calculation": "CalculateFullRebuild",
+      "range": "Math!B1:T1",
+      "requests": "1 through 16 and restore 1",
+      "restored_first_row": true,
+      "counterexample": {
+        "selector": 1,
+        "operation": "132^(1/9)",
+        "targets": "Math!K1:O1",
+        "excel": [1.720359958201745, 0.451171875, 12, 41, 0],
+        "windows_gnu_all_arms": [1.7203599582017453, 0.453125, 11, 42, 1],
+        "first_difference_above_1e-12": "Math!L1",
+        "disposition": "Existing branch, index and rounding mismatch. Retain original K1 in all arms. This input is excluded from Excel-equivalent claims."
+      },
+      "subnormal": {"selector": 8, "target": "Math!E1", "excel": 0, "binary64": "0x0.0000000000001p-1022"},
+      "rounding": {"selector": 2, "target": "Math!T1", "excel": 0.68, "known_selector_result": 0.67, "in_generated_targets": false}
+    },
+    "windows_gnu": {
+      "target": "x86_64-pc-windows-gnu",
+      "rustc": "1.101.0",
+      "static_provider": "libmsvcrt.a",
+      "members": ["lib64_libmsvcrt_common_a-pow.o", "lib64_libmsvcrt_common_a-fmod.o"],
+      "archive_sha256": "47de0e3704ed86cbbc01933cf3456aae8bd50a0403cbe50a4dd74c6e6bc7bcb2",
+      "replacement": "ucrtbase.dll 10.0.26100.10248",
+      "replacement_sha256": "451c810612d344d6727d165bf859ac11b5519cd0b771d6adbad38abea30d06a2",
+      "ordered_numeric_cells_per_arm": 120,
+      "trace_columns": ["pow results used", "fmod calls", "power edges retained"],
+      "trace": {"original": null, "framework": [20,20,0], "pow": [17,20,3], "fmod": [20,20,0], "both": [17,20,3]},
+      "exact_changes_vs_original": {"original": 0, "framework": 0, "pow": 1, "fmod": 0, "both": 1},
+      "change": {"selector": 1, "address": "Math!E1", "original": 1.7203599582017453, "ucrt": 1.720359958201745, "absolute": 2.220446049250313e-16},
+      "exact_changes_vs_excel": {"original": 7, "framework": 7, "pow": 6, "fmod": 7, "both": 6},
+      "new_decision_or_fault_changes": 0
+    },
+    "reservoir": {
+      "source": "tests/test_selector_cpu_math.py::test_eligible_ops_on_real_reuse_and_cut_paths",
+      "rows": 25,
+      "variants": ["full", "reuse", "segment-full", "segmented", "reuse-segmented"],
+      "windows_gnu_both_trace": {"full": [50,75,25], "reuse": [36,47,11], "segment-full": [50,75,25], "segmented": [50,75,25], "reuse-segmented": [36,47,11]},
+      "omitted_periods_per_cut_run": 281,
+      "all_ordered_rows_checked": true
+    },
+    "wsl2": {
+      "target": "x86_64-unknown-linux-gnu",
+      "runtime": "WSL2 Docker, Rust 1.101.0, glibc 2.41",
+      "arms": ["original", "framework"],
+      "pow": "libm.so.6 GLIBC_2.29",
+      "fmod": "static compiler_builtins rlib",
+      "framework_trace": [20,20,0],
+      "reservoir_variants_checked": 5,
+      "ucrt": "unavailable"
+    },
+    "unverified": {
+      "native_linux": "no independent physical Linux host",
+      "windows_msvc": "Rust MSVC target, Windows SDK and linker unavailable"
+    }
+  },
+  "probe24": {
+    "archive": "../issue153/starting-probe.json",
+    "independent_correction": "../actuarial-series/addendum-2026-12-31.zh-CN.md",
+    "inputs": [1,2,3],
+    "B4_original": [1,256,6561],
+    "B4_excel_and_current": [1,64,729],
+    "executed_on_windows": ["generated Python", "compiled Rust selector", "native replay CPU"],
+    "per_path": {"formulas": 24, "bind_rejections": 8, "requests_executed": 48, "matches": 46, "explicit_errors": 2, "new_silent_mismatches": 0}
+  },
+  "frozen_comparison": {
+    "status": "complete",
+    "workload": "#153 frozen B, original request and output order, 2 exact identifiers and 25 finite amounts per row",
+    "outcome": "retain_original_cpu_control",
+    "promotion": false,
+    "policy": {
+      "minimum_whole_batch_improvement": 0.1,
+      "maximum_first_or_peak_regression_for_default": 0.1,
+      "absolute_amount_tolerance": 1e-06,
+      "stricter_existing_checks_retained": true,
+      "comparison": "Within one platform and scale only. Compare each arm with baseline-legacy in the same round."
+    },
+    "conditions": {
+      "native_mode": "cpu full",
+      "timed_arguments": ["cpu", "full", "$OUT", "1", "$TEMP_BYTES", "--workers", "4", "--pipeline", "--memory-bytes", "4294967296", "$REQUESTS"],
+      "logical_cpus": 4,
+      "workers": 4,
+      "ordered_pipeline": true,
+      "block_rows_and_in_flight": "host defaults",
+      "memory_limit_requested_and_observed_bytes": 4294967296,
+      "rounds_per_arm": 6,
+      "order": "alternating arms, one fresh native process and one ordered batch per arm per round, same local drive",
+      "trace_timed": false,
+      "rustc": "1.101.0 --edition=2021 -Awarnings -O",
+      "link": "GNU experimental builds use the recorded target and -Wl,-Map. Providers and unverified targets are listed under public_fixture.",
+      "staging": "One local copy and verification per build. No network deployment or remote installation was measured."
+    },
+    "input_scales": {
+      "30k": {
+        "policies": 10000,
+        "scenarios": 3,
+        "rows": 30000,
+        "identifiers": 60000,
+        "amounts": 750000,
+        "temporary_limit_bytes": 104857600
+      },
+      "10m": {
+        "policies": 100000,
+        "scenarios": 100,
+        "rows": 10000000,
+        "identifiers": 20000000,
+        "amounts": 250000000,
+        "temporary_limit_bytes": 6442450944
+      }
+    },
+    "effective_sites": {
+      "per_plan": {
+        "positive_exponent_sites_selected": 479,
+        "mod_sites_retained": 241
+      },
+      "separate_windows_gnu_30k_pow_trace": {
+        "ucrt_pow_results_used": 9853719,
+        "fmod_calls": 0,
+        "power_edges_retained": 0
+      },
+      "fmod_and_both": "Executed on public inputs. No eligible MOD replacement or isolated fmod benefit demonstrated on frozen B."
+    },
+    "checks": {
+      "first_round": "Every ordered row against the independent reference.",
+      "identifier_mismatches": 0,
+      "nonfinite_amounts": 0,
+      "amounts_above_tolerance": 0,
+      "signed_zero_differences": 0,
+      "all_later_digests_match_verified_first_per_arm": true,
+      "against_baseline": "All outputs byte-identical to the same-platform baseline-legacy except the single case below. All identifiers and zero signs matched.",
+      "exception": {
+        "platform": "windows_gnu",
+        "scale": "10m",
+        "arm": "experiment-pow",
+        "exact_amount_differences": 127795,
+        "maximum_absolute_difference": 1.2041141417284962e-09,
+        "first_exact_difference": {
+          "row_ordinal": 1100096,
+          "column_ordinal": 5
+        }
+      },
+      "native_excel": "Separate public fixture only. Frozen B was checked against its independent reference."
+    },
+    "decision": {
+      "current-default": "Later native ranges overlap the corresponding legacy ranges at both scales on both platforms.",
+      "experiment-original": "Unchanged arithmetic control.",
+      "experiment-framework": "Call-boundary control. No qualifying improvement.",
+      "experiment-pow": "Windows GNU native ranges lie above legacy at both scales. Slower first rounds and higher sampled RSS also exceed the default guard.",
+      "experiment-fmod": "Public only. All frozen MOD sites retained.",
+      "experiment-both": "Public only. No frozen combined replacement to qualify.",
+      "wsl2_linux_gnu": "Original arithmetic controls only. No UCRT, no inference about an independent native Linux host."
+    },
+    "metrics": {
+      "native_s": ["first", "median_2_to_6", "min_2_to_6", "max_2_to_6"],
+      "native_plus_preflight_s": "Same four statistics, computed on each run including its own proof check.",
+      "paired_native_ratio": ["median_2_to_6", "min_2_to_6", "max_2_to_6", "native_range_overlaps_legacy"],
+      "phase_medians_s": ["calculation", "json_encode", "stage_write", "stage_sync", "api", "math_preflight", "sampling"],
+      "phase_boundary": "Rounds 2-6. Worker phases may overlap. Native wall includes process start through exit and ordered publication. Independent readback and local staging are separate.",
+      "build_and_local_copy": ["compile_s", "binary_bytes", "staged_files", "staged_bytes", "copy_s", "local_verify_s"],
+      "resource_bytes": ["sampled_rss_peak", "os_working_set_high_water", "sampled_private_commit_peak", "ordered_output"],
+      "independent_reference": ["exact_amount_differences", "maximum_absolute_error", "max_error_row_ordinal", "max_error_column_ordinal", "first_full_check_s"],
+      "ordinals": "One-based row and output column, including the two identifiers. First exact difference against the independent reference is common across arms within a cohort.",
+      "null": "Not applicable or not observed."
+    },
+    "results": {
+      "windows_gnu": {
+        "30k": {
+          "first_exact_difference_vs_reference": {
+            "row_ordinal": 1,
+            "column_ordinal": 4
+          },
+          "arms": {
+            "baseline-legacy": {
+              "native_s": [0.664752, 0.5996407, 0.5849932, 0.6282661],
+              "native_plus_preflight_s": [0.6647524, 0.599641, 0.5849938, 0.6282665],
+              "paired_native_ratio": [1.0, 1.0, 1.0, true],
+              "phase_medians_s": [1.2423693, 0.0327531, 0.0023859, 0.0208217, 0.5868972, null, 0.0004537],
+              "build_and_local_copy": [135.2051, 9131424, 18, 22364960, 0.034289, 0.2097384],
+              "resource_bytes": [12750848, 15638528, 13205504, 9493875],
+              "independent_reference": [242063, 4.729372449219227e-10, 26959, 24, 0.4907176]
+            },
+            "current-default": {
+              "native_s": [0.5793274, 0.6103348, 0.5897242, 0.6180786],
+              "native_plus_preflight_s": [0.579328, 0.6103351, 0.5897244, 0.6180788],
+              "paired_native_ratio": [1.014318, 0.983785, 1.031904, true],
+              "phase_medians_s": [1.2783774, 0.0330958, 0.0024118, 0.0239034, 0.6002014, null, 0.0004492],
+              "build_and_local_copy": [134.2137, 9131413, 18, 22365140, 0.0187234, 0.2066726],
+              "resource_bytes": [12816384, 15028224, 11091968, 9493875],
+              "independent_reference": [242063, 4.729372449219227e-10, 26959, 24, 0.4870094]
+            },
+            "experiment-original": {
+              "native_s": [0.6657634, 0.6058653, 0.5859314, 0.6826099],
+              "native_plus_preflight_s": [1.5170383, 0.6518565, 0.6197938, 0.7186497],
+              "paired_native_ratio": [1.015521, 0.977137, 1.086498, true],
+              "phase_medians_s": [1.2273193, 0.0331575, 0.0025819, 0.0062908, 0.5971278, 0.034041, 0.0004478],
+              "build_and_local_copy": [149.8832, 9135715, 20, 23345891, 0.0138209, 0.2505166],
+              "resource_bytes": [12718080, 15716352, 13185024, 9493875],
+              "independent_reference": [242063, 4.729372449219227e-10, 26959, 24, 0.4864415]
+            },
+            "experiment-framework": {
+              "native_s": [0.7579468, 0.5948858, 0.5641998, 0.6709133],
+              "native_plus_preflight_s": [0.8123308, 0.6273384, 0.5969284, 0.7049207],
+              "paired_native_ratio": [1.000843, 0.898027, 1.124551, true],
+              "phase_medians_s": [1.2508614, 0.0326523, 0.002388, 0.0222589, 0.5850018, 0.0327286, 0.0004614],
+              "build_and_local_copy": [135.0579, 9135727, 20, 23346188, 0.0140584, 0.2633413],
+              "resource_bytes": [12632064, 15851520, 13197312, 9493875],
+              "independent_reference": [242063, 4.729372449219227e-10, 26959, 24, 0.5030465]
+            },
+            "experiment-pow": {
+              "native_s": [0.7778593, 0.7061582, 0.6517533, 0.739504],
+              "native_plus_preflight_s": [0.8124884, 0.7424865, 0.6839697, 0.7788161],
+              "paired_native_ratio": [1.163009, 1.086906, 1.264124, false],
+              "phase_medians_s": [1.4885107, 0.0325476, 0.0025517, 0.0217964, 0.6966445, 0.0363283, 0.0005033],
+              "build_and_local_copy": [136.0099, 9371140, 20, 23593730, 0.0128527, 0.2636898],
+              "resource_bytes": [16158720, 16162816, 14254080, 9493875],
+              "independent_reference": [242063, 4.729372449219227e-10, 26959, 24, 0.4840212]
+            }
+          }
+        },
+        "10m": {
+          "first_exact_difference_vs_reference": {
+            "row_ordinal": 1,
+            "column_ordinal": 9
+          },
+          "arms": {
+            "baseline-legacy": {
+              "native_s": [168.7128695, 162.4405054, 155.0699074, 168.6751779],
+              "native_plus_preflight_s": [168.71287, 162.4405057, 155.0699077, 168.6751782],
+              "paired_native_ratio": [1.0, 1.0, 1.0, true],
+              "phase_medians_s": [414.4863267, 11.5289775, 0.7398343, 0.9547124, 162.4297742, null, 0.1233031],
+              "build_and_local_copy": [157.1141, 14893463, 18, 37073526, 0.0551806, 0.5213494],
+              "resource_bytes": [22441984, 24670208, 17788928, 3179267810],
+              "independent_reference": [54009118, 1.2041141417284962e-09, 1195625, 3, 63.65051]
+            },
+            "current-default": {
+              "native_s": [168.4542542, 165.9223397, 155.9085072, 167.9440878],
+              "native_plus_preflight_s": [168.4542547, 165.92234, 155.9085075, 167.9440881],
+              "paired_native_ratio": [1.003412, 0.99013, 1.021435, true],
+              "phase_medians_s": [419.838405, 11.6056208, 0.7325045, 0.9461353, 165.9076586, null, 0.1272492],
+              "build_and_local_copy": [158.0169, 14893443, 18, 37073697, 0.0522864, 0.3912023],
+              "resource_bytes": [23506944, 25124864, 17694720, 3179267810],
+              "independent_reference": [54009118, 1.2041141417284962e-09, 1195625, 3, 62.8692632]
+            },
+            "experiment-original": {
+              "native_s": [169.3445009, 162.839146, 154.8634376, 170.9001389],
+              "native_plus_preflight_s": [170.857733, 162.8868408, 154.9071427, 170.9983534],
+              "paired_native_ratio": [1.001416, 0.996686, 1.02067, true],
+              "phase_medians_s": [415.5902214, 11.4873925, 0.7371103, 0.9371695, 162.829135, 0.0584271, 0.1284059],
+              "build_and_local_copy": [159.396, 14898245, 20, 38055024, 0.0645236, 0.3509521],
+              "resource_bytes": [22843392, 24252416, 18223104, 3179267810],
+              "independent_reference": [54009118, 1.2041141417284962e-09, 1195625, 3, 63.6650937]
+            },
+            "experiment-framework": {
+              "native_s": [167.8969179, 166.9657273, 154.6568007, 173.44597],
+              "native_plus_preflight_s": [167.9466284, 167.0107445, 154.716034, 173.4871545],
+              "paired_native_ratio": [1.014176, 0.989865, 1.035874, true],
+              "phase_medians_s": [420.4654728, 11.5155411, 0.7440659, 0.944454, 166.9532786, 0.0455841, 0.1332377],
+              "build_and_local_copy": [161.7049, 14898245, 20, 38055254, 0.0432957, 0.3512858],
+              "resource_bytes": [23986176, 23986176, 18296832, 3179267810],
+              "independent_reference": [54009118, 1.2041141417284962e-09, 1195625, 3, 62.2762052]
+            },
+            "experiment-pow": {
+              "native_s": [193.4018679, 193.8193368, 182.5822825, 205.7743539],
+              "native_plus_preflight_s": [193.471849, 193.8731882, 182.627925, 205.8341605],
+              "paired_native_ratio": [1.193171, 1.15008, 1.228949, false],
+              "phase_medians_s": [492.4823729, 11.4680141, 0.7720077, 0.896873, 193.8007343, 0.0456425, 0.160332],
+              "build_and_local_copy": [162.4095, 15134158, 20, 38303248, 0.0464221, 0.3487388],
+              "resource_bytes": [30531584, 32681984, 17612800, 3179268586],
+              "independent_reference": [53934868, 6.111804395914078e-10, 1284737, 24, 62.490325]
+            }
+          }
+        }
+      },
+      "wsl2_linux_gnu": {
+        "30k": {
+          "first_exact_difference_vs_reference": {
+            "row_ordinal": 1,
+            "column_ordinal": 4
+          },
+          "arms": {
+            "baseline-legacy": {
+              "native_s": [0.1655244, 0.1758595, 0.1703907, 0.1824287],
+              "native_plus_preflight_s": [0.165525, 0.1758603, 0.1703914, 0.1824293],
+              "paired_native_ratio": [1.0, 1.0, 1.0, true],
+              "phase_medians_s": [0.2438532, 0.0306731, 0.0350262, 0.0268096, 0.1615711, null, 0.0006405],
+              "build_and_local_copy": [90.7584, 9100456, 18, 22333691, 0.4549014, 0.2456187],
+              "resource_bytes": [13279232, null, null, 9493875],
+              "independent_reference": [242063, 4.729372449219227e-10, 26959, 24, 0.2388952]
+            },
+            "current-default": {
+              "native_s": [0.17471, 0.1790085, 0.1739521, 0.1823733],
+              "native_plus_preflight_s": [0.1747104, 0.1790091, 0.1739528, 0.1823739],
+              "paired_native_ratio": [1.013584, 0.953535, 1.070325, true],
+              "phase_medians_s": [0.2539404, 0.032103, 0.0445081, 0.0250664, 0.163904, null, 0.0006733],
+              "build_and_local_copy": [87.5972, 9100520, 18, 22333942, 0.4271767, 0.2765017],
+              "resource_bytes": [13516800, null, null, 9493875],
+              "independent_reference": [242063, 4.729372449219227e-10, 26959, 24, 0.2318327]
+            },
+            "experiment-original": {
+              "native_s": [0.1800543, 0.1760249, 0.1695741, 0.1842712],
+              "native_plus_preflight_s": [1.8450469, 0.4236664, 0.4089909, 0.431593],
+              "paired_native_ratio": [1.00094, 0.929536, 1.050335, true],
+              "phase_medians_s": [0.2458432, 0.0325204, 0.0372434, 0.0250824, 0.1621773, 0.2473219, 0.0006413],
+              "build_and_local_copy": [90.0599, 9093112, 20, 24298485, 0.4772982, 0.521715],
+              "resource_bytes": [14008320, null, null, 9493875],
+              "independent_reference": [242063, 4.729372449219227e-10, 26959, 24, 0.2159138]
+            }
+          }
+        },
+        "10m": {
+          "first_exact_difference_vs_reference": {
+            "row_ordinal": 1,
+            "column_ordinal": 9
+          },
+          "arms": {
+            "baseline-legacy": {
+              "native_s": [39.0942896, 40.2707743, 39.6764024, 41.3824076],
+              "native_plus_preflight_s": [39.0942904, 40.2707751, 39.6764032, 41.3824083],
+              "paired_native_ratio": [1.0, 1.0, 1.0, true],
+              "phase_medians_s": [79.0610347, 10.3890794, 12.5322965, 1.0934562, 40.2545747, null, 0.1320501],
+              "build_and_local_copy": [157.4901, 14863664, 18, 37043427, 0.6432827, 0.3556965],
+              "resource_bytes": [23457792, null, null, 3179268586],
+              "independent_reference": [53934868, 6.111804395914078e-10, 1284737, 24, 75.6794926]
+            },
+            "current-default": {
+              "native_s": [39.7747121, 39.6788088, 39.2932921, 39.9702065],
+              "native_plus_preflight_s": [39.7747129, 39.6788093, 39.2932925, 39.9702073],
+              "paired_native_ratio": [0.975727, 0.965874, 1.005811, true],
+              "phase_medians_s": [78.5260807, 10.3214734, 12.4024908, 0.8985718, 39.6643537, null, 0.1289199],
+              "build_and_local_copy": [163.4066, 14863672, 18, 37043622, 0.7296755, 0.3768071],
+              "resource_bytes": [23228416, null, null, 3179268586],
+              "independent_reference": [53934868, 6.111804395914078e-10, 1284737, 24, 72.8977686]
+            },
+            "experiment-original": {
+              "native_s": [39.3628483, 39.8766342, 39.7855696, 40.1256209],
+              "native_plus_preflight_s": [41.1847345, 40.2396221, 40.1804367, 40.4377228],
+              "paired_native_ratio": [0.992693, 0.962758, 1.011322, true],
+              "phase_medians_s": [78.7071727, 10.3585084, 13.0856242, 0.9933391, 39.861826, 0.3160123, 0.1284251],
+              "build_and_local_copy": [159.9967, 14856312, 20, 39008217, 0.8444244, 0.7216174],
+              "resource_bytes": [23662592, null, null, 3179268586],
+              "independent_reference": [53934868, 6.111804395914078e-10, 1284737, 24, 71.9314254]
+            }
+          }
+        }
+      }
+    }
+  }
+}
