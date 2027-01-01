@@ -13,18 +13,89 @@ from excel_to_act.steps.step4.period_bounds import (
 from excel_to_act.steps.step4.rust_project import _string
 from excel_to_act.steps.step4.resource_budget import rust_memory_source
 from excel_to_act.steps.step4.selector_evidence import _address, _resolve_slot
-from excel_to_act.steps.step4.selector_hybrid import _digest, _kernel, _partition
+from excel_to_act.steps.step4.selector_hybrid import (
+    _digest,
+    _kernel,
+    _layout_period_groups,
+    _partition,
+    _slots,
+)
 from excel_to_act.steps.step4.selector_model import (
     _batch_steps, _coordinate_source, _expression, _selector_binding, _source,
 )
 from tools.research.issue153.protocol import file_sha
 
 
+_LAYOUTS = ("original", "sorted", "bounded", "sorted-bounded", "policy", "combined")
+
+
+def _profile(tables, constraints, groups, retained, segments, host):
+    """Use only available host operands as ordering hints. The device checks its own cuts."""
+    code = [_coordinate_source(constraints, True)[1] if constraints else "    let p = 0;"]
+    limits = []
+    shape = []
+    for i, group in enumerate(groups):
+        expr = _expression(group["endpoint"], tables, True)
+        start, end = group["start"] - 1, group["end"]
+        strict = int(group["comparison"] == "<")
+        code.append(f"    let limit{i} = group_bound({expr}, {start}.0, {end}.0, {strict}.0);")
+        limits.append(f"limit{i}")
+        shape.append(f"(limit{i} - ({start}.0)) as usize")
+    shape.extend(map(str, retained))
+    for group in (segments or {}).get("groups", ()):
+        length = len(group["segments"])
+        if any(_slots(expr) - host for expr in group["domain_operands"]):
+            shape.append(str(length))
+            continue
+        check, threshold = _segment_limit(tables, group, segments["integer_limit"], "true")
+        periods = sorted(run["period"] for run in group["segments"])
+        shape.append(
+            f"if {check} {{ let bound = {threshold}; "
+            f"{periods}.partition_point(|&period| period as f64 <= bound) }} else {{ {length} }}"
+        )
+    code.append(
+        f"    Profile {{ policy: p, bounds: [{', '.join(limits)}], shape: [{', '.join(shape)}] }}"
+    )
+    ends = ", ".join(f"{group['end']}.0" for group in groups)
+    return f"""
+const GROUP_ENDS: &[f64] = &[{ends}];
+const PROFILE_WIDTH: usize = {len(shape)};
+struct Profile {{
+    policy: u64,
+    bounds: [f64; {len(groups)}],
+    shape: [usize; PROFILE_WIDTH],
+}}
+
+fn group_bound(value: f64, start: f64, end: f64, strict: f64) -> f64 {{
+    if value.abs() <= 1073741824.0 && value.trunc() == value {{
+        (value - strict).clamp(start, end)
+    }} else {{ end }}
+}}
+
+fn profile(input: u64, v: &[f64]) -> Profile {{
+    let n = input as f64;
+{chr(10).join(code)}
+}}
+"""
+
+
+def _segment_limit(tables, group, limit, enabled):
+    domain = []
+    for operand in group["domain_operands"]:
+        expr = _expression(operand, tables, True)
+        domain.append(
+            f"{{ let value: f64 = {expr}; value.abs() <= {limit}.0 && value.trunc() == value }}"
+        )
+    origin, endpoint = (_expression(group[key], tables, True) for key in ("origin", "endpoint"))
+    strict = int(group["comparison"] == "<")
+    return " && ".join((enabled, *domain)), f"({endpoint}) - ({origin}) - {strict}.0"
+
+
 def _route(plan, host, inputs, direct, constraints=None, reuse=None):
     tables, steps, outputs = plan
     name, argument = ("route", "") if reuse is None else ("route_reuse", ", scope: &SelectorBatch")
     lines = [
-        f"fn {name}(input: u64{argument}) -> (Row, [f64; INPUT_WIDTH]) {{",
+        f"fn {name}(input: u64, layout: bool{argument}) -> (Row, [f64; INPUT_WIDTH], Option<Profile>) {{",
         "    let n = input as f64;",
         f"    let mut v = [0.0_f64; {max(host, default=-1) + 1}];",
     ]
@@ -36,7 +107,12 @@ def _route(plan, host, inputs, direct, constraints=None, reuse=None):
     row = ["f64::NAN" if i in direct else _expression(node, tables, True)
            for i, node in enumerate(outputs)]
     packed = ["n", *(f"v[{i}]" for i in inputs)]
-    lines.extend((f"    ([{', '.join(row)}], [{', '.join(packed)}])", "}"))
+    lines.extend(
+        (
+            f"    ([{', '.join(row)}], [{', '.join(packed)}], layout.then(|| profile(input, &v)))",
+            "}",
+        )
+    )
     return "\n".join(lines)
 
 
@@ -49,9 +125,9 @@ def _reuse_members(steps, reuse):
                if rule["mode"] == "checked_immutable_cell" for i in rule["members"]})
 
 
-def _segmented_cpu(plan, proof):
+def _segmented_cpu(plan, proof, constraints, reuse):
     if proof is None:
-        return "fn calculate_segmented(_: u64, _: bool) -> (Row, usize, usize) { unreachable!() }"
+        return "fn calculate_segmented(_: u64, _: bool, _: Option<&Optimization>) -> (Row, usize, usize) { unreachable!() }"
     tables, steps, outputs = plan
     starts = selector_segment_starts(proof)
     lines = [
@@ -62,7 +138,7 @@ fn idx_at(value: f64, size: usize, address: &str, axis: &str) -> usize {
     value as usize - 1
 }
 
-fn calculate_segmented(input: u64, cut: bool) -> (Row, usize, usize) {
+fn calculate_segmented(input: u64, cut: bool, optimization: Option<&Optimization>) -> (Row, usize, usize) {
     let n = input as f64;
     let (mut skipped_periods, mut skipped_slots) = (0, 0);""",
         f"    let mut v = [0.0_f64; {len(steps)}];",
@@ -71,6 +147,15 @@ fn calculate_segmented(input: u64, cut: bool) -> (Row, usize, usize) {
         f"v[{i}] = {_expression(node, tables, True, index_address=address)};"
         for i, (address, node) in enumerate(steps)
     ]
+    if reuse is not None:
+        lines.append(_coordinate_source(constraints, True)[1])
+        members = sorted(_reuse_members(steps, reuse))
+        batch = _batch_steps(plan, reuse, members, rust=True, trace_indexes=True)
+        for i, statement in zip(members, batch):
+            original[i] = (
+                f"if let Some(scope) = optimization.and_then(|opt| opt.scope.as_ref()) {{ {statement.strip()} }}"
+                f" else {{ {original[i]} }}"
+            )
     slot = 0
     while slot < len(steps):
         if slot not in starts:
@@ -80,21 +165,9 @@ fn calculate_segmented(input: u64, cut: bool) -> (Row, usize, usize) {
         number, group, run, first = starts[slot]
         name = f"period_limit_{number}"
         if first:
-            limit = proof["integer_limit"]
-            domain = []
-            for operand in group["domain_operands"]:
-                expr = _expression(operand, tables, True)
-                domain.append(
-                    f"{{ let value: f64 = {expr}; value.abs() <= {limit}.0 && value.trunc() == value }}"
-                )
-            checks = " && ".join(("cut", *domain))
-            origin, endpoint = (
-                _expression(group[key], tables, True) for key in ("origin", "endpoint")
-            )
-            strict = int(group["comparison"] == "<")
+            checks, threshold = _segment_limit(tables, group, proof["integer_limit"], "cut")
             lines.append(
-                f"    let {name} = if {checks} {{ ({endpoint}) - ({origin}) - {strict}.0 }}"
-                f" else {{ {group['end']}.0 }};"
+                f"    let {name} = if {checks} {{ {threshold} }} else {{ {group['end']}.0 }};"
             )
         begin, end = run["span"]
         checks = [f"cut && {run['period']}.0 > {name}"]
@@ -140,7 +213,7 @@ def _optimization(reuse, periods, host_reuse, variants):
             {calculate}"""
         cpu = f"if let Some(scope) = &self.scope {{ {calculate} }}"
         if host_reuse:
-            route = "if let Some(scope) = &self.scope { return route_reuse(input, scope); }"
+            route = "if let Some(scope) = &self.scope { return route_reuse(input, layout, scope); }"
         period_counts = ""
         if periods is not None:
             period_counts = """
@@ -149,7 +222,9 @@ def _optimization(reuse, periods, host_reuse, variants):
             stats.add("omitted_group_periods", omitted);"""
         counters = f"""
         if let Some(scope) = &self.scope {{
-            stats.formula_reuses = scope.formula_reuses_by_axis();
+            for (total, hits) in stats.formula_reuses.iter_mut().zip(scope.formula_reuses_by_axis()) {{
+                *total += hits;
+            }}
             stats.add("index_reads", scope.index_reads.get());
             stats.add("cache_entries", scope.entries.borrow().len());
             stats.add("cache_capacity", scope.limit);
@@ -161,6 +236,29 @@ def _optimization(reuse, periods, host_reuse, variants):
         }}"""
     cache_entry_bytes = "CACHE_ENTRY_BYTES" if reuse is not None else "0"
     batch_work_bytes = "BATCH_WORK_BYTES" if reuse is not None else "0"
+    cache_growth = (
+        """
+        fn remaining<K, V>(entries: &std::collections::HashMap<K, V>, limit: usize) -> usize {
+            if entries.capacity() >= limit { return 0; }
+            // The snapshot already charges the resident table. Deduct only its payload,
+            // keeping the control, spare bucket and replacement-table allowance.
+            let payload = entries.capacity().saturating_mul(std::mem::size_of::<(K, V)>());
+            limit.saturating_mul(CACHE_ENTRY_BYTES).saturating_sub(payload)
+        }
+        self.scope.as_ref().map_or(0, |s| remaining(&s.entries.borrow(), s.limit))"""
+        if reuse is not None
+        else "0"
+    )
+    throttle = (
+        """
+        if let Some(scope) = &self.scope {
+            if scope.requested.is_some() { return; }
+            let capacity = scope.entries.borrow().capacity();
+            scope.active_limit.set(scope.limit.min(capacity.max(room / CACHE_ENTRY_BYTES)));
+        }"""
+        if reuse is not None
+        else ""
+    )
     return f"""
 mod selector_cuda;
 mod selector_runtime;
@@ -186,14 +284,22 @@ impl Optimization {{
         required.saturating_mul({cache_entry_bytes}).saturating_add({batch_work_bytes})
     }}
 
+    fn cache_growth_bytes(&self) -> usize {{
+        {cache_growth}
+    }}
+
+    fn throttle(&self, room: usize) {{
+        {throttle}
+    }}
+
     fn cpu(&self, input: u64) -> Row {{
         {cpu}
         calculate_cpu(input)
     }}
 
-    fn route(&self, input: u64) -> (Row, [f64; INPUT_WIDTH]) {{
+    fn route(&self, input: u64, layout: bool) -> (Row, [f64; INPUT_WIDTH], Option<Profile>) {{
         {route}
-        route(input)
+        route(input, layout)
     }}
 
     fn record(&self, stats: &mut selector_runtime::Stats) {{
@@ -221,6 +327,23 @@ def _identity_keys(plan, constraints, targets):
             values = tables[table]
             keys[axis] = [row[0] for row in values] if roles[0] == axis else values[0]
     return keys
+
+
+def native_contract(plan):
+    keys = (
+        "variants",
+        "cuda",
+        "device_layouts",
+        "tile",
+        "device_targets",
+        "input_width",
+        "host_steps",
+        "device_steps",
+        "workspace_bytes",
+        "period_segments",
+        "kernel_sha256",
+    )
+    return _digest({key: plan.get(key) for key in keys})
 
 
 def generate(
@@ -332,8 +455,31 @@ def generate(
                 "workspace_bytes": 8 * tile * (max(len(steps), 1) + len(segments["groups"])),
             }
             variants["cpu"].extend(("segment-full", "segmented"))
+            if reuse_members and opportunities:
+                variants["cpu"].append("reuse-segmented")
             if direct:
                 variants["require-device"].extend(("segment-full", "segmented"))
+                if host_reuse and opportunities:
+                    variants["require-device"].append("reuse-segmented")
+        layout_groups, retained, reasons = _layout_period_groups(periods, host)
+        layouts = list(_LAYOUTS) if direct and constraints is not None else []
+        layout_values = []
+        if layouts:
+            layout_code, layout_values, _ = _kernel(
+                plan, host, inputs, fixed, direct, tile, groups=layout_groups
+            )
+            segment_files["kernel-layout.cu"] = layout_code
+            segment_files["constants-layout.json"] = json.dumps(layout_values, allow_nan=False)
+        if layouts and segments is not None:
+            ticket_kernel, _, _ = _kernel(
+                plan, host, inputs, fixed, direct, tile, segments=segments, ticket=True
+            )
+            segment_files["kernel-segments-layout.cu"] = ticket_kernel
+        layout_digests = {
+            name: sha256(code.encode()).hexdigest()
+            for name, code in segment_files.items()
+            if name.endswith("-layout.cu")
+        }
         metadata = {
             "schema_version": "step5.selector_native_research.v1",
             "qualification": "research_only",
@@ -343,22 +489,52 @@ def generate(
             "kernel_sha256": kernel_digest,
             "tables_sha256": _digest(tables),
             "operator_semantics_version": OPERATOR_SEMANTICS_VERSION,
-            "selector": selector, "targets": targets, "bounds": [lower, upper],
-            "dependencies": links, "host_steps": len(host), "device_steps": len(steps) - len(host),
-            "device_targets": direct, "input_width": len(inputs) + 1, "cached": len(constants),
-            "templates": templates, "tile": tile, "workspace_bytes": 8 * tile * max(len(steps), 1),
-            "variants": variants, "effective_reuse": reuse, "period_bounds": periods,
+            "selector": selector,
+            "targets": targets,
+            "bounds": [lower, upper],
+            "dependencies": links,
+            "host_steps": len(host),
+            "device_steps": len(steps) - len(host),
+            "device_targets": direct,
+            "input_width": len(inputs) + 1,
+            "cached": len(constants),
+            "templates": templates,
+            "tile": tile,
+            "workspace_bytes": 8 * tile * max(len(steps), 1),
+            "variants": variants,
+            "effective_reuse": reuse,
+            "period_bounds": periods,
             "execution_constraints": constraints,
             "exclusions": {
-                "device_layouts_159": "awaiting verified layouts",
-                "bounded_cuda": "no verified device group cutoff implementation",
+                **(
+                    {}
+                    if layouts
+                    else {"device_layouts_159": "no verified coordinates or device targets"}
+                ),
                 "automatic_device": "no qualified selection policy for this research entry",
                 "errors": "only finite result rows; an active Excel error fails the whole attempt",
                 **({"reuse": "no proved eligible reuse members"} if not reuse_members else {}),
                 **({"bounded": "no proved numeric-zero group suffix"} if not groups else {}),
             },
-            "cuda": {"platform": "linux", "fp": "binary64", "flags": ["--fmad=false"],
-                     "tile_order": "original", "device_ordinal": 0, "threads_per_block": 128},
+            "cuda": {
+                "platforms": ["linux", "windows"],
+                "fp": "binary64",
+                "flags": ["--fmad=false"],
+                "tile_order": "original",
+                "device_ordinal": "runtime",
+                "threads_per_block": 128,
+                "serial_full_tile_sm_widths": [64, 32],
+            },
+            "device_layouts": {
+                "names": layouts,
+                "groups": layout_groups,
+                "retained_group_periods": retained,
+                "retention_reasons": reasons,
+                "kernels": layout_digests,
+                "inputs": 1 + len(inputs) + len(layout_groups),
+                "group_cut": ["bounded", "sorted-bounded", "combined"],
+                "segmented_cut": "segment proof only",
+            },
         }
         rust = _source(plan, selector, targets, lower, upper, rust=True, constraints=constraints,
                        reuse=reuse, periods=periods if groups else None, native=True)
@@ -366,14 +542,24 @@ def generate(
             metadata["period_segments"] = segment_summary
         if reuse is None:
             rust += "mod resource_budget {\n" + rust_memory_source() + "\n}\n"
+        metadata["native_contract_sha256"] = native_contract(metadata)
         rust += f"""
+const NATIVE_CONTRACT: &str = "{metadata["native_contract_sha256"]}";
 type Row = [f64; {len(targets)}];
 const LOWER: u64 = {lower};
 const UPPER: u64 = {upper};
 const INPUT_WIDTH: usize = {len(inputs) + 1};
 const TILE: usize = {tile};
+const DEFAULT_THREADS: usize = {metadata["cuda"]["threads_per_block"]};
+const SERIAL_FULL_TILE_SM_WIDTHS: &[usize] = &{metadata["cuda"]["serial_full_tile_sm_widths"]};
 const WORKSPACE_BYTES: usize = {metadata["workspace_bytes"]};
 const PERIOD_GROUP_MEMBERS: Option<usize> = {period_count};
+const LAYOUTS: &[&str] = &{json.dumps(layouts)};
+const LAYOUT_KERNEL: &str = {'include_str!("kernel-layout.cu")' if layouts else '""'};
+const LAYOUT_ID: &str = "{layout_digests.get("kernel-layout.cu", "")}";
+const SEGMENT_LAYOUT_KERNEL: &str = {'include_str!("kernel-segments-layout.cu")' if layouts and segments else '""'};
+const SEGMENT_LAYOUT_ID: &str = "{layout_digests.get("kernel-segments-layout.cu", "")}";
+const LAYOUT_CONSTANTS: &[f64] = &[{", ".join(repr(float(value)) for value in layout_values)}];
 const TARGETS: &[usize] = &{direct};
 const CONSTANTS: &[f64] = &[{", ".join(repr(float(value)) for value in constants)}];
 const PLAN_ID: &str = {_string(ordered_digest)};
@@ -390,11 +576,12 @@ const SEGMENT_KERNEL_ID: &str = {_string((segment_summary or {}).get("kernel_sha
 const SEGMENT_ID: &str = {_string((segment_summary or {}).get("sha256", ""))};
 const SEGMENT_CONSTANTS: &[f64] = &[{", ".join(repr(float(value)) for value in segment_values)}];
 """
+        rust += _profile(tables, constraints, layout_groups, retained, segments, host)
         rust += _route(plan, host, inputs, direct)
         if host_reuse:
             rust += "\n" + _route(plan, host, inputs, direct, constraints, reuse)
         rust += _optimization(reuse, periods if groups else None, host_reuse, variants)
-        rust += _segmented_cpu(plan, segments)
+        rust += _segmented_cpu(plan, segments, constraints, reuse)
 
         output.mkdir()
         for name, content in {
@@ -405,7 +592,13 @@ const SEGMENT_CONSTANTS: &[f64] = &[{", ".join(repr(float(value)) for value in s
         }.items():
             (output / name).write_bytes(content.encode())
         (output / "binding.json").write_bytes(bound_bytes)
-        for name in ("selector_cuda.rs", "selector_runtime.rs"):
+        for name in (
+            "selector_cuda.rs",
+            "selector_runtime.rs",
+            "selector_pipeline.rs",
+            "selector_platform.rs",
+            "selector_layout.rs",
+        ):
             (output / name).write_bytes(Path(__file__).with_name(name).read_bytes())
         metadata["files"] = {path.name: file_sha(path) for path in sorted(output.iterdir())}
         (output / "plan.json").write_bytes((json.dumps(metadata, ensure_ascii=False, indent=2) + "\n").encode())

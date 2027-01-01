@@ -1,11 +1,17 @@
 //! Standalone trial runner. A completed directory is one ordered, unqualified attempt.
 
-use crate::selector_cuda::Device;
+#[path = "selector_platform.rs"]
+mod platform;
+#[path = "selector_pipeline.rs"]
+mod pipeline;
+#[path = "selector_layout.rs"]
+mod layout;
+use crate::selector_cuda::{Device, Image};
 use crate::{
-    calculate_cpu, calculate_segmented, resource_budget, Optimization, Row, CONSTANTS, CPU_VARIANTS, CUDA_VARIANTS,
+    calculate_cpu, calculate_segmented, resource_budget, Optimization, Row, CPU_VARIANTS, CUDA_VARIANTS,
     DEVICE_STEPS, FORMULA_STEPS, INPUT_WIDTH, KERNEL_ID, LOWER, MAPPING_ID, PERIOD_GROUP_MEMBERS, PLAN_ID,
-    SEGMENT_CONSTANTS, SEGMENT_ID, SEGMENT_KERNEL_ID, SEGMENT_PERIODS, SEGMENT_SLOTS, SEGMENT_WORKSPACE_BYTES,
-    SOURCE_ID, TARGETS, TILE, UPPER, WORKSPACE_BYTES,
+    SEGMENT_ID, SEGMENT_KERNEL_ID, SEGMENT_PERIODS, SEGMENT_SLOTS,
+    SOURCE_ID, TARGETS, TILE, UPPER,
 };
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -20,15 +26,18 @@ pub type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
 const PHASES: &[&str] = &[
     "preflight_ns", "initialization_ns", "compile_ns", "module_load_ns", "pack_ns",
-    "writeback_ns", "host_to_device_ns", "device_to_host_ns", "kernel_sync_ns",
+    "layout_ns", "gather_ns", "scatter_ns", "writeback_ns", "host_to_device_ns", "device_to_host_ns", "kernel_sync_ns",
     "cuda_event_ns", "device_buffer_reset_ns", "allocation_ns", "calculation_ns",
-    "encode_ns", "stage_write_ns", "stage_sync_ns", "api_ns",
+    "queue_wait_ns", "backpressure_ns", "encode_ns", "stage_write_ns", "stage_sync_ns", "api_ns",
 ];
 const COUNTS: &[&str] = &[
     "kernel_count", "synchronized_round_trips", "host_to_device_calls", "host_to_device_bytes",
     "device_to_host_calls", "device_to_host_bytes", "device_buffer_reset_bytes", "device_rows",
     "writeback_rows", "writeback_cells", "reserved_peak_bytes", "shards", "capacity", "padded_rows",
     "rows", "written_rows", "output_bytes", "input_spool_bytes", "temp_peak_bytes",
+    "reordered_rows", "cross_shard_rows", "saved_warp_periods", "adjacent_same_policy",
+    "device_workspace_bytes", "device_unscaled_bytes", "warp_width",
+    "resource_checks", "worker_limit", "peak_in_flight", "worker_threads_peak", "timeline_bytes", "block_rows",
     "index_reads", "cache_entries", "cache_capacity", "cache_allocation_upper_bytes",
     "formula_preparations", "cache_hits", "processed_group_periods", "omitted_group_periods",
 ];
@@ -42,8 +51,19 @@ pub struct Stats {
     values: BTreeMap<&'static str, usize>,
     pub formula_reuses: [usize; 4],
     pub device: Option<String>,
+    pub kernel_epoch: Option<Instant>,
+    pub launches: Vec<[u64; 3]>,
     budget: Option<String>,
-    address_space_limit: Option<u64>,
+    hard_limit: Option<u64>,
+    compute_rows: Vec<usize>,
+    explicit_cache_growth: Vec<usize>,
+    encoded_rows: Vec<usize>,
+    prepared_rows: usize,
+    adjustments: Vec<String>,
+    initial: Option<String>,
+    initial_budget: Option<String>,
+    observation_missing: bool,
+    active_threads: Option<usize>,
     pub cache_budget: Option<String>,
     position: usize,
     selector: Option<u64>,
@@ -57,6 +77,14 @@ impl Stats {
     pub fn peak(&mut self, name: &'static str, amount: usize) {
         let value = self.values.entry(name).or_default();
         *value = (*value).max(amount);
+    }
+
+    pub fn cuda_event(&mut self, launch: Instant, synchronized: Instant, duration: u64) {
+        self.add("cuda_event_ns", duration as usize);
+        if let Some(epoch) = self.kernel_epoch {
+            self.launches.push([launch.duration_since(epoch).as_nanos() as u64,
+                                synchronized.duration_since(epoch).as_nanos() as u64, duration]);
+        }
     }
 
     pub fn time(&mut self, name: &'static str, start: Instant) {
@@ -77,7 +105,7 @@ impl Stats {
         }
     }
 
-    fn receipt(&self, options: &Options, error: Option<&str>) -> String {
+    fn receipt(&mut self, options: &Options, error: Option<&str>) -> Outcome<String> {
         let device_targets = if self.get("device_rows") > 0 { TARGETS } else { &[] };
         let actual = match (error, options.mode.as_str()) {
             (Some(_), _) => "failed",
@@ -109,24 +137,45 @@ impl Stats {
         }
         fields.push_str(&format!(",\"resource_budget\":{},\"cache_resource_budget\":{}",
             self.budget.as_deref().unwrap_or("null"), self.cache_budget.as_deref().unwrap_or("null")));
-        fields.push_str(&format!(",\"address_space_limit_bytes\":{}", optional_number(self.address_space_limit)));
+        fields.push_str(&format!(",\"native_contract_sha256\":\"{}\"", crate::NATIVE_CONTRACT));
+        let limit = if cfg!(windows) { "job_commit_limit_bytes" } else { "address_space_limit_bytes" };
+        let observations = platform::resources(false);
+        #[cfg(windows)]
+        if error.is_none() { observations.check_working_set(self, options)?; }
+        let state = if self.observation_missing || observations.hidden_job || observations.parallelism.is_none() || observations.rss.is_none() { "observation_missing" } else if self.adjustments.is_empty() {
+            "unchanged"
+        } else { "adjusted" };
+        fields.push_str(&format!(
+            r#","{limit}":{},"compute_rows":{:?},"pipeline_requested":{},"initial_config":{},"adjustment_status":"{state}","adjustments":[{}]"#,
+            optional_number(self.hard_limit), self.compute_rows, options.pipeline,
+            self.initial.as_deref().unwrap_or("null"), self.adjustments.join(",")
+        ));
         fields.push_str(&format!(",\"period_group_members_per_row\":{}",
                                  optional_number(PERIOD_GROUP_MEMBERS.map(|count| count as u64))));
-        let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
-        for (name, field, factor) in [("Threads", "threads", 1_u64), ("VmHWM", "peak_rss_bytes", 1024),
-            ("VmPeak", "peak_address_space_bytes", 1024)] {
-            let value = status_value(&status, name).and_then(|value| value.split_whitespace().next())
-                .and_then(|value| value.parse::<u64>().ok()).map(|value| value * factor);
-            fields.push_str(&format!(",\"{field}\":{}", optional_number(value)));
+        if options.mode == "require-device" {
+            fields.push_str(&format!(
+                r#","layout":{},"active_kernel_sha256":"{}","device_ordinal":{},"device_limit_bytes":{},"group_cut":{}"#,
+                options.layout.as_deref().map_or("null".to_owned(), quoted), options.image().id,
+                options.ordinal.unwrap_or(0), optional_number(options.device_bytes.map(|n| n as u64)), options.group_cut()));
+            let adjusted = self.get("adjusted_launches");
+            fields.push_str(&format!(
+                r#","adjusted_launches":{adjusted},"adjusted_threads_per_block":{}"#,
+                optional_number((adjusted > 0).then(|| self.get("tile_threads") as u64))));
+            for name in ["device_sampled_peak_used_bytes", "device_total_bytes", "device_multiprocessors"] {
+                fields.push_str(&format!(",\"{name}\":{}", optional_number(self.values.get(name).map(|v| *v as u64))));
+            }
         }
+        fields.push_str(&format!(r#","encode_rows":{:?},"prepare_rows":{}"#, self.encoded_rows, self.prepared_rows));
+        fields.push_str(&format!(r#","initial_budget":{}"#, self.initial_budget.as_deref().unwrap_or("null")));
+        observations.record(&mut fields, self.active_threads, options.sample_threads());
         fields.push_str(&format!(
-            ",\"cpu_affinity\":{},\"device\":{},\"position\":{},\"selector\":{},\"error\":{}}}\n",
-            status_value(&status, "Cpus_allowed_list").map_or("null".to_owned(), quoted),
+            ",\"device\":{},\"position\":{},\"selector\":{},\"error\":{}}}",
             self.device.as_deref().map_or("null".to_owned(), quoted),
             self.position, optional_number(self.selector),
             error.map_or("null".to_owned(), quoted),
         ));
-        fields
+        fields.push('\n');
+        Ok(fields)
     }
 }
 
@@ -147,11 +196,6 @@ fn quoted(value: &str) -> String {
     result
 }
 
-fn status_value<'a>(status: &'a str, name: &str) -> Option<&'a str> {
-    status.lines().filter_map(|line| line.split_once(':'))
-        .find_map(|(key, value)| (key == name).then(|| value.trim()))
-}
-
 fn optional_number(value: Option<u64>) -> String {
     value.map_or("null".to_owned(), |number| number.to_string())
 }
@@ -165,6 +209,14 @@ struct Options {
     requests: Vec<PathBuf>,
     memory: Option<u64>,
     cache_entries: Option<usize>,
+    workers: Option<usize>,
+    block: Option<usize>,
+    in_flight: Option<usize>,
+    cancel: Option<PathBuf>,
+    pipeline: bool,
+    layout: Option<String>,
+    device_bytes: Option<usize>,
+    ordinal: Option<i32>,
 }
 
 impl Options {
@@ -178,6 +230,9 @@ impl Options {
         let temp_bytes = string(args.next())?.parse()?;
         let mut memory = None;
         let mut cache_entries = None;
+        let (mut workers, mut block, mut in_flight, mut cancel) = (None, None, None, None);
+        let mut pipeline = false;
+        let (mut layout, mut ordinal, mut device_bytes) = (None, None, None);
         let mut requests = Vec::new();
         while let Some(argument) = args.next() {
             match argument.to_str() {
@@ -185,29 +240,66 @@ impl Options {
                 Some("--cache-entries") if cache_entries.is_none() => {
                     cache_entries = Some(string(args.next())?.parse()?);
                 }
+                Some("--workers") if workers.is_none() => workers = Some(string(args.next())?.parse()?),
+                Some("--block-rows") if block.is_none() => block = Some(string(args.next())?.parse()?),
+                Some("--in-flight") if in_flight.is_none() => in_flight = Some(string(args.next())?.parse()?),
+                Some("--cancel-file") if cancel.is_none() => cancel = Some(args.next().ok_or(usage)?.into()),
+                Some("--layout") if layout.is_none() => layout = Some(string(args.next())?),
+                Some("--device-bytes") if device_bytes.is_none() => device_bytes = Some(string(args.next())?.parse()?),
+                Some("--device-ordinal") if ordinal.is_none() => ordinal = Some(string(args.next())?.parse()?),
+                Some("--pipeline") if !pipeline => pipeline = true,
                 Some(arg) if arg.starts_with("--") => return Err(usage.into()),
                 _ => requests.push(PathBuf::from(argument)),
             }
         }
         if !matches!(mode.as_str(), "cpu" | "auto" | "require-device")
-            || !matches!(variant.as_str(), "full" | "reuse" | "bounded" | "reuse-bounded" | "segment-full" | "segmented")
+            || !matches!(variant.as_str(), "full" | "reuse" | "bounded" | "reuse-bounded" | "segment-full" | "segmented" | "reuse-segmented")
+            || [workers, block, in_flight].contains(&Some(0))
             || repeats == 0 || temp_bytes == 0 || requests.is_empty()
         {
             return Err(usage.into());
         }
-        Ok(Self { mode, variant, root, repeats, temp_bytes, requests, memory, cache_entries })
+        Ok(Self { mode, variant, root, repeats, temp_bytes, requests, memory, cache_entries,
+                  workers, block, in_flight, cancel, pipeline, layout, ordinal, device_bytes })
+    }
+
+    fn trace_schedule(&self) -> bool {
+        self.layout.is_some() || self.workers.is_some() || self.pipeline || self.in_flight.is_some() || self.block.is_some()
+    }
+
+    fn sample_threads(&self) -> bool {
+        !cfg!(windows) || self.mode == "require-device" || self.trace_schedule()
+    }
+
+    fn check_cancel(&self) -> Outcome<()> {
+        if let Some(path) = &self.cancel {
+            if path.try_exists()? { return Err("selector run cancelled".into()); }
+        }
+        Ok(())
     }
 
     fn segment_cut(&self) -> Option<bool> {
         match self.variant.as_str() {
             "segment-full" => Some(false),
-            "segmented" => Some(true),
+            "segmented" | "reuse-segmented" => Some(true),
             _ => None,
         }
     }
 
+    fn image(&self) -> Image { Image::new(self.segment_cut().is_some(), self.layout.is_some()) }
+
+    fn group_cut(&self) -> bool {
+        self.segment_cut().is_none() &&
+            matches!(self.layout.as_deref(), Some("bounded" | "sorted-bounded" | "combined"))
+    }
+
     fn validate_variant(&self) -> Outcome<()> {
         let device = self.mode == "require-device";
+        if !device && (self.layout.is_some() || self.ordinal.is_some() || self.device_bytes.is_some())
+            || self.layout.as_deref().is_some_and(|name| !crate::LAYOUTS.contains(&name))
+            || self.ordinal.is_some_and(|index| index < 0) {
+            return Err("CUDA layout or device option not available for this mode or plan".into());
+        }
         if device && TARGETS.is_empty() {
             return Err("selector requires CUDA: no_device_targets".into());
         }
@@ -260,10 +352,12 @@ fn preflight(requests: &Path, spool: &mut File, stats: &mut Stats, budget: usize
     Ok(count)
 }
 
+#[derive(Default)]
 struct Session {
     device: Option<Device>,
     generation: u64,
     packed: Vec<f64>,
+    hard_limit: Option<u64>,
 }
 
 fn locate(stats: &mut Stats, first: usize, i: usize, selector: u64) {
@@ -325,84 +419,40 @@ fn finite<const N: usize>(row: &[f64; N]) -> Outcome<()> {
 }
 
 impl Session {
-    fn rows(
-        &mut self, optimization: &Optimization, selectors: &[u64], first: usize, capacity: usize,
-        rows: &mut Vec<Row>, stats: &mut Stats, cut: Option<bool>,
-    ) -> Outcome<()> {
-        rows.clear();
-        let Some(device) = &mut self.device else {
-            let (mut periods, mut slots) = (0, 0);
-            for (i, &selector) in selectors.iter().enumerate() {
-                locate(stats, first, i, selector);
-                let row = if let Some(enabled) = cut {
-                    let (row, omitted, skipped) = calculate_segmented(selector, enabled);
-                    periods += omitted;
-                    slots += skipped;
-                    row
-                } else {
-                    optimization.cpu(selector)
-                };
-                finite(&row)?;
-                rows.push(row);
-            }
-            if cut.is_some() {
-                stats.segment_work(rows.len(), periods, slots, false);
-            }
-            return Ok(());
-        };
-        let diagnose = |selector| {
-            if cut.is_some() { calculate_segmented(selector, false).0 } else { calculate_cpu(selector) }
-        };
-        stats.device = Some(device.identity().to_owned());
-        let tick = Instant::now();
-        let inputs = &mut self.packed;
-        inputs.clear();
-        inputs.extend_from_slice(if cut.is_some() { SEGMENT_CONSTANTS } else { CONSTANTS });
-        inputs.push(selectors.len() as f64);
-        if let Some(enabled) = cut {
-            inputs.push(if enabled { 1.0 } else { 0.0 });
+    fn rows(optimization: &Optimization, selectors: &[u64], first: usize,
+            rows: &mut Vec<Row>, stats: &mut Stats, cut: Option<bool>) -> Outcome<()> {
+        let (mut periods, mut slots) = (0, 0);
+        for (i, &selector) in selectors.iter().enumerate() {
+            locate(stats, first, i, selector);
+            let row = if let Some(enabled) = cut {
+                let (row, omitted, skipped) = calculate_segmented(selector, enabled, Some(optimization));
+                periods += omitted;
+                slots += skipped;
+                row
+            } else { optimization.cpu(selector) };
+            finite(&row)?;
+            rows.push(row);
         }
-        let prefix = inputs.len();
-        let routed = catch_unwind(AssertUnwindSafe(|| {
-            for (i, &selector) in selectors.iter().enumerate() {
-                locate(stats, first, i, selector);
-                let (row, values) = optimization.route(selector);
-                if values.iter().any(|value| !value.is_finite()) {
-                    return Err("non-finite CUDA route input");
-                }
-                rows.push(row);
-                inputs.extend(values);
-            }
-            Ok(())
-        }));
-        if !matches!(routed, Ok(Ok(()))) {
-            // Replay the prefix in CPU order to retain the first active formula error.
-            for (i, &selector) in selectors.iter().enumerate().take(rows.len() + 1) {
-                locate(stats, first, i, selector);
-                finite(&diagnose(selector))?;
-            }
-            match routed {
-                Ok(result) => result?,
-                Err(error) => std::panic::resume_unwind(error),
-            }
-        }
-        inputs.resize(prefix + capacity * INPUT_WIDTH, 0.0);
-        stats.time("pack_ns", tick);
-        locate(stats, first, 0, selectors[0]);
-        self.generation = self.generation.checked_add(1).ok_or("CUDA generation overflow")?;
-        let result = device.execute(
-            inputs, capacity, selectors.len(), self.generation, stats,
-        )?;
-        let tick = Instant::now();
-        collect(rows, selectors, TARGETS, first, capacity, self.generation, result, stats, cut,
-                |selector| { let _ = diagnose(selector); })?;
-        stats.time("writeback_ns", tick);
-        stats.add("device_rows", selectors.len());
-        stats.add("writeback_rows", selectors.len());
-        stats.add("writeback_cells", selectors.len() * TARGETS.len());
-        stats.add("padded_rows", capacity - selectors.len());
+        if cut.is_some() { stats.segment_work(rows.len(), periods, slots, false); }
         Ok(())
     }
+}
+
+#[cfg(windows)]
+fn refresh_publication_limit(stats: &mut Stats, options: &Options) -> Outcome<bool> {
+    if options.memory.is_none() { return Ok(false); }
+    let Some(previous) = stats.hard_limit else {
+        stats.observation_missing = true;
+        return Err("missing windows_job_hard_limit at publication".into());
+    };
+    // Reuse the window's Job and working set checks, without admitting another window.
+    let sample = platform::snapshot(stats, options)?;
+    let decision = resource_budget::decide(&sample, options.memory, 0, 0, 0);
+    if decision.reason != "admitted" {
+        stats.observation_missing = decision.reason == "measurement_unavailable";
+        return Err(format!("selector memory budget rejected at publication: {}", decision.json).into());
+    }
+    Ok(stats.hard_limit != Some(previous))
 }
 
 fn run_attempt(
@@ -410,29 +460,31 @@ fn run_attempt(
 ) -> Outcome<()> {
     let started = Instant::now();
     options.validate_variant()?;
+    options.check_cancel()?;
     let requires_device = options.mode == "require-device";
-    let cut = options.segment_cut();
-    let device_workspace = if cut.is_some() {
-        SEGMENT_WORKSPACE_BYTES + 8 * (SEGMENT_CONSTANTS.len() + 2)
-    } else {
-        WORKSPACE_BYTES
-    };
-    let workspace = 64 * 1024 + if requires_device { device_workspace } else { 0 };
-    // Include simultaneous request, row, formatting and upload/download host buffers.
-    let row_bytes = 8 + 2 * std::mem::size_of::<Row>() + 64 * std::mem::size_of::<Row>() / 8
-        + if requires_device { 16 * (INPUT_WIDTH + TARGETS.len() + 1 + if cut.is_some() { 2 } else { 0 }) }
-          else { 0 };
-    let snapshot = resource_budget::snapshot();
+    let image = options.image();
+    let workspace = 64 * 1024 + if requires_device { image.fixed() * 2 } else { 0 };
+    let row_bytes = pipeline::row_bytes(requires_device, image);
+    stats.hard_limit = session.hard_limit;
+    let snapshot = platform::snapshot(stats, options)?;
     let cache_required = Optimization::required_cache_bytes(&options.variant, options.cache_entries);
     let fixed = workspace.saturating_add(cache_required);
     let budget = resource_budget::decide(&snapshot, options.memory, 0, fixed.saturating_add(row_bytes) as u64, 0);
     stats.budget = Some(budget.json);
     if budget.reason != "admitted" {
+        stats.observation_missing = budget.reason == "measurement_unavailable";
         return Err(format!("selector memory budget rejected native working set: {}", budget.reason).into());
     }
     if let Some(memory) = options.memory {
-        stats.address_space_limit = Some(resource_budget::enforce_address_space(memory)
-            .map_err(|error| format!("could not enforce selector memory budget: {error}"))?);
+        if session.hard_limit.is_none() {
+            #[cfg(windows)]
+            platform::check_working_set(stats, options)?;
+            session.hard_limit = Some(platform::enforce(memory, &snapshot)
+                .map_err(|error| format!("could not enforce selector memory budget: {error}"))?);
+            stats.hard_limit = session.hard_limit;
+            #[cfg(windows)]
+            platform::check_working_set(stats, options)?;
+        }
     }
     let capacity_limit = ((budget.additional_bytes - fixed as u64) / row_bytes as u64).min(TILE as u64) as usize;
     let staging = attempt.join("unverified");
@@ -446,53 +498,24 @@ fn run_attempt(
     } else {
         count.min(capacity_limit)
     };
-    stats.add("capacity", capacity);
-    let pending = (workspace + capacity * row_bytes) as u64;
-    let optimized = Optimization::new(&options.variant, &snapshot, options.cache_entries, options.memory, pending)?;
+
     let mut output = BufWriter::new(File::create(staging.join("rows.jsonl"))?);
     if requires_device && session.device.is_none() {
         let tick = Instant::now();
-        let device = Device::open(cut.is_some());
+        let device = Device::open(image, options.ordinal.unwrap_or(0));
         stats.time("initialization_ns", tick);
         session.device = Some(device?);
     }
-    let full_periods = PERIOD_GROUP_MEMBERS.filter(|_| cut.is_none() && !options.variant.ends_with("bounded"));
+    let capacity = if let Some(device) = &mut session.device {
+        stats.device = Some(device.identity().to_owned());
+        let serial_full = options.variant == "full" && !options.trace_schedule() && count >= TILE;
+        device.configure(capacity, options.device_bytes, serial_full, stats)?
+    } else { capacity };
+    stats.add("capacity", capacity);
     let mut input = BufReader::new(spool);
-    let mut selectors = Vec::with_capacity(capacity);
-    let mut rows = Vec::with_capacity(capacity);
-    let mut encoded = Vec::new();
-    for start in (0..count).step_by(capacity) {
-        selectors.clear();
-        let size = capacity.min(count - start);
-        for _ in 0..size {
-            let mut raw = [0; 8];
-            input.read_exact(&mut raw)?;
-            selectors.push(u64::from_le_bytes(raw));
-        }
-        let tick = Instant::now();
-        session.rows(&optimized, &selectors, start + 1, capacity, &mut rows, stats, cut)?;
-        stats.time("calculation_ns", tick);
-        if let Some(periods) = full_periods {
-            stats.add("processed_group_periods", rows.len() * periods);
-        }
-        stats.add("shards", 1);
-        let tick = Instant::now();
-        encoded.clear();
-        for row in &rows {
-            writeln!(encoded, "{row:?}")?;
-        }
-        stats.time("encode_ns", tick);
-        let used = stats.get("input_spool_bytes") + stats.get("output_bytes");
-        if encoded.len() > options.temp_bytes - used {
-            return Err("ordered result exceeds the temporary byte budget".into());
-        }
-        let tick = Instant::now();
-        output.write_all(&encoded)?;
-        stats.time("stage_write_ns", tick);
-        stats.add("output_bytes", encoded.len());
-        stats.peak("temp_peak_bytes", used + encoded.len());
-        stats.add("written_rows", rows.len());
-    }
+    pipeline::process(session, options, &staging, stats, &mut input, &mut output, started,
+                      count, capacity, workspace, row_bytes)?;
+    options.check_cancel()?;
     if stats.get("written_rows") != count || (options.mode == "require-device" &&
         (stats.get("device_rows") != count || stats.get("synchronized_round_trips") != stats.get("shards")))
     {
@@ -501,33 +524,55 @@ fn run_attempt(
     let tick = Instant::now();
     output.flush()?;
     output.get_ref().sync_all()?;
+    if output.get_ref().metadata()?.len() != stats.get("output_bytes") as u64 ||
+       input.get_ref().metadata()?.len() != stats.get("input_spool_bytes") as u64 {
+        return Err("incomplete ordered selector files".into());
+    }
     drop(output);
     input.get_ref().sync_all()?;
     drop(input);
     stats.time("stage_sync_ns", tick);
-    optimized.record(stats);
     stats.position = 0;
     stats.selector = None;
     stats.time("api_ns", started);
-    let receipt = stats.receipt(options, None);
-    // Reserve ten extra decimal digits for the updated peak in the receipt.
-    let staged = stats.get("input_spool_bytes") + stats.get("output_bytes");
-    let receipt_upper = receipt.len() + 10;
-    if receipt_upper > options.temp_bytes - staged {
-        return Err("attempt receipt exceeds the temporary byte budget".into());
+    #[cfg(windows)]
+    refresh_publication_limit(stats, options)?;
+    let write_receipt = |stats: &mut Stats| -> Outcome<()> {
+        let receipt = stats.receipt(options, None)?;
+        // Leave room for the updated peak and OS counters sampled again at publication.
+        let staged = stats.get("input_spool_bytes") + stats.get("output_bytes") + stats.get("timeline_bytes");
+        let receipt_upper = receipt.len() + 128;
+        if receipt_upper > options.temp_bytes - staged {
+            return Err("attempt receipt exceeds the temporary byte budget".into());
+        }
+        stats.peak("temp_peak_bytes", staged + receipt_upper);
+        let mut file = File::create(staging.join("stats.json"))?;
+        let receipt = stats.receipt(options, None)?;
+        if receipt.len() > receipt_upper { return Err("attempt receipt changed size".into()); }
+        file.write_all(receipt.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        options.check_cancel()
+    };
+    write_receipt(stats)?;
+    #[cfg(windows)]
+    if refresh_publication_limit(stats, options)? {
+        // The caller changed a still-valid Job while the receipt was on disk.
+        // Replace it once. An unstable limit must not publish stale evidence.
+        write_receipt(stats)?;
+        if refresh_publication_limit(stats, options)? {
+            return Err("Windows Job limit changed again during receipt publication".into());
+        }
     }
-    stats.peak("temp_peak_bytes", staged + receipt_upper);
-    let mut file = File::create(staging.join("stats.json"))?;
-    file.write_all(stats.receipt(options, None).as_bytes())?;
-    file.sync_all()?;
-    drop(file);
+    #[cfg(windows)]
+    platform::check_working_set(stats, options)?;
     fs::rename(staging, attempt.join("complete"))?;
     Ok(())
 }
 
 fn experiment(options: Options) -> Outcome<()> {
     fs::create_dir(&options.root)?;
-    let mut session = Session { device: None, generation: 0, packed: Vec::new() };
+    let mut session = Session::default();
     for (index, request) in options.requests.iter().cycle()
         .take(options.repeats.checked_mul(options.requests.len()).ok_or("too many attempts")?)
         .enumerate()
@@ -544,8 +589,9 @@ fn experiment(options: Options) -> Outcome<()> {
             Err(error) => error.downcast_ref::<String>().map(String::as_str)
                 .or_else(|| error.downcast_ref::<&str>().copied()).unwrap_or("numeric selector panicked").to_owned(),
         };
+        let _ = fs::remove_file(attempt.join("unverified/stats.json"));
         stats.values.insert("api_ns", started.elapsed().as_nanos() as usize);
-        fs::write(attempt.join("failure.json"), stats.receipt(&options, Some(&error)))?;
+        fs::write(attempt.join("failure.json"), stats.receipt(&options, Some(&error))?)?;
         return Err(error.into());
     }
     Ok(())

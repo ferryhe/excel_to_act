@@ -33,13 +33,17 @@ for variant in full segment-full segmented; do
 done
 ```
 
-On Linux with the CUDA driver and NVRTC, substitute `require-device` and use
+On Linux or Windows with the CUDA driver and NVRTC, substitute `require-device` and use
 fresh run directories. Both native modes use the same nonempty spans and the
 same ordered request file. To replay an unknown scope, repeat the commands with
 a new root created using `python -m tools.research.issue177.fixtures ROOT --unknown`.
 The observed skipped formula instruction count is zero in that replay. To
 replay the injected-error matrix, run `python -m pytest -q tests/test_selector_segments.py`.
 Set `EXCEL_TO_ACT_TEST_NATIVE_CUDA=1` to include the native CUDA cases.
+
+The [#178 native replay](../issue165/README.md#178-组合回放) also combines the
+same segments with verified reuse, device layouts and ordered output. Generate
+with the same evidence and select `reuse-segmented` when listed in the plan.
 
 ## Execution contract
 
