@@ -120,6 +120,169 @@ def selector_period_bounds(plan, constraints):
 
 
 
+SEGMENT_SCHEMA = "step5.selector_period_segments.v1"
+
+
+def _segment_integer_operand(node):
+    if _selector_endpoint(node):
+        return True
+    if node[0] == "*":
+        left, right = node[1:]
+        return any(scale[0] == "literal" and _integer(scale[1]) and scale[1] > 0
+                   and _selector_endpoint(base) for base, scale in ((left, right), (right, left)))
+    return False
+
+
+def _segment_guard(node, steps):
+    if node[0] != "IF" or node[1][0] != "compare":
+        return None
+    _, (_, comparison, left, right), yes, no = node
+    if not _positive_zero(no):
+        if not _positive_zero(yes):
+            return None
+        comparison = _INVERT[comparison]
+    for period, endpoint, op in ((left, right, comparison), (right, left, _REVERSE[comparison])):
+        if op not in {"<", "<=", "=="} or not _segment_integer_operand(endpoint):
+            continue
+        while period[0] == "slot":
+            period = steps[period[1]][1]
+        if period[0] == "literal" and _integer(period[1]):
+            return int(period[1]), op, ("literal", 0.0), endpoint
+        if period[0] in {"+", "-"} and period[2][0] == "literal" and _integer(period[2][1]):
+            if _selector_endpoint(period[1]):
+                return int(period[2][1]) * (1 if period[0] == "+" else -1), op, period[1], endpoint
+    return None
+
+
+def _segment_fill(node, zero_slots, before, finite_slots):
+    op, *args = node
+    if op == "literal":
+        return args[0] == 0
+    if op == "slot":
+        return args[0] in zero_slots
+    if op == "negate":
+        return _segment_fill(args[0], zero_slots, before, finite_slots)
+    if op in {"+", "-"}:
+        return all(_segment_fill(child, zero_slots, before, finite_slots) for child in args)
+    if op == "*":
+        for zero, factor in (args, args[::-1]):
+            if not _segment_fill(zero, zero_slots, before, finite_slots):
+                continue
+            if factor[0] == "literal" and isfinite(factor[1]):
+                return True
+            if factor[0] == "slot" and (factor[1] < before or factor[1] in zero_slots):
+                if factor[1] < before:
+                    finite_slots.add(factor[1])
+                return True
+    return False
+
+
+def _segment_domain_operands(*roots):
+    """The original comparison and the integer bound agree on this binary64 domain."""
+    seen = set()
+
+    def visit(node):
+        if node[0] != "literal" and node not in seen:
+            seen.add(node)
+            yield node
+            for child in node[1:]:
+                if isinstance(child, tuple):
+                    yield from visit(child)
+
+    return tuple(expr for root in roots for expr in visit(root))
+
+
+def selector_period_segments(plan, constraints, host, device_inputs=None):
+    """Prove contiguous ordered writes with neutral values, keeping all other instructions."""
+    _, steps, outputs = plan
+    proof = {
+        "schema_version": SEGMENT_SCHEMA,
+        "binding": constraints["binding"] if constraints is not None else None,
+        "integer_limit": _INTEGER_LIMIT,
+        "cutoff": "inclusive_last_required_period",
+        "span": "zero_based_formula_slot_start_inclusive_end_exclusive",
+        "position": "original_request_ordinal_including_duplicates",
+        "error": "original_order_full_replay_on_failure",
+        "work_units": {"group_period": "one proved segment opportunity", "instruction": "one bound formula slot"},
+        "groups": [], "always_retained_formula_slots": len(steps), "target_ordinals": [],
+        "retention_reasons": ["no_verified_selector_coordinates"],
+    }
+    if constraints is None:
+        return proof
+    if constraints["schedule"]["ordered_members"] != [address.casefold() for address, _ in steps]:
+        raise ValueError("selector period segments require the verified schedule")
+
+    reads = defaultdict(list)
+    for consumer, node in enumerate([node for _, node in steps] + outputs):
+        for slot in set(_slots(node)):
+            reads[slot].append(consumer)
+
+    runs = defaultdict(list)
+    unavailable = host - set(device_inputs) if device_inputs is not None else set()
+    for slot, (address, node) in enumerate(steps):
+        if slot in host or constraints["groups"][address.casefold()]["members"] != [slot]:
+            continue
+        guard = _segment_guard(node, steps)
+        if guard is None:
+            continue
+        period, comparison, origin, endpoint = guard
+        precedents = set(_slots(origin)) | set(_slots(endpoint))
+        if any(dep >= slot for dep in precedents) or unavailable & precedents:
+            continue
+        cell = static_range(address, "")
+        if cell is None or not cell.single:
+            continue
+
+        fills = [("literal", 0.0)]
+        zero_slots, finite_slots = {slot}, set()
+        for end in range(slot + 1, len(steps)):
+            address_next, expr = steps[end]
+            if (end in host or constraints["groups"][address_next.casefold()]["members"] != [end]
+                    or not _segment_fill(expr, zero_slots, slot, finite_slots)):
+                break
+            zero_slots.add(end)
+            fills.append(expr)
+        if len(fills) < 2:
+            continue
+        end = slot + len(fills)
+        run = {"period": period, "span": [slot, end], "fill": fills, "finite_slots": sorted(finite_slots),
+               "retained_readers": sorted({reader for member in zero_slots for reader in reads[member]
+                                           if reader not in zero_slots})}
+        for axis, fixed, moving in (("row", cell.min_col, cell.min_row), ("column", cell.min_row, cell.min_col)):
+            runs[cell.sheet.casefold(), axis, fixed, period - moving, comparison, origin, endpoint].append(run)
+
+    covered = set()
+    for (_, axis, _, _, comparison, origin, endpoint), entries in runs.items():
+        if len({run["period"] for run in entries}) < 2:
+            continue
+        slots = {slot for run in entries for slot in range(*run["span"])}
+        if slots & covered:
+            continue
+        covered.update(slots)
+        proof["groups"].append({
+            "axis": axis, "comparison": comparison, "origin": origin, "endpoint": endpoint,
+            "start": min(run["period"] for run in entries), "end": max(run["period"] for run in entries),
+            "domain_operands": _segment_domain_operands(origin, endpoint),
+            "segments": entries,
+        })
+
+    observed, pending = set(), list(covered)
+    while pending:
+        slot = pending.pop()
+        if slot not in observed:
+            observed.add(slot)
+            pending.extend(reads[slot])
+    proof["target_ordinals"] = [slot - len(steps) for slot in sorted(observed) if slot >= len(steps)]
+    proof["always_retained_formula_slots"] -= len(covered)
+    proof["retention_reasons"] = ["remaining_schedule_and_outputs"] if covered else ["no_verified_ordered_zero_segment"]
+    return proof
+
+
+def selector_segment_starts(proof):
+    return {run["span"][0]: (number, group, run, i == 0)
+            for number, group in enumerate(proof["groups"]) for i, run in enumerate(group["segments"])}
+
+
 _FORMAL_COMPARISONS = {"<=", "<", "=", ">=", ">", "<>"}
 
 

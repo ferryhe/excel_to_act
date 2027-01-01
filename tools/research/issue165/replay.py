@@ -13,6 +13,7 @@ from time import perf_counter_ns
 
 from excel_to_act.steps.step4.execution_plan import constraint_digest
 from excel_to_act.steps.step4.ordered_output import _publication_locks, _staging_file, _sync
+from excel_to_act.steps.step4.period_bounds import SEGMENT_SCHEMA
 from excel_to_act.steps.step4.selector_evidence import _address, _proof_limit, _proof_phase
 from tools.research.issue153.fixtures import B_COLUMNS, B_INPUT, B_TARGETS
 from tools.research.issue153.protocol import Difference, _finite, compare_selector, file_sha, json_line, read_rows
@@ -42,6 +43,15 @@ def checked_plan(bundle):
     for name, digest in plan["files"].items():
         if file_sha(bundle / name) != digest:
             raise ValueError(f"generated selector file differs from plan: {name}")
+    if (segments := plan.get("period_segments")) is not None:
+        proof = read_json(bundle / "period-segments.json")
+        binding = (plan["execution_constraints"] or {}).get("binding")
+        if (segments["schema_version"] != SEGMENT_SCHEMA or proof["schema_version"] != SEGMENT_SCHEMA
+                or segments["sha256"] != plan["files"].get("period-segments.json")
+                or segments["kernel_sha256"] != plan["files"].get("kernel-segments.cu")
+                or proof["binding"] != binding or proof["ordered_sha256"] != plan["ordered_sha256"]
+                or proof["mapping_sha256"] != plan["mapping_sha256"]):
+            raise ValueError("selector period segments do not match the verified plan or version")
     return plan
 
 
@@ -76,6 +86,9 @@ def _check_execution(stats, plan):
         raise Difference(0, "execution", "one successful native process without fallback", stats)
     if stats["rows"] < 1 or stats["written_rows"] != stats["rows"]:
         raise Difference(0, "written rows", stats["rows"], stats["written_rows"])
+    segments = stats["variant"] in ("segment-full", "segmented")
+    if segments:
+        _check_segment_work(stats, plan)
     if stats["actual"] == "cpu" and stats["requested"] in ("cpu", "auto"):
         for key in ("device_rows", "kernel_count", "synchronized_round_trips", "device_to_host_calls"):
             if stats[key] != 0:
@@ -98,11 +111,35 @@ def _check_execution(stats, plan):
                 raise Difference(0, key, launches, stats[key])
         if stats["writeback_cells"] != stats["rows"] * len(planned):
             raise Difference(0, "device target cells", stats["rows"] * len(planned), stats["writeback_cells"])
-        returned = launches * capacity * (len(planned) + 1) * 8
+        returned = launches * capacity * (len(planned) + 1 + 2 * segments) * 8
         if stats["device_to_host_bytes"] != returned:
             raise Difference(0, "device-to-host bytes", returned, stats["device_to_host_bytes"])
     else:
         raise Difference(0, "requested/actual mode", stats["requested"], stats["actual"])
+
+
+def _check_segment_work(stats, plan):
+    proof = plan.get("period_segments")
+    if proof is None or stats["segment_sha256"] != proof["sha256"]:
+        raise Difference(0, "period segment binding", (proof or {}).get("sha256"), stats["segment_sha256"])
+    if stats["variant"] not in plan["variants"][stats["requested"]]:
+        raise Difference(0, "period segment variant", plan["variants"][stats["requested"]], stats["variant"])
+    device = stats["requested"] == "require-device"
+    if device and stats["segment_kernel_sha256"] != proof["kernel_sha256"]:
+        raise Difference(0, "period segment kernel", proof["kernel_sha256"], stats["segment_kernel_sha256"])
+    cut = stats["variant"] == "segmented"
+    rows = stats["rows"]
+    periods = stats["omitted_segment_periods"]
+    instructions = stats["skipped_formula_instructions"]
+    total_periods = rows * proof["group_periods_per_row"]
+    total_instructions = rows * (plan["device_steps"] + plan["host_steps"])
+    if (stats["segment_cut"] is not cut or type(periods) is not int or type(instructions) is not int
+            or not 0 <= periods <= total_periods or not 2 * periods <= instructions <= rows * proof["skippable_slots_per_row"]
+            or (not periods and instructions) or (not cut and periods)
+            or stats["processed_segment_periods"] + periods != total_periods
+            or stats["retained_formula_instructions"] + instructions != total_instructions
+            or stats["device_dispatched_formula_instructions"] != (rows * plan["device_steps"] - instructions if device else 0)):
+        raise Difference(0, "period segment work", "matching ordered spans and work counters", stats)
 
 
 _B_SELECTOR = _address(B_INPUT)
@@ -372,6 +409,7 @@ def main():
     build.add_argument("--upper", type=int, required=True)
     build.add_argument("--evidence", type=Path)
     build.add_argument("--memory-bytes", type=int)
+    build.add_argument("--period-segments", action="store_true")
     compile_step = sub.add_parser("compile")
     compile_step.add_argument("bundle", type=Path)
     compile_step.add_argument("binary", type=Path)
@@ -404,7 +442,7 @@ def main():
     if args.action == "build":
         evidence = _read_build_evidence(args.evidence, args.memory_bytes) if args.evidence else None
         plan = generate(args.source, args.bundle, args.selector, args.target, args.lower, args.upper,
-                        evidence=evidence, memory_bytes=args.memory_bytes)
+                        evidence=evidence, memory_bytes=args.memory_bytes, period_segments=args.period_segments)
         print(json.dumps(plan["variants"]))
     elif args.action == "compile":
         print(json.dumps(compile_bundle(args.bundle, args.binary, args.rustc)))

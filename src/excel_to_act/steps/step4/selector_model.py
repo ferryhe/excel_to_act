@@ -359,7 +359,7 @@ def _bind(source, selector, targets, lower, upper, *, evidence_facts=None):
     return dict(tables.values()), steps, outputs
 
 
-def _expression(node, tables, rust=False, physical_indexes=None):
+def _expression(node, tables, rust=False, physical_indexes=None, *, index_address=None):
     op, *args = node
     if op == "literal":
         return repr(args[0])
@@ -369,15 +369,20 @@ def _expression(node, tables, rust=False, physical_indexes=None):
         return f"v[{args[0]}]"
 
     def render(child):
-        return _expression(child, tables, rust, physical_indexes)
+        return _expression(child, tables, rust, physical_indexes, index_address=index_address)
 
     if op == "INDEX":
         name, row, *column = args
         data = tables[name]
         authorization = physical_indexes.get(name) if physical_indexes is not None else None
         height, width = authorization["shape"] if authorization else (len(data), len(data[0]))
-        col = f"idx({render(column[0])}, {width})" if column else "0"
-        row = f"idx({render(row)}, {height})"
+        def index(value, size, axis):
+            if index_address is not None:
+                return f"idx_at({render(value)}, {size}, {_string(index_address)}, {_string(axis)})"
+            return f"idx({render(value)}, {size})"
+
+        col = index(column[0], width, "column") if column else "0"
+        row = index(row, height, "row")
         if physical_indexes is not None:
             table = f"&{name}" if rust else name
             if authorization is None or authorization["mode"] != "checked_immutable_cell":

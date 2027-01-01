@@ -2,8 +2,10 @@
 
 use crate::selector_cuda::Device;
 use crate::{
-    calculate_cpu, resource_budget, Optimization, Row, CONSTANTS, CPU_VARIANTS, CUDA_VARIANTS, INPUT_WIDTH, KERNEL_ID,
-    LOWER, MAPPING_ID, PERIOD_GROUP_MEMBERS, PLAN_ID, SOURCE_ID, TARGETS, TILE, UPPER, WORKSPACE_BYTES,
+    calculate_cpu, calculate_segmented, resource_budget, Optimization, Row, CONSTANTS, CPU_VARIANTS, CUDA_VARIANTS,
+    DEVICE_STEPS, FORMULA_STEPS, INPUT_WIDTH, KERNEL_ID, LOWER, MAPPING_ID, PERIOD_GROUP_MEMBERS, PLAN_ID,
+    SEGMENT_CONSTANTS, SEGMENT_ID, SEGMENT_KERNEL_ID, SEGMENT_PERIODS, SEGMENT_SLOTS, SEGMENT_WORKSPACE_BYTES,
+    SOURCE_ID, TARGETS, TILE, UPPER, WORKSPACE_BYTES,
 };
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -29,6 +31,10 @@ const COUNTS: &[&str] = &[
     "rows", "written_rows", "output_bytes", "input_spool_bytes", "temp_peak_bytes",
     "index_reads", "cache_entries", "cache_capacity", "cache_allocation_upper_bytes",
     "formula_preparations", "cache_hits", "processed_group_periods", "omitted_group_periods",
+];
+const SEGMENT_COUNTS: &[&str] = &[
+    "processed_segment_periods", "omitted_segment_periods", "skipped_formula_instructions",
+    "retained_formula_instructions", "device_dispatched_formula_instructions",
 ];
 
 #[derive(Default)]
@@ -61,6 +67,16 @@ impl Stats {
         self.values.get(name).copied().unwrap_or(0)
     }
 
+    fn segment_work(&mut self, rows: usize, periods: usize, slots: usize, device: bool) {
+        self.add("processed_segment_periods", rows * SEGMENT_PERIODS - periods);
+        self.add("omitted_segment_periods", periods);
+        self.add("skipped_formula_instructions", slots);
+        self.add("retained_formula_instructions", rows * FORMULA_STEPS - slots);
+        if device {
+            self.add("device_dispatched_formula_instructions", rows * DEVICE_STEPS - slots);
+        }
+    }
+
     fn receipt(&self, options: &Options, error: Option<&str>) -> String {
         let device_targets = if self.get("device_rows") > 0 { TARGETS } else { &[] };
         let actual = match (error, options.mode.as_str()) {
@@ -81,6 +97,15 @@ impl Stats {
         );
         for field in PHASES.iter().chain(COUNTS) {
             fields.push_str(&format!(",\"{field}\":{}", self.get(field)));
+        }
+        if let Some(cut) = options.segment_cut() {
+            fields.push_str(&format!(",\"segment_sha256\":\"{SEGMENT_ID}\",\"segment_cut\":{cut}"));
+            if options.mode == "require-device" {
+                fields.push_str(&format!(",\"segment_kernel_sha256\":\"{SEGMENT_KERNEL_ID}\""));
+            }
+            for field in SEGMENT_COUNTS {
+                fields.push_str(&format!(",\"{field}\":{}", self.get(field)));
+            }
         }
         fields.push_str(&format!(",\"resource_budget\":{},\"cache_resource_budget\":{}",
             self.budget.as_deref().unwrap_or("null"), self.cache_budget.as_deref().unwrap_or("null")));
@@ -144,7 +169,7 @@ struct Options {
 
 impl Options {
     fn parse(mut args: impl Iterator<Item = OsString>) -> Outcome<Self> {
-        let usage = "selector cpu|auto|require-device full|reuse|bounded|reuse-bounded RUN_DIR REPEATS TEMP_BYTES [--memory-bytes BYTES] [--cache-entries N] REQUESTS [REQUESTS...]";
+        let usage = "selector cpu|auto|require-device full|reuse|bounded|reuse-bounded|segment-full|segmented RUN_DIR REPEATS TEMP_BYTES [--memory-bytes BYTES] [--cache-entries N] REQUESTS [REQUESTS...]";
         let string = |value: Option<OsString>| value.and_then(|arg| arg.into_string().ok()).ok_or(usage);
         let mode = string(args.next())?;
         let variant = string(args.next())?;
@@ -165,12 +190,20 @@ impl Options {
             }
         }
         if !matches!(mode.as_str(), "cpu" | "auto" | "require-device")
-            || !matches!(variant.as_str(), "full" | "reuse" | "bounded" | "reuse-bounded")
+            || !matches!(variant.as_str(), "full" | "reuse" | "bounded" | "reuse-bounded" | "segment-full" | "segmented")
             || repeats == 0 || temp_bytes == 0 || requests.is_empty()
         {
             return Err(usage.into());
         }
         Ok(Self { mode, variant, root, repeats, temp_bytes, requests, memory, cache_entries })
+    }
+
+    fn segment_cut(&self) -> Option<bool> {
+        match self.variant.as_str() {
+            "segment-full" => Some(false),
+            "segmented" => Some(true),
+            _ => None,
+        }
     }
 
     fn validate_variant(&self) -> Outcome<()> {
@@ -179,7 +212,7 @@ impl Options {
             return Err("selector requires CUDA: no_device_targets".into());
         }
         let variants = if device { CUDA_VARIANTS } else { CPU_VARIANTS };
-        if !variants.contains(&self.variant.as_str()) {
+        if !variants.contains(&self.variant.as_str()) || self.mode == "auto" && self.segment_cut().is_some() {
             return Err("selector variant is not available for the requested execution mode".into());
         }
         Ok(())
@@ -240,19 +273,20 @@ fn locate(stats: &mut Stats, first: usize, i: usize, selector: u64) {
 
 fn collect<const N: usize>(
     rows: &mut [[f64; N]], selectors: &[u64], targets: &[usize], first: usize, capacity: usize,
-    generation: u64, result: (u64, &[f64]), stats: &mut Stats, diagnose: impl Fn(u64),
+    generation: u64, result: (u64, &[f64]), stats: &mut Stats, cut: Option<bool>, diagnose: impl Fn(u64),
 ) -> Outcome<()> {
     let (received, data) = result;
-    let width = targets.len() + 1;
+    let width = targets.len() + 1 + if cut.is_some() { 2 } else { 0 };
     if received != generation || data.len() != capacity * width || rows.len() != selectors.len()
         || rows.len() > capacity
     {
         return Err("incomplete or stale CUDA execution".into());
     }
+    let (mut periods, mut slots) = (0, 0);
     for (i, (row, &selector)) in rows.iter_mut().zip(selectors).enumerate() {
         locate(stats, first, i, selector);
         let lane = &data[i * width..(i + 1) * width];
-        let flag = lane[width - 1];
+        let flag = lane[targets.len()];
         if !flag.is_finite() {
             return Err("missing or stale CUDA lane status".into());
         }
@@ -264,6 +298,21 @@ fn collect<const N: usize>(
             row[target] = value;
         }
         finite(row)?;
+        if let Some(enabled) = cut {
+            let omitted = lane[targets.len() + 1];
+            let skipped = lane[targets.len() + 2];
+            if !(0.0..=SEGMENT_PERIODS as f64).contains(&omitted) || omitted.fract() != 0.0
+                || !(2.0 * omitted..=SEGMENT_SLOTS as f64).contains(&skipped) || skipped.fract() != 0.0
+                || (omitted == 0.0 && skipped != 0.0) || (!enabled && omitted != 0.0)
+            {
+                return Err("invalid CUDA segment work counters".into());
+            }
+            periods += omitted as usize;
+            slots += skipped as usize;
+        }
+    }
+    if cut.is_some() {
+        stats.segment_work(rows.len(), periods, slots, true);
     }
     Ok(())
 }
@@ -278,24 +327,42 @@ fn finite<const N: usize>(row: &[f64; N]) -> Outcome<()> {
 impl Session {
     fn rows(
         &mut self, optimization: &Optimization, selectors: &[u64], first: usize, capacity: usize,
-        rows: &mut Vec<Row>, stats: &mut Stats,
+        rows: &mut Vec<Row>, stats: &mut Stats, cut: Option<bool>,
     ) -> Outcome<()> {
         rows.clear();
         let Some(device) = &mut self.device else {
+            let (mut periods, mut slots) = (0, 0);
             for (i, &selector) in selectors.iter().enumerate() {
                 locate(stats, first, i, selector);
-                let row = optimization.cpu(selector);
+                let row = if let Some(enabled) = cut {
+                    let (row, omitted, skipped) = calculate_segmented(selector, enabled);
+                    periods += omitted;
+                    slots += skipped;
+                    row
+                } else {
+                    optimization.cpu(selector)
+                };
                 finite(&row)?;
                 rows.push(row);
             }
+            if cut.is_some() {
+                stats.segment_work(rows.len(), periods, slots, false);
+            }
             return Ok(());
+        };
+        let diagnose = |selector| {
+            if cut.is_some() { calculate_segmented(selector, false).0 } else { calculate_cpu(selector) }
         };
         stats.device = Some(device.identity().to_owned());
         let tick = Instant::now();
         let inputs = &mut self.packed;
         inputs.clear();
-        inputs.extend_from_slice(CONSTANTS);
+        inputs.extend_from_slice(if cut.is_some() { SEGMENT_CONSTANTS } else { CONSTANTS });
         inputs.push(selectors.len() as f64);
+        if let Some(enabled) = cut {
+            inputs.push(if enabled { 1.0 } else { 0.0 });
+        }
+        let prefix = inputs.len();
         let routed = catch_unwind(AssertUnwindSafe(|| {
             for (i, &selector) in selectors.iter().enumerate() {
                 locate(stats, first, i, selector);
@@ -312,14 +379,14 @@ impl Session {
             // Replay the prefix in CPU order to retain the first active formula error.
             for (i, &selector) in selectors.iter().enumerate().take(rows.len() + 1) {
                 locate(stats, first, i, selector);
-                finite(&calculate_cpu(selector))?;
+                finite(&diagnose(selector))?;
             }
             match routed {
                 Ok(result) => result?,
                 Err(error) => std::panic::resume_unwind(error),
             }
         }
-        inputs.resize(CONSTANTS.len() + 1 + capacity * INPUT_WIDTH, 0.0);
+        inputs.resize(prefix + capacity * INPUT_WIDTH, 0.0);
         stats.time("pack_ns", tick);
         locate(stats, first, 0, selectors[0]);
         self.generation = self.generation.checked_add(1).ok_or("CUDA generation overflow")?;
@@ -327,8 +394,8 @@ impl Session {
             inputs, capacity, selectors.len(), self.generation, stats,
         )?;
         let tick = Instant::now();
-        collect(rows, selectors, TARGETS, first, capacity, self.generation, result, stats,
-                |selector| { let _ = calculate_cpu(selector); })?;
+        collect(rows, selectors, TARGETS, first, capacity, self.generation, result, stats, cut,
+                |selector| { let _ = diagnose(selector); })?;
         stats.time("writeback_ns", tick);
         stats.add("device_rows", selectors.len());
         stats.add("writeback_rows", selectors.len());
@@ -344,10 +411,17 @@ fn run_attempt(
     let started = Instant::now();
     options.validate_variant()?;
     let requires_device = options.mode == "require-device";
-    let workspace = 64 * 1024 + if requires_device { WORKSPACE_BYTES } else { 0 };
+    let cut = options.segment_cut();
+    let device_workspace = if cut.is_some() {
+        SEGMENT_WORKSPACE_BYTES + 8 * (SEGMENT_CONSTANTS.len() + 2)
+    } else {
+        WORKSPACE_BYTES
+    };
+    let workspace = 64 * 1024 + if requires_device { device_workspace } else { 0 };
     // Include simultaneous request, row, formatting and upload/download host buffers.
     let row_bytes = 8 + 2 * std::mem::size_of::<Row>() + 64 * std::mem::size_of::<Row>() / 8
-        + if requires_device { 16 * (INPUT_WIDTH + TARGETS.len() + 1) } else { 0 };
+        + if requires_device { 16 * (INPUT_WIDTH + TARGETS.len() + 1 + if cut.is_some() { 2 } else { 0 }) }
+          else { 0 };
     let snapshot = resource_budget::snapshot();
     let cache_required = Optimization::required_cache_bytes(&options.variant, options.cache_entries);
     let fixed = workspace.saturating_add(cache_required);
@@ -378,11 +452,11 @@ fn run_attempt(
     let mut output = BufWriter::new(File::create(staging.join("rows.jsonl"))?);
     if requires_device && session.device.is_none() {
         let tick = Instant::now();
-        let device = Device::open();
+        let device = Device::open(cut.is_some());
         stats.time("initialization_ns", tick);
         session.device = Some(device?);
     }
-    let full_periods = PERIOD_GROUP_MEMBERS.filter(|_| !options.variant.ends_with("bounded"));
+    let full_periods = PERIOD_GROUP_MEMBERS.filter(|_| cut.is_none() && !options.variant.ends_with("bounded"));
     let mut input = BufReader::new(spool);
     let mut selectors = Vec::with_capacity(capacity);
     let mut rows = Vec::with_capacity(capacity);
@@ -396,7 +470,7 @@ fn run_attempt(
             selectors.push(u64::from_le_bytes(raw));
         }
         let tick = Instant::now();
-        session.rows(&optimized, &selectors, start + 1, capacity, &mut rows, stats)?;
+        session.rows(&optimized, &selectors, start + 1, capacity, &mut rows, stats, cut)?;
         stats.time("calculation_ns", tick);
         if let Some(periods) = full_periods {
             stats.add("processed_group_periods", rows.len() * periods);
@@ -500,15 +574,15 @@ mod tests {
             (1, vec![f64::NAN, 0.0, 0.0, 0.0], "non-finite"),
         ] {
             let error = collect(&mut [[0.0; 2]], &[1], &[1], 7, 2, 1,
-                                (ticket, &data), &mut Stats::default(), |_| ()).unwrap_err();
+                                (ticket, &data), &mut Stats::default(), None, |_| ()).unwrap_err();
             assert!(error.to_string().contains(message));
         }
         let mut rows = [[0.0; 2]];
         let result = (1, [7.0, 0.0, f64::NAN, f64::NAN]);
-        collect(&mut rows, &[1], &[1], 7, 2, 1, (result.0, &result.1), &mut Stats::default(), |_| ())
+        collect(&mut rows, &[1], &[1], 7, 2, 1, (result.0, &result.1), &mut Stats::default(), None, |_| ())
             .unwrap();
         assert_eq!(rows[0][1], 7.0);
-        let error = collect(&mut rows, &[1], &[1], 7, 1, 1, (1, &[7.0, 1.0]), &mut Stats::default(), |_| ())
+        let error = collect(&mut rows, &[1], &[1], 7, 1, 1, (1, &[7.0, 1.0]), &mut Stats::default(), None, |_| ())
             .unwrap_err();
         assert!(error.to_string().contains("CUDA selector calculation failed"));
     }
