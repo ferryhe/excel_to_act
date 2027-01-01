@@ -5,6 +5,7 @@ from array import array
 from contextlib import closing
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -12,7 +13,7 @@ from time import perf_counter_ns
 
 from excel_to_act.steps.step4.execution_plan import constraint_digest
 from excel_to_act.steps.step4.ordered_output import _publication_locks, _staging_file, _sync
-from excel_to_act.steps.step4.selector_evidence import _address
+from excel_to_act.steps.step4.selector_evidence import _address, _proof_limit, _proof_phase
 from tools.research.issue153.fixtures import B_COLUMNS, B_INPUT, B_TARGETS
 from tools.research.issue153.protocol import Difference, _finite, compare_selector, file_sha, json_line, read_rows
 from tools.research.issue165.generate import generate
@@ -20,6 +21,18 @@ from tools.research.issue165.generate import generate
 
 def read_json(path):
     return json.loads(path.read_bytes())
+
+
+def _read_build_evidence(path, memory_bytes):
+    with path.open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        # Source bytes and decoded text can coexist with the parsed lists and boxed coordinates.
+        _proof_phase("evidence file decoding", memory_bytes, None, prediction=16 * size, buffers=6 * size + 1)
+        with _proof_limit(memory_bytes):
+            data = stream.read(size + 1)
+            if len(data) != size:
+                raise ValueError("selector evidence file changed while reading")
+            return json.loads(data)
 
 
 def checked_plan(bundle):
@@ -358,6 +371,7 @@ def main():
     build.add_argument("--lower", type=int, required=True)
     build.add_argument("--upper", type=int, required=True)
     build.add_argument("--evidence", type=Path)
+    build.add_argument("--memory-bytes", type=int)
     compile_step = sub.add_parser("compile")
     compile_step.add_argument("bundle", type=Path)
     compile_step.add_argument("binary", type=Path)
@@ -378,7 +392,7 @@ def main():
     pair.add_argument("--independent", type=Path, required=True)
     pair.add_argument("--excel", type=Path)
     pair.add_argument("--cpu-id", type=int, required=True, action="append")
-    pair.add_argument("--memory-bytes", type=int, required=True)
+    pair.add_argument("--memory-bytes", type=int)
     pair.add_argument("--temp-bytes", type=int, required=True)
     pair.add_argument("--rounds", type=int, default=6)
     pair.add_argument("--resident-rounds", type=int, default=6)
@@ -388,8 +402,9 @@ def main():
     pair.add_argument("--candidate-variant", default="full")
     args = parser.parse_args()
     if args.action == "build":
+        evidence = _read_build_evidence(args.evidence, args.memory_bytes) if args.evidence else None
         plan = generate(args.source, args.bundle, args.selector, args.target, args.lower, args.upper,
-                        evidence=read_json(args.evidence) if args.evidence else None)
+                        evidence=evidence, memory_bytes=args.memory_bytes)
         print(json.dumps(plan["variants"]))
     elif args.action == "compile":
         print(json.dumps(compile_bundle(args.bundle, args.binary, args.rustc)))
@@ -411,7 +426,7 @@ def main():
                 baseline_variant=args.baseline_variant, candidate_variant=args.candidate_variant,
             )
             print(json.dumps(report))
-            if not report["all_reconciled_within_budget"]:
+            if not report["all_reconciled"]:
                 parser.exit(1)
 
 

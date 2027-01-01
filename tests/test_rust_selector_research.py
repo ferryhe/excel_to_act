@@ -788,3 +788,116 @@ def test_resident_pair_keeps_the_frozen_evidence_for_every_batch(tmp_path, monke
     trial = output / last["attempt"]
     assert (trial / "quarantine/rows.jsonl").is_file() and not (trial / "complete").exists()
     assert json.loads((trial / "reconciliation.json").read_bytes())["status"] == "reconciliation_failed"
+
+
+@pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="the pair runner uses Linux process affinity")
+def test_pair_auto_budget_requires_versioned_native_decision(tmp_path, monkeypatch, loan_evidence_attempt):
+    from tools.research.issue165 import measure
+
+    bundle, binary, contract = loan_evidence_attempt
+    requests, reference = tmp_path / "requests.jsonl", tmp_path / "reference.jsonl"
+    write_rows(requests, [4, 1, 4])
+    write_rows(reference, [[4, 8], [1, 2], [4, 8]])
+    options = {**_pair_options(), "memory_bytes": None}
+    references = {"independent": reference}
+    valid = measure.run_pairs(bundle, binary, tmp_path / "auto", requests, contract, references, **options)
+    assert valid["all_reconciled"] and valid["all_reconciled_within_budget"] is None
+    verify = measure.verify_attempt
+
+    def legacy_receipt(*args, **kwargs):
+        result = verify(*args, **kwargs)
+        result["execution"].pop("resource_budget")
+        return result
+
+    monkeypatch.setattr(measure, "verify_attempt", legacy_receipt)
+    output = tmp_path / "legacy-without-auto-budget"
+    invalid = measure.run_pairs(bundle, binary, output, requests, contract, references, **options)
+    assert not invalid["all_reconciled"] and invalid["all_reconciled_within_budget"] is None
+    assert {row["failure"]["reason"] for row in read_rows(output / "rounds.jsonl")} == {
+        "automatic_memory_budget_unverified"}
+
+
+@pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="requires Linux process affinity")
+def test_pair_auto_forecast_reports_same_scope_peak_without_hard_qualification(tmp_path, monkeypatch, loan_evidence_attempt):
+    from excel_to_act.steps.step4.resource_budget import BUDGET_VERSION, memory_budget
+    from tools.research.issue165 import measure
+
+    bundle, binary, contract = loan_evidence_attempt
+    requests, reference = tmp_path / "requests.jsonl", tmp_path / "reference.jsonl"
+    write_rows(requests, [4, 1, 4])
+    write_rows(reference, [[4, 8], [1, 2], [4, 8]])
+    references = {"independent": reference}
+    mib = 2**20
+    budget = memory_budget({"version": BUDGET_VERSION, "unit": "bytes", "accounting": "process_address_space",
+                            "accounted_bytes": 10 * mib, "available_bytes": 4 * mib + 4096,
+                            "granularity_bytes": 4096, "background_drop_bytes": 0, "limits": {}},
+                           minimum_bytes=mib)
+    verify = measure.verify_attempt
+
+    def replay(*args, **kwargs):
+        result = verify(*args, **kwargs)
+        result["execution"].update(resource_budget=budget, peak_address_space_bytes=20 * mib, peak_rss_bytes=5 * mib)
+        return result
+
+    monkeypatch.setattr(measure, "verify_attempt", replay)
+    auto = tmp_path / "auto-forecast"
+    report = measure.run_pairs(bundle, binary, auto, requests, contract, references,
+                               **{**_pair_options(), "memory_bytes": None})
+    assert report["all_reconciled_within_budget"] is None
+    assert report["all_reconciled"] and report["timings"]
+    for row in read_rows(auto / "rounds.jsonl"):
+        assert row["memory_assessment"] == {
+            "kind": "controlled_work_forecast", "accounting": "process_address_space",
+            "effective_bytes": 14 * mib, "observed_peak_bytes": 20 * mib,
+            "peak_minus_effective_bytes": 6 * mib,
+        }
+    legacy = measure.run_pairs(bundle, binary, tmp_path / "legacy-rss", requests, contract, references,
+                               **{**_pair_options(), "memory_bytes": 6 * mib})
+    assert legacy["all_reconciled_within_budget"] and legacy["timings"]
+    over = measure.run_pairs(bundle, binary, tmp_path / "legacy-rss-over", requests, contract, references,
+                             **{**_pair_options(), "memory_bytes": 4 * mib})
+    assert not over["all_reconciled_within_budget"] and over["timings"] is None
+
+    def missing_peaks(*args, **kwargs):
+        result = replay(*args, **kwargs)
+        result["execution"].update(peak_rss_bytes=None, peak_address_space_bytes=None)
+        return result
+
+    monkeypatch.setattr(measure, "verify_attempt", missing_peaks)
+    unobserved = tmp_path / "missing-peaks"
+    report = measure.run_pairs(bundle, binary, unobserved, requests, contract, references,
+                               **{**_pair_options(), "memory_bytes": None})
+    assert report["all_reconciled"] and report["timings"]
+    for row in read_rows(unobserved / "rounds.jsonl"):
+        assert row["memory_assessment"]["peak_minus_effective_bytes"] is None
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires Linux address-space enforcement")
+def test_native_explicit_memory_installs_address_space_limit(tmp_path, loan_evidence_attempt):
+    import resource
+
+    _, binary, _ = loan_evidence_attempt
+    requests = tmp_path / "limits.jsonl"
+    write_rows(requests, [4, 1, 4])
+    for name, user, inherited in (("user", 64 * 2**20, None), ("inherited", 96 * 2**20, 48 * 2**20)):
+        output = tmp_path / name
+        limit = None
+        if inherited is not None:
+            def limit():
+                _, hard = resource.getrlimit(resource.RLIMIT_AS)
+                resource.setrlimit(resource.RLIMIT_AS, (inherited, hard))
+        completion = subprocess.run([binary, "cpu", "full", output, "1", str(2**20),
+                                     "--memory-bytes", str(user), requests], capture_output=True, text=True,
+                                    preexec_fn=limit, check=True)
+        assert completion.returncode == 0
+        stats = json.loads((output / "1" / "complete" / "stats.json").read_bytes())
+        assert stats["address_space_limit_bytes"] == (inherited or user)
+        assert 0 < stats["peak_address_space_bytes"] <= stats["address_space_limit_bytes"]
+        assert stats["rows"] == 3
+        print(f"{name} address space cap={stats['address_space_limit_bytes']} "
+              f"peak={stats['peak_address_space_bytes']} peak_rss={stats['peak_rss_bytes']}")
+    refused = tmp_path / "one-byte"
+    process = subprocess.run([binary, "cpu", "full", refused, "1", str(2**20),
+                              "--memory-bytes", "1", requests], capture_output=True, text=True)
+    assert process.returncode and "memory budget rejected" in process.stderr
+    assert not (refused / "1" / "unverified").exists() and not (refused / "1" / "complete").exists()

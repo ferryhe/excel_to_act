@@ -9,9 +9,15 @@ from hashlib import sha256
 import json
 import math
 from pathlib import Path
-from struct import pack
+from struct import calcsize, pack
 import sys
+from tempfile import TemporaryFile
 from time import perf_counter_ns
+
+from resource_budget import (
+    memory_budget, memory_snapshot, require_memory, selector_allocator_slack, selector_buffers,
+    stage_selector_requests,
+)
 
 _STREAM_CLI = __name__ == "__main__" and sys.argv[1:2] == ["--stream"]
 if not _STREAM_CLI:
@@ -112,33 +118,71 @@ class SelectorModel:
         return self._run(selectors, mode, None, None, layout)
 
     @contextmanager
-    def batch(self, *, reuse=True, columns=True, cache_entries=65536):
+    def batch(self, *, reuse=True, columns=True, cache_entries=None, memory_bytes=None):
         """Share verified host preparations across the ordered chunks of one batch."""
-        if type(columns) is not bool or type(reuse) is not bool or type(cache_entries) is not int or cache_entries < 0:
+        if (type(columns) is not bool or type(reuse) is not bool or cache_entries is not None
+                and (type(cache_entries) is not int or cache_entries < 0)):
             raise ValueError("expected boolean optimization flags and a nonnegative cache entry limit")
+        scope = (model.batch(reuse=reuse, cache_entries=cache_entries, memory_bytes=memory_bytes)
+                 if hasattr(model, "batch") else None)
+        row_bytes, working_bytes = selector_buffers(
+            self.plan["cpu_steps"] + self.plan["device_steps"], len(self.plan["targets"]))
+        if scope is None:
+            require_memory(memory_budget(memory_snapshot(), memory_bytes=memory_bytes,
+                                         minimum_bytes=working_bytes), "selector batch")
         numpy = None
         if columns:
             try:
                 import numpy
             except ImportError:
                 pass
-        scope = model.batch(reuse=reuse, cache_entries=cache_entries) if hasattr(model, "batch") else None
         closed = False
 
         def run(selectors, mode="auto", *, layout=None):
             if closed:
                 raise ValueError("selector batch is closed")
-            if scope is not None:
-                scope.start()
+            limit = scope.limit if scope is not None else None
             try:
-                rows = self._run(selectors, mode, scope, numpy, layout)
+                if type(selectors) in (list, tuple, range):
+                    return run_materialized(selectors, len(selectors), mode, layout)
+                with TemporaryFile() as spool:
+                    count, checked = stage_selector_requests(selectors, spool, *self.plan["bounds"])
+                    return run_materialized(checked, count, mode, layout)
             except BaseException:
                 if scope is not None:
                     scope.entries.clear()
                 raise
-            if scope is not None:
-                scope.finish()
-                self.stats.update(scope.stats)
+            finally:
+                if scope is not None:
+                    scope.limit = limit
+
+        def run_materialized(selectors, count, mode, layout):
+            # _run copies an existing request list but only a lazy input needs new boxed integers.
+            pointer = calcsize("P")
+            scalar = 0 if type(selectors) in (list, tuple) else sys.getsizeof(2**53)
+            input_bytes = sys.getsizeof([]) + count * (2 * pointer + scalar)
+            device_bytes = 0
+            if count and mode != "cpu" and self.plan["device_targets"]:
+                capacity = self._device_capacity(count)
+                # Charge the live packed input, returned lanes, and Python's scalar staging.
+                device_bytes = 64 * (len(self.constants) + capacity * (
+                    self.plan["inputs"] + len(self.plan["device_targets"]) + 1))
+            pending = input_bytes + device_bytes
+            if scope is None:
+                allocator_slack = selector_allocator_slack()
+                minimum = working_bytes + count * (row_bytes + 2 * pointer) + pending + allocator_slack
+                decision = require_memory(memory_budget(memory_snapshot(), memory_bytes=memory_bytes,
+                                                        minimum_bytes=minimum), "requested materialized result")
+                decision["allocator_slack_bytes"] = allocator_slack
+                rows = self._run(selectors, mode, None, numpy, layout)
+                self.stats["resource_budget"] = decision
+                return rows
+
+            scope.reserve_result(count, pending)
+            scope.start()
+            rows = self._run(selectors, mode, scope, numpy, layout)
+            scope.finish()
+            self.stats.update(scope.stats)
             return rows
 
         try:
@@ -218,17 +262,23 @@ class SelectorModel:
     def _device_capacity(self, count):
         return min(self.plan["tile"], 1 << (count - 1).bit_length())
 
-    def _ordered_rows(self, chunks, count, mode, chunk_rows):
+    def _ordered_rows(self, chunks, count, mode, chunk_rows, scope=None):
         direct = self._start(count, mode)
+        if scope is not None:
+            scope.start()
+        calculate = model.calculate if scope is None else partial(model.calculate_batch, scope=scope)
         if direct:
             capacity = self._device_capacity(count)
-            for part in self._device_rows(chunks(capacity), capacity, direct, None, None):
+            for part in self._device_rows(chunks(capacity), capacity, direct, scope, None):
                 for start in range(0, len(part), chunk_rows):
                     yield part[start:start+chunk_rows]
+            if scope is not None:
+                scope.finish()
+                self.stats.update(scope.stats)
             return
         finite_error = None
         for part in chunks(chunk_rows):
-            rows = [model.calculate(n) for n in part]
+            rows = [calculate(n) for n in part]
             # Legacy CPU reports any calculation failure before checking output finiteness.
             if finite_error is None:
                 try:
@@ -240,6 +290,16 @@ class SelectorModel:
         if finite_error is not None:
             error, arguments = finite_error
             raise error(*arguments)
+        if scope is not None:
+            scope.finish()
+            self.stats.update(scope.stats)
+
+    def ordered_reuse(self, options, planned, limits):
+        if not hasattr(model, "batch"):
+            raise ValueError("selector reuse requires a verified selector evidence receipt")
+        memory = limits.get("per_process_limit_bytes", options.memory_bytes)
+        return model.batch(cache_entries=options.cache_entries, memory_bytes=memory,
+                           _pending_bytes=planned["memory_planned_other_bytes"])
 
     def _layout_rows(self, shards, capacity, direct, scope, layout):
         metadata = self.plan["device_layouts"]
@@ -506,7 +566,22 @@ def _stream_main():
         return SelectorModel(_snapshot=snapshot)
 
     read_plan = partial(_plan_snapshot, Path(__file__).resolve().parent)
-    run_stream(read_plan, open_model, cli_options(sys.argv[2:]))
+    arguments = sys.argv[2:]
+    if "-h" in arguments or "--help" in arguments:
+        cli_options(arguments)
+    explicit = any(arg == "--memory-bytes" or arg.startswith("--memory-bytes=") for arg in arguments)
+    options = cli_options(arguments) if explicit else None
+    snapshot = memory_snapshot()
+    decision = require_memory(memory_budget(
+        snapshot, memory_bytes=options.memory_bytes if explicit else None, minimum_bytes=1), "ordered output")
+    effective = min(sys.maxsize, decision["effective_bytes"])
+    if options is None:
+        options = cli_options([*arguments, "--memory-bytes", str(effective)])
+    else:
+        options.memory_bytes = effective
+    options.automatic_memory = not explicit
+    options.resource_budget = decision
+    run_stream(read_plan, open_model, options)
 
 
 if _STREAM_CLI:

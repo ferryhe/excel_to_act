@@ -4,6 +4,8 @@ import ast
 from collections import defaultdict
 from hashlib import sha256
 import json
+from struct import calcsize
+import sys
 
 from openpyxl.utils.cell import get_column_letter
 
@@ -23,6 +25,74 @@ def constraint_json(value):
 
 def constraint_digest(value):
     return sha256(constraint_json(value).encode()).hexdigest()
+
+
+_DIGEST_FRAGMENTS = 4096
+_DIGEST_CHARS = 16 * 1024
+_POINTER_BYTES = calcsize("P")
+_STRING_OVERHEAD = sys.getsizeof("\U0001f642")
+_ORDER_ITEM_BYTES = sys.getsizeof((None, None)) + 2 * _POINTER_BYTES
+
+
+def constraint_digest_buffer_bytes(*values):
+    """Bound the overlapping ordering and fragment buffers of sequential canonical digests."""
+    def scalar_chars(value):
+        if isinstance(value, str):
+            return 6 * len(value) + 3
+        if type(value) is int:
+            return value.bit_length() + 3
+        return 32
+
+    def profile(value):
+        if isinstance(value, dict):
+            ordering = widest = converted_key = 0
+            for key, child in value.items():
+                child_ordering, child_widest = profile(child)
+                ordering = max(ordering, child_ordering)
+                key_chars = scalar_chars(key)
+                widest = max(widest, child_widest, key_chars)
+                if not isinstance(key, str):
+                    converted_key = max(converted_key, _STRING_OVERHEAD + 4 * key_chars)
+            # JSONEncoder keeps a sorted items list alive while it encodes nested values.
+            owned = sys.getsizeof([]) + len(value) * _ORDER_ITEM_BYTES + converted_key
+            return owned + ordering + 1024, widest
+        if isinstance(value, (list, tuple)):
+            ordering = widest = 0
+            for child in value:
+                child_ordering, child_widest = profile(child)
+                ordering = max(ordering, child_ordering)
+                widest = max(widest, child_widest)
+            return ordering + 1024, widest
+        return 0, scalar_chars(value)
+
+    groups = sys.getsizeof([]) + _DIGEST_FRAGMENTS * (_STRING_OVERHEAD + 2 * _POINTER_BYTES)
+    # Fragment text, joined Unicode, and UTF-8 bytes may coexist.
+    chunk = groups + 12 * _DIGEST_CHARS + _STRING_OVERHEAD + sys.getsizeof(b"")
+    # One encoder fragment and its string prefix can be produced before the next flush.
+    outstanding = max((order + 8 * widest for order, widest in map(profile, values)), default=0)
+    return chunk + outstanding
+
+
+def streaming_constraint_digest(value):
+    """Hash the canonical constraint JSON without materializing the serialized document."""
+    encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    digest = sha256()
+    chunk = []
+    chars = 0
+    for fragment in encoder.iterencode(value):
+        if len(chunk) == _DIGEST_FRAGMENTS or chars + len(fragment) > _DIGEST_CHARS:
+            digest.update("".join(chunk).encode())
+            chunk.clear()
+            chars = 0
+        if len(fragment) > _DIGEST_CHARS:
+            for start in range(0, len(fragment), _DIGEST_CHARS):
+                digest.update(fragment[start:start + _DIGEST_CHARS].encode())
+        else:
+            chunk.append(fragment)
+            chars += len(fragment)
+        del fragment
+    digest.update("".join(chunk).encode())
+    return digest.hexdigest()
 
 
 def operation_facts(tree):
