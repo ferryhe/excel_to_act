@@ -24,7 +24,8 @@ The required coverage is fixed in `capture_term_life.py`. Every case compares fi
 Run from the repository root with desktop Excel and the `excel` extra installed. The capture explicitly requires `EXCEL_TO_ACT_TEST_NATIVE=1` and a new output directory whose parent exists.
 
 ```powershell
-python -m pip install -e '.[dev,excel]'
+uv sync --locked --extra dev --extra excel
+. .\.venv\Scripts\Activate.ps1
 $env:EXCEL_TO_ACT_TEST_NATIVE = '1'
 python tests/fixtures/excel_parity/capture_term_life.py --out "$env:TEMP\term-life-capture-review-1"
 python -m pytest -q tests/test_saved_scenario_cli.py

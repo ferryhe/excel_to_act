@@ -6,18 +6,18 @@ The repository skill lives at `.agents/skills/excel-to-act/`. Automatic calculat
 
 ## Build the distribution
 
-Use Python 3.11+ and run from the repository root. Start with an empty release output directory. Keep local evidence under `input/` and `output/` and out of packaging intermediates.
+Build with uv and Python 3.14 from the repository root. Require green Python 3.13 and 3.14 jobs, including the isolated runtime and formula checks. Validate each deployment’s selected extras before promoting the 3.14 build. Start with an empty release output directory. Keep local evidence under `input/` and `output/` and out of packaging intermediates.
 
 ```powershell
 $releaseDir = "output/release-0.1.0"
 if (Test-Path -LiteralPath $releaseDir) { throw "Release directory already exists; choose a new path." }
 New-Item -ItemType Directory -Path $releaseDir -ErrorAction Stop | Out-Null
-python -m pip install -e ".[dev]" build
-python -m pytest -q
-python -m ruff check .
+uv sync --locked --extra dev --extra mcp
+uv run --no-sync python -m pytest -q
+uv run --no-sync ruff check .
 if (Test-Path -LiteralPath .\build) { Remove-Item -LiteralPath .\build -Recurse -Force }
-python -m build --outdir $releaseDir
-python tools/build_skill.py --wheel "$releaseDir/excel_to_act-0.1.0-py3-none-any.whl" --out $releaseDir
+uv build --out-dir $releaseDir
+uv run --no-sync python tools/build_skill.py --wheel "$releaseDir/excel_to_act-0.1.0-py3-none-any.whl" --out $releaseDir
 ```
 
 The directory guard runs before either build command. Each build uses a fresh output directory and preserves completed distributions. `build_skill.py` checks the distribution name/version and every packaged Python module and declared resource against the current source. A stale, missing, or changed file blocks packaging, and existing release ZIPs and checksum files are not overwritten. The package version and wheel path must match.
@@ -40,8 +40,8 @@ Extract the ZIP to a new directory. Verify each release artifact against `SHA256
 ```powershell
 Expand-Archive -LiteralPath "$releaseDir/excel-to-act-skill-0.1.0.zip" -DestinationPath output/skill-install-check
 $skill = (Resolve-Path "output/skill-install-check/excel-to-act/skills/excel-to-act").Path
-python -m venv output/skill-runtime-check
-& output/skill-runtime-check/Scripts/python.exe -m pip install "$skill/runtime/excel_to_act-0.1.0-py3-none-any.whl"
+uv venv --python 3.14 output/skill-runtime-check
+uv pip install --python output/skill-runtime-check/Scripts/python.exe "$skill/runtime/excel_to_act-0.1.0-py3-none-any.whl"
 & output/skill-runtime-check/Scripts/excel-to-act.exe --help
 & output/skill-runtime-check/Scripts/excel-to-act.exe step7 template
 ```

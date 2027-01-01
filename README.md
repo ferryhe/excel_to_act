@@ -77,7 +77,7 @@ Primary handoffs lead with the decision, scope, verified results, limits, unreso
 
 ## Use
 
-Python 3.11+ is required. Install the optional `vba` extra when using the VBA inspection tools.
+Python 3.13 is the minimum. Use [uv](https://docs.astral.sh/uv/) with Python 3.14 for development. CI tests both versions. Use 3.14 in production after validating the dependencies and optional features needed by that deployment. Install the optional `vba` extra when using the VBA inspection tools.
 
 For a first conversion, verify one saved scenario before opening the model to variable inputs.
 
@@ -91,7 +91,8 @@ The [runnable example](examples/README.md#saved-scenario-from-excel-to-python) s
 The [Step 1 demo](examples/README.md) creates its own synthetic workbook and runs extraction through finalization. Native Step 6 approval requires [finite-case preparation](docs/cli.md#finite-case-preparation) and [variation testing](docs/cli.md#exact-case-validation). Run `excel-to-act step5 run-variations --workflow WORKFLOW_DIR` to check every approved request in isolated Python and native Excel. A saved scenario alone cannot pass this gate.
 
 ```powershell
-python -m pip install -e ".[vba]"
+uv sync --locked --extra vba
+. .\.venv\Scripts\Activate.ps1
 excel-to-act step1 tools
 excel-to-act step1 agent
 excel-to-act workflow status --workflow WORKFLOW_DIR
@@ -106,12 +107,14 @@ This runs the generated bundle's saved scenario. Add `--inputs REQUEST.json` onl
 Run these commands from the repository root. Clear the generated `build/` directory before every build so setuptools packages the current source and resources. Keep source files and workflow evidence outside `build/`.
 
 ```powershell
-python -m pip install -e ".[dev]" build
-python -m pytest -q
-python -m ruff check .
+uv sync --locked --extra dev --extra mcp
+uv run --no-sync python -m pytest -q
+uv run --no-sync ruff check .
 if (Test-Path -LiteralPath .\build) { Remove-Item -LiteralPath .\build -Recurse -Force }
-python -m build --outdir output/package-build
+uv build --out-dir output/package-build
 ```
+
+Run `uv run --no-sync ruff format path/to/file.py` on edited Python files. CI lints the whole repository and checks formatting on Python files changed by each PR. The optional `xlcalc` engine depends on legacy NumPy 1.x and has no verified installation on these versions. Keep it separate from `oracle-formulas`.
 
 These development builds go to `output/package-build/`. For a versioned distribution, use the [release guide](docs/release.md), which requires a new output directory before building and preserves each completed package. Building a package does not approve or deliver a converted model.
 

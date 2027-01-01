@@ -367,7 +367,7 @@ The [example domain](../examples/pricing-domain.json) is bound to one workbook S
 
 For this Pricing model, issue age is 0–105 and coverage is 1–105 years. Their sum must be at most 106. The payment period must fit within coverage and be one of 1–10, 15, 19, 20, 25, 30, 35 or 40 years. The sum assured is a positive integer. Supply interest as a decimal greater than −1. These limits describe the calculation interface. Product eligibility requires a separate review.
 
-The generated directory runs offline with Python 3.11 and its standard library. From inside that directory, use the Python entry point for repeated calls.
+The generated directory runs offline with Python 3.13 or 3.14 and its standard library. From inside that directory, use the Python entry point for repeated calls.
 
 ```python
 from model import calculate, make_request, run_model

@@ -95,7 +95,7 @@ Step 3 从声明的结果倒推，并确认标量、向量、表格、原始输�
 
 ## 使用
 
-需要 Python 3.11+。使用 VBA 检查工具时，请安装可选的 `vba` 扩展。
+最低兼容 Python 3.13。日常开发使用 [uv](https://docs.astral.sh/uv/) 和 Python 3.14。CI 测试两个版本。生产环境使用 3.14 前，需先验证部署所需的依赖和可选功能。使用 VBA 检查工具时，请安装可选的 `vba` 扩展。
 
 第一次转换建议先验证一个保存场景，再逐步开放可变参数。
 
@@ -109,7 +109,8 @@ Step 3 从声明的结果倒推，并确认标量、向量、表格、原始输�
 [第 1 步示例](examples/README.md)会自行创建测试工作簿，并完成提取、检查和定稿。新建八步流程的第 6 步须先[准备变动场景](docs/cli.md#finite-case-preparation)，再运行 `excel-to-act step5 run-variations --workflow WORKFLOW_DIR`。程序按批准清单逐组运行独立 Python 和原生 Excel，核对输入、向量、公式和输出。多个输入可变时须包含单项和同时变动。报告列出各场景新增的原始值、向量位置和公式。单个基准通过后仍需完成[变动验收](docs/cli.md#exact-case-validation)。
 
 ```powershell
-python -m pip install -e ".[vba]"
+uv sync --locked --extra vba
+. .\.venv\Scripts\Activate.ps1
 excel-to-act step1 tools
 excel-to-act step1 agent
 excel-to-act workflow status --workflow WORKFLOW_DIR
@@ -124,12 +125,14 @@ python "$BUNDLE/model.py" --out "output/result.json"
 从仓库根目录运行以下命令。每次构建前先清理生成的 `build/` 目录，确保 setuptools 打包当前源代码与资源。源代码和工作流证据应保存在 `build/` 之外。
 
 ```powershell
-python -m pip install -e ".[dev]" build
-python -m pytest -q
-python -m ruff check .
+uv sync --locked --extra dev --extra mcp
+uv run --no-sync python -m pytest -q
+uv run --no-sync ruff check .
 if (Test-Path -LiteralPath .\build) { Remove-Item -LiteralPath .\build -Recurse -Force }
-python -m build --outdir output/package-build
+uv build --out-dir output/package-build
 ```
+
+用 `uv run --no-sync ruff format path/to/file.py` 格式化修改过的 Python 文件。CI 检查全库代码，并校验每个 PR 改动的 Python 文件格式。可选的 `xlcalc` 依赖旧版 NumPy 1.x，尚未在这两个版本上通过安装验证，请与 `oracle-formulas` 分开使用。
 
 这些开发构建写入 `output/package-build/`。带版本的分发包请按[发布指南](docs/release.md)操作；该流程要求在全新目录中构建，并保留每份完整安装包。构建安装包不会批准或交付转换后的模型。
 
