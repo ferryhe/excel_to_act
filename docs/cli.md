@@ -273,8 +273,8 @@ After approval of the generated exact-case model, run `excel-to-act workflow bat
 Run an optional Formualizer numerical batch over the same approved exact-case matrix.
 
 ```powershell
-python -m pip install --only-binary=:all: formualizer==0.18.0
-excel-to-act workflow batch --workflow DIR --engine formualizer
+uv pip install --only-binary=:all: formualizer==0.18.0
+uv run --no-sync excel-to-act workflow batch --workflow DIR --engine formualizer
 ```
 
 The Python API is `excel_to_act.steps.formualizer_batch.run_formualizer_batch(Path("DIR"))`. It needs the bound workbook, the approved Step 4 generation and its exact-case evidence. The wheel calculates the approved output cells after applying each case's inputs and captured values. It reuses the loaded workbook when the edits can be applied without carrying values from a previous case. Each native result must agree in type and value with the approved Python trace for that case. A missing wheel, unsupported result or difference returns the approved Python value and lists the fallback by source cell. The CLI exits with code 1 when it reports a fallback or blocks on stale evidence. Timings include total workflow time and time spent probing, loading, editing and reading the native workbook.
@@ -325,8 +325,8 @@ Step 4 generates modular bundles only. Discovery uses the source formulas and ra
 For a numerical comparison of the approved saved scenario, optionally install the pinned binary wheel and run the read-only preview.
 
 ```powershell
-python -m pip install --only-binary=:all: formualizer==0.18.0
-excel-to-act step4 discover --workflow WORKFLOW_DIR --formualizer-preview
+uv pip install --only-binary=:all: formualizer==0.18.0
+uv run --no-sync excel-to-act step4 discover --workflow WORKFLOW_DIR --formualizer-preview
 ```
 
 The preview checks Python's active path first and compares both engines on the same workbook, resolved target cells and captured external values. It reports the source and approved design hashes, the capture hash if applicable, the engine and version, and any fallback to Python. An exit code of 0 means the target values agree. Differences, fallback, and Python discovery blockers return 1. Use regular discovery to save Python trace evidence for generation.

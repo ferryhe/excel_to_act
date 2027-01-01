@@ -2,10 +2,11 @@
 
 ## Local application
 
-From the project environment, run the following command and open [Studio](http://127.0.0.1:8765/).
+From a source checkout with uv and Python 3.13 or newer (3.14 recommended), run the following commands and open [Studio](http://127.0.0.1:8765/).
 
 ```powershell
-excel-to-act views serve --projects output
+uv sync --locked
+uv run --no-sync excel-to-act views serve --projects output
 ```
 
 Sign in as `studio` with the random password shown in the launch terminal. The default password changes on restart. The local HTTP server uses browser HTTP Basic authentication for the page and all API routes, including reports and evidence. Keep it on loopback. For an unattended launch, use `--password-stdin` and supply a random password of at least 16 printable ASCII characters on the first line of standard input from a trusted source. Keep the password out of URLs, command arguments, logs, agent prompts and project files.
@@ -73,7 +74,7 @@ Windows desktop Excel with pywin32 runs on a private copy with macros disabled. 
 
 Once extraction has produced a source copy, the read-only check is available in Step 3. Matrix editing still requires Step 2 approval. The Step 3 button, an independent request in conversation and the Skill share one recommendation engine. For example, ask “Identify what affects GP, classify those inputs and test them in Excel.” This request uses only the current message and workbook evidence. **View Excel calculation records** opens the individual results, including the restored baseline. These records stay under the project's `.workflow-studio-evidence/recommend-*/` directory.
 
-For the Skill, sign in to Codex CLI and install `python -m pip install -e ".[excel]"` from the checkout. Run `excel-to-act step3 recommend-inputs --workbook BOOK --out NEW_DIR` to start with the workbook alone. Supply `--target NAME` only for an explicit output. The new directory contains `report.md`, `recommendation.json` and the native Excel records. This does not approve a workflow step.
+For the Skill, sign in to Codex CLI and run `uv sync --locked --extra excel` from the checkout. Run `uv run --no-sync excel-to-act step3 recommend-inputs --workbook BOOK --out NEW_DIR` to start with the workbook alone. Supply `--target NAME` only for an explicit output. The new directory contains `report.md`, `recommendation.json` and the native Excel records. This does not approve a workflow step.
 
 The header language and sun/moon controls retain your choices in this browser. Source text, approval records, prior messages and signed reports keep their original language.
 
@@ -174,7 +175,7 @@ Chat restores based on the current project configuration and evidence versions. 
 
 ## Optional project tools
 
-Install `python -m pip install -e ".[mcp]"`. Add `--chat-mcp` to `views serve`, then open **＋ Options** in step chat and enable read-only access for this project. Access is off by default. Codex can read workbook windows, reports, scenarios, ontology records and saved reconciliation evidence. It uses the same project comparison as **Changes** when asked about Git or saved scenario differences. Studio can assemble an analysis from captured tool results. Open completed batches from the conversation while later results are still running. Use the action preview to confirm a new Excel verification. The server grants access for the selected project and workflow version after an explicit opt-in. The tab retains the grant when reloading the same Excel project. Turning access off or opening another Studio project in the tab revokes access to captured results and subsequent tool calls. A tool already running may finish. Independent review keeps its own evidence scope. External clients can run `excel-to-act mcp --projects ABSOLUTE_DIRECTORY --project PROJECT` over stdio. The optional `--allow-proposals` flag on the standalone command enables pending business definitions. Users still decide whether to accept them. See the [design and tool reference](design/workbench.md).
+Run `uv sync --locked --extra mcp` (include `--extra excel` as well for native Excel). Start Studio with `uv run --no-sync excel-to-act views serve --projects output --chat-mcp`, then open **＋ Options** in step chat and enable read-only access for this project. Access is off by default. Codex can read workbook windows, reports, scenarios, ontology records and saved reconciliation evidence. It uses the same project comparison as **Changes** when asked about Git or saved scenario differences. Studio can assemble an analysis from captured tool results. Open completed batches from the conversation while later results are still running. Use the action preview to confirm a new Excel verification. The server grants access for the selected project and workflow version after an explicit opt-in. The tab retains the grant when reloading the same Excel project. Turning access off or opening another Studio project in the tab revokes access to captured results and subsequent tool calls. A tool already running may finish. Independent review keeps its own evidence scope. External clients can run `excel-to-act mcp --projects ABSOLUTE_DIRECTORY --project PROJECT` over stdio. The optional `--allow-proposals` flag on the standalone command enables pending business definitions. Users still decide whether to accept them. See the [design and tool reference](design/workbench.md).
 
 ## Open a standalone project
 
