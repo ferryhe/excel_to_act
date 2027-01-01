@@ -5,7 +5,11 @@ import json
 from pathlib import Path
 
 from excel_to_act.steps.step3.calculation import OPERATOR_SEMANTICS_VERSION
-from excel_to_act.steps.step4.period_bounds import selector_period_bounds, selector_period_segments, selector_segment_starts
+from excel_to_act.steps.step4.period_bounds import (
+    selector_period_bounds,
+    selector_period_segments,
+    selector_segment_starts,
+)
 from excel_to_act.steps.step4.rust_project import _string
 from excel_to_act.steps.step4.resource_budget import rust_memory_source
 from excel_to_act.steps.step4.selector_evidence import _address, _resolve_slot
@@ -50,7 +54,8 @@ def _segmented_cpu(plan, proof):
         return "fn calculate_segmented(_: u64, _: bool) -> (Row, usize, usize) { unreachable!() }"
     tables, steps, outputs = plan
     starts = selector_segment_starts(proof)
-    lines = ["""
+    lines = [
+        """
 fn idx_at(value: f64, size: usize, address: &str, axis: &str) -> usize {
     assert!(value >= 1.0 && value < size as f64 + 1.0,
             "{address}: INDEX outside source table ({axis} {value}, size {size})");
@@ -60,9 +65,12 @@ fn idx_at(value: f64, size: usize, address: &str, axis: &str) -> usize {
 fn calculate_segmented(input: u64, cut: bool) -> (Row, usize, usize) {
     let n = input as f64;
     let (mut skipped_periods, mut skipped_slots) = (0, 0);""",
-        f"    let mut v = [0.0_f64; {len(steps)}];"]
-    original = [f"v[{i}] = {_expression(node, tables, True, index_address=address)};"
-                for i, (address, node) in enumerate(steps)]
+        f"    let mut v = [0.0_f64; {len(steps)}];",
+    ]
+    original = [
+        f"v[{i}] = {_expression(node, tables, True, index_address=address)};"
+        for i, (address, node) in enumerate(steps)
+    ]
     slot = 0
     while slot < len(steps):
         if slot not in starts:
@@ -76,19 +84,33 @@ fn calculate_segmented(input: u64, cut: bool) -> (Row, usize, usize) {
             domain = []
             for operand in group["domain_operands"]:
                 expr = _expression(operand, tables, True)
-                domain.append(f"{{ let value: f64 = {expr}; value.abs() <= {limit}.0 && value.trunc() == value }}")
+                domain.append(
+                    f"{{ let value: f64 = {expr}; value.abs() <= {limit}.0 && value.trunc() == value }}"
+                )
             checks = " && ".join(("cut", *domain))
-            origin, endpoint = (_expression(group[key], tables, True) for key in ("origin", "endpoint"))
+            origin, endpoint = (
+                _expression(group[key], tables, True) for key in ("origin", "endpoint")
+            )
             strict = int(group["comparison"] == "<")
-            lines.append(f"    let {name} = if {checks} {{ ({endpoint}) - ({origin}) - {strict}.0 }}"
-                         f" else {{ {group['end']}.0 }};")
+            lines.append(
+                f"    let {name} = if {checks} {{ ({endpoint}) - ({origin}) - {strict}.0 }}"
+                f" else {{ {group['end']}.0 }};"
+            )
         begin, end = run["span"]
         checks = [f"cut && {run['period']}.0 > {name}"]
         checks.extend(f"v[{dep}].is_finite()" for dep in run["finite_slots"])
         lines.append(f"    if {' && '.join(checks)} {{")
-        lines.extend(f"        v[{member}] = {_expression(expr, tables, True)};"
-                     for member, expr in zip(range(begin, end), run["fill"], strict=True))
-        lines.extend(("        skipped_periods += 1;", f"        skipped_slots += {end - begin};", "    } else {"))
+        lines.extend(
+            f"        v[{member}] = {_expression(expr, tables, True)};"
+            for member, expr in zip(range(begin, end), run["fill"], strict=True)
+        )
+        lines.extend(
+            (
+                "        skipped_periods += 1;",
+                f"        skipped_slots += {end - begin};",
+                "    } else {",
+            )
+        )
         lines.extend(f"        {statement}" for statement in original[begin:end])
         lines.append("    }")
         slot = end
@@ -201,8 +223,19 @@ def _identity_keys(plan, constraints, targets):
     return keys
 
 
-def generate(source, output, selector, targets, lower, upper, *, evidence=None,
-             memory_bytes=None, budget_trace=None, period_segments=False):
+def generate(
+    source,
+    output,
+    selector,
+    targets,
+    lower,
+    upper,
+    *,
+    evidence=None,
+    memory_bytes=None,
+    budget_trace=None,
+    period_segments=False,
+):
     """Write source and traceable operands. Optional CUDA is loaded by the binary at runtime."""
     if not targets or len(set(map(_address, targets))) != len(targets):
         raise ValueError("expected distinct targets")
@@ -215,11 +248,17 @@ def generate(source, output, selector, targets, lower, upper, *, evidence=None,
                                                   memory_bytes=memory_bytes, budget_trace=budget_trace)
     if file_sha(source) != source_sha:
         raise ValueError("selector source changed during generation")
-    from excel_to_act.steps.step4.selector_evidence import _admit_serialization, _proof_limit, _proof_phase
+    from excel_to_act.steps.step4.selector_evidence import (
+        _admit_serialization,
+        _proof_limit,
+        _proof_phase,
+    )
 
     _admit_serialization(plan, constraints, reuse, memory_bytes, budget_trace)
     if period_segments:
-        _proof_phase("selector period segments", memory_bytes, budget_trace, prediction=2048 * len(plan[1]))
+        _proof_phase(
+            "selector period segments", memory_bytes, budget_trace, prediction=2048 * len(plan[1])
+        )
     with _proof_limit(memory_bytes):
         tables, steps, outputs = plan
         periods = selector_period_bounds(plan, constraints) if constraints is not None else None
@@ -267,9 +306,15 @@ def generate(source, output, selector, targets, lower, upper, *, evidence=None,
             segments.update(ordered_sha256=ordered_digest, mapping_sha256=mapping_digest)
             # Keep the full renderer and its operands resident while producing the second device image.
             cells = sum(len(table) * len(table[0]) for table in tables.values())
-            _proof_phase("selector segment serialization", memory_bytes, budget_trace,
-                         prediction=160 * cells + 2048 * len(steps))
-            segment_kernel, segment_values, _ = _kernel(plan, host, inputs, fixed, direct, tile, segments=segments)
+            _proof_phase(
+                "selector segment serialization",
+                memory_bytes,
+                budget_trace,
+                prediction=160 * cells + 2048 * len(steps),
+            )
+            segment_kernel, segment_values, _ = _kernel(
+                plan, host, inputs, fixed, direct, tile, segments=segments
+            )
             segment_files = {
                 "period-segments.json": json.dumps(segments, indent=2, allow_nan=False) + "\n",
                 "kernel-segments.cu": segment_kernel,
@@ -281,7 +326,9 @@ def generate(source, output, selector, targets, lower, upper, *, evidence=None,
                 "sha256": sha256(segment_files["period-segments.json"].encode()).hexdigest(),
                 "kernel_sha256": sha256(segment_kernel.encode()).hexdigest(),
                 "group_periods_per_row": len(opportunities),
-                "skippable_slots_per_row": sum(run["span"][1] - run["span"][0] for run in opportunities),
+                "skippable_slots_per_row": sum(
+                    run["span"][1] - run["span"][0] for run in opportunities
+                ),
                 "workspace_bytes": 8 * tile * (max(len(steps), 1) + len(segments["groups"])),
             }
             variants["cpu"].extend(("segment-full", "segmented"))
@@ -350,8 +397,12 @@ const SEGMENT_CONSTANTS: &[f64] = &[{", ".join(repr(float(value)) for value in s
         rust += _segmented_cpu(plan, segments)
 
         output.mkdir()
-        for name, content in {"selector.rs": rust, "kernel.cu": kernel,
-                              "constants.json": json.dumps(constants, allow_nan=False), **segment_files}.items():
+        for name, content in {
+            "selector.rs": rust,
+            "kernel.cu": kernel,
+            "constants.json": json.dumps(constants, allow_nan=False),
+            **segment_files,
+        }.items():
             (output / name).write_bytes(content.encode())
         (output / "binding.json").write_bytes(bound_bytes)
         for name in ("selector_cuda.rs", "selector_runtime.rs"):

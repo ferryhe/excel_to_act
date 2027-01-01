@@ -376,6 +376,7 @@ def _expression(node, tables, rust=False, physical_indexes=None, *, index_addres
         data = tables[name]
         authorization = physical_indexes.get(name) if physical_indexes is not None else None
         height, width = authorization["shape"] if authorization else (len(data), len(data[0]))
+
         def index(value, size, axis):
             if index_address is not None:
                 return f"idx_at({render(value)}, {size}, {_string(index_address)}, {_string(axis)})"

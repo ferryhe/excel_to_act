@@ -128,8 +128,13 @@ def _segment_integer_operand(node):
         return True
     if node[0] == "*":
         left, right = node[1:]
-        return any(scale[0] == "literal" and _integer(scale[1]) and scale[1] > 0
-                   and _selector_endpoint(base) for base, scale in ((left, right), (right, left)))
+        return any(
+            scale[0] == "literal"
+            and _integer(scale[1])
+            and scale[1] > 0
+            and _selector_endpoint(base)
+            for base, scale in ((left, right), (right, left))
+        )
     return False
 
 
@@ -203,8 +208,13 @@ def selector_period_segments(plan, constraints, host, device_inputs=None):
         "span": "zero_based_formula_slot_start_inclusive_end_exclusive",
         "position": "original_request_ordinal_including_duplicates",
         "error": "original_order_full_replay_on_failure",
-        "work_units": {"group_period": "one proved segment opportunity", "instruction": "one bound formula slot"},
-        "groups": [], "always_retained_formula_slots": len(steps), "target_ordinals": [],
+        "work_units": {
+            "group_period": "one proved segment opportunity",
+            "instruction": "one bound formula slot",
+        },
+        "groups": [],
+        "always_retained_formula_slots": len(steps),
+        "target_ordinals": [],
         "retention_reasons": ["no_verified_selector_coordinates"],
     }
     if constraints is None:
@@ -237,19 +247,38 @@ def selector_period_segments(plan, constraints, host, device_inputs=None):
         zero_slots, finite_slots = {slot}, set()
         for end in range(slot + 1, len(steps)):
             address_next, expr = steps[end]
-            if (end in host or constraints["groups"][address_next.casefold()]["members"] != [end]
-                    or not _segment_fill(expr, zero_slots, slot, finite_slots)):
+            if (
+                end in host
+                or constraints["groups"][address_next.casefold()]["members"] != [end]
+                or not _segment_fill(expr, zero_slots, slot, finite_slots)
+            ):
                 break
             zero_slots.add(end)
             fills.append(expr)
         if len(fills) < 2:
             continue
         end = slot + len(fills)
-        run = {"period": period, "span": [slot, end], "fill": fills, "finite_slots": sorted(finite_slots),
-               "retained_readers": sorted({reader for member in zero_slots for reader in reads[member]
-                                           if reader not in zero_slots})}
-        for axis, fixed, moving in (("row", cell.min_col, cell.min_row), ("column", cell.min_row, cell.min_col)):
-            runs[cell.sheet.casefold(), axis, fixed, period - moving, comparison, origin, endpoint].append(run)
+        run = {
+            "period": period,
+            "span": [slot, end],
+            "fill": fills,
+            "finite_slots": sorted(finite_slots),
+            "retained_readers": sorted(
+                {
+                    reader
+                    for member in zero_slots
+                    for reader in reads[member]
+                    if reader not in zero_slots
+                }
+            ),
+        }
+        for axis, fixed, moving in (
+            ("row", cell.min_col, cell.min_row),
+            ("column", cell.min_row, cell.min_col),
+        ):
+            runs[
+                cell.sheet.casefold(), axis, fixed, period - moving, comparison, origin, endpoint
+            ].append(run)
 
     covered = set()
     for (_, axis, _, _, comparison, origin, endpoint), entries in runs.items():
@@ -259,12 +288,18 @@ def selector_period_segments(plan, constraints, host, device_inputs=None):
         if slots & covered:
             continue
         covered.update(slots)
-        proof["groups"].append({
-            "axis": axis, "comparison": comparison, "origin": origin, "endpoint": endpoint,
-            "start": min(run["period"] for run in entries), "end": max(run["period"] for run in entries),
-            "domain_operands": _segment_domain_operands(origin, endpoint),
-            "segments": entries,
-        })
+        proof["groups"].append(
+            {
+                "axis": axis,
+                "comparison": comparison,
+                "origin": origin,
+                "endpoint": endpoint,
+                "start": min(run["period"] for run in entries),
+                "end": max(run["period"] for run in entries),
+                "domain_operands": _segment_domain_operands(origin, endpoint),
+                "segments": entries,
+            }
+        )
 
     observed, pending = set(), list(covered)
     while pending:
@@ -272,15 +307,22 @@ def selector_period_segments(plan, constraints, host, device_inputs=None):
         if slot not in observed:
             observed.add(slot)
             pending.extend(reads[slot])
-    proof["target_ordinals"] = [slot - len(steps) for slot in sorted(observed) if slot >= len(steps)]
+    proof["target_ordinals"] = [
+        slot - len(steps) for slot in sorted(observed) if slot >= len(steps)
+    ]
     proof["always_retained_formula_slots"] -= len(covered)
-    proof["retention_reasons"] = ["remaining_schedule_and_outputs"] if covered else ["no_verified_ordered_zero_segment"]
+    proof["retention_reasons"] = (
+        ["remaining_schedule_and_outputs"] if covered else ["no_verified_ordered_zero_segment"]
+    )
     return proof
 
 
 def selector_segment_starts(proof):
-    return {run["span"][0]: (number, group, run, i == 0)
-            for number, group in enumerate(proof["groups"]) for i, run in enumerate(group["segments"])}
+    return {
+        run["span"][0]: (number, group, run, i == 0)
+        for number, group in enumerate(proof["groups"])
+        for i, run in enumerate(group["segments"])
+    }
 
 
 _FORMAL_COMPARISONS = {"<=", "<", "=", ">=", ">", "<>"}

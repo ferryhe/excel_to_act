@@ -164,20 +164,36 @@ def _kernel(plan, host, inputs, fixed_inputs, direct, tile, *, groups=None, segm
         lines = []
         if first:
             limit = segments["integer_limit"]
-            domain = " && ".join(f"period_integer({emit(expr)}, {limit}.0)"
-                                 for expr in group["domain_operands"]) or "true"
+            domain = (
+                " && ".join(
+                    f"period_integer({emit(expr)}, {limit}.0)" for expr in group["domain_operands"]
+                )
+                or "true"
+            )
             start, endpoint = (emit(group[key]) for key in ("origin", "endpoint"))
             strict = int(group["comparison"] == "<")
-            lines.append(f"if (cut) {cutoff} = ({domain}) ? ({endpoint}) - ({start}) - {strict}.0"
-                         f" : {group['end']}.0;")
+            lines.append(
+                f"if (cut) {cutoff} = ({domain}) ? ({endpoint}) - ({start}) - {strict}.0"
+                f" : {group['end']}.0;"
+            )
         tests = [f"cut && {cutoff} < {operand(run['period'])}"]
         tests.extend(f"isfinite({location(slot)})" for slot in run["finite_slots"])
         lines.append(f"if ({' && '.join(tests)}) {{")
-        lines.extend(f"{location(slot)} = {emit(expr)};"
-                     for slot, expr in zip(range(begin, end), run["fill"], strict=True))
+        lines.extend(
+            f"{location(slot)} = {emit(expr)};"
+            for slot, expr in zip(range(begin, end), run["fill"], strict=True)
+        )
         jump = operand(0)
-        lines.extend([f"p += (int){jump}; i += {count};", f"++skipped_periods; skipped_slots += {count};",
-                      "continue;", "}", f"p += {len(operands)};", "continue;"])
+        lines.extend(
+            [
+                f"p += (int){jump}; i += {count};",
+                f"++skipped_periods; skipped_slots += {count};",
+                "continue;",
+                "}",
+                f"p += {len(operands)};",
+                "continue;",
+            ]
+        )
         # A negative opcode jumps over the original dispatches after writing their proved values.
         opcode = segment_cases.setdefault(tuple(lines), -1 - len(segment_cases))
         operand_start = len(code) + 2
@@ -212,21 +228,32 @@ def _kernel(plan, host, inputs, fixed_inputs, direct, tile, *, groups=None, segm
     if segments is not None:
         row_start += 1
         output_width += 2
-    lines = [f'extern "C" {{ __device__ double workspace[{workspace}][{tile}]; }}',
-             *([_CUDA_SEGMENT_DOMAIN] if segments is not None else []),
-             _CUDA, f"    if (lane >= x[{prefix}]) return;",
-             f"    const double *row = x + {row_start} + lane * {input_width};",
-             "    Row v{lane};", "    bool bad = false;"]
+    lines = [
+        f'extern "C" {{ __device__ double workspace[{workspace}][{tile}]; }}',
+        *([_CUDA_SEGMENT_DOMAIN] if segments is not None else []),
+        _CUDA,
+        f"    if (lane >= x[{prefix}]) return;",
+        f"    const double *row = x + {row_start} + lane * {input_width};",
+        "    Row v{lane};",
+        "    bool bad = false;",
+    ]
     if groups is not None:
         lines.append("    int omitted = 0;")
     if segments is not None:
-        lines.extend((f"    const bool cut = x[{prefix+1}] != 0.0;",
-                      "    int skipped_periods = 0, skipped_slots = 0;"))
+        lines.extend(
+            (
+                f"    const bool cut = x[{prefix + 1}] != 0.0;",
+                "    int skipped_periods = 0, skipped_slots = 0;",
+            )
+        )
     lines.extend(f"    v[{slot}] = row[{j}];" for j, slot in enumerate(inputs, 1))
     lines.extend(f"    v[{slot}] = x[{j}];" for j, slot in enumerate(fixed_inputs))
-    lines += [f"    const double *p = x + {len(static)};",
-              f"    for (int i=0; i<{len(steps)-len(host)+len(starts)}; ++i) {{",
-              "        const int dst = (int)*p++;", "        switch ((int)*p++) {"]
+    lines += [
+        f"    const double *p = x + {len(static)};",
+        f"    for (int i=0; i<{len(steps) - len(host) + len(starts)}; ++i) {{",
+        "        const int dst = (int)*p++;",
+        "        switch ((int)*p++) {",
+    ]
     for statements, opcode in segment_cases.items():
         lines.append(f"        case {opcode}: {{")
         lines.extend(f"            {statement}" for statement in statements)
@@ -241,8 +268,12 @@ def _kernel(plan, host, inputs, fixed_inputs, direct, tile, *, groups=None, segm
         lines.extend((f"    out[{len(direct)+1}] = x[{prefix+1}];",
                       f"    out[{len(direct)+2}] = omitted;"))
     if segments is not None:
-        lines.extend((f"    out[{len(direct)+1}] = skipped_periods;",
-                      f"    out[{len(direct)+2}] = skipped_slots;"))
+        lines.extend(
+            (
+                f"    out[{len(direct) + 1}] = skipped_periods;",
+                f"    out[{len(direct) + 2}] = skipped_slots;",
+            )
+        )
     lines.append("}")
     return "\n".join(lines) + "\n", static + code, len(templates) + len(segment_cases)
 

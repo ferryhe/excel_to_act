@@ -18,10 +18,23 @@ REMAINING = (0, 1, 11, 12, 13, 25, 26, 29, -2, 11.5, 2**31)
 RATES = (2, 4, 6)
 SHEET = "Reservoir"
 COLUMNS_PER_PERIOD = tuple(get_column_letter(period + 2) for period in range(PERIODS))
-COLUMNS = ["facility", "profile", "total_release", "net_1", "net_2", "net_3", "present_value",
-           "last_stock", "last_release", "lookback", "audit",
-           *(f"stock_{period}" for period in range(PERIODS))]
-TARGETS = [f"{SHEET}!{cell}1" for cell in "BCFGHIJKLMN"] + [f"{SHEET}!{col}5" for col in COLUMNS_PER_PERIOD]
+COLUMNS = [
+    "facility",
+    "profile",
+    "total_release",
+    "net_1",
+    "net_2",
+    "net_3",
+    "present_value",
+    "last_stock",
+    "last_release",
+    "lookback",
+    "audit",
+    *(f"stock_{period}" for period in range(PERIODS)),
+]
+TARGETS = [f"{SHEET}!{cell}1" for cell in "BCFGHIJKLMN"] + [
+    f"{SHEET}!{col}5" for col in COLUMNS_PER_PERIOD
+]
 ARGS = (f"{SHEET}!A1", TARGETS, LOWER, LOWER + 2 * len(REMAINING) - 1)
 
 
@@ -92,7 +105,10 @@ def fixture(path, *, shift=0, faults=()):
     workbook.close()
     return {
         "source": "Public reservoir schedules",
-        "axes": {"P": {"position": TARGETS[0], "size": size}, "S": {"position": TARGETS[1], "size": 2}},
+        "axes": {
+            "P": {"position": TARGETS[0], "size": size},
+            "S": {"position": TARGETS[1], "size": 2},
+        },
         "mapping": {"quotient_remainder": "P"},
         "lookups": {f"Settings!A1:B{size}": ["P", "S"], f"Settings!D1:E{size}": ["P", "S"]},
     }
@@ -104,16 +120,26 @@ def reference(selector, *, shift=0):
     _, _, remaining = endpoint(facility, profile, shift)
     active = min(PERIODS, max(0, remaining))
     rates = [RATES[(profile + 1 + i) % 3] for i in range(active)]
-    stocks = [1 + sum(rates[:i + 1]) for i in range(active)] + [0] * (PERIODS - active)
+    stocks = [1 + sum(rates[: i + 1]) for i in range(active)] + [0] * (PERIODS - active)
     release = [-3.0 * stock for stock in stocks]
     net = list(release)
     for period, amount in ((remaining - 1, 7), (remaining + 1, -4), (remaining + 4, 8)):
         if 0 <= period < PERIODS:
             net[period] += amount
-    years = [sum(net[start:start + 12]) for start in (0, 12, 24)]
+    years = [sum(net[start : start + 12]) for start in (0, 12, 24)]
     pv = sum(value * 2.0 ** (-period - 1) for period, value in enumerate(net))
-    return [facility + 1, profile + 1, sum(release), *years, pv,
-            stocks[-1], release[-1], stocks[0] + net[-1], 0, *stocks]
+    return [
+        facility + 1,
+        profile + 1,
+        sum(release),
+        *years,
+        pv,
+        stocks[-1],
+        release[-1],
+        stocks[0] + net[-1],
+        0,
+        *stocks,
+    ]
 
 
 def requests():
@@ -123,7 +149,9 @@ def requests():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--unknown", action="store_true", help="replay the same formulas without selector evidence")
+    parser.add_argument(
+        "--unknown", action="store_true", help="replay the same formulas without selector evidence"
+    )
     args = parser.parse_args()
     out = args.output
     out.mkdir()

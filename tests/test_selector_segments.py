@@ -17,7 +17,17 @@ from excel_to_act.steps.step4.selector_model import write_selector_model
 from tools.research.issue153.protocol import read_rows, write_rows
 from tools.research.issue165.generate import generate
 from tools.research.issue165.replay import checked_plan, verify_attempt
-from tools.research.issue177.fixtures import ARGS, COLUMNS, LOWER, PERIODS, REMAINING, SHEET, TARGETS, endpoint, fixture
+from tools.research.issue177.fixtures import (
+    ARGS,
+    COLUMNS,
+    LOWER,
+    PERIODS,
+    REMAINING,
+    SHEET,
+    TARGETS,
+    endpoint,
+    fixture,
+)
 from tools.research.issue177.fixtures import reference, requests
 
 
@@ -37,12 +47,14 @@ def test_segment_proof_uses_bound_slots_and_retains_faults_and_observations():
         check = ("compare", "<", ("slot", coordinate), scale)
         fault = ("checked_div", ("literal", 1.0), ("slot", 1), f"Grid!D{row}")
         active = ("+", ("slot", starts[-2]), fault) if period else fault
-        steps.extend([
-            (f"Grid!D{row}", ("+", start, ("literal", float(period)))),
-            (f"Grid!E{row}", ("IF", check, active, ("literal", 0.0))),
-            (f"Grid!F{row}", ("*", ("slot", root), ("slot", 2))),
-            (f"Grid!G{row}", ("INDEX", "T0", ("slot", root))),
-        ])
+        steps.extend(
+            [
+                (f"Grid!D{row}", ("+", start, ("literal", float(period)))),
+                (f"Grid!E{row}", ("IF", check, active, ("literal", 0.0))),
+                (f"Grid!F{row}", ("*", ("slot", root), ("slot", 2))),
+                (f"Grid!G{row}", ("INDEX", "T0", ("slot", root))),
+            ]
+        )
     outputs = [("slot", starts[-1] + 1), ("slot", starts[-1] + 2)]
     plan = ({"T0": [[0.0]]}, steps, outputs)
     schedule = [address.casefold() for address, _ in steps]
@@ -83,15 +95,23 @@ def public_bundle(root, *, shift=0, faults=(), proved=True):
 def run(program, root, selectors, variant, mode="cpu", repeats=1):
     requests_path = root.with_suffix(".txt")
     requests_path.write_text("".join(f"{selector}\n" for selector in selectors), encoding="ascii")
-    completed = subprocess.run([program, mode, variant, root, str(repeats), str(2**20), requests_path],
-                               text=True, capture_output=True, check=False)
+    completed = subprocess.run(
+        [program, mode, variant, root, str(repeats), str(2**20), requests_path],
+        text=True,
+        capture_output=True,
+        check=False,
+    )
     return requests_path, completed
 
 
 NATIVE_MODES = [
     "cpu",
-    pytest.param("require-device", marks=pytest.mark.skipif(
-        not os.environ.get("EXCEL_TO_ACT_TEST_NATIVE_CUDA"), reason="requires native Rust CUDA")),
+    pytest.param(
+        "require-device",
+        marks=pytest.mark.skipif(
+            not os.environ.get("EXCEL_TO_ACT_TEST_NATIVE_CUDA"), reason="requires native Rust CUDA"
+        ),
+    ),
 ]
 
 
@@ -131,8 +151,12 @@ def test_segment_replay_matches_independent_inventory_and_python(tmp_path, mode)
         for repeat in (1, 2):
             rows = list(read_rows(attempt(path, repeat) / "rows.jsonl"))
             assert rows == expected
-            assert [copysign(1, row[8]) for row in rows] == [copysign(1, row[8]) for row in expected]
-            verified = verify_attempt(bundle, path / str(repeat), ordered, contract, {"independent": reference_path})
+            assert [copysign(1, row[8]) for row in rows] == [
+                copysign(1, row[8]) for row in expected
+            ]
+            verified = verify_attempt(
+                bundle, path / str(repeat), ordered, contract, {"independent": reference_path}
+            )
             work = verified["execution"]
             if variant == "full":
                 assert "segment_sha256" not in work
@@ -142,7 +166,10 @@ def test_segment_replay_matches_independent_inventory_and_python(tmp_path, mode)
             assert work["processed_segment_periods"] == PERIODS * len(selectors) - cut
             assert work["skipped_formula_instructions"] == cut * 2
             if mode == "require-device":
-                assert work["device_dispatched_formula_instructions"] == plan["device_steps"] * len(selectors) - cut * 2
+                assert (
+                    work["device_dispatched_formula_instructions"]
+                    == plan["device_steps"] * len(selectors) - cut * 2
+                )
                 assert work["device_rows"] == len(selectors)
                 assert work["shards"] == 3
             else:
@@ -224,29 +251,40 @@ def test_unproved_scope_keeps_full_schedule(tmp_path, mode):
     assert list(read_rows(attempt(path) / "rows.jsonl")) == [reference(n) for n in selectors]
     work = json.loads((attempt(path) / "stats.json").read_bytes())
     assert work["skipped_formula_instructions"] == 0
-    assert work["retained_formula_instructions"] == len(selectors) * (plan["host_steps"] + plan["device_steps"])
+    assert work["retained_formula_instructions"] == len(selectors) * (
+        plan["host_steps"] + plan["device_steps"]
+    )
 
 
 @pytest.mark.parametrize("mode", NATIVE_MODES)
-@pytest.mark.parametrize("faults, first", [
-    (((1, "guarded", "division"),), (1, "guarded", "division")),
-    (((2, "guarded", "division"),), (2, "guarded", "division")),
-    (((3, "guarded", "division"),), None),
-    (((1, "guarded", "lookup"),), (1, "guarded", "lookup")),
-    (((2, "guarded", "lookup"),), (2, "guarded", "lookup")),
-    (((3, "guarded", "lookup"),), None),
-    (((3, "audit", "division"),), (3, "audit", "division")),
-    (((3, "audit", "lookup"),), (3, "audit", "lookup")),
-    (((2, "guarded", "power"),), (2, "guarded", "power")),
-    (((3, "guarded", "power"),), None),
-    (((3, "audit", "power"),), (3, "audit", "power")),
-    (((1, "guarded", "division"), (3, "audit", "lookup")), (1, "guarded", "division")),
-    (((1, "guarded", "lookup"), (3, "audit", "division")), (1, "guarded", "lookup")),
-    pytest.param(((2, "guarded", "lookup"), (3, "audit", "division")), (2, "guarded", "lookup"),
-                 id="first-of-two-at-cutoff"),
-    pytest.param(((3, "audit", "lookup"), (4, "audit", "division")), (3, "audit", "lookup"),
-                 id="first-of-two-after-cutoff"),
-])
+@pytest.mark.parametrize(
+    "faults, first",
+    [
+        (((1, "guarded", "division"),), (1, "guarded", "division")),
+        (((2, "guarded", "division"),), (2, "guarded", "division")),
+        (((3, "guarded", "division"),), None),
+        (((1, "guarded", "lookup"),), (1, "guarded", "lookup")),
+        (((2, "guarded", "lookup"),), (2, "guarded", "lookup")),
+        (((3, "guarded", "lookup"),), None),
+        (((3, "audit", "division"),), (3, "audit", "division")),
+        (((3, "audit", "lookup"),), (3, "audit", "lookup")),
+        (((2, "guarded", "power"),), (2, "guarded", "power")),
+        (((3, "guarded", "power"),), None),
+        (((3, "audit", "power"),), (3, "audit", "power")),
+        (((1, "guarded", "division"), (3, "audit", "lookup")), (1, "guarded", "division")),
+        (((1, "guarded", "lookup"), (3, "audit", "division")), (1, "guarded", "lookup")),
+        pytest.param(
+            ((2, "guarded", "lookup"), (3, "audit", "division")),
+            (2, "guarded", "lookup"),
+            id="first-of-two-at-cutoff",
+        ),
+        pytest.param(
+            ((3, "audit", "lookup"), (4, "audit", "division")),
+            (3, "audit", "lookup"),
+            id="first-of-two-after-cutoff",
+        ),
+    ],
+)
 def test_faults_before_at_and_after_cutoff(tmp_path, mode, faults, first):
     source, _, bundle, _ = public_bundle(tmp_path, faults=faults)
     program = compile_selector(tmp_path, bundle)
@@ -261,10 +299,14 @@ def test_faults_before_at_and_after_cutoff(tmp_path, mode, faults, first):
         _, result = run(program, path, selectors, variant, mode)
         if first is None:
             assert result.returncode == 0, result.stderr
-            assert list(read_rows(attempt(path) / "rows.jsonl")) == [reference(n) for n in selectors]
+            assert list(read_rows(attempt(path) / "rows.jsonl")) == [
+                reference(n) for n in selectors
+            ]
             continue
         period, site, kind = first
-        message = {"division": "#DIV/0!", "lookup": "INDEX outside source table", "power": "#NUM!"}[kind]
+        message = {"division": "#DIV/0!", "lookup": "INDEX outside source table", "power": "#NUM!"}[
+            kind
+        ]
         assert result.returncode and not attempt(path).exists()
         record = json.loads((path / "1/failure.json").read_bytes())
         assert (record["position"], record["selector"]) == (2, probe)
@@ -310,8 +352,11 @@ def test_changed_source_requires_fresh_segments_and_restores(tmp_path, mode):
     if mode == "python":
         return
 
-    for bundle, shift, omitted in ((original_bundle, 0, PERIODS), (changed_bundle, 2, PERIODS - 2),
-                                   (restored_bundle, 0, PERIODS)):
+    for bundle, shift, omitted in (
+        (original_bundle, 0, PERIODS),
+        (changed_bundle, 2, PERIODS - 2),
+        (restored_bundle, 0, PERIODS),
+    ):
         replay = tmp_path / f"replay-{bundle.name}"
         replay.mkdir()
         program = compile_selector(replay, bundle)
