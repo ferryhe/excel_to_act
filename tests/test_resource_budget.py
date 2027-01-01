@@ -61,7 +61,8 @@ def _option(value):
 
 
 @pytest.mark.skipif(not shutil.which("rustc"), reason="requires rustc")
-def test_native_replays_the_same_snapshots(tmp_path):
+@pytest.mark.parametrize("generated", [False, True], ids=["module", "native-selector"])
+def test_native_replays_the_same_snapshots(tmp_path, generated):
     program = tmp_path / "replay"
     source = tmp_path / "replay.rs"
     calls, expected = [], []
@@ -83,8 +84,20 @@ def test_native_replays_the_same_snapshots(tmp_path):
     println!("{{}}", budget.json);
 ''')
         expected.append(memory_budget(snapshot, **arguments))
-    source.write_text("mod resource_budget {\n" + rust_memory_source() + "}\nfn main() {\n"
-                      + "".join(calls) + '\n}', encoding="utf-8")
+    prelude = "mod resource_budget {\n" + rust_memory_source() + "}\n"
+    if generated:
+        from test_selector_segments import public_bundle
+
+        _, _, bundle, _ = public_bundle(tmp_path)
+        source = bundle / "replay.rs"
+        prelude = (
+            (bundle / "selector.rs")
+            .read_text(encoding="utf-8")
+            .replace(
+                "fn main() -> std::process::ExitCode", "fn run_selector() -> std::process::ExitCode"
+            )
+        )
+    source.write_text(prelude + "\nfn main() {\n" + "".join(calls) + "\n}", encoding="utf-8")
     subprocess.run(["rustc", "--edition=2021", "-Awarnings", source, "-o", program], check=True)
     output = subprocess.check_output([program.with_suffix(".exe") if os.name == "nt" else program], text=True)
     assert [json.loads(line) for line in output.splitlines()] == expected

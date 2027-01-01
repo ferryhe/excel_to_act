@@ -85,16 +85,26 @@ pub fn decide(snapshot: &Snapshot, user: Option<u64>, pending: u64, minimum: u64
 }
 
 pub fn snapshot() -> Snapshot {
-    let probed = probe().and_then(|first| {
-        std::thread::yield_now();
-        let mut second = probe()?;
-        second.background_drop = Some(sub(first.available.unwrap(), second.available.unwrap()));
-        Ok(second)
-    });
-    probed.unwrap_or_else(|_| Snapshot {
+    probe().and_then(|first| second_sample(first.available.unwrap())).unwrap_or_else(unavailable)
+}
+
+#[cfg(target_os = "linux")]
+pub fn linux_window_snapshot() -> Snapshot {
+    linux_available(Path::new("/proc")).and_then(second_sample).unwrap_or_else(unavailable)
+}
+
+fn second_sample(first_available: u64) -> io::Result<Snapshot> {
+    std::thread::yield_now();
+    let mut second = probe()?;
+    second.background_drop = Some(sub(first_available, second.available.unwrap()));
+    Ok(second)
+}
+
+fn unavailable(_: io::Error) -> Snapshot {
+    Snapshot {
         accounting: "unknown", available: None, accounted: None, granularity: None,
         background_drop: None, limits: BTreeMap::new(), unknown: vec!["platform_memory_measurement"],
-    })
+    }
 }
 
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -133,24 +143,35 @@ fn probe() -> io::Result<Snapshot> {
 }
 
 #[cfg(target_os = "linux")]
+fn linux_number(text: Option<&str>) -> io::Result<u64> {
+    text.and_then(|value| value.parse::<u64>().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid memory measurement"))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_available(proc: &Path) -> io::Result<u64> {
+    let meminfo = std::fs::read_to_string(proc.join("meminfo"))?;
+    let kib = linux_number(meminfo.lines().find_map(|line| line.strip_prefix("MemAvailable:"))
+        .and_then(|line| line.split_whitespace().next()))?;
+    Ok(kib * 1024)
+}
+
+#[cfg(target_os = "linux")]
 fn probe_linux(proc: &Path) -> io::Result<Snapshot> {
     use std::fs::read_to_string as read;
     use std::os::raw::c_long;
     extern "C" { fn sysconf(name: i32) -> c_long; }
-    let parse = |text: Option<&str>| text.and_then(|value| value.parse::<u64>().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid memory measurement"));
-    let available = parse(read(proc.join("meminfo"))?.lines()
-        .find_map(|line| line.strip_prefix("MemAvailable:")).and_then(|line| line.split_whitespace().next()))? * 1024;
+    let available = linux_available(proc)?;
     let granularity = unsafe { sysconf(30) };
     if granularity <= 0 { return Err(io::Error::last_os_error()); }
     let granularity = granularity as u64;
-    let accounted = parse(read(proc.join("self/statm"))?.split_whitespace().next())? * granularity;
+    let accounted = linux_number(read(proc.join("self/statm"))?.split_whitespace().next())? * granularity;
     let mut limits = BTreeMap::new();
     let caps = read(proc.join("self/limits"))?;
     if let Some(soft) = caps.lines().find_map(|line| line.strip_prefix("Max address space"))
         .and_then(|line| line.split_whitespace().next())
     {
-        if soft != "unlimited" { limits.insert("process_address_space".into(), (accounted, parse(Some(soft))?)); }
+        if soft != "unlimited" { limits.insert("process_address_space".into(), (accounted, linux_number(Some(soft))?)); }
     }
     let mut unknown = Vec::new();
     let groups = read(proc.join("self/cgroup"))?;
@@ -175,7 +196,7 @@ fn probe_linux(proc: &Path) -> io::Result<Snapshot> {
                     if limit.trim() != "max" {
                         let used = read(parent.join("memory.current"))?;
                         limits.insert(format!("container_memory_{level}"),
-                                      (parse(Some(used.trim()))?, parse(Some(limit.trim()))?));
+                                      (linux_number(Some(used.trim()))?, linux_number(Some(limit.trim()))?));
                     }
                 }
                 if parent == mount { break; }

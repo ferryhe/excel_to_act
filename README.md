@@ -109,7 +109,7 @@ This runs the generated bundle's saved scenario. Add `--inputs REQUEST.json` onl
 | Python | CPython 3.13 minimum, 3.14 for development and validated deployments. CI tests both with uv and Ruff. |
 | Rust | Generated crates use edition 2021 and a pinned Cargo.lock. The #90 and #94 research extensions use PyO3 0.30.1, which requires Rust 1.85 or newer. Build separately for each CPython minor version. |
 | C | No standalone C compiler is required by the default Python package. Native dependencies need a compatible platform, compiler runtime and Python ABI. |
-| CUDA | Optional. Match the GPU architecture, driver, toolkit and runtime libraries for the selected backend. The #165 Linux probe looks for NVRTC 13, 12 or 11.2. Library discovery alone does not establish compatibility. |
+| CUDA | Optional. Match the GPU architecture, driver, toolkit and runtime libraries for the selected backend. The #165 Linux probe looks for NVRTC 13, 12 or 11.2. Library discovery alone does not establish compatibility. Real GPU checks cover native Windows and Linux GNU under WSL2 (Docker Desktop). Native Linux on separate hardware remains unverified. |
 
 The [#90](tools/research/issue90/README.md) and [#94](tools/research/issue94/README.md) extensions are tested separately from the default package. See the [native build checks](docs/release.md#native-extension-checks) for setup and limits.
 

@@ -423,7 +423,7 @@ def _expression(node, tables, rust=False, physical_indexes=None, *, index_addres
     return f"({a} {op} {b})"
 
 
-def _batch_steps(plan, reuse, members, rust=False, periods=None):
+def _batch_steps(plan, reuse, members, rust=False, periods=None, *, trace_indexes=False):
     tables, steps, _ = plan
     axes = {address: axis for axis, addresses in reuse["groups_by_axis"].items() for address in addresses}
     physical_indexes = reuse["physical_indexes"]
@@ -434,7 +434,9 @@ def _batch_steps(plan, reuse, members, rust=False, periods=None):
                       for slot, period in group["members"]}
     for i in members:
         address, node = steps[i]
-        expr = _expression(node, tables, rust, physical_indexes)
+        expr = _expression(
+            node, tables, rust, physical_indexes, index_address=address if trace_indexes else None
+        )
         axis = axes.get(address.casefold())
         if axis is not None:
             coordinate = {"fixed": "0", "P": "p", "S": "s"}[axis]
