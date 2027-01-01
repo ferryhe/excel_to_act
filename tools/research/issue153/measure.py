@@ -222,10 +222,15 @@ def _execute(folder, manifest, backend, mode, out, repeats, cpu_ids, timeout):
     command = [sys.executable, "-B", "-m", "tools.research.issue153.backend", entry,
                adapter, mode, str(requests), str(out), str(repeats), str(SHARD)]
     native_cli = adapter == "selector_rust"
+    env = None
     if native_cli:
         if repeats != 1:
             raise ValueError("The standalone Rust CLI has no resident API")
         command = [entry]
+    elif sys.platform == "win32" and sys.prefix != sys.base_prefix:
+        # Match multiprocessing on Windows so Popen tracks the interpreter, not the venv launcher.
+        command[0] = sys._base_executable
+        env = {**os.environ, "__PYVENV_LAUNCHER__": sys.executable}
     allowed, set_affinity = _affinity()
     if not cpu_ids or not set(cpu_ids) <= set(allowed):
         raise ValueError(f"Requested CPU budget {cpu_ids!r} is outside allowed CPUs {allowed!r}")
@@ -237,7 +242,7 @@ def _execute(folder, manifest, backend, mode, out, repeats, cpu_ids, timeout):
         start = perf_counter()
         try:
             proc = subprocess.Popen(command, cwd=ROOT, stdin=stdin if native_cli else subprocess.DEVNULL,
-                                    stdout=stdout, stderr=logs)
+                                    stdout=stdout, stderr=logs, env=env)
         finally:
             set_affinity(allowed)
         sampler = Thread(target=_sampler, args=(proc, done, samples), daemon=True)
