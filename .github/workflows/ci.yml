@@ -16,39 +16,39 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.11', '3.12', '3.13']
+        python-version: ['3.13', '3.14']
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: '0.14.0'
           python-version: ${{ matrix.python-version }}
-          cache: pip
 
       - name: Install default package in an isolated environment
         run: |
-          python -m venv "$RUNNER_TEMP/runtime-venv"
-          "$RUNNER_TEMP/runtime-venv/bin/python" -m pip install .
+          uv sync --locked --no-editable
+          uv pip check
 
       - name: Reject known violating and incomplete metadata samples
         run: |
-          "$RUNNER_TEMP/runtime-venv/bin/python" tools/check_runtime_licenses.py --self-test
-          if "$RUNNER_TEMP/runtime-venv/bin/python" tools/check_runtime_licenses.py --sample-violation; then
+          .venv/bin/python tools/check_runtime_licenses.py --self-test
+          if .venv/bin/python tools/check_runtime_licenses.py --sample-violation; then
             echo "License checker accepted a known GPL violation." >&2
             exit 1
           fi
 
       - name: Check the default runtime dependency closure
         run: |
-          "$RUNNER_TEMP/runtime-venv/bin/python" -c "import importlib.util; assert importlib.util.find_spec('formulas') is None"
-          "$RUNNER_TEMP/runtime-venv/bin/python" tools/check_runtime_licenses.py
+          .venv/bin/python -c "import importlib.util; assert importlib.util.find_spec('formulas') is None"
+          .venv/bin/python tools/check_runtime_licenses.py
 
       - name: Verify numerical validation degrades without the optional backend
         run: |
-          PYTHONPATH=src "$RUNNER_TEMP/runtime-venv/bin/python" -c "from pathlib import Path; from excel_to_act.schemas import WorkbookInventory, CoverageSummary, SheetInventory, SourceLocation, CellInventory; from excel_to_act.verify.numerical import validate_workbook; s=SheetInventory(source_location=SourceLocation(sheet_name='S', object_type='sheet'), name='S', index=0, max_row=1, max_column=1, cells=[CellInventory(source_location=SourceLocation(sheet_name='S', address='A1', object_type='cell'), address='A1', row=1, column=1, kind='formula', formula='=1+1')]); i=WorkbookInventory(workbook_sha256='test', sheets=[s], coverage=CoverageSummary(recognized_inventory_objects=1, unsupported_or_opaque_objects=0, discovered_workbook_objects=1)); r=validate_workbook(Path('unused.xlsx'), i); assert r.status == 'not_run' and r.coverage.compared_cells == 0"
+          .venv/bin/python -c "from pathlib import Path; from excel_to_act.schemas import WorkbookInventory, CoverageSummary, SheetInventory, SourceLocation, CellInventory; from excel_to_act.verify.numerical import validate_workbook; s=SheetInventory(source_location=SourceLocation(sheet_name='S', object_type='sheet'), name='S', index=0, max_row=1, max_column=1, cells=[CellInventory(source_location=SourceLocation(sheet_name='S', address='A1', object_type='cell'), address='A1', row=1, column=1, kind='formula', formula='=1+1')]); i=WorkbookInventory(workbook_sha256='test', sheets=[s], coverage=CoverageSummary(recognized_inventory_objects=1, unsupported_or_opaque_objects=0, discovered_workbook_objects=1)); r=validate_workbook(Path('unused.xlsx'), i); assert r.status == 'not_run' and r.coverage.compared_cells == 0"
 
   formulas-oracle:
     name: formulas oracle / Python ${{ matrix.python-version }}
@@ -56,91 +56,177 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.11', '3.12', '3.13']
+        python-version: ['3.13', '3.14']
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: '0.14.0'
           python-version: ${{ matrix.python-version }}
-          cache: pip
 
       - name: Install the explicit oracle extra
-        run: |
-          python -m venv "$RUNNER_TEMP/oracle-venv"
-          "$RUNNER_TEMP/oracle-venv/bin/python" -m pip install '.[oracle-formulas]'
+        run: uv sync --locked --no-editable --extra oracle-formulas
 
       - name: Import and calculate the #7 fixture
         run: |
-          "$RUNNER_TEMP/oracle-venv/bin/python" tools/check_formulas_oracle.py
+          .venv/bin/python tools/check_formulas_oracle.py
 
-  python:
-    name: Python ${{ matrix.python-version }}
+  tests:
+    name: Python ${{ matrix.python-version }} / ${{ matrix.suite }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.11', '3.12', '3.13']
+        python-version: ['3.13', '3.14']
+        suite: [core, rust-loops, selectors-studio]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.14.0'
+          python-version: ${{ matrix.python-version }}
+
+      - name: Tests
+        shell: bash
+        run: |
+          uv sync --locked --extra dev --extra mcp
+          source .venv/bin/activate
+          # Isolate the ~175s Rust compile tests. Discover unassigned files in core.
+          loops=(tests/test_rust_loops.py)
+          selectors=(tests/test_rust_selector_research.py tests/test_selector_*.py tests/test_studio_*.py)
+          case "${{ matrix.suite }}" in
+            rust-loops) python -m pytest "${loops[@]}" ;;
+            selectors-studio) python -m pytest "${selectors[@]}" ;;
+            core) python -m pytest "${loops[@]/#/--ignore=}" "${selectors[@]/#/--ignore=}" ;;
+            *) exit 1 ;;
+          esac
+
+  python:
+    name: Python ${{ matrix.python-version }}
+    needs: tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.13', '3.14']
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
         with:
+          fetch-depth: 2
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.14.0'
           python-version: ${{ matrix.python-version }}
-          cache: pip
 
       - name: Install package and dev dependencies
-        run: python -m pip install -e '.[dev,mcp]' build
+        run: |
+          uv sync --locked --extra dev --extra mcp
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Compile Python sources
-        run: python -m compileall src
+        run: git ls-files -z '*.py' | xargs -0 python -m py_compile
 
       - name: Lint
         run: ruff check .
 
-      - name: Tests
-        run: pytest
+      - name: Check formatting of changed Python lines
+        if: github.event_name == 'pull_request' && matrix.python-version == '3.14'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: |
+          git diff --name-only -z --diff-filter=ACMR "$BASE_SHA" HEAD -- '*.py' '*.pyi' |
+            while IFS= read -r -d '' file; do
+              git diff --unified=0 "$BASE_SHA" HEAD -- "$file" |
+                sed -nE 's/^@@ -[0-9,]+ \+([0-9]+)(,([0-9]+))? @@.*/\1 \3/p' |
+                while read -r start count; do
+                  if [[ "$count" != 0 ]]; then
+                    ruff format --check --range "$start-$((start + ${count:-1}))" -- "$file"
+                  fi
+                done
+            done
 
       - name: CLI smoke test
         run: excel-to-act --help
 
       - name: Build the matching runtime and skill distribution
         run: |
-          python -m build
+          uv build
           python tools/build_skill.py --wheel dist/*.whl --out dist
 
       - name: Verify standalone Ruby from the installed wheel
-        if: matrix.python-version == '3.11'
+        if: matrix.python-version == '3.14'
         run: |
           ruby --version
-          python -m pip install --no-deps --target "$RUNNER_TEMP/ruby-wheel" dist/*.whl
+          uv pip install --no-deps --target "$RUNNER_TEMP/ruby-wheel" dist/*.whl
           export PYTHONPATH="$RUNNER_TEMP/ruby-wheel:$PWD"
           python -c "from importlib.metadata import distribution; from pathlib import Path; from excel_to_act.steps.step4 import ruby_project; p = Path(ruby_project.__file__); assert p.is_relative_to(distribution('excel-to-act').locate_file('excel_to_act')); assert p.with_name('ruby_runtime.rb').exists()"
           pytest -q tests/test_ruby_project.py
 
-      - name: Check the Python 3.11 distribution for private sample data
-        if: matrix.python-version == '3.11'
+      - name: Check the Python 3.14 distribution for private sample data
+        if: matrix.python-version == '3.14'
         env:
           EXCEL_CATALOG_CI_ARTIFACTS: dist
         run: pytest -q tests/test_issue92_catalog.py::test_public_and_ci_boundaries
 
-      - name: Retain the Python 3.11 distribution
-        if: matrix.python-version == '3.11'
+      - name: Retain the Python 3.14 distribution
+        if: matrix.python-version == '3.14'
         uses: actions/upload-artifact@v4
         with:
           name: excel-to-act-distribution
           path: dist/*
           retention-days: 14
 
+  native:
+    name: PyO3 release extensions / Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: '0.14.0'
+          python-version: ${{ matrix.python-version }}
+
+      - name: Build and exercise both locked Rust extensions
+        run: |
+          uv sync --locked --extra dev --group native
+          source .venv/bin/activate
+          export PYTHONPATH="$PWD"
+          export ISSUE90_BINARIES="$RUNNER_TEMP/issue90/binaries"
+          export ISSUE94_BUILD="$RUNNER_TEMP/issue94"
+          python -B tools/research/issue71_cpu/prepare.py "$RUNNER_TEMP/issue90"
+          python -B tools/research/issue90/build90.py "$RUNNER_TEMP/issue90"
+          python -B -m tools.research.issue94.benchmark build "$ISSUE94_BUILD"
+          python -m pytest -q tests/test_issue90_extension.py tests/test_issue94_benchmark.py --junitxml="$RUNNER_TEMP/native.xml"
+          python - "$RUNNER_TEMP/native.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          if ElementTree.parse(sys.argv[1]).findall('.//skipped'):
+              sys.exit('Native extension tests must run without skips.')
+          PY
+
   studio:
-    name: Studio build and Chromium tests
+    name: Studio build and Chromium tests / Python ${{ matrix.python-version }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.13', '3.14']
 
     steps:
       - name: Checkout
@@ -158,20 +244,21 @@ jobs:
           npm run build
           git diff --exit-code HEAD -- src/excel_to_act/views/studio.js
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          python-version: '3.11'
-          cache: pip
+          version: '0.14.0'
+          python-version: ${{ matrix.python-version }}
 
       - name: Install Studio test dependencies and Chromium
         run: |
-          python -m pip install -e '.[dev,mcp]' 'playwright==1.59.0'
-          python -m playwright install --with-deps chromium
+          uv sync --locked --extra dev --extra mcp --group studio
+          .venv/bin/python -m playwright install --with-deps chromium
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Run the Studio browser regressions
         run: |
-          python -m pytest --junitxml="$RUNNER_TEMP/studio-browser.xml" \
+          python -m pytest -n 2 --dist loadfile --junitxml="$RUNNER_TEMP/studio-browser.xml" \
             tests/test_capability_report.py::test_studio_capabilities_loading_report_and_stale_binding \
             tests/test_execution_design.py::test_execution_plan_in_chromium \
             tests/test_gpu_trial.py::test_studio_backend_trial_reenables_visible_pane_in_chromium \

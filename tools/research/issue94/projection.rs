@@ -94,7 +94,7 @@ fn run(
     }
     let decode = start.elapsed().as_secs_f64();
     let a = Assumptions { mortality: &mortality, lapse: &lapse, factors: &factors, cases };
-    let (output, compute, schedule, ids) = py.allow_threads(|| {
+    let (output, compute, schedule, ids) = py.detach(|| {
         let start = Instant::now();
         let mut output = vec![0.0; n * cases * WIDTH];
         let mut groups = [Vec::new(), Vec::new()];

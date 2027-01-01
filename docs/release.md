@@ -6,18 +6,18 @@ The repository skill lives at `.agents/skills/excel-to-act/`. Automatic calculat
 
 ## Build the distribution
 
-Use Python 3.11+ and run from the repository root. Start with an empty release output directory. Keep local evidence under `input/` and `output/` and out of packaging intermediates.
+Build with uv and Python 3.14 from the repository root. Require green Python 3.13 and 3.14 jobs, including the isolated runtime and formula checks. Validate each deployment’s selected extras before promoting the 3.14 build. Start with an empty release output directory. Keep local evidence under `input/` and `output/` and out of packaging intermediates.
 
 ```powershell
 $releaseDir = "output/release-0.1.0"
 if (Test-Path -LiteralPath $releaseDir) { throw "Release directory already exists; choose a new path." }
 New-Item -ItemType Directory -Path $releaseDir -ErrorAction Stop | Out-Null
-python -m pip install -e ".[dev]" build
-python -m pytest -q
-python -m ruff check .
+uv sync --locked --extra dev --extra mcp
+uv run --no-sync python -m pytest -q
+uv run --no-sync ruff check .
 if (Test-Path -LiteralPath .\build) { Remove-Item -LiteralPath .\build -Recurse -Force }
-python -m build --outdir $releaseDir
-python tools/build_skill.py --wheel "$releaseDir/excel_to_act-0.1.0-py3-none-any.whl" --out $releaseDir
+uv build --out-dir $releaseDir
+uv run --no-sync python tools/build_skill.py --wheel "$releaseDir/excel_to_act-0.1.0-py3-none-any.whl" --out $releaseDir
 ```
 
 The directory guard runs before either build command. Each build uses a fresh output directory and preserves completed distributions. `build_skill.py` checks the distribution name/version and every packaged Python module and declared resource against the current source. A stale, missing, or changed file blocks packaging, and existing release ZIPs and checksum files are not overwritten. The package version and wheel path must match.
@@ -40,8 +40,8 @@ Extract the ZIP to a new directory. Verify each release artifact against `SHA256
 ```powershell
 Expand-Archive -LiteralPath "$releaseDir/excel-to-act-skill-0.1.0.zip" -DestinationPath output/skill-install-check
 $skill = (Resolve-Path "output/skill-install-check/excel-to-act/skills/excel-to-act").Path
-python -m venv output/skill-runtime-check
-& output/skill-runtime-check/Scripts/python.exe -m pip install "$skill/runtime/excel_to_act-0.1.0-py3-none-any.whl"
+uv venv --python 3.14 output/skill-runtime-check
+uv pip install --python output/skill-runtime-check/Scripts/python.exe "$skill/runtime/excel_to_act-0.1.0-py3-none-any.whl"
 & output/skill-runtime-check/Scripts/excel-to-act.exe --help
 & output/skill-runtime-check/Scripts/excel-to-act.exe step7 template
 ```
@@ -59,3 +59,27 @@ Publish from a reviewed commit with passing CI. Retain its exact distributions, 
 The project is licensed under the [Apache License, Version 2.0](../LICENSE). Python package metadata declares `License-Expression: Apache-2.0`, and the skill manifest records `license_recorded: true`. Dependency licenses retain their own terms. Optional `oracle-formulas` is a separate EUPL opt-in and is not bundled into the default runtime.
 
 The validated real-model scope is the Pricing workbook and its 32 approved requests. Each conversion's accepted evidence defines its supported source and scenarios. Public distribution, production activation, and publication of source workbooks or conversion evidence require explicit instructions for those actions.
+
+## Native extension checks
+
+The optional research extensions use [PyO3 0.30.1](https://docs.rs/crate/pyo3/0.30.1) with Rust 1.85 or newer. Use a separate output directory and virtual environment for each CPython minor version. On Windows GNU without `dlltool.exe`, set `$env:PYO3_USE_RAW_DYLIB = '0'` when the matching Python import library is installed.
+
+Run these commands from the checkout in PowerShell. Repeat with `$version = '3.13'` in a fresh terminal. The default wheel does not bundle these binaries.
+
+```powershell
+$version = '3.14'
+$out = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
+$env:UV_PROJECT_ENVIRONMENT = Join-Path $out.FullName 'venv'
+uv sync --locked --python $version --extra dev --group native
+$python = Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scripts/python.exe'
+$env:PYTHONPATH = (Get-Location).Path
+$prepared = Join-Path $out.FullName 'issue90'
+$env:ISSUE90_BINARIES = Join-Path $prepared 'binaries'
+$env:ISSUE94_BUILD = Join-Path $out.FullName 'issue94'
+& $python -B tools/research/issue71_cpu/prepare.py $prepared
+& $python -B tools/research/issue90/build90.py $prepared
+& $python -B -m tools.research.issue94.benchmark build $env:ISSUE94_BUILD
+& $python -m pytest -q -ra tests/test_issue90_extension.py tests/test_issue94_benchmark.py
+```
+
+Require zero skips. These checks use synthetic data and compare the #94 extension with NumPy. They do not reproduce the archived Excel, lifelib or CUDA benchmarks. See [NVIDIA's compatibility guide](https://docs.nvidia.com/deploy/cuda-compatibility/latest/) before validating a GPU deployment.

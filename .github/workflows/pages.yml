@@ -45,7 +45,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.11'
+          python-version: '3.14'
       - name: Validate public inputs and output
         run: python -m unittest discover -s tests -p test_issue95_pages.py
       - name: Build offline

@@ -10,7 +10,7 @@ Use the installed `excel-to-act` CLI to produce artifacts, render reports, and r
 
 ## Check the runtime and source
 
-Python 3.11+ is required. Check `python -m pip show excel-to-act` and `excel-to-act --help`. A distributed skill includes its matching wheel in `runtime/` beside this file; install that wheel into the selected Python environment if the runtime is missing or differs. In a source checkout, install that checkout with `python -m pip install -e .`. Do not substitute an unrelated installed version or fetch an unpinned latest version. The release's `release.json` identifies the version and file hashes. Optional VBA inspection uses the `vba` extra; native Excel capture additionally needs Windows, Microsoft Excel and pywin32. This workflow needs no OpenAI API key.
+Python 3.13+ is required. Use Python 3.14 for development. Check `uv pip show excel-to-act` and `excel-to-act --help`. A distributed skill includes its matching wheel in `runtime/` beside this file; install that wheel into the selected Python environment if the runtime is missing or differs. In a source checkout, install that checkout with `uv sync --locked` and activate `.venv`. Do not substitute an unrelated installed version or fetch an unpinned latest version. The release's `release.json` identifies the version and file hashes. Optional VBA inspection uses the `vba` extra; native Excel capture additionally needs Windows, Microsoft Excel and pywin32. This workflow needs no OpenAI API key.
 
 Keep source workbooks under a user-selected input directory and each conversion's evidence in a separate output directory. Do not overwrite the original workbook. Ask for materially unresolved targets, input boundaries, axes, units, or business meaning before depending on them. Source facts and approvals belong to this conversion; do not copy them from examples or earlier workbooks.
 
@@ -18,7 +18,7 @@ For an existing workflow, first run `excel-to-act workflow status --workflow DIR
 
 ## Independently recommend and verify workbook inputs
 
-For input discovery, use the same preflight as the live Step 3 **Suggest and verify inputs and outputs in Excel** button. It needs a signed-in Codex CLI, Windows desktop Microsoft Excel and pywin32. In a source checkout install with `python -m pip install -e ".[excel]"`. For a bundled runtime install the matching local wheel with its `[excel]` extra. The preflight sends the current request and workbook candidate evidence, including formulas, names, labels, raw values and constraints, to Codex. It uses a temporary workbook copy with macros and link updates disabled.
+For input discovery, use the same preflight as the live Step 3 **Suggest and verify inputs and outputs in Excel** button. It needs a signed-in Codex CLI, Windows desktop Microsoft Excel and pywin32. In a source checkout install with `uv sync --locked --extra excel`. For a bundled runtime install the matching local wheel with its `[excel]` extra. The preflight sends the current request and workbook candidate evidence, including formulas, names, labels, raw values and constraints, to Codex. It uses a temporary workbook copy with macros and link updates disabled.
 
 ```text
 excel-to-act step3 recommend-inputs --workbook BOOK --out NEW_DIR

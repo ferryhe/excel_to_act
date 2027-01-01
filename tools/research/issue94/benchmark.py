@@ -10,6 +10,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import sysconfig
 from threading import Event, Thread
 from time import perf_counter_ns, sleep
 
@@ -51,7 +52,12 @@ def build(destination):
     destination.mkdir(parents=True)
     elapsed = perf_counter_ns()
     command = ["cargo", "build", "--release", "--locked", "--manifest-path", str(HERE / "Cargo.toml")]
-    env = {**os.environ, "CARGO_TARGET_DIR": str(destination / "target"), "PYO3_PYTHON": sys.executable}
+    env = {
+        **os.environ,
+        "CARGO_TARGET_DIR": str(destination / "target"),
+        "PYO3_PYTHON": sys.executable,
+        "PYO3_BUILD_EXTENSION_MODULE": "1",
+    }
     with (destination / "build.log").open("w", encoding="utf-8") as log:
         subprocess.run(command, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
     elapsed = seconds(elapsed, perf_counter_ns())
@@ -61,12 +67,21 @@ def build(destination):
     )
     binary = destination / name
     shutil.copyfile(destination / "target" / "release" / shared, binary)
-    write_json(destination / "build.json", {
-        "profile": "release", "seconds": elapsed, "binary": name, "sha256": sha256(binary),
-        "rustc": subprocess.check_output(["rustc", "--version"], text=True).strip(),
-        "cargo": subprocess.check_output(["cargo", "--version"], text=True).strip(),
-        "sources": {name: sha256(HERE / name) for name in ("Cargo.toml", "Cargo.lock", "projection.rs")},
-    })
+    write_json(
+        destination / "build.json",
+        {
+            "profile": "release",
+            "seconds": elapsed,
+            "binary": name,
+            "sha256": sha256(binary),
+            "extension_suffix": sysconfig.get_config_var("EXT_SUFFIX"),
+            "rustc": subprocess.check_output(["rustc", "--version"], text=True).strip(),
+            "cargo": subprocess.check_output(["cargo", "--version"], text=True).strip(),
+            "sources": {
+                name: sha256(HERE / name) for name in ("Cargo.toml", "Cargo.lock", "projection.rs")
+            },
+        },
+    )
 
 
 def child(args):
@@ -221,6 +236,8 @@ def input_guards(cluster):
 
 def check_build(build_path):
     receipt = read_json(build_path / "build.json")
+    if receipt.get("extension_suffix") != sysconfig.get_config_var("EXT_SUFFIX"):
+        raise ValueError("Rebuild the PyO3 extension for this Python ABI")
     binary = build_path / receipt["binary"]
     if (receipt["profile"] != "release" or sha256(binary) != receipt["sha256"]
             or receipt["sources"] != {name: sha256(HERE / name) for name in ("Cargo.toml", "Cargo.lock", "projection.rs")}):

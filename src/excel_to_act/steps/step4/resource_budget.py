@@ -1,5 +1,4 @@
 """Replayable byte budgets for selector research, shared with emitted Rust."""
-import io
 import os
 from pathlib import Path
 from struct import calcsize, pack, unpack
@@ -7,6 +6,8 @@ import re
 import sys
 
 BUDGET_VERSION = "selector.resource_budget.v1"
+# Keep staging and its budget at 8 KiB per buffer across Python's changing I/O defaults.
+SELECTOR_BUFFER_BYTES = 8 * 1024
 _MAX_BYTES = 2**64 - 1
 
 # Both runtimes consume these assignments in order. All operands are unsigned bytes.
@@ -93,7 +94,7 @@ def selector_buffers(steps, width):
     pointer = calcsize("P")
     scalar = sys.getsizeof(0.0)
     row = sys.getsizeof([]) + (2 * pointer + scalar) * width
-    return row, row + steps * (pointer + scalar) + 8 * io.DEFAULT_BUFFER_SIZE
+    return row, row + steps * (pointer + scalar) + 8 * SELECTOR_BUFFER_BYTES
 
 
 def selector_allocator_slack():

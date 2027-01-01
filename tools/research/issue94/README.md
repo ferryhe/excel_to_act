@@ -8,6 +8,10 @@
 
 静态结果是基准、50% 退保压力和 15% 死亡压力各两张表。`cashflows_seriatim_10K*.xlsx` 的列为 `policy_id` 及整数 0–19。`pv_seriatim_10K*.xlsx` 的列为 `policy_id` 及上述五个现值字段。六张表逐张检查表名、列名、ID 和数值。独立上游进程直接调用固定版本 `net_cf_annual()` 和 `result_pv()`，对账使用完全相同的情景、字段和顺序。改值探针把退保和死亡压力改为 35% 和 8%，保留基准情景，再恢复全部原压力。
 
+## 当前扩展与历史实验
+
+当前源码使用 PyO3 0.30.1，分别在 CPython 3.13 和 3.14 上构建。按[原生扩展检查](../../../docs/release.md#native-extension-checks)验证。以下命令记录原始实验环境，复现实测报告请按原始记录核对源码指纹和依赖版本。
+
 ## 复跑
 
 以下 Windows 示例从本项目根目录执行。`$bench` 必须位于本项目 Git 工作树之外。使用 CPython 3.11.9、Windows x64、NVIDIA CUDA 设备和驱动、`nvidia-smi`、Rust/Cargo 1.85.1。Windows GNU Rust 需在当次命令行的 `PATH` 上包含工具链和 `dlltool`。pandas 1.5.3 保留原上游模型使用的 `set_axis(inplace=False)` 参数。NumPy 1.26.4 与 pandas 1.5.3 一起锁定。

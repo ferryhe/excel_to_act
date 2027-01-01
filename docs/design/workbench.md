@@ -24,8 +24,8 @@
 从仓库根目录执行以下命令，将 `demo` 换成已有的项目名。普通工作台和离线快照不要求安装 MCP。
 
 ```powershell
-python -m pip install -e ".[mcp]"
-excel-to-act views serve --projects output --project demo --chat-mcp
+uv sync --locked --extra mcp
+uv run --no-sync excel-to-act views serve --projects output --project demo --chat-mcp
 ```
 
 用 `studio` 和终端显示的本次密码登录。登录后可以切换该目录中的项目，项目请求令牌仅能用于对应项目。展示链接不包含登录凭据。独立 MCP 进程没有工作台登录权限。请勿将密码或已登录的浏览器交给自动化工具。

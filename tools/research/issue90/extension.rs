@@ -33,12 +33,12 @@ fn bind(requests: &Bound<'_, PyList>) -> PyResult<Vec<Job>> {
     let mut jobs = Vec::with_capacity(requests.len());
     let invalid = || PyValueError::new_err("Expected a #71 request with case_id, inputs and empty external_data");
     for request in requests {
-        let row = request.downcast_exact::<PyDict>().map_err(|_| invalid())?;
+        let row = request.cast_exact::<PyDict>().map_err(|_| invalid())?;
         let case = required(row, "case_id")?.extract::<String>().map_err(|_| invalid())?;
         let inputs = required(row, "inputs")?;
-        let inputs = inputs.downcast_exact::<PyDict>().map_err(|_| invalid())?;
+        let inputs = inputs.cast_exact::<PyDict>().map_err(|_| invalid())?;
         let external = required(row, "external_data")?;
-        let external = external.downcast_exact::<PyDict>().map_err(|_| invalid())?;
+        let external = external.cast_exact::<PyDict>().map_err(|_| invalid())?;
         if row.len() != 3 || inputs.len() != INPUTS.len() || !external.is_empty() ||
                 case.trim().is_empty() || !ids.insert(case.clone()) {
             return Err(invalid());
@@ -47,9 +47,9 @@ fn bind(requests: &Bound<'_, PyList>) -> PyResult<Vec<Job>> {
         for (index, name) in INPUTS.iter().enumerate() {
             let invalid_input = || PyValueError::new_err(format!("Invalid values or axes for {name}"));
             let item = required(inputs, name)?;
-            let item = item.downcast_exact::<PyDict>().map_err(|_| invalid_input())?;
+            let item = item.cast_exact::<PyDict>().map_err(|_| invalid_input())?;
             let axes = required(item, "axes")?;
-            let axes = axes.downcast_exact::<PyList>().map_err(|_| invalid_input())?;
+            let axes = axes.cast_exact::<PyList>().map_err(|_| invalid_input())?;
             let values = required(item, "values")?;
             if item.len() != 2 || axes.len() != usize::from(index >= 5) {
                 return Err(invalid_input());
@@ -59,9 +59,9 @@ fn bind(requests: &Bound<'_, PyList>) -> PyResult<Vec<Job>> {
             } else {
                 if checked_axes.insert(axes.as_ptr() as usize) {
                     let axis = axes.get_item(0)?;
-                    let axis = axis.downcast_exact::<PyDict>().map_err(|_| invalid_input())?;
+                    let axis = axis.cast_exact::<PyDict>().map_err(|_| invalid_input())?;
                     let keys = required(axis, "keys")?;
-                    let keys = keys.downcast_exact::<PyList>().map_err(|_| invalid_input())?;
+                    let keys = keys.cast_exact::<PyList>().map_err(|_| invalid_input())?;
                     if axis.len() != 2 || required(axis, "axis_id")?.extract::<String>()? != "period"
                             || keys.len() != PERIODS
                             || keys.iter().enumerate().any(|(i, key)| {
@@ -70,7 +70,7 @@ fn bind(requests: &Bound<'_, PyList>) -> PyResult<Vec<Job>> {
                         return Err(invalid_input());
                     }
                 }
-                let rates = values.downcast_exact::<PyList>().map_err(|_| invalid_input())?;
+                let rates = values.cast_exact::<PyList>().map_err(|_| invalid_input())?;
                 if rates.len() != PERIODS {
                     return Err(invalid_input());
                 }
@@ -104,7 +104,7 @@ impl Batch {
         let bind_seconds = started.elapsed().as_secs_f64();
         let count = jobs.len();
         let parallel_started = Instant::now();
-        let parts = py.allow_threads(|| self.pool.run(jobs)).map_err(PyValueError::new_err)?;
+        let parts = py.detach(|| self.pool.run(jobs)).map_err(PyValueError::new_err)?;
         let parallel_seconds = parallel_started.elapsed().as_secs_f64();
         let packing = Instant::now();
         let work = PyDict::new(py);

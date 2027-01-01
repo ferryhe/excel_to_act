@@ -18,11 +18,25 @@ ENGINE = Path(rust_project.__file__).resolve().parent
 
 def generation_inputs(root):
     prepared = ['term-life-issue71.xlsx', 'trace.json', 'generated/bundle/input_layout.json']
-    generators = [Path(__file__), HERE / 'rust_batch.rs', HERE.parent / 'issue71_cpu/design.py',
-                  ROOT / 'tests/excel_parity_support.py', ENGINE.parent / 'step3/operators.py',
-                  ENGINE.parent / 'scalar_arithmetic.py',
-                  *(ENGINE / name for name in ('rust_project.py', 'rust_runtime.rs', 'modular_runtime.py',
-                                               'rust_Cargo.lock', 'exact_case_schedule.py'))]
+    generators = [
+        Path(__file__),
+        HERE / "rust_batch.rs",
+        HERE.parent / "issue71_cpu/design.py",
+        ROOT / "tests/excel_parity_support.py",
+        ENGINE.parent / "step3/operators.py",
+        ENGINE.parent / "scalar_arithmetic.py",
+        *(
+            ENGINE / name
+            for name in (
+                "rust_project.py",
+                "rust_runtime.rs",
+                "modular_runtime.py",
+                "rust_mod.rs",
+                "rust_Cargo.lock",
+                "exact_case_schedule.py",
+            )
+        ),
+    ]
     return {'prepared': {name: digest(root / name) for name in prepared},
             'generators': {path.relative_to(ROOT).as_posix(): digest(path) for path in generators}}
 
@@ -75,7 +89,7 @@ def source(root):
     entry = 'fn execute() -> Result<(), String> {'
     if template.count(entry) != 1:
         raise ValueError('The #59 runtime changed. Check the research adapter.')
-    runtime = template.split(entry)[0]
+    runtime = template.split(entry)[0] + rust_project.mod_source()
     selectors = ', '.join(map(rust_project._string, sorted(TARGETS)))
     inputs = ', '.join(map(rust_project._string, keys))
     outputs = ', '.join(read(bindings[layout['target_bindings'][name], ()]) for name in sorted(TARGETS))

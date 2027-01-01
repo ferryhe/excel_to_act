@@ -4,6 +4,10 @@
 
 [实测报告](report.md) 给出两种规模的中位数、范围、吞吐量、宿主与设备内存、两套 Python 基准和同核数 Rust 接口配对。[逐次测量快照](measurements.json) 保留调用、阶段、进程、分块、计算、传输、内存、错误检查、完整结果指纹及版本。完整逐案输出和工作集采样由复跑目录保留。
 
+## 当前扩展与历史实验
+
+当前源码使用 PyO3 0.30.1，分别在 CPython 3.13 和 3.14 上构建。按[原生扩展检查](../../../docs/release.md#native-extension-checks)验证。以下命令记录原始实验环境，复现实测报告请按原始记录核对源码指纹和依赖版本。
+
 ## 复跑
 
 在装有原生 Microsoft Excel 和实际 CUDA 设备的 Windows 主机运行。准备 Python 3.11、项目依赖、psutil、pywin32、CUDA 版 PyTorch、nvidia-smi 和 Rust/Cargo。本次用 1.85.1 的 Windows GNU Rust，工具链包含用于 PyO3 导入库的 dlltool。把本机 cargo、rustc 和 dlltool 所在目录放到 PATH。实验依赖只用于这些脚本。
