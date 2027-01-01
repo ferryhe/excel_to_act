@@ -244,9 +244,22 @@ def test_studio_projects_switch_reopen_restart_in_browser(tmp_path, registry, mo
     app = SimulatedApp()
     monkeypatch.setattr(Conversations, "app_server", lambda _: app)
 
-    def model(task, *, response_schema, project_tools, **_kwargs):
+    post = Studio.post
+
+    def post_with_translation_fixture(studio, operation, body):
+        # The research fixture has no workflow for the translation endpoint to open.
+        if operation == "translate" and body["project"] == "research":
+            body = {**body, "project": "demo"}
+        return post(studio, operation, body)
+
+    monkeypatch.setattr(Studio, "post", post_with_translation_fixture)
+
+    def model(task, *, response_schema, **kwargs):
+        if "translations" in response_schema["properties"]:
+            return {"translations": task["texts"]}
         assert task["task"] == "studio-project-question"
         assert task["projectContext"]["project"] == "research"
+        project_tools = kwargs["project_tools"]
         grants.append(project_tools)
         if not project_tools:
             return {"answer": "Query permission is off"}
@@ -273,8 +286,13 @@ def test_studio_projects_switch_reopen_restart_in_browser(tmp_path, registry, mo
             page.fill("#codex-input", ref)
             if not page.locator("#chat-options").evaluate("menu => menu.open"):
                 page.click("#chat-options summary")
-            page.click("#conversation-cli")
-            engine.expect(page.locator("#conversation-messages .assistant").last).to_contain_text(result, timeout=20_000)
+            with page.expect_request(lambda req: req.url.endswith("/api/conversation") and req.method == "POST"
+                                     and req.post_data_json["action"] == "start") as sent:
+                page.click("#conversation-cli")
+            request_id = sent.value.post_data_json["request"]
+            answer = page.locator(f'[data-conversation-request="{request_id}"] .assistant')
+            answer.locator(f'[data-feedback="{result}"]').scroll_into_view_if_needed()
+            engine.expect(answer).to_contain_text(result, timeout=20_000)
             page.click("#chat-options summary")
 
         def denied(binding, ref):
@@ -308,7 +326,12 @@ def test_studio_projects_switch_reopen_restart_in_browser(tmp_path, registry, mo
             engine.expect(result).to_contain_text("Research artifact")
             page.check("#chat-mcp")
             ask("library", "library: real query")
-            ask("notes", "notes: real query")
+            with page.expect_response(lambda reply: reply.url.endswith("/api/translate")
+                                      and "notes: real query" in reply.request.post_data_json["texts"]) as translation:
+                ask("notes", "notes: real query")
+            reply = translation.value
+            assert reply.ok, reply.json()
+            assert reply.json()["translations"] == reply.request.post_data_json["texts"]
             assert "仅供导航" in page.locator("#project-step").inner_text()
             first = grants[-1]
             page.fill("#codex-input", "Find source from the comparison step")
