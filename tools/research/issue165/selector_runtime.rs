@@ -138,6 +138,8 @@ impl Stats {
         fields.push_str(&format!(",\"resource_budget\":{},\"cache_resource_budget\":{}",
             self.budget.as_deref().unwrap_or("null"), self.cache_budget.as_deref().unwrap_or("null")));
         fields.push_str(&format!(",\"native_contract_sha256\":\"{}\"", crate::NATIVE_CONTRACT));
+        #[cfg(selector_math_build)]
+        crate::selector_math::record(&mut fields);
         let limit = if cfg!(windows) { "job_commit_limit_bytes" } else { "address_space_limit_bytes" };
         let observations = platform::resources(false);
         #[cfg(windows)]
@@ -460,6 +462,8 @@ fn run_attempt(
 ) -> Outcome<()> {
     let started = Instant::now();
     options.validate_variant()?;
+    #[cfg(selector_math_build)]
+    crate::selector_math::start(&options.mode)?;
     options.check_cancel()?;
     let requires_device = options.mode == "require-device";
     let image = options.image();

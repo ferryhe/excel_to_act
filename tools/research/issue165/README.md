@@ -112,3 +112,83 @@ python -B -m tools.research.issue165.replay pair "$ROOT/native" "$ROOT/selector"
 新进程墙钟覆盖编译物启动、输出、收据发布、退出。墙钟止于阻塞式进程回收，超时保护独立发出终止信号并记录失败和退出状态。常驻 `api_ns` 自批次预检计至结果文件刷完，收据发布和独立回读单列。输出契约和摘要算法与 #160 相同，Rust 编码、写出与外部回读摘要按不同边界记录。与 Python+CUDA 配对时应用同一内核摘要及列序，单列写出器和 NaN 填充成本。设备事件用 `cuda_event_ns`，主机发射至同步用 `kernel_sync_ns`。收据的 `resource_budget` 与 `cache_resource_budget` 分别记录宿主工作集和缓存的预算。进程 `VmHWM` 是累计常驻内存峰值，与进程地址空间分别计量。用 `pair --memory-bytes` 可继续指定常驻峰值的验收线。省略该值时，每轮须有当前版本且已准入的原生自动预算回执。报告保留逐位置对账通过的配对时间、所报地址空间峰值及其与自动额度的差值，硬预算验收字段留空。GPU 保留字节只涵盖受控分配和工作区。驱动及上下文显存峰值需要外部观测。保留设备启用、发射、同步、传输、回填、写盘、暂存、失败与复核记录。配对在每个进程退出后复核冻结文件，并在每批对账中核对实际请求和读取的参考字节摘要，包括后续常驻批次。文件改变或读不到时，保留已启动的轮次、实际退出记录、可用的原生计量和失败原因，隔离已写完的输出。两条路径均成功对账且通过适用的资源条件后才汇总时间。参见[#153 对账协议](../issue153/README.md)与[#157 期限证明和适用域](../issue157/README.md)。
 
 期间工作量只计已证调度组。`period_group_members_per_row` 是每行的已证全期组成员数，缺证明时为 null。`processed_group_periods` 和 `omitted_group_periods` 分别是保留与省略的成员，保留的全期范围中可包含缓存命中。复用命中另见 `formula_reuses_fixed_p_s_ps`，组期间计数无法换算成设备指令或逐式实际求值次数。
+
+## #180 的 CPU 数学库对照
+
+这个实验只在显式的 CPU 选择器中替换一次幂或浮点余数运算。普通构建和已生成的文件仍走上文的入口。研究依据见[公式可靠性与补遗 §一](../actuarial-series/addendum-2026-12-31.zh-CN.md)、[整批对照 §§5.5–6](../actuarial-series/02-graph-performance.md)、[独立验证 §§1.2–2.1](../actuarial-series/03-agent-validation.md)及[主机契约 §§4.4–4.5](../actuarial-series/04-rust-cuda.md)。[交接记录](cpu-math.json)分开列出实测范围、排除项和已知差异。没有变更正式后端、设备选择、审批或排行榜。
+
+### 复验公开输入
+
+下面的 Bash 命令使用新的目录。Windows GNU 用 Git Bash，给可执行文件加上 .exe。已有研究包须由同一源表及相应证据重新生成实验包。编译后的数学库对照需要保留生成包、构建回执、链接映射和对应的本机库。Linux GNU 需要 objdump 和 ldd，Windows MSVC 需要 dumpbin。
+
+~~~sh
+root=$(mktemp -d)
+export PYTHONPATH="$PWD/src:$PWD"
+python -B -m tools.research.issue165.math_fixture "$root/public.xlsx"
+replay() { python -B -m tools.research.issue165.replay "$@"; }
+targets=()
+for col in E F G H I J K L M N O P; do targets+=(--target 'Math!'"${col}1"); done
+replay build "$root/public.xlsx" "$root/native" --selector 'Math!A1' \
+  --lower 1 --upper 16 --cpu-math --id-columns 0 --period-segments "${targets[@]}"
+printf '%s\n' 1 2 3 4 5 6 7 8 9 16 > "$root/valid.txt"
+arms=(original framework)
+if rustc -vV | grep -q '^host: .*windows-gnu$'; then arms+=(pow fmod both); fi
+for arm in "${arms[@]}"; do
+  flags=()
+  if [ "$arm" != original ]; then flags+=(--trace-math); fi
+  replay compile "$root/native" "$root/$arm.exe" --cpu-math "$arm" "${flags[@]}"
+  replay run "$root/native" "$root/$arm.exe" cpu full "$root/$arm" 1 1048576 "$root/valid.txt"
+done
+python -B -m pytest -q tests/test_selector_cpu_math.py tests/test_selector_probe24.py
+~~~
+
+构建数学对照包时，按输出契约用 `--id-columns` 声明开头需要精确比较的标识列数。可选 0、1 或 2，不能超过目标总数。上例只有数值指标，显式声明 0。声明写入计划，对账时必须一致。已有坐标证据指明的标识和位置列始终受保护。缺少坐标证据且未声明列数时，生成器保留前两列中所有可能影响标识的运算。
+
+original 直接调用原运算。framework 加入同一调用边界，运算仍为 powf 和浮点余数。pow、fmod 和 both 分别在原生 Windows GNU 调用系统 UCRT 的指定符号。追踪构建在每批记录两种运算的实际调用次数，幂的非常规值及范围边缘单列保留次数。原版不计数。计时时重新编译并省略 --trace-math。此时次数为 null，诊断次数不能代替计时。普通程序继续支持 auto、CUDA 和混合运行。数学库对照的构建输出和 `plan.json` 的 `variants` 只列出 cpu，设备布局不开放。
+
+Linux 上用 `pair` 比较同一数学库程序中的两种 CPU 变体时，在上文配对命令指定 `--candidate-mode cpu`。例如已生成分段包可用 `--baseline-variant full --candidate-variant segmented`。每个进程启动前复验该程序的构建凭据，各批次均用同一程序对账。对比不同的数学库实现在各自的构建和运行目录中进行。
+
+编译回执记录目标、编译器、参数、生成包、原生程序和库身份。GNU 目标同时保留链接映射和解析到的静态归档成员、摘要或动态符号及版本。Windows 还在进程内用函数地址确认 UCRT 模块归属。replay run 在启动前重新核实绑定。使用 Python 驱动计时时，先调用 replay.math_environment(bundle, binary)，将返回的环境交给同一二进制程序。启动前的核实与进程执行分别计量。对账时在上文 verify 命令中加 --binary，使用同一原序请求和独立参考，必要时另加 --excel。漏传 --binary、路径误写或构建凭据无法核验时，可修正后直接重试，已对账的结果和回执保持原样。对账已成功且运行记录摘要未变时，误选另一份程序也可更正后重试。首次对账发现构建凭据与运行记录不符，或复验发现运行记录已变，仍隔离该次结果。回执失效、依赖缺失、预算不足、无可替换的指定运算或目标不可用均拒绝，不能作零命中加速。
+
+### 适用域与反例
+
+共享的绑定和计算次序不变。生成时沿原序传播选择格依赖及数值幅度上界，再逆序检查使用位置。决定 IF、比较、INDEX、MIN/MAX、ROUND、其他幂与余数、受检除法或标识的值保留原运算。无法界定后续算术、累计或乘积有限性时也保留。plan.json 的 cpu_math.sites 给出槽位、运算及保留原因，结合 binding.json 可追溯至源格。固定幂 2^3 在绑定中已经折叠。未选择的 IF 分支、复用命中的表达式和被证明可跳过的期间不计调用。两条幂入口共用既有零幂、输入和结果检查。固定非零和动态除数继续由同一 MOD 模板处理零除、零值和除数符号。ROUND 单条和批量均沿用原舍入。POWER()、EXP()、LN() 在此选择器入口仍明确拒绝。
+
+令公开表 Math!A1 为 1，K1 计算 132 的九次方根。原生 Windows GNU 得 1.7203599582017453，桌面 Excel 与直接 UCRT 得 1.720359958201745。L1 放大这一个浮点末位后，原版 M1、N1、O1 为 11、42、1，Excel 为 12、41、0。候选保留 K1 的旧路径，未引入新的决策变化。这组输入仍不具备 Excel 等价资格。选择号 8 的最小正次正规数在 Excel 返回零，二进制层另核。选择号 10 至 15 分别触发负底数分数幂、零的零次或负次幂、溢出、零除及同一行两个错误。逐个核验首错请求、地址及代码。原 24 式和历史结果保持不变，普通 pytest 从原夹具重新生成并实际运行每个可用目标。硬件与桌面 Excel 的复验另列。
+
+### 冻结 B 的全量对照与交接
+
+**#179 继续使用 #178 的原 CPU 对照。** 本轮没有达到整批至少提速 10% 门槛的新数学实现。#161 不改变默认选择。以下是工程回归，尚未进行 #179 的独立确认，也未改变审批或发布状态。
+
+表中为每组第 2 至 6 轮的原生进程墙钟中位数，单位为秒。仅在同一平台、同一规模内比较。原基线取 #178 的原程序，当前默认采用本次的普通构建，`original` 和 `framework` 都用原数学库。破折号表示该组未在冻结 B 上测量。
+
+| 平台 | 请求数 | 原基线 | 当前默认 | `original` | `framework` | `pow` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Windows GNU | 30,000 | 0.5996 | 0.6103 | 0.6059 | 0.5949 | 0.7062 |
+| Windows GNU | 10,000,000 | 162.441 | 165.922 | 162.839 | 166.966 | 193.819 |
+| WSL2 Linux GNU | 30,000 | 0.1759 | 0.1790 | 0.1760 | — | — |
+| WSL2 Linux GNU | 10,000,000 | 40.271 | 39.679 | 39.877 | — | — |
+
+Windows 上把每轮 `pow` 的耗时除以同轮原基线耗时，后五轮比值中位数分别为 1.1630 和 1.1932。两档的 `pow` 耗时范围均高于原基线，首轮耗时和采样驻留内存峰值也都增加了 10% 以上。当前默认与原基线的后五轮范围在四组中均有重叠。同轮比值中位数按表格顺序为 1.0143、1.0034、1.0136、0.9757。
+
+两档 B 的每份实验计划都有 479 个可替换的正指数幂位置。另行追踪的 Windows 3 万行批次实际使用了 9,853,719 次 UCRT `pow` 结果，幂边缘回退和 `fmod` 调用均为零。全部 241 个 MOD 位置保留原实现。`fmod` 和 `both` 已在公开夹具运行，尚无冻结 B 上的单独收益证据。WSL2 使用容器中的 Linux GNU 工具链。独立原生 Linux 主机和 Windows MSVC 尚未验证。
+
+#### 分开核对两类差异
+
+- **独立参考。** 沿用 [#153 的冻结请求与参考](../issue153/README.md)。第一轮按原序逐行检查 27 列。两档每组分别核对 6 万和 2,000 万个标识、75 万和 2.5 亿个金额。标识全部精确，金额全部有限，零的符号一致，最大绝对误差为 1.2041141417284962 × 10⁻⁹，满足 10⁻⁶ 的金额上限。后五轮逐轮匹配各自已通过首轮的输出摘要。各实现与独立参考不完全相等的金额数、首差与最大误差详见 [JSON 交接记录](cpu-math.json) 的 `frozen_comparison`。桌面 Excel 复算另见上文公开样本。
+- **同平台原基线。** Windows 千万行 `pow` 有 127,795 个金额与原基线不完全相等。首差位于第 1,100,096 行、第 5 列，列号包含两个标识。最大绝对差为 1.2041141417284962 × 10⁻⁹。标识和零的符号均未变化。其余各组与各自原基线的输出逐字节相同。
+
+#### 重放条件
+
+对持有冻结材料的复验者，使用原计划和坐标证据，分别生成普通包和加 `--cpu-math` 的实验包。用上文的 `compile` 命令为每个实验实现单独构建，计时省略 `--trace-math`。固定相同的四个逻辑 CPU、同一本地磁盘和请求原序。按实现交替运行六轮，每组每轮用一个新进程，原序全期计算，四个工作者有序写出，块大小和在途上限沿用默认值。实测进程硬限均为 4 GiB。
+
+下例重放单个实验批次。先指定实验包 `BUNDLE`、对应程序 `BINARY`、新输出目录 `OUT` 和请求文件 `REQUESTS`。临时字节预算 `TEMP_BYTES` 在 1 万 × 3 时取 104857600，在 10 万 × 100 时取 6442450944。
+
+~~~sh
+replay run "$BUNDLE" "$BINARY" cpu full "$OUT" 1 "$TEMP_BYTES" \
+  --workers 4 --pipeline --memory-bytes 4294967296 "$REQUESTS"
+~~~
+
+整批墙钟从原生进程启动计至有序结果发布并退出。构建、复制到本机运行目录、安装核验、启动前凭据检查与独立回读分别计量。JSON 同列首轮、后五轮中位数和范围，另列含凭据检查的墙钟、各阶段中位数、采样开销和内存峰值。计算与 JSON 编码可跨工作者重叠，不能把阶段时长相加当作墙钟。
+
+扩展回归中，Windows 的 9.5 MiB 旧限额用例曾触发拒绝，原基线同样复现，当前版本单独复跑通过。WSL2 挂载盘上的旧 Python 顺序写出在原基线和当前版本都超过 30 秒。WSL2 的 Git 与 MCP 用例在补齐依赖和恢复真实文件描述符后通过。

@@ -950,5 +950,6 @@ def write_project(project, plan, layout, cases, programs):
             for path in sorted(project.rglob('*')) if path.is_file()}
 
 
-def mod_source():
-    return Path(__file__).with_name('rust_mod.rs').read_text(encoding='utf-8')
+def mod_source(remainder="left % right"):
+    template = Path(__file__).with_name("rust_mod.rs").read_text(encoding="utf-8")
+    return template.replace("__REMAINDER__", remainder)

@@ -125,7 +125,7 @@ def _reuse_members(steps, reuse):
                if rule["mode"] == "checked_immutable_cell" for i in rule["members"]})
 
 
-def _segmented_cpu(plan, proof, constraints, reuse):
+def _segmented_cpu(plan, proof, constraints, reuse, math_sites):
     if proof is None:
         return "fn calculate_segmented(_: u64, _: bool, _: Option<&Optimization>) -> (Row, usize, usize) { unreachable!() }"
     tables, steps, outputs = plan
@@ -144,13 +144,15 @@ fn calculate_segmented(input: u64, cut: bool, optimization: Option<&Optimization
         f"    let mut v = [0.0_f64; {len(steps)}];",
     ]
     original = [
-        f"v[{i}] = {_expression(node, tables, True, index_address=address)};"
+        f"v[{i}] = {_expression(node, tables, True, index_address=address, math_sites=math_sites)};"
         for i, (address, node) in enumerate(steps)
     ]
     if reuse is not None:
         lines.append(_coordinate_source(constraints, True)[1])
         members = sorted(_reuse_members(steps, reuse))
-        batch = _batch_steps(plan, reuse, members, rust=True, trace_indexes=True)
+        batch = _batch_steps(
+            plan, reuse, members, rust=True, trace_indexes=True, math_sites=math_sites
+        )
         for i, statement in zip(members, batch):
             original[i] = (
                 f"if let Some(scope) = optimization.and_then(|opt| opt.scope.as_ref()) {{ {statement.strip()} }}"
@@ -343,6 +345,8 @@ def native_contract(plan):
         "period_segments",
         "kernel_sha256",
     )
+    if "cpu_math" in plan:
+        keys += ("cpu_math",)
     return _digest({key: plan.get(key) for key in keys})
 
 
@@ -358,10 +362,18 @@ def generate(
     memory_bytes=None,
     budget_trace=None,
     period_segments=False,
+    cpu_math=False,
+    id_columns=None,
 ):
     """Write source and traceable operands. Optional CUDA is loaded by the binary at runtime."""
     if not targets or len(set(map(_address, targets))) != len(targets):
         raise ValueError("expected distinct targets")
+    if type(cpu_math) is not bool:
+        raise ValueError("cpu_math must be a boolean")
+    if id_columns is not None and (
+        not cpu_math or type(id_columns) is not int or not 0 <= id_columns <= min(2, len(targets))
+    ):
+        raise ValueError("id_columns requires CPU math and zero, one or two leading targets")
     if type(period_segments) is not bool:
         raise ValueError("period_segments must be a boolean")
     source, output = Path(source), Path(output)
@@ -536,8 +548,50 @@ def generate(
                 "segmented_cut": "segment proof only",
             },
         }
-        rust = _source(plan, selector, targets, lower, upper, rust=True, constraints=constraints,
-                       reuse=reuse, periods=periods if groups else None, native=True)
+        math_sites = ()
+        if cpu_math:
+            from tools.research.issue165.math_sites import classify, trial_source
+
+            # The shared host still parses device options, but this build only admits CPU.
+            metadata["variants"] = {"cpu": variants["cpu"]}
+            metadata["device_layouts"]["names"] = []
+            metadata["exclusions"]["device_layouts_159"] = "CPU math requires forced cpu mode"
+            _proof_phase("CPU math sites", memory_bytes, budget_trace, prediction=2048 * len(steps))
+            identities = constraints["scope"]["identities"].values() if constraints else ()
+            keys = {
+                axis.get(key)
+                for axis in identities
+                for key in ("identity_output", "position_output")
+            }
+            ordinal = {i for i, target in enumerate(targets) if _address(target) in keys}
+            if id_columns is not None:
+                ordinal.update(range(id_columns))
+            elif not constraints:
+                # Without a role declaration the verifier may require either leading ID.
+                ordinal.update(range(min(2, len(targets))))
+            math_sites, metadata["cpu_math"] = classify(plan, upper, ordinal)
+            if id_columns is not None:
+                metadata["cpu_math"]["id_columns"] = id_columns
+            segment_files["selector_math.rs"] = (
+                Path(__file__).with_name("selector_math.rs").read_text("utf-8")
+            )
+        rust = _source(
+            plan,
+            selector,
+            targets,
+            lower,
+            upper,
+            rust=True,
+            constraints=constraints,
+            reuse=reuse,
+            periods=periods if groups else None,
+            native=True,
+            math_sites=math_sites,
+        )
+        if cpu_math:
+            rust += trial_source(
+                any(s["operation"] == "checked_mod" for s in metadata["cpu_math"]["sites"])
+            )
         if segments is not None:
             metadata["period_segments"] = segment_summary
         if reuse is None:
@@ -581,7 +635,7 @@ const SEGMENT_CONSTANTS: &[f64] = &[{", ".join(repr(float(value)) for value in s
         if host_reuse:
             rust += "\n" + _route(plan, host, inputs, direct, constraints, reuse)
         rust += _optimization(reuse, periods if groups else None, host_reuse, variants)
-        rust += _segmented_cpu(plan, segments, constraints, reuse)
+        rust += _segmented_cpu(plan, segments, constraints, reuse, math_sites)
 
         output.mkdir()
         for name, content in {

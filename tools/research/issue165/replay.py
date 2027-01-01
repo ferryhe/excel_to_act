@@ -18,6 +18,13 @@ from excel_to_act.steps.step4.selector_evidence import _address, _proof_limit, _
 from tools.research.issue153.fixtures import B_COLUMNS, B_INPUT, B_TARGETS
 from tools.research.issue153.protocol import Difference, _finite, compare_selector, file_sha, json_line, read_rows
 from tools.research.issue165.generate import generate, native_contract
+from tools.research.issue165.math_build import (
+    IMPLEMENTATIONS,
+    build_record,
+    check_execution,
+    checked_math_environment,
+    prepare,
+)
 
 
 def read_json(path):
@@ -65,17 +72,25 @@ def checked_plan(bundle):
     return plan
 
 
-def compile_bundle(bundle, binary, rustc):
+def math_environment(bundle, binary):
+    """Revalidate an explicit CPU math build before starting the native process."""
+    return checked_math_environment(bundle, binary, checked_plan(bundle))
+
+
+def compile_bundle(bundle, binary, rustc, *, cpu_math=None, trace_math=False):
     bundle, binary = bundle.resolve(), binary.resolve()
-    checked_plan(bundle)
+    plan = checked_plan(bundle)
     plan_sha = file_sha(bundle / "plan.json")
     receipt_path = binary.with_suffix(".build.json")
     if binary.exists() or receipt_path.exists():
         raise FileExistsError("use a fresh selector binary path")
     command = [rustc, "--edition=2021", "-Awarnings", "-O", str(bundle / "selector.rs"), "-o", str(binary)]
+    config = env = None
+    if "cpu_math" in plan or cpu_math is not None or trace_math:
+        config, env = prepare(plan, plan_sha, command, cpu_math, trace_math)
     version = subprocess.check_output([rustc, "--version"], text=True).strip()
     start = perf_counter_ns()
-    subprocess.run(command, check=True)
+    subprocess.run(command, check=True, env=env)
     elapsed = perf_counter_ns() - start
     checked_plan(bundle)
     if plan_sha != file_sha(bundle / "plan.json"):
@@ -85,6 +100,8 @@ def compile_bundle(bundle, binary, rustc):
         "plan_sha256": plan_sha,
         "binary_sha256": file_sha(binary), "binary_bytes": binary.stat().st_size,
     }
+    if config is not None:
+        receipt["cpu_math"] = build_record(config, binary)
     with receipt_path.open("xb") as stream:
         stream.write(json_line(receipt))
     return receipt
@@ -339,6 +356,11 @@ def check_contract(contract, plan):
         raise Difference(0, "absolute tolerance", "finite nonnegative number", repr(tolerance))
     if tolerance < 0:
         raise Difference(0, "absolute tolerance", "finite nonnegative number", tolerance)
+    declared = plan.get("cpu_math", {}).get("id_columns")
+    if declared is not None and (
+        type(contract.get("id_columns")) is not int or contract["id_columns"] != declared
+    ):
+        raise Difference(0, "CPU math identifier columns", declared, contract.get("id_columns"))
     bound_targets = tuple(map(_address, plan["targets"]))
     if _address(plan["selector"]) != _B_SELECTOR or set(bound_targets) != _B_TARGET_SET:
         return
@@ -467,16 +489,23 @@ def require_references(references):
         raise ValueError("at least one reference is required for ordered reconciliation")
 
 
-def verify_attempt(bundle, attempt, requests, contract, references, *, frozen=None):
+def verify_attempt(bundle, attempt, requests, contract, references, *, frozen=None, binary=None):
     """Check the native attempt and preserve each distinct set of verification evidence."""
     require_references(references)
     plan = checked_plan(bundle)
+    math_proof = None
+    if "cpu_math" in plan:
+        if binary is None:
+            raise ValueError("CPU math verification requires --binary")
+        math_proof = checked_math_environment(bundle, binary, plan)
     receipt = attempt / "reconciliation.json"
     with _publication_locks(receipt):
-        return _reconcile(bundle, plan, attempt, receipt, requests, contract, references, frozen)
+        return _reconcile(
+            bundle, plan, attempt, receipt, requests, contract, references, frozen, math_proof
+        )
 
 
-def _reconcile(bundle, plan, attempt, receipt, requests, contract, references, frozen):
+def _reconcile(bundle, plan, attempt, receipt, requests, contract, references, frozen, math_proof):
     complete, quarantine = attempt / "complete", attempt / "quarantine"
     previous = read_json(receipt) if receipt.exists() else None
     later_failure = attempt / "reconciliation_failure.json"
@@ -491,10 +520,23 @@ def _reconcile(bundle, plan, attempt, receipt, requests, contract, references, f
     executed = complete / "requests.bin"
     output = complete / "rows.jsonl"
     stats, checks, identity = {}, {}, {}
+    wrong_caller_proof = False
     try:
         raw_stats = (complete / "stats.json").read_bytes()
         stats = json.loads(raw_stats)
         _check_execution(stats, plan, complete)
+        if math_proof is not None:
+            try:
+                check_execution(stats, math_proof)
+            except ValueError:
+                # The same verified execution bytes cannot be a different build on retry.
+                wrong_caller_proof = (
+                    previous is not None
+                    and previous.get("execution_receipt_sha256") == sha256(raw_stats).hexdigest()
+                )
+                raise
+        elif "cpu_math" in stats:
+            raise ValueError("CPU math execution requires a matching plan")
         check_contract(contract, plan)
         binding = read_json(bundle / "binding.json")
         project_ids = _identifier_projection(contract, plan, binding.get("identity_keys"))
@@ -569,6 +611,8 @@ def _reconcile(bundle, plan, attempt, receipt, requests, contract, references, f
             if isinstance(problem, Difference)
             else Difference(0, "reconciliation evidence", "readable bound attempt", str(problem))
         )
+        if wrong_caller_proof:
+            raise error from problem
         report = {
             **identity,
             "status": "reconciliation_failed",
@@ -604,10 +648,18 @@ def main():
     build.add_argument("--evidence", type=Path)
     build.add_argument("--memory-bytes", type=int)
     build.add_argument("--period-segments", action="store_true")
+    build.add_argument("--cpu-math", action="store_true")
+    build.add_argument("--id-columns", type=int, choices=(0, 1, 2))
     compile_step = sub.add_parser("compile")
     compile_step.add_argument("bundle", type=Path)
     compile_step.add_argument("binary", type=Path)
     compile_step.add_argument("--rustc", default="rustc")
+    compile_step.add_argument("--cpu-math", choices=IMPLEMENTATIONS)
+    compile_step.add_argument("--trace-math", action="store_true")
+    run = sub.add_parser("run")
+    run.add_argument("bundle", type=Path)
+    run.add_argument("binary", type=Path)
+    run.add_argument("native_args", nargs=argparse.REMAINDER)
     verify = sub.add_parser("verify")
     verify.add_argument("bundle", type=Path)
     verify.add_argument("attempt", type=Path)
@@ -615,6 +667,7 @@ def main():
     verify.add_argument("contract", type=Path)
     verify.add_argument("--independent", type=Path, required=True)
     verify.add_argument("--excel", type=Path)
+    verify.add_argument("--binary", type=Path)
     pair = sub.add_parser("pair")
     pair.add_argument("bundle", type=Path)
     pair.add_argument("binary", type=Path)
@@ -645,17 +698,50 @@ def main():
             evidence=evidence,
             memory_bytes=args.memory_bytes,
             period_segments=args.period_segments,
+            cpu_math=args.cpu_math,
+            id_columns=args.id_columns,
         )
         print(json.dumps(plan["variants"]))
     elif args.action == "compile":
-        print(json.dumps(compile_bundle(args.bundle, args.binary, args.rustc)))
+        print(
+            json.dumps(
+                compile_bundle(
+                    args.bundle,
+                    args.binary,
+                    args.rustc,
+                    cpu_math=args.cpu_math,
+                    trace_math=args.trace_math,
+                )
+            )
+        )
+    elif args.action == "run":
+        plan = checked_plan(args.bundle)
+        if len(args.native_args) >= 2:
+            mode, variant = args.native_args[:2]
+            if variant not in plan["variants"].get(mode, ()):
+                parser.error(f"variant {variant} is excluded for {mode}")
+        env = (
+            checked_math_environment(args.bundle, args.binary, plan) if "cpu_math" in plan else None
+        )
+        parser.exit(subprocess.run([args.binary.resolve(), *args.native_args], env=env).returncode)
     else:
         references = {"independent": args.independent}
         if args.excel:
             references["native_excel"] = args.excel
         contract = read_json(args.contract)
         if args.action == "verify":
-            print(json.dumps(verify_attempt(args.bundle, args.attempt, args.requests, contract, references)))
+            print(
+                json.dumps(
+                    verify_attempt(
+                        args.bundle,
+                        args.attempt,
+                        args.requests,
+                        contract,
+                        references,
+                        binary=args.binary,
+                    )
+                )
+            )
         else:
             from tools.research.issue165.measure import run_pairs
 
