@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -68,6 +69,35 @@ def test_projection_year_end_maturity_and_acquisition():
     assert result[0, :, 1:3].tolist() == [[1140, 95], [1140, 0], [0, 0], [-360, 1140]]
     assert result[0, 0, 21:].tolist() == [1300, 0, 65, 0, 1235]
     assert result[0, 2, 1:].tolist() == [0] * 25
+
+
+def test_pyo3_release_matches_numpy_across_scenarios_and_workers():
+    build = os.environ.get("ISSUE94_BUILD")
+    if not build:
+        pytest.skip("Set ISSUE94_BUILD to the release-build directory")
+    import numpy as np
+    from tools.research.issue94.benchmark import check_build
+    from tools.research.issue94.project import native_extension, numpy_project
+
+    _, binary = check_build(Path(build))
+    native = native_extension(binary)
+    points = np.array(
+        [[1, 45, 10, 1, 1000, 0, 100], [2, 36, 20, 3, 1500, 107, 75], [3, 50, 10, 1, 900, 120, 80]],
+        dtype="<f8",
+    )
+    mortality = np.stack([np.zeros((80, 6)), np.full((80, 6), 0.002)])
+    lapse = np.stack([np.zeros(21), np.full(21, 0.01)])
+    factors = np.stack([np.full(240, 5.0), 1.03 ** (-np.arange(240) / 12)])
+    inputs = (points, mortality, lapse, factors)
+    expected = numpy_project(*inputs)[0]
+    payload = [array.astype("<f8", copy=False).tobytes() for array in inputs]
+    for workers in (1, 2):
+        raw, *_, ids, pid = native.run(*payload, workers, 1)
+        assert pid == os.getpid() and len(set(ids)) == workers
+        actual = np.frombuffer(raw, dtype="<f8").reshape(3, 2, 26).transpose(1, 0, 2)
+        np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+    with pytest.raises(ValueError, match="Invalid cluster buffer"):
+        native.run(payload[0][:-1], *payload[1:], 1, 1)
 
 
 def test_comparison_rejects_wrong_ids_axes_and_values_with_json_evidence():

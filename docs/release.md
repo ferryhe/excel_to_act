@@ -59,3 +59,27 @@ Publish from a reviewed commit with passing CI. Retain its exact distributions, 
 The project is licensed under the [Apache License, Version 2.0](../LICENSE). Python package metadata declares `License-Expression: Apache-2.0`, and the skill manifest records `license_recorded: true`. Dependency licenses retain their own terms. Optional `oracle-formulas` is a separate EUPL opt-in and is not bundled into the default runtime.
 
 The validated real-model scope is the Pricing workbook and its 32 approved requests. Each conversion's accepted evidence defines its supported source and scenarios. Public distribution, production activation, and publication of source workbooks or conversion evidence require explicit instructions for those actions.
+
+## Native extension checks
+
+The optional research extensions use [PyO3 0.30.1](https://docs.rs/crate/pyo3/0.30.1) with Rust 1.85 or newer. Use a separate output directory and virtual environment for each CPython minor version. On Windows GNU without `dlltool.exe`, set `$env:PYO3_USE_RAW_DYLIB = '0'` when the matching Python import library is installed.
+
+Run these commands from the checkout in PowerShell. Repeat with `$version = '3.13'` in a fresh terminal. The default wheel does not bundle these binaries.
+
+```powershell
+$version = '3.14'
+$out = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString()))
+$env:UV_PROJECT_ENVIRONMENT = Join-Path $out.FullName 'venv'
+uv sync --locked --python $version --extra dev --group native
+$python = Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scripts/python.exe'
+$env:PYTHONPATH = (Get-Location).Path
+$prepared = Join-Path $out.FullName 'issue90'
+$env:ISSUE90_BINARIES = Join-Path $prepared 'binaries'
+$env:ISSUE94_BUILD = Join-Path $out.FullName 'issue94'
+& $python -B tools/research/issue71_cpu/prepare.py $prepared
+& $python -B tools/research/issue90/build90.py $prepared
+& $python -B -m tools.research.issue94.benchmark build $env:ISSUE94_BUILD
+& $python -m pytest -q -ra tests/test_issue90_extension.py tests/test_issue94_benchmark.py
+```
+
+Require zero skips. These checks use synthetic data and compare the #94 extension with NumPy. They do not reproduce the archived Excel, lifelib or CUDA benchmarks. See [NVIDIA's compatibility guide](https://docs.nvidia.com/deploy/cuda-compatibility/latest/) before validating a GPU deployment.

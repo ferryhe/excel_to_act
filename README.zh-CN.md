@@ -120,6 +120,17 @@ python "$BUNDLE/model.py" --out "output/result.json"
 
 以上命令运行已生成包的保存场景。用费率文件生成的保存场景包可用 `--rates 新费率.json` 替换整组费率，不会重算费率上游公式。基准对账仅适用于原始费率。仅在运行包支持经确认的可变输入时追加 `--inputs REQUEST.json`。每一步的审阅要求保持不变。
 
+## 工具链兼容性
+
+| 组件 | 版本与适用范围 |
+| --- | --- |
+| Python | 最低 CPython 3.13，日常开发和通过依赖验证的生产环境使用 3.14。CI 使用 uv 和 Ruff，测试两个版本。 |
+| Rust | 生成的项目使用 Rust 2021 edition 和锁定的 Cargo.lock。#90、#94 研究扩展使用 PyO3 0.30.1，要求 Rust 1.85 或更高版本。每个 CPython 次版本需单独构建扩展。 |
+| C | 默认 Python 包无需独立安装 C 编译器。原生依赖需匹配平台、编译器运行库和 Python ABI。 |
+| CUDA | 可选。按后端匹配显卡架构、驱动、工具包和运行库。#165 的 Linux 探测程序查找 NVRTC 13、12 或 11.2，找到动态库后仍需实机验证。 |
+
+[#90](tools/research/issue90/README.md) 和 [#94](tools/research/issue94/README.md) 的研究扩展独立于默认包验证。构建方法与验证范围见[原生扩展检查](docs/release.md#native-extension-checks)。
+
 ## 开发与打包
 
 从仓库根目录运行以下命令。每次构建前先清理生成的 `build/` 目录，确保 setuptools 打包当前源代码与资源。源代码和工作流证据应保存在 `build/` 之外。
