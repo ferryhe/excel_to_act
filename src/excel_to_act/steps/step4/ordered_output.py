@@ -461,10 +461,10 @@ def _admit_memory(runner, options, count, encoders, exchange_threads, limits, me
     thread_bytes = (8 if per_process is not None else 1) << 20
     worker_base = _proc_memory(1) if limits["memory_accounting"] == "linux_cgroup_memory_max" else memory_now
     worker_bytes = worker_base + block_rows * row_bytes + codec_bytes + (1 << 20) if encoders else 0
-    parent_bytes = (memory_now + (1 << 20) + exchange_threads * thread_bytes + device_buffers
-                    + (plan["cpu_steps"] + plan["device_steps"]) * (scalar + pointer)
-                    + calculation_rows * (row_bytes + 24)
-                    + (encoders + 1) * (block_rows * row_bytes + codec_bytes))
+    other_bytes = ((1 << 20) + exchange_threads * thread_bytes + device_buffers
+                   + calculation_rows * (row_bytes + 24)
+                   + (encoders + 1) * (block_rows * row_bytes + codec_bytes))
+    parent_bytes = memory_now + other_bytes + (plan["cpu_steps"] + plan["device_steps"]) * (scalar + pointer)
     if per_process is None:
         ceiling = limits.get("cgroup_limit_bytes", options.memory_bytes)
         fits = parent_bytes + encoders * worker_bytes <= ceiling
@@ -473,7 +473,8 @@ def _admit_memory(runner, options, count, encoders, exchange_threads, limits, me
     if not fits:
         raise ValueError("selector block and in-flight buffers cannot fit the memory budget")
     return dict(memory_preflight_used_bytes=memory_now, memory_planned_parent_bytes=parent_bytes,
-                memory_planned_encoder_bytes=worker_bytes)
+                memory_planned_encoder_bytes=worker_bytes,
+                memory_planned_other_bytes=other_bytes + (encoders * worker_bytes if per_process is None else 0))
 
 
 def _write_batch(snapshot, open_model, source, consumer, options, limits, memory_used, begin_publish):
@@ -514,15 +515,26 @@ def _write_batch(snapshot, open_model, source, consumer, options, limits, memory
         load_started = perf_counter_ns()
         runner = model_scope.enter_context(open_model(snapshot))
         model_load_ns = perf_counter_ns() - load_started
-        metrics.update(_admit_memory(runner, options, count, encoders, 0 if inline_exchange else encoders,
-                                     limits, memory_used))
+        reuse_scope = None
+        while True:
+            try:
+                planned = _admit_memory(runner, options, count, encoders, 0 if inline_exchange else encoders,
+                                        limits, memory_used)
+                if options.reuse:
+                    reuse_scope = model_scope.enter_context(runner.ordered_reuse(options, planned, limits))
+                break
+            except ValueError:
+                if not options.automatic_memory or options.chunk_rows == 1:
+                    raise
+                options.chunk_rows = max(1, options.chunk_rows // 2)
+        metrics.update(planned)
         metrics.update(preflight_ns=perf_counter_ns() - started - model_load_ns, model_load_ns=model_load_ns,
                        input_spool_bytes=input_bytes,
                        output_upper_bytes=output_upper, receipt_upper_bytes=receipt_upper,
                        encoders=encoders, chunk_rows=options.chunk_rows)
         output, replacement = cleanup.enter_context(_staging_file(options.output, directory))
         ordered = runner._ordered_rows(lambda size: _read_requests(requests, min(size, count)),
-                                       count, options.mode, options.chunk_rows)
+                                       count, options.mode, options.chunk_rows, reuse_scope)
 
         def calculate():
             while True:
@@ -764,14 +776,20 @@ def cli_options(arguments):
     parser.add_argument("--stats", type=Path)
     parser.add_argument("--chunk-rows", type=int, default=1024)
     parser.add_argument("--encoders", type=int, default=0)
+    parser.add_argument("--reuse", action="store_true")
+    parser.add_argument("--cache-entries", type=int)
     parser.add_argument("--cpu-budget", type=int, required=True)
     parser.add_argument("--memory-bytes", type=int, required=True)
     parser.add_argument("--temp-bytes", type=int, required=True)
     options = parser.parse_args(arguments)
+    options.automatic_memory = False
+    options.resource_budget = None
     if (options.encoders < 0 or options.encoders >= options.cpu_budget
             or not all(0 < value <= sys.maxsize for value in (
                 options.chunk_rows, options.cpu_budget, options.memory_bytes, options.temp_bytes))):
         parser.error("positive resource budgets and a CPU for calculation plus each encoder are required")
+    if options.cache_entries is not None and (options.cache_entries < 0 or not options.reuse):
+        parser.error("--cache-entries requires --reuse and a nonnegative integer")
     if options.output is not None and options.stats is not None and options.output.resolve() == options.stats.resolve():
         parser.error("output and receipt must use different paths")
     return options
@@ -808,6 +826,8 @@ def run_stream(read_plan, open_model, options):
                 raise ValueError(f"expected an ordinary file destination: {destination}")
         _check_destinations(options.output, options.stats, sys.stdout)
         limits, memory_used = _limits(options.memory_bytes, options.cpu_budget, options.encoders + 1)
+        if getattr(options, "resource_budget", None) is not None:
+            limits["stream_resource_budget"] = options.resource_budget
         _write_batch(read_plan(), open_model, sys.stdin, sys.stdout, options,
                      limits, memory_used, begin_publish)
     except KeyboardInterrupt:

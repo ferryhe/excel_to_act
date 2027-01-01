@@ -2,8 +2,8 @@
 
 use crate::selector_cuda::Device;
 use crate::{
-    calculate_cpu, Optimization, Row, CONSTANTS, CPU_VARIANTS, CUDA_VARIANTS, INPUT_WIDTH, KERNEL_ID,
-    LOWER, MAPPING_ID, PERIOD_GROUP_MEMBERS, PLAN_ID, SOURCE_ID, TARGETS, TILE, UPPER,
+    calculate_cpu, resource_budget, Optimization, Row, CONSTANTS, CPU_VARIANTS, CUDA_VARIANTS, INPUT_WIDTH, KERNEL_ID,
+    LOWER, MAPPING_ID, PERIOD_GROUP_MEMBERS, PLAN_ID, SOURCE_ID, TARGETS, TILE, UPPER, WORKSPACE_BYTES,
 };
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -27,7 +27,8 @@ const COUNTS: &[&str] = &[
     "device_to_host_calls", "device_to_host_bytes", "device_buffer_reset_bytes", "device_rows",
     "writeback_rows", "writeback_cells", "reserved_peak_bytes", "shards", "capacity", "padded_rows",
     "rows", "written_rows", "output_bytes", "input_spool_bytes", "temp_peak_bytes",
-    "index_reads", "cache_entries", "processed_group_periods", "omitted_group_periods",
+    "index_reads", "cache_entries", "cache_capacity", "cache_allocation_upper_bytes",
+    "formula_preparations", "cache_hits", "processed_group_periods", "omitted_group_periods",
 ];
 
 #[derive(Default)]
@@ -35,6 +36,9 @@ pub struct Stats {
     values: BTreeMap<&'static str, usize>,
     pub formula_reuses: [usize; 4],
     pub device: Option<String>,
+    budget: Option<String>,
+    address_space_limit: Option<u64>,
+    pub cache_budget: Option<String>,
     position: usize,
     selector: Option<u64>,
 }
@@ -78,10 +82,14 @@ impl Stats {
         for field in PHASES.iter().chain(COUNTS) {
             fields.push_str(&format!(",\"{field}\":{}", self.get(field)));
         }
+        fields.push_str(&format!(",\"resource_budget\":{},\"cache_resource_budget\":{}",
+            self.budget.as_deref().unwrap_or("null"), self.cache_budget.as_deref().unwrap_or("null")));
+        fields.push_str(&format!(",\"address_space_limit_bytes\":{}", optional_number(self.address_space_limit)));
         fields.push_str(&format!(",\"period_group_members_per_row\":{}",
                                  optional_number(PERIOD_GROUP_MEMBERS.map(|count| count as u64))));
         let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
-        for (name, field, factor) in [("Threads", "threads", 1_u64), ("VmHWM", "peak_rss_bytes", 1024)] {
+        for (name, field, factor) in [("Threads", "threads", 1_u64), ("VmHWM", "peak_rss_bytes", 1024),
+            ("VmPeak", "peak_address_space_bytes", 1024)] {
             let value = status_value(&status, name).and_then(|value| value.split_whitespace().next())
                 .and_then(|value| value.parse::<u64>().ok()).map(|value| value * factor);
             fields.push_str(&format!(",\"{field}\":{}", optional_number(value)));
@@ -130,25 +138,39 @@ struct Options {
     repeats: usize,
     temp_bytes: usize,
     requests: Vec<PathBuf>,
+    memory: Option<u64>,
+    cache_entries: Option<usize>,
 }
 
 impl Options {
     fn parse(mut args: impl Iterator<Item = OsString>) -> Outcome<Self> {
-        let usage = "selector cpu|auto|require-device full|reuse|bounded|reuse-bounded RUN_DIR REPEATS TEMP_BYTES REQUESTS [REQUESTS...]";
+        let usage = "selector cpu|auto|require-device full|reuse|bounded|reuse-bounded RUN_DIR REPEATS TEMP_BYTES [--memory-bytes BYTES] [--cache-entries N] REQUESTS [REQUESTS...]";
         let string = |value: Option<OsString>| value.and_then(|arg| arg.into_string().ok()).ok_or(usage);
         let mode = string(args.next())?;
         let variant = string(args.next())?;
         let root = args.next().ok_or(usage)?.into();
         let repeats = string(args.next())?.parse()?;
         let temp_bytes = string(args.next())?.parse()?;
-        let requests: Vec<PathBuf> = args.map(PathBuf::from).collect();
+        let mut memory = None;
+        let mut cache_entries = None;
+        let mut requests = Vec::new();
+        while let Some(argument) = args.next() {
+            match argument.to_str() {
+                Some("--memory-bytes") if memory.is_none() => memory = Some(string(args.next())?.parse()?),
+                Some("--cache-entries") if cache_entries.is_none() => {
+                    cache_entries = Some(string(args.next())?.parse()?);
+                }
+                Some(arg) if arg.starts_with("--") => return Err(usage.into()),
+                _ => requests.push(PathBuf::from(argument)),
+            }
+        }
         if !matches!(mode.as_str(), "cpu" | "auto" | "require-device")
             || !matches!(variant.as_str(), "full" | "reuse" | "bounded" | "reuse-bounded")
             || repeats == 0 || temp_bytes == 0 || requests.is_empty()
         {
             return Err(usage.into());
         }
-        Ok(Self { mode, variant, root, repeats, temp_bytes, requests })
+        Ok(Self { mode, variant, root, repeats, temp_bytes, requests, memory, cache_entries })
     }
 
     fn validate_variant(&self) -> Outcome<()> {
@@ -321,25 +343,45 @@ fn run_attempt(
 ) -> Outcome<()> {
     let started = Instant::now();
     options.validate_variant()?;
+    let requires_device = options.mode == "require-device";
+    let workspace = 64 * 1024 + if requires_device { WORKSPACE_BYTES } else { 0 };
+    // Include simultaneous request, row, formatting and upload/download host buffers.
+    let row_bytes = 8 + 2 * std::mem::size_of::<Row>() + 64 * std::mem::size_of::<Row>() / 8
+        + if requires_device { 16 * (INPUT_WIDTH + TARGETS.len() + 1) } else { 0 };
+    let snapshot = resource_budget::snapshot();
+    let cache_required = Optimization::required_cache_bytes(&options.variant, options.cache_entries);
+    let fixed = workspace.saturating_add(cache_required);
+    let budget = resource_budget::decide(&snapshot, options.memory, 0, fixed.saturating_add(row_bytes) as u64, 0);
+    stats.budget = Some(budget.json);
+    if budget.reason != "admitted" {
+        return Err(format!("selector memory budget rejected native working set: {}", budget.reason).into());
+    }
+    if let Some(memory) = options.memory {
+        stats.address_space_limit = Some(resource_budget::enforce_address_space(memory)
+            .map_err(|error| format!("could not enforce selector memory budget: {error}"))?);
+    }
+    let capacity_limit = ((budget.additional_bytes - fixed as u64) / row_bytes as u64).min(TILE as u64) as usize;
     let staging = attempt.join("unverified");
     fs::create_dir(&staging)?;
     let spool_path = staging.join("requests.bin");
     let mut spool = File::options().read(true).write(true).create_new(true).open(&spool_path)?;
     let count = preflight(request, &mut spool, stats, options.temp_bytes)?;
+    let capacity = if requires_device {
+        let rounded = count.min(capacity_limit).next_power_of_two();
+        if rounded > capacity_limit { rounded / 2 } else { rounded }
+    } else {
+        count.min(capacity_limit)
+    };
+    stats.add("capacity", capacity);
+    let pending = (workspace + capacity * row_bytes) as u64;
+    let optimized = Optimization::new(&options.variant, &snapshot, options.cache_entries, options.memory, pending)?;
     let mut output = BufWriter::new(File::create(staging.join("rows.jsonl"))?);
-    if options.mode == "require-device" && session.device.is_none() {
+    if requires_device && session.device.is_none() {
         let tick = Instant::now();
         let device = Device::open();
         stats.time("initialization_ns", tick);
         session.device = Some(device?);
     }
-    let capacity = if session.device.is_some() {
-        count.min(TILE).next_power_of_two().min(TILE)
-    } else {
-        count.min(TILE)
-    };
-    stats.add("capacity", capacity);
-    let optimized = Optimization::new(&options.variant);
     let full_periods = PERIOD_GROUP_MEMBERS.filter(|_| !options.variant.ends_with("bounded"));
     let mut input = BufReader::new(spool);
     let mut selectors = Vec::with_capacity(capacity);

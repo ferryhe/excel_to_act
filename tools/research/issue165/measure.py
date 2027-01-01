@@ -9,6 +9,7 @@ import subprocess
 from threading import Timer
 from time import perf_counter_ns
 
+from excel_to_act.steps.step4.resource_budget import BUDGET_VERSION
 from tools.research.issue153.protocol import Difference, file_sha, json_line
 from tools.research.issue165.replay import check_contract, checked_plan, read_json, require_references, verify_attempt
 
@@ -79,13 +80,14 @@ def _retain_failed_execution(attempt, record):
 
 
 def run_pairs(bundle, binary, root, requests, contract, references, *, cpu_ids,
-              memory_bytes, temp_bytes, candidate_mode="require-device", baseline_variant="full",
+              memory_bytes=None, temp_bytes, candidate_mode="require-device", baseline_variant="full",
               candidate_variant="full", rounds=6, resident_rounds=6, resident_sessions=1, timeout=1800):
     """Keep every attempted sample. Only summarize timing when both arms reconcile."""
     require_references(references)
     if not hasattr(os, "sched_getaffinity"):
         raise ValueError("paired trials require Linux CPU affinity")
-    if min(rounds, resident_rounds, resident_sessions, memory_bytes, temp_bytes, timeout) <= 0:
+    if (min(rounds, resident_rounds, resident_sessions, temp_bytes, timeout) <= 0
+            or memory_bytes is not None and memory_bytes <= 0):
         raise ValueError("expected positive sampling and resource parameters")
     cpu_ids = sorted(set(cpu_ids))
     if not cpu_ids or not set(cpu_ids) <= os.sched_getaffinity(0):
@@ -96,6 +98,7 @@ def run_pairs(bundle, binary, root, requests, contract, references, *, cpu_ids,
     build = read_json(binary.with_suffix(".build.json"))
     if build["plan_sha256"] != file_sha(bundle / "plan.json") or build["binary_sha256"] != file_sha(binary):
         raise ValueError("selector binary and plan must match the compilation receipt")
+    automatic_memory = memory_bytes is None
     arms = {
         "baseline": ("cpu", baseline_variant),
         "candidate": (candidate_mode, candidate_variant),
@@ -155,14 +158,34 @@ def run_pairs(bundle, binary, root, requests, contract, references, *, cpu_ids,
                 try:
                     record.update(verify_attempt(bundle, attempt, requests, contract, references,
                                                  frozen=frozen))
-                    peak = record["execution"]["peak_rss_bytes"]
-                    observed = record["execution"]["cpu_affinity"]
-                    if peak is None or peak > memory_bytes or _expand_cpus(observed) != cpu_ids:
+                    execution = record["execution"]
+                    peak = execution.get("peak_rss_bytes")
+                    observed = execution["cpu_affinity"]
+                    budget = execution.get("resource_budget")
+                    if automatic_memory and (not isinstance(budget, dict)
+                            or budget.get("version") != BUDGET_VERSION or budget.get("reason") != "admitted"
+                            or budget.get("unit") != "bytes" or budget.get("accounting") != "process_address_space"
+                            or not isinstance(budget.get("scope_limits"), dict) or "user" in budget["scope_limits"]
+                            or type(budget.get("effective_bytes")) is not int or budget["effective_bytes"] < 0):
+                        record["failure"] = {"reason": "automatic_memory_budget_unverified"}
+                    elif ((not automatic_memory and (type(peak) is not int or not 0 <= peak <= memory_bytes))
+                            or _expand_cpus(observed) != cpu_ids):
                         record["failure"] = {"reason": "resource_budget", "peak_rss_bytes": peak,
                                              "observed_affinity": observed}
                     elif exit_status != 0:
                         record["failure"] = {"reason": "timeout" if expired else "process_exit"}
                     else:
+                        if automatic_memory:
+                            effective = budget["effective_bytes"]
+                            address_peak = execution.get("peak_address_space_bytes")
+                            if type(address_peak) is not int or address_peak < 0:
+                                address_peak = None
+                            record["memory_assessment"] = {
+                                "kind": "controlled_work_forecast", "accounting": "process_address_space",
+                                "effective_bytes": effective, "observed_peak_bytes": address_peak,
+                                "peak_minus_effective_bytes": (address_peak - effective
+                                                               if address_peak is not None else None),
+                            }
                         record["status"] = "reconciled"
                 except Difference as error:
                     record["failure"] = {"reason": "first_difference", **error.detail}
@@ -182,7 +205,8 @@ def run_pairs(bundle, binary, root, requests, contract, references, *, cpu_ids,
         for arm in order:
             session("resident", arm, i, resident_rounds)
     passed = all(row["status"] == "reconciled" for row in records)
-    report = {"all_reconciled_within_budget": passed,
+    report = {"all_reconciled": passed,
+              "all_reconciled_within_budget": None if automatic_memory else passed,
               "failed_attempts": sum(row["status"] != "reconciled" for row in records),
               "timings": {scope: {arm: _summarize(records, scope, arm) for arm in arms}
                           for scope in ("cold", "resident")} if passed else None,

@@ -81,32 +81,58 @@ def selector_fixed_condition(node, fixed_cell_value):
     return bool(value) if value is not None else None
 
 
-def write_selector_model(source, output, selector, targets, lower, upper, *, evidence=None, bounded=False):
+def write_selector_model(source, output, selector, targets, lower, upper, *, evidence=None, bounded=False,
+                         memory_bytes=None, budget_trace=None):
     """Generate a .py or .rs model. The CLI reads one selector per line and writes ordered JSON arrays."""
     output = Path(output)
     if output.suffix not in (".py", ".rs") or not targets or len(set(targets)) != len(targets):
         raise ValueError("expected .py or .rs and distinct outputs")
     if type(bounded) is not bool:
         raise ValueError("bounded must be a boolean")
-    plan, constraints, reuse = _selector_binding(source, selector, targets, lower, upper, evidence)
+    plan, constraints, reuse = _selector_binding(source, selector, targets, lower, upper, evidence,
+                                                  memory_bytes=memory_bytes, budget_trace=budget_trace)
+    from excel_to_act.steps.step4.selector_evidence import _admit_serialization, _proof_limit
+
+    _admit_serialization(plan, constraints, reuse, memory_bytes, budget_trace)
     periods = None
     if bounded:
         periods = (selector_period_bounds(plan, constraints) if constraints is not None else
                    {"schema_version": "step5.period_bounds.v1", "scope": "unproved", "groups": [],
                     "binding": None, "retained_formula_slots": len(plan[1]), "path_last_required_upper_bound": None,
                     "retention_reasons": ["no_verified_selector_coordinates"]})
-    output.write_text(_source(plan, selector, targets, lower, upper, output.suffix == ".rs", constraints,
-                              reuse=reuse, periods=periods), encoding="utf-8")
+    with _proof_limit(memory_bytes):
+        output.write_text(_source(plan, selector, targets, lower, upper, output.suffix == ".rs", constraints,
+                                  reuse=reuse, periods=periods), encoding="utf-8")
 
 
-def _selector_binding(source, selector, targets, lower, upper, evidence, *, facts=None):
+def _selector_binding(source, selector, targets, lower, upper, evidence, *, facts=None,
+                      memory_bytes=None, budget_trace=None):
+    from excel_to_act.steps.step4.execution_plan import constraint_digest_buffer_bytes, streaming_constraint_digest
+    from excel_to_act.steps.step4.selector_evidence import _admit_proof, _proof_limit, _proof_phase, selector_preflight
+
     if evidence is None:
-        return _bind(source, selector, targets, lower, upper, evidence_facts=facts), None, None
-    from excel_to_act.steps.step4.selector_evidence import selector_preflight
+        _admit_proof(source, None, memory_bytes, budget_trace)
+        with _proof_limit(memory_bytes):
+            return _bind(source, selector, targets, lower, upper, evidence_facts=facts), None, None
 
     plan, constraints, table_sources = selector_preflight(
-        source, selector, targets, lower, upper, evidence, include_table_sources=True)
-    return plan, constraints, selector_reuse(plan, constraints, table_sources, evidence["sha256"])
+        source, selector, targets, lower, upper, evidence, include_table_sources=True,
+        memory_bytes=memory_bytes, budget_trace=budget_trace)
+    tables, steps, outputs = plan
+    nodes = sum(1 for _, expr in steps for _ in _walk(expr))
+    prediction = 1024 * (nodes + len(steps) + len(outputs) + len(tables))
+    _proof_phase("reuse metadata", memory_bytes, budget_trace,
+                 prediction=prediction, buffers=constraint_digest_buffer_bytes())
+
+    def reuse_digest(record):
+        _proof_phase("reuse metadata digest", memory_bytes, budget_trace,
+                     buffers=constraint_digest_buffer_bytes(record))
+        return streaming_constraint_digest(record)
+
+    with _proof_limit(memory_bytes):
+        reuse = selector_reuse(
+            plan, constraints, table_sources, evidence["sha256"], evidence["constraints_sha256"], reuse_digest)
+    return plan, constraints, reuse
 
 
 def _walk(node):
@@ -534,11 +560,18 @@ def _source(plan, selector, targets, lower, upper, rust=False, constraints=None,
                   "        raise ValueError('invalid selector')", f"    v = [0.0] * {len(steps)}",
                   *steps, f"    return [{', '.join(outputs)}]",
                   _ENTRY + (_stream_source(_STREAM_ENTRY, trace_record, rust=False)
-                            if periods is None or reuse is None else "")]
+                            if reuse is None else "")]
     if reuse is not None:
         coordinates, digits = _coordinate_source(constraints, rust)
+        if not rust:
+            lines.append(f"SELECTOR_BOUNDS = ({lower}, {upper})")
+        sizes = reuse["grid"]["sizes"]
+        keys = sum(len(reuse["groups_by_axis"][axis]) * sizes.get(axis, 1) for axis in ("fixed", "P", "S"))
+        keys += sum(row["shape"][0] * row["shape"][1] for row in reuse["physical_indexes"].values()
+                    if row["mode"] == "checked_immutable_cell")
         lines += [coordinates, selector_batch_source(rust=rust, lower=lower, upper=upper,
-                                                    output_count=len(outputs), periods=periods)]
+                                                    output_count=len(outputs), step_count=len(bound),
+                                                    cache_keys=keys, periods=periods)]
         for name, bounded in (("calculate_batch", None), ("calculate_bounded_batch", periods)):
             if name == "calculate_bounded_batch" and bounded is None:
                 continue
@@ -556,8 +589,9 @@ def _source(plan, selector, targets, lower, upper, rust=False, constraints=None,
                 lines += [f"const PERIOD_REASONS: &[&str] = &[{reasons}];", RUST_PERIOD_TRACE]
             else:
                 lines += ["from bisect import bisect_right",
-                          f"PERIOD_BOUNDS = {{'retention_reasons': {periods['retention_reasons']!r}}}",
-                          _PYTHON_ENTRY]
+                          f"PERIOD_BOUNDS = {{'retention_reasons': {periods['retention_reasons']!r}}}"]
+        if not rust:
+            lines.append(_PYTHON_ENTRY.replace("__BATCH_PERIOD_OPTIONS__", "True" if periods is not None else "False"))
     if constraints is not None or periods is not None:
         from excel_to_act.steps.step4.execution_plan import constraint_json
 
@@ -635,26 +669,65 @@ def run_model(inputs):
 """
 
 _STREAM_ENTRY = """if __name__ == '__main__':
+    if any(arg == "--memory-bytes" or arg.startswith("--memory-bytes=") for arg in sys.argv[1:]):
+        raise SystemExit("--memory-bytes requires a verified --batch invocation")
 __STREAM_TRACE_OPTION__    for line in sys.stdin:
 __STREAM_INPUT__        print(json.dumps(calculate(__STREAM_SELECTOR__), allow_nan=False))
 __STREAM_TRACE____STREAM_SUMMARY__"""
 
 _PYTHON_ENTRY = """
 if __name__ == '__main__':
-    if len(sys.argv) > 1 and sys.argv[1] == "--batch":
-        limit = int(sys.argv[2]) if len(sys.argv) > 2 else 65536
-        options = sys.argv[3:]
-        def trace(record):
-            print(json.dumps(record), file=sys.stderr)
-        with batch(cache_entries=limit, bounded="--bounded" in options,
-                   period_trace=trace if "--period-trace" in options else None) as scope:
-            for result in scope.run(int(line) for line in sys.stdin):
-                print(json.dumps(result, allow_nan=False))
-            print(json.dumps(scope.stats), file=sys.stderr)
+    if sys.argv[1:2] == ["--batch"]:
+        import argparse
+        import shutil
+        from tempfile import TemporaryFile
+
+        parser = argparse.ArgumentParser(prog="model.py --batch")
+        parser.add_argument("cache_entries", type=int, nargs="?")
+        parser.add_argument("--memory-bytes", type=int)
+        if __BATCH_PERIOD_OPTIONS__:
+            parser.add_argument("--bounded", action="store_true")
+            parser.add_argument("--period-trace", action="store_true")
+        options = parser.parse_args(sys.argv[2:])
+        period = {}
+        if __BATCH_PERIOD_OPTIONS__:
+            def trace(record):
+                print(json.dumps(record), file=sys.stderr)
+            period = dict(bounded=options.bounded, period_trace=trace if options.period_trace else None)
+
+        def selectors():
+            while line := sys.stdin.readline(129):
+                if len(line) == 129:
+                    raise ValueError("selector input line is too long")
+                yield int(line)
+
+        copy_chars = io.DEFAULT_BUFFER_SIZE
+        # Account for concurrent file buffers, text and encoded copies, and a single JSON row.
+        copy_bytes = 8 * copy_chars
+        allocator_slack = selector_allocator_slack()
+        staging_bytes = copy_bytes + 128 * len(TARGETS) + allocator_slack
+        scope = batch(cache_entries=options.cache_entries, memory_bytes=options.memory_bytes,
+                      _pending_bytes=staging_bytes, **period)
+        with TemporaryFile(mode="w+", encoding="ascii", buffering=copy_chars) as staged:
+            with scope, TemporaryFile(buffering=copy_chars) as requests:
+                _, checked = stage_selector_requests(selectors(), requests, *SELECTOR_BOUNDS)
+                for row in scope.ordered_rows(checked):
+                    print(json.dumps(row, allow_nan=False), file=staged)
+            # The request spool and cache are gone before checking current delivery headroom.
+            scope.stats["publication_resource_budget"] = require_memory(memory_budget(
+                memory_snapshot(), memory_bytes=options.memory_bytes, minimum_bytes=copy_bytes + allocator_slack),
+                "selector result publication")
+            staged.seek(0)
+            shutil.copyfileobj(staged, sys.stdout, length=copy_chars)
+            sys.stdout.flush()
+        print(json.dumps(scope.stats), file=sys.stderr)
     else:
+        if any(arg == "--memory-bytes" or arg.startswith("--memory-bytes=") for arg in sys.argv[1:]):
+            raise SystemExit("--memory-bytes requires a verified --batch invocation")
         for line in sys.stdin:
             print(json.dumps(calculate(int(line)), allow_nan=False))
 """
+
 
 _RUST = """
 use std::io::{self, BufRead, Write};
@@ -691,6 +764,11 @@ fn rounded(value: f64, places: i32) -> f64 {
 """
 _RUST_MAIN = """fn main() -> io::Result<()> {
 __BATCH_MAIN__
+    if std::env::args_os().skip(1).any(|arg| arg.to_str().is_some_and(
+        |arg| arg == "--memory-bytes" || arg.starts_with("--memory-bytes=")
+    )) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "--memory-bytes requires a verified --batch invocation"));
+    }
 __STREAM_TRACE_OPTION__    let mut out = io::BufWriter::new(io::stdout().lock());
     for line in io::stdin().lock().lines() {
 __STREAM_INPUT__        let values = calculate(__STREAM_SELECTOR__);

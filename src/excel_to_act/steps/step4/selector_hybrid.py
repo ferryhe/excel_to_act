@@ -205,82 +205,89 @@ def _layout_period_groups(proof, host):
     return groups, retained, sorted(reasons)
 
 
-def write_selector_hybrid(source, output, selector, targets, lower, upper, *, evidence=None, device_layouts=False):
+def write_selector_hybrid(source, output, selector, targets, lower, upper, *, evidence=None, device_layouts=False,
+                          memory_bytes=None, budget_trace=None):
     """Write a new self-contained selector package, with optional CUDA bindings at run time."""
     if type(device_layouts) is not bool:
         raise ValueError("device_layouts must be a boolean")
     if not targets or len(set(targets)) != len(targets):
         raise ValueError("expected distinct outputs")
-    plan, constraints, reuse = _selector_binding(source, selector, targets, lower, upper, evidence)
-    tables, steps, _ = plan
-    host, inputs, fixed_inputs, direct, links = _partition(steps, plan[2])
-    # Explicitly bound the shared workspace instead of reserving a large local array per thread.
-    tile = min(4096, max(128, upper - lower + 1))
-    kernel, constants, shapes = _kernel(plan, host, inputs, fixed_inputs, direct, tile)
-    output = Path(output)
-    output.mkdir()
-    periods = selector_period_bounds(plan, constraints) if device_layouts and constraints is not None else None
-    python = _source(plan, selector, targets, lower, upper, constraints=constraints, reuse=reuse, periods=periods)
-    python += _route(plan, host, inputs, direct)
-    if reuse is not None:
-        python += _route(plan, host, inputs, direct, constraints, reuse=reuse)
-    layout = None
-    if device_layouts:
-        groups, retained, reasons = _layout_period_groups(periods, host)
-        python += _route(plan, host, inputs, direct, groups=groups)
+    plan, constraints, reuse = _selector_binding(source, selector, targets, lower, upper, evidence,
+                                                  memory_bytes=memory_bytes, budget_trace=budget_trace)
+    from excel_to_act.steps.step4.selector_evidence import _admit_serialization, _proof_limit
+
+    _admit_serialization(plan, constraints, reuse, memory_bytes, budget_trace)
+    with _proof_limit(memory_bytes):
+        tables, steps, _ = plan
+        host, inputs, fixed_inputs, direct, links = _partition(steps, plan[2])
+        # Explicitly bound the shared workspace instead of reserving a large local array per thread.
+        tile = min(4096, max(128, upper - lower + 1))
+        kernel, constants, shapes = _kernel(plan, host, inputs, fixed_inputs, direct, tile)
+        output = Path(output)
+        output.mkdir()
+        periods = selector_period_bounds(plan, constraints) if device_layouts and constraints is not None else None
+        python = _source(plan, selector, targets, lower, upper, constraints=constraints, reuse=reuse, periods=periods)
+        python += _route(plan, host, inputs, direct)
         if reuse is not None:
-            python += _route(plan, host, inputs, direct, constraints, reuse=reuse, groups=groups)
-        layout_kernel, layout_constants, _ = _kernel(plan, host, inputs, fixed_inputs, direct, tile, groups=groups)
-        (output / "layout.cu").write_text(layout_kernel, encoding="utf-8")
-        (output / "layout_constants.json").write_text(json.dumps(layout_constants, allow_nan=False), encoding="utf-8")
-        device_tables = sorted({node[1] for i, (_, expr) in enumerate(steps) if i not in host
-                                for node in _walk(expr) if node[0] == "INDEX"})
-        layout = {
-            "groups": groups, "retained_group_periods": retained, "retention_reasons": reasons,
-            "coordinates": constraints["scope"]["coordinate_map"] if constraints is not None else None,
-            "inputs": len(inputs) + 1 + len(groups),
-            "retained_device_slots": len(steps) - len(host) - sum(len(group["members"]) for group in groups),
-            "device_tables": {name: [len(tables[name]), len(tables[name][0])] for name in device_tables},
-        }
-    (output / "model.py").write_text(python, encoding="utf-8")
-    (output / "kernel.cu").write_text(kernel, encoding="utf-8")
-    (output / "constants.json").write_text(json.dumps(constants, allow_nan=False), encoding="utf-8")
-    shutil.copyfile(Path(__file__).with_name("hybrid_runtime.py"), output / "device.py")
-    shutil.copyfile(Path(__file__).with_name("selector_runtime.py"), output / "batch.py")
-    shutil.copyfile(Path(__file__).with_name("ordered_output.py"), output / "ordered_output.py")
-    source_sha = (constraints["binding"]["source_sha256"] if constraints is not None
-                  else sha256(Path(source).read_bytes()).hexdigest())
-    metadata = dict(source_sha256=source_sha, selector=selector,
-                    operator_semantics_version=OPERATOR_SEMANTICS_VERSION,
-                    targets=targets, bounds=[lower, upper], ordered_sha256=_digest(plan), tables_sha256=_digest(tables),
-                    cpu_steps=len(host), device_steps=len(steps)-len(host), device_targets=direct,
-                    dependencies=links, inputs=len(inputs)+1, cached=len(constants), templates=shapes,
-                    tile=tile, workspace_bytes=8*tile*len(steps),
-                    files={p.name: sha256(p.read_bytes()).hexdigest() for p in sorted(output.iterdir())})
-    if layout is not None:
-        metadata["device_layouts"] = layout
-    if constraints is not None:
-        metadata["execution_constraints"] = constraints
-        metadata["effective_reuse"] = reuse
-        device_targets = set(direct)
-        metadata["generated_variant"] = {
-            "cpu": "model.py", "cuda": "kernel.cu",
-            "execution_phases": ["host_route", "device_kernel", "writeback"],
-            "effective_reuse_sha256": reuse["sha256"],
-            "effective_reuse_members": "host_step_ordinals",
-            "host_step_ordinals": sorted(host),
-            "device_step_ordinals": [i for i in range(len(steps)) if i not in host],
-            "host_target_ordinals": [i for i in range(len(targets)) if i not in device_targets],
-            "target_ordinals": direct, "device_error_flag_ordinal": len(direct),
-            "serial_replay": {
-                "entrypoint": "model.calculate", "order": "execution_constraints.schedule.ordered_members",
-                "host_routing_error": "shard_prefix_through_failed_request",
-                "device_error_flag": "first_flagged_request_in_original_order",
-            },
-            "layout": "original_request_order", "shard_capacity": tile,
-            "buffer_ownership": "one workspace lane per request in each shard",
-        }
-    (output / "plan.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+            python += _route(plan, host, inputs, direct, constraints, reuse=reuse)
+        layout = None
+        if device_layouts:
+            groups, retained, reasons = _layout_period_groups(periods, host)
+            python += _route(plan, host, inputs, direct, groups=groups)
+            if reuse is not None:
+                python += _route(plan, host, inputs, direct, constraints, reuse=reuse, groups=groups)
+            layout_kernel, layout_constants, _ = _kernel(plan, host, inputs, fixed_inputs, direct, tile, groups=groups)
+            (output / "layout.cu").write_text(layout_kernel, encoding="utf-8")
+            (output / "layout_constants.json").write_text(json.dumps(layout_constants, allow_nan=False), encoding="utf-8")
+            device_tables = sorted({node[1] for i, (_, expr) in enumerate(steps) if i not in host
+                                    for node in _walk(expr) if node[0] == "INDEX"})
+            layout = {
+                "groups": groups, "retained_group_periods": retained, "retention_reasons": reasons,
+                "coordinates": constraints["scope"]["coordinate_map"] if constraints is not None else None,
+                "inputs": len(inputs) + 1 + len(groups),
+                "retained_device_slots": len(steps) - len(host) - sum(len(group["members"]) for group in groups),
+                "device_tables": {name: [len(tables[name]), len(tables[name][0])] for name in device_tables},
+            }
+        (output / "model.py").write_text(python, encoding="utf-8")
+        (output / "kernel.cu").write_text(kernel, encoding="utf-8")
+        (output / "constants.json").write_text(json.dumps(constants, allow_nan=False), encoding="utf-8")
+        shutil.copyfile(Path(__file__).with_name("hybrid_runtime.py"), output / "device.py")
+        shutil.copyfile(Path(__file__).with_name("selector_runtime.py"), output / "batch.py")
+        shutil.copyfile(Path(__file__).with_name("ordered_output.py"), output / "ordered_output.py")
+        shutil.copyfile(Path(__file__).with_name("resource_budget.py"), output / "resource_budget.py")
+        source_sha = (constraints["binding"]["source_sha256"] if constraints is not None
+                      else sha256(Path(source).read_bytes()).hexdigest())
+        metadata = dict(source_sha256=source_sha, selector=selector,
+                        operator_semantics_version=OPERATOR_SEMANTICS_VERSION,
+                        targets=targets, bounds=[lower, upper], ordered_sha256=_digest(plan), tables_sha256=_digest(tables),
+                        cpu_steps=len(host), device_steps=len(steps)-len(host), device_targets=direct,
+                        dependencies=links, inputs=len(inputs)+1, cached=len(constants), templates=shapes,
+                        tile=tile, workspace_bytes=8*tile*len(steps),
+                        files={p.name: sha256(p.read_bytes()).hexdigest() for p in sorted(output.iterdir())})
+        if layout is not None:
+            metadata["device_layouts"] = layout
+        if constraints is not None:
+            metadata["execution_constraints"] = constraints
+            metadata["effective_reuse"] = reuse
+            device_targets = set(direct)
+            metadata["generated_variant"] = {
+                "cpu": "model.py", "cuda": "kernel.cu",
+                "execution_phases": ["host_route", "device_kernel", "writeback"],
+                "effective_reuse_sha256": reuse["sha256"],
+                "effective_reuse_members": "host_step_ordinals",
+                "host_step_ordinals": sorted(host),
+                "device_step_ordinals": [i for i in range(len(steps)) if i not in host],
+                "host_target_ordinals": [i for i in range(len(targets)) if i not in device_targets],
+                "target_ordinals": direct, "device_error_flag_ordinal": len(direct),
+                "serial_replay": {
+                    "entrypoint": "model.calculate", "order": "execution_constraints.schedule.ordered_members",
+                    "host_routing_error": "shard_prefix_through_failed_request",
+                    "device_error_flag": "first_flagged_request_in_original_order",
+                },
+                "layout": "original_request_order", "shard_capacity": tile,
+                "buffer_ownership": "one workspace lane per request in each shard",
+            }
+        (output / "plan.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 
 
 _CUDA = """
