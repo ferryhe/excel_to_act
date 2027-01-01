@@ -251,7 +251,7 @@ __PERIOD_PY_ERROR__            raise
             raise ValueError("selector batch is closed")
         limit = self.limit
         try:
-            with TemporaryFile() as requests:
+            with TemporaryFile(buffering=SELECTOR_BUFFER_BYTES) as requests:
                 count, checked = stage_selector_requests(selectors, requests, __LOWER__, __UPPER__)
                 self.reserve_result(count)
                 return list(self.ordered_rows(checked))

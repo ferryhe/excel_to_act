@@ -114,7 +114,7 @@ if (Test-Path -LiteralPath .\build) { Remove-Item -LiteralPath .\build -Recurse 
 uv build --out-dir output/package-build
 ```
 
-Run `uv run --no-sync ruff format path/to/file.py` on edited Python files. CI lints the whole repository and checks formatting on Python files changed by each PR. The optional `xlcalc` engine depends on legacy NumPy 1.x and has no verified installation on these versions. Keep it separate from `oracle-formulas`.
+Run `uv run --no-sync ruff format path/to/file.py` on edited Python files. CI lints the whole repository and checks formatting on added and modified Python lines in each PR. The optional `xlcalc` engine depends on legacy NumPy 1.x and has no verified installation on these versions. Keep it separate from `oracle-formulas`.
 
 These development builds go to `output/package-build/`. For a versioned distribution, use the [release guide](docs/release.md), which requires a new output directory before building and preserves each completed package. Building a package does not approve or deliver a converted model.
 

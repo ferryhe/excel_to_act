@@ -701,7 +701,7 @@ if __name__ == '__main__':
                     raise ValueError("selector input line is too long")
                 yield int(line)
 
-        copy_chars = io.DEFAULT_BUFFER_SIZE
+        copy_chars = SELECTOR_BUFFER_BYTES
         # Account for concurrent file buffers, text and encoded copies, and a single JSON row.
         copy_bytes = 8 * copy_chars
         allocator_slack = selector_allocator_slack()

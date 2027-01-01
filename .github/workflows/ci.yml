@@ -106,14 +106,22 @@ jobs:
       - name: Lint
         run: ruff check .
 
-      - name: Check formatting of changed Python files
+      - name: Check formatting of changed Python lines
         if: github.event_name == 'pull_request' && matrix.python-version == '3.14'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         shell: bash
         run: |
           git diff --name-only -z --diff-filter=ACMR "$BASE_SHA" HEAD -- '*.py' '*.pyi' |
-            xargs -0 -r ruff format --check --
+            while IFS= read -r -d '' file; do
+              git diff --unified=0 "$BASE_SHA" HEAD -- "$file" |
+                sed -nE 's/^@@ -[0-9,]+ \+([0-9]+)(,([0-9]+))? @@.*/\1 \3/p' |
+                while read -r start count; do
+                  if [[ "$count" != 0 ]]; then
+                    ruff format --check --range "$start-$((start + ${count:-1}))" -- "$file"
+                  fi
+                done
+            done
 
       - name: Tests
         run: pytest

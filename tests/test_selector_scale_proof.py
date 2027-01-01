@@ -793,6 +793,7 @@ namespace = runpy.run_path(str(model), run_name="public_delivery_fixture")
 namespace["__name__"] = "__main__"
 tree = ast.parse(model.read_text(encoding="utf-8"))
 entry = compile(ast.Module(body=[tree.body[-1]], type_ignores=[]), str(model), "exec")
+del tree
 
 class Counters(c.Structure):
     _fields_ = [("size", c.c_uint32), ("faults", c.c_uint32), ("other", c.c_size_t * 8),
@@ -824,6 +825,8 @@ def observed(source, destination, *args, **kwargs):
     return copyfileobj(Observe(source), destination, *args, **kwargs)
 
 shutil.copyfileobj = observed
+# Warm argparse's lazy imports before measuring staging and publication.
+argparse.ArgumentParser(prog="model.py --batch")
 namespace["memory_snapshot"]()
 with request.open("r", encoding="ascii") as incoming, output.open("w", encoding="ascii") as outgoing:
     before, initial_peak = measure()

@@ -15,7 +15,12 @@ from tempfile import TemporaryFile
 from time import perf_counter_ns
 
 from resource_budget import (
-    memory_budget, memory_snapshot, require_memory, selector_allocator_slack, selector_buffers,
+    SELECTOR_BUFFER_BYTES,
+    memory_budget,
+    memory_snapshot,
+    require_memory,
+    selector_allocator_slack,
+    selector_buffers,
     stage_selector_requests,
 )
 
@@ -145,7 +150,7 @@ class SelectorModel:
             try:
                 if type(selectors) in (list, tuple, range):
                     return run_materialized(selectors, len(selectors), mode, layout)
-                with TemporaryFile() as spool:
+                with TemporaryFile(buffering=SELECTOR_BUFFER_BYTES) as spool:
                     count, checked = stage_selector_requests(selectors, spool, *self.plan["bounds"])
                     return run_materialized(checked, count, mode, layout)
             except BaseException:

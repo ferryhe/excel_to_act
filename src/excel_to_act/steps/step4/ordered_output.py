@@ -136,10 +136,13 @@ def _encode_in_order(chunks, width, newline, encoders, stats, *, inline_exchange
     with ExitStack() as cleanup:
         pool = None if inline_exchange else cleanup.enter_context(ThreadPoolExecutor(max_workers=encoders))
         processes = []
+        # Avoid a second process per encoder from the Windows venv redirector.
+        python = sys._base_executable if sys.platform == "win32" else sys.executable
         for _ in range(encoders):
             process = subprocess.Popen(
-                [sys.executable, "-I", "-B", "-S", __file__, str(os.getpid())],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                [python, "-I", "-B", "-S", __file__, str(os.getpid())],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
             )
             cleanup.callback(_stop, process)
             processes.append(process)

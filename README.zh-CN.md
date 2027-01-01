@@ -132,7 +132,7 @@ if (Test-Path -LiteralPath .\build) { Remove-Item -LiteralPath .\build -Recurse 
 uv build --out-dir output/package-build
 ```
 
-用 `uv run --no-sync ruff format path/to/file.py` 格式化修改过的 Python 文件。CI 检查全库代码，并校验每个 PR 改动的 Python 文件格式。可选的 `xlcalc` 依赖旧版 NumPy 1.x，尚未在这两个版本上通过安装验证，请与 `oracle-formulas` 分开使用。
+用 `uv run --no-sync ruff format path/to/file.py` 格式化修改过的 Python 文件。CI 检查全库代码，并校验每个 PR 新增和修改的 Python 代码行格式。可选的 `xlcalc` 依赖旧版 NumPy 1.x，尚未在这两个版本上通过安装验证，请与 `oracle-formulas` 分开使用。
 
 这些开发构建写入 `output/package-build/`。带版本的分发包请按[发布指南](docs/release.md)操作；该流程要求在全新目录中构建，并保留每份完整安装包。构建安装包不会批准或交付转换后的模型。
 
