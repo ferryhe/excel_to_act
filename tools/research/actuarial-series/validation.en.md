@@ -1,4 +1,4 @@
-# When Matching Excel Is Insufficient: Independent Validation of Actuarial Spreadsheet Translations
+# Semantic Identifiability and Independent Validation in AI-Assisted Actuarial Model Translation
 
 Research manuscript · 1 January 2027 · [Evidence and replication materials](#data-and-replication)
 
@@ -6,7 +6,7 @@ Research manuscript · 1 January 2027 · [Evidence and replication materials](#d
 
 A closing balance can conceal an incorrect allocation of insurance benefits. We derive the conditions under which two monthly decrement orders are indistinguishable from closing exposure, even when every admissible input is tested. A separate comparison of spreadsheet translations illustrates the complementary problem of choosing inputs that expose a known difference. In a targeted challenge of 24 formula templates, Python and Rust shared an exponentiation error. Correcting the parser removed two discrepancies among 46 numerical returns per backend. Eight templates remained unsupported. We also examine ten expressions submitted for a single assisted repair. Desktop Excel agreed with independently calculated decimal references on all 30 observations, including a disputed negative rounding case. The repair demonstration used deliberately seeded faults and values selected after the response. We distinguish the evidence needed for business interpretation, dependency structure, numerical agreement and optimisation. We propose a paired evaluation that separates the contribution of additional observations from the contribution of an independently designed validator.
 
-**Keywords** · life insurance, multiple decrements, spreadsheet migration, test oracles, model validation
+**Keywords** · semantic identifiability, life insurance, multiple decrements, spreadsheet migration, test oracles, model validation
 
 ## 1. What does a match establish?
 
@@ -54,6 +54,21 @@ If both events pay the same benefit, the payment total loses its diagnostic valu
 We checked the identities using exact fractions on four exposures (0, 1, 100 and 240), 21 values for each probability from 0 to 1 in steps of 0.05, and three values for each benefit (0, 400 and 1,000). All 15,876 combinations satisfied the identities. This finite check guards against transcription errors. The algebra establishes the result over the stated domain. Rounding event counts before allocating benefits, reinstatement, new entrants and event-specific payment dates require a different specification.
 
 If the workbook already implements the second row, an accurate translation of it can reproduce every cell and violate the intended contract. Record both findings. The workbook owner must resolve the business rule before a revised translation can be approved.
+
+### 2.3 Identifiability depends on the alternatives
+
+Gay et al. (2015) used mutation analysis to rank variables by their ability to reveal faults. For an actuarial contract, we can also start with competing interpretations of a clause and ask which reports would separate them. We use *semantic identifiability* in this restricted sense. It concerns a specified set of interpretations, admissible inputs and observations.
+
+Let $x_i(u)$ be the event vector under interpretation $i$ at input $u$. Let $A(u)$ map events to the reported linear quantities, with the same reporting rule for every interpretation. For an input set $U$, the observations identify the interpretation within a finite candidate set exactly when
+
+$$
+\text{for each }i\ne j,\quad \text{there exists }u\in U
+\quad\text{such that}\quad A(u)\bigl(x_i(u)-x_j(u)\bigr)\ne 0.
+$$
+
+Indeed, if a pair has identical reports for every test, either interpretation explains the same record. Conversely, when every pair differs somewhere, the combined record is unique to each candidate. A match still requires independent policy evidence to decide which candidate is correct. With rounding or tolerance bands, the comparison must use the actual acceptance rule.
+
+In Table 1, the event difference is $(5,-5,0)$. Both closing exposure and total exits erase it. Adding the death count separates the two orders, even if benefits are equal. This one added observation is minimal for this pair given the original reports. It need not distinguish other errors, such as a payment assigned to the wrong month.
 
 ## 3. Four questions for a validator
 
@@ -162,4 +177,5 @@ The first command reads the historical counts and executes the current Python pr
 - Almasi, M. M., Hemmati, H., Fraser, G., McMinn, P. and Benefelds, J. (2018). [Search-Based Detection of Deviation Failures in the Migration of Legacy Spreadsheet Applications](https://doi.org/10.1145/3213846.3213861). ISSTA.
 - Arora, A., Seth, N., Heo, M. and Dave, N. (2026). [What the Trading Desk Knows: Knowledge and Practice Gaps in LLM Option Valuation](https://arxiv.org/abs/2612.47398v1). arXiv preprint.
 - Barr, E. T., Harman, M., McMinn, P., Shahbaz, M. and Yoo, S. (2015). [The Oracle Problem in Software Testing: A Survey](https://doi.org/10.1109/TSE.2014.2372785). IEEE Transactions on Software Engineering, 41(5), 507–525.
+- Gay, G., Staats, M., Whalen, M. and Heimdahl, M. P. E. (2015). [Automated Oracle Data Selection Support](https://doi.org/10.1109/TSE.2015.2436920). IEEE Transactions on Software Engineering, 41(11), 1119–1137.
 - Xie, G. (2026). [ORPilot 0.2: Improving Modeling Reliability through Solution Validation and Retrieval Augmented Generation for Intermediate Representation](https://arxiv.org/abs/2612.45556v1). arXiv preprint.

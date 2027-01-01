@@ -1,12 +1,12 @@
 # 从精算 Excel 到可验证的 Rust 与 GPU 计算
 
-**2027 年 1 月 1 日修订** · [四篇论文的研究问题、证据与英文全文](research-2027-01-01.zh-CN.md) · [国际期刊与 arXiv 投稿](submission-2027-01-01.zh-CN.md) · [BibTeX](references-2027-01-01.bib)
+**2027 年 1 月 1 日修订** · [半年研究计划与每日进展](research-plan.zh-CN.md) · [四篇论文的研究问题、证据与英文全文](research-2027-01-01.zh-CN.md) · [国际期刊与 arXiv 投稿](submission-2027-01-01.zh-CN.md) · [BibTeX](references-2027-01-01.bib)
 
 期末同为 60 件在保，赔款和退保金合计却能相差 3,000 元。第一、三篇追问哪些检查能发现这种差异。第二、四篇追问在结果已经核对的前提下，少执行约 30 亿条公式指令为什么仍可能更慢。四篇中文稿已按各自的证据更新摘要、正文与结论。两篇英文稿可独立阅读。
 
 | 英文研究稿 | 中文依据 | 本轮新增核对 |
 |---|---|---|
-| [When Matching Excel Is Insufficient](validation.en.md) | [第一篇](01-reliability.md)与[第三篇](03-agent-validation.md) | 两种减员次序的可辨识条件，另附[桌面 Excel 三次重算记录](repair-excel-2027-01-01.json) |
+| [Semantic Identifiability and Independent Validation in AI-Assisted Actuarial Model Translation](validation.en.md) | [第一篇](01-reliability.md)与[第三篇](03-agent-validation.md) | 两种减员次序的可辨识条件，另附[桌面 Excel 三次重算记录](repair-excel-2027-01-01.json) |
 | [When Fewer Formula Evaluations Take Longer](execution.en.md) | [第二篇](02-graph-performance.md)与[第四篇](04-rust-cuda.md) | 区分结构调整与截断本身，复核千万行计时范围 |
 
 当前结论见英文稿及各篇修订版。下方保留历史决策的来由，包含当时尚未取得的证据。
