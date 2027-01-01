@@ -7,6 +7,7 @@ import math
 import os
 import shutil
 import subprocess
+import sys
 
 from openpyxl import Workbook, load_workbook
 import pytest
@@ -156,6 +157,26 @@ def test_exact_identifier_and_independent_metric_without_coordinate_evidence(tmp
     assert report["execution"]["cpu_math"]["calls"]["pow"] == 2
     with pytest.raises(Difference, match="CPU math identifier columns"):
         verify_attempt(*args[:3], {**contract, "id_columns": 0}, args[4], binary=binary)
+
+
+def test_replay_run_accepts_ordinary_bundle(tmp_path, compiler):
+    source, bundle, binary = (
+        tmp_path / "public.xlsx",
+        tmp_path / "bundle",
+        tmp_path / "ordinary.exe",
+    )
+    math_fixture.fixture(source)
+    generate(source, bundle, math_fixture.SELECTOR, ["Math!E1"], 1, 16)
+    compile_bundle(bundle, binary, compiler)
+    requests = tmp_path / "requests"
+    write_rows(requests, [2, 3])
+    replay = [sys.executable, "-B", "-m", "tools.research.issue165.replay", "run", bundle, binary]
+    for mode in ("cpu", "auto"):
+        output = tmp_path / mode
+        subprocess.run(
+            [*replay, mode, "full", output, "1", str(2**20), requests], check=True, timeout=30
+        )
+        assert list(read_rows(output / "1/complete/rows.jsonl")) == [[-8.0], [0.25]]
 
 
 def test_native_math_arms_guards_errors_and_receipts(tmp_path, compiler, monkeypatch):

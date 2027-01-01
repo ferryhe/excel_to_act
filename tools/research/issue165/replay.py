@@ -720,7 +720,9 @@ def main():
             mode, variant = args.native_args[:2]
             if variant not in plan["variants"].get(mode, ()):
                 parser.error(f"variant {variant} is excluded for {mode}")
-        env = checked_math_environment(args.bundle, args.binary, plan)
+        env = (
+            checked_math_environment(args.bundle, args.binary, plan) if "cpu_math" in plan else None
+        )
         parser.exit(subprocess.run([args.binary.resolve(), *args.native_args], env=env).returncode)
     else:
         references = {"independent": args.independent}
