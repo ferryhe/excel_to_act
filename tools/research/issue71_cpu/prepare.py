@@ -73,7 +73,7 @@ def source_trace(workbook):
                 "branches": evaluator.branches, "dynamic_ranges": evaluator.dynamic_ranges}
 
 
-def build_bundle(out, workbook):
+def build_bundle(out, workbook, *, research_variant=None):
     # Use the same experimental design adapter used by native term-life parity tests.
     sys.path.insert(0, str(ROOT / "tests"))
     try:
@@ -160,15 +160,30 @@ def build_bundle(out, workbook):
     }
     (out / "experiment-axes.json").write_bytes(canonical(classification))
     return build_modular_bundle_files(
-        semantic_plan=plan, source_profile=profile, trace=trace, raw_source_values=raw,
-        source_path=workbook, semantic_plan_path=paths["design"], source_profile_path=paths["profile"],
-        semantic_map_path=paths["design"], revision_dir=out / "generated", target_names=list(TARGETS),
-        path_coverage={}, source_sha256=source_sha, design_sha256=design_sha,
-        semantic_plan_sha256=design_sha, source_profile_sha256=digest(paths["profile"]),
-        trace_sha256=trace_sha, trace_path=paths["trace"], trace_source="synthetic research trace",
-        scenario_ids=[], variable_interface=interface, programs=programs,
+        semantic_plan=plan,
+        source_profile=profile,
+        trace=trace,
+        raw_source_values=raw,
+        source_path=workbook,
+        semantic_plan_path=paths["design"],
+        source_profile_path=paths["profile"],
+        semantic_map_path=paths["design"],
+        revision_dir=out / "generated",
+        target_names=list(TARGETS),
+        path_coverage={},
+        source_sha256=source_sha,
+        design_sha256=design_sha,
+        semantic_plan_sha256=design_sha,
+        source_profile_sha256=digest(paths["profile"]),
+        trace_sha256=trace_sha,
+        trace_path=paths["trace"],
+        trace_source="synthetic research trace",
+        scenario_ids=[],
+        variable_interface=interface,
+        programs=programs,
         branch_catalog={"sites": {BRANCH_SITE: {"origin": "Main!N12", "arms": ["true", "false"]}}},
         calculation_plan={"optimization": _optimization(classification)},
+        research_variant=research_variant,
     )
 
 
@@ -215,7 +230,7 @@ def capture(out, workbook, small):
     (out / "native/provenance.json").write_bytes(canonical(provenance))
 
 
-def prepare(out, with_excel):
+def prepare(out, with_excel, *, research_variant=None):
     out.mkdir()
     workbook = out / "term-life-issue71.xlsx"
     small, large = create_workbook(workbook)
@@ -224,7 +239,7 @@ def prepare(out, with_excel):
         if hashlib.sha256(data).hexdigest() != PRESET_REQUESTS[name]:
             raise ValueError(f"Generated {name} requests differ from the preset research inputs")
         (out / f"{name}.json").write_bytes(data)
-    built = build_bundle(out, workbook)
+    built = build_bundle(out, workbook, research_variant=research_variant)
     if with_excel:
         capture(out, workbook, small)
     return built
@@ -234,5 +249,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path, help="a fresh evidence directory with an existing parent")
     parser.add_argument("--excel", action="store_true")
+    parser.add_argument(
+        "--research-numpy", action="store_const", const="numpy", dest="research_variant"
+    )
     args = parser.parse_args()
-    print(prepare(args.out.resolve(), args.excel)["bundle"])
+    print(prepare(args.out.resolve(), args.excel, research_variant=args.research_variant)["bundle"])

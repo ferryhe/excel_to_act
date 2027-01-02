@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import re
+from textwrap import indent
 from typing import Any, Callable, Iterable
 
 from openpyxl.utils.cell import get_column_letter, range_boundaries
@@ -1872,10 +1873,17 @@ def _checked_axes(actual, spec, label):
 '''
 
 
-def _model_source(scenario_ids: list[str], scenario_guard_sha256: str,
-                  metadata_seed_bindings_sha256: str, variable_contract_sha256: str | None = None,
-                  optimization: dict[str, Any] | None = None,
-                  module_aliases: dict[str, str] | None = None, *, hybrid=False) -> str:
+def _model_source(
+    scenario_ids: list[str],
+    scenario_guard_sha256: str,
+    metadata_seed_bindings_sha256: str,
+    variable_contract_sha256: str | None = None,
+    optimization: dict[str, Any] | None = None,
+    module_aliases: dict[str, str] | None = None,
+    *,
+    hybrid=False,
+    numpy_research=None,
+) -> str:
     template = (
         '''"""Run the standalone named-variable model through approved input adapters."""
 from __future__ import annotations
@@ -2105,7 +2113,7 @@ def _period_modules(base, files):
 
 def _run_model(base, layout, layout_bytes, inputs, external_data, rates=None,
                assets=None, modules=None, include_cells=True, checked=None, reuse=None, index_reuse=None,
-               period_work=None, build_input_values=None, trace_paths=False__HYBRID_PARAM__):
+               period_work=None, build_input_values=None, trace_paths=False__HYBRID_PARAM____NUMPY_MODEL_PARAM__):
     rate_digest = None
     if checked is not None:
         overrides, external_values, input_digest, dependency_digest, contract = checked
@@ -2128,13 +2136,13 @@ def _run_model(base, layout, layout_bytes, inputs, external_data, rates=None,
             {item["variable_id"]: item["shape"][0] for item in layout["external_bindings"]})
         rate_digest = _canonical_hash(rates)
     value_builder = build_values if build_input_values is None else build_input_values
-    values = value_builder(layout=layout, source_values=assets[1] if assets is not None else None,
+    values = __NUMPY_VALUE_BUILDER__value_builder(layout=layout, source_values=assets[1] if assets is not None else None,
                            metadata_payload=assets[2] if assets is not None else None,
                            scenario_guard_sha256=SCENARIO_GUARD_SHA256, scenario_ids=SCENARIO_IDS,
                            metadata_seed_bindings_sha256=METADATA_SEED_BINDINGS_SHA256,
                            raw_overrides=overrides, external_overrides=external_values)
 __HYBRID_BIND__    selected = contract.get("selected_variant") if contract is not None else None
-    if "branch_catalog" in layout:
+    if "branch_catalog" in layout__NUMPY_BRANCH_CONDITION__:
         values["__branches__"] = {}
     if trace_paths:
         values["__execution_paths__"] = {}
@@ -2157,7 +2165,7 @@ __HYBRID_BIND__    selected = contract.get("selected_variant") if contract is no
         proof_groups = OPTIMIZATION["reuse_groups"]
         if proof_groups is not None and isinstance(reuse[0], runtime.FormulaReuse):
             values["__reuse_groups__"] = proof_groups.get(selected["variant_id"] if selected else "", {})
-    if selected is None:
+__NUMPY_PRICING__
         if modules is None:
             from pricing import run_pricing
             from formula_families import FAMILY_FUNCTIONS
@@ -2361,8 +2369,8 @@ def _batch_chunk_with_stats(jobs, assets, include_cells, cache_bytes, layout=Non
                  if index_reuse is not None else {})
     return rows, os.getpid(), counts, getattr(cache, "peak_bytes", 0), operators, work_by_request
 
-def run_batch(requests, *, include_cells=True, workers=1, stats=None, cache_bytes=None,
-              bounded=False, track_periods=False):
+def __BATCH_NAME__(requests, *, include_cells=True, workers=1, stats=None, cache_bytes=None,
+              bounded=False, track_periods=False__NUMPY_BATCH_PARAM__):
     """Run independent requests in order. Pass a byte budget to retain nonadjacent formula results."""
     if type(workers) is not int or workers < 1:
         raise runtime.CalculationBlocked("batch workers must be a positive integer")
@@ -2391,6 +2399,7 @@ def run_batch(requests, *, include_cells=True, workers=1, stats=None, cache_byte
         if not jobs or not OPTIMIZATION["reuse_batch_assets"]:
             layout_bytes = (base / "input_layout.json").read_bytes()
             layout = json.loads(layout_bytes)
+__NUMPY_RESERVE__\
             assets = _variable_assets(base, layout, layout_bytes)
             if (bounded or track_periods) and not jobs:
                 _require_period_support(assets[0])
@@ -2402,6 +2411,7 @@ def run_batch(requests, *, include_cells=True, workers=1, stats=None, cache_byte
             seen[key] = len(jobs)
             jobs.append(checked)
         order.append((request["case_id"], seen[key], duplicate))
+__NUMPY_EXECUTE__\
     workers = min(workers, len(jobs), 61)
     chunks = []
     if cache_bytes is not None:
@@ -2449,6 +2459,7 @@ def run_batch(requests, *, include_cells=True, workers=1, stats=None, cache_byte
         stats.pop("period_work", None)
     return results
 
+__NUMPY_ENTRY__\
 def main():
     parser = argparse.ArgumentParser(description="Run the standalone logical-variable model")
     parser.add_argument("--out", type=Path, default=Path("model_result.json"))
@@ -2491,19 +2502,164 @@ if __name__ == "__main__":
     enabled["reuse_groups"] = (optimization or {}).get("reuse_groups")
     enabled["period_bounds"] = (optimization or {}).get("period_bounds")
     enabled["module_aliases"] = (module_aliases or {}) if enabled["share_identical_modules"] else {}
-    return (template.replace("__SCENARIO_IDS__", repr(scenario_ids))
-            .replace("__HYBRID_PARAM__", ", hybrid=None" if hybrid else "")
-            .replace("__HYBRID_BIND__", "    if hybrid is not None:\n        values['__hybrid__'] = hybrid\n" if hybrid else "")
-            .replace("__SCENARIO_GUARD_SHA256__", repr(scenario_guard_sha256))
-            .replace("__METADATA_SEED_BINDINGS_SHA256__", repr(metadata_seed_bindings_sha256))
-            .replace("__VARIABLE_CONTRACT_SHA256__", repr(variable_contract_sha256))
-            .replace("__OPTIMIZATION__", repr(enabled)))
+    numpy_parts = _numpy_model_template(numpy_research) if numpy_research is not None else {}
+    for name, default in {
+        "MODEL_PARAM": "",
+        "VALUE_BUILDER": "",
+        "BRANCH_CONDITION": "",
+        "PRICING": "    if selected is None:",
+        "BATCH_PARAM": "",
+        "RESERVE": "",
+        "EXECUTE": "",
+        "ENTRY": "",
+    }.items():
+        template = template.replace(f"__NUMPY_{name}__", numpy_parts.get(name, default))
+    return (
+        template.replace(
+            "__BATCH_NAME__", "_run_batch" if numpy_research is not None else "run_batch"
+        )
+        .replace("__SCENARIO_IDS__", repr(scenario_ids))
+        .replace("__HYBRID_PARAM__", ", hybrid=None" if hybrid else "")
+        .replace(
+            "__HYBRID_BIND__",
+            "    if hybrid is not None:\n        values['__hybrid__'] = hybrid\n" if hybrid else "",
+        )
+        .replace("__SCENARIO_GUARD_SHA256__", repr(scenario_guard_sha256))
+        .replace("__METADATA_SEED_BINDINGS_SHA256__", repr(metadata_seed_bindings_sha256))
+        .replace("__VARIABLE_CONTRACT_SHA256__", repr(variable_contract_sha256))
+        .replace("__OPTIMIZATION__", repr(enabled))
+    )
+
+
+def _numpy_model_template(record: dict[str, Any]) -> dict[str, str]:
+    # Only the detached research bundle adds these hooks to the generated model.
+    entry = '''
+from threading import Lock
+
+NUMPY_RESEARCH = __RESEARCH_RECORD__
+_NUMPY_LOCK = Lock()
+
+@lru_cache(maxsize=1)
+def _numpy_support(base):
+    path = base / "numpy_batch.py"
+    namespace = {"__name__": "numpy_batch", "__file__": str(path)}
+    exec(_checked_code(path, NUMPY_RESEARCH["binding"]["runtime_sha256"]), namespace)
+    return namespace
+
+def run_batch(requests, *, include_cells=True, workers=1, stats=None, cache_bytes=None,
+              bounded=False, track_periods=False, memory_bytes=None, research_variant=None, block_rows=256):
+    """Run the approved batch, or explicitly request the detached NumPy research variant."""
+    options = dict(include_cells=include_cells, workers=workers, stats=stats, cache_bytes=cache_bytes,
+                   bounded=bounded, track_periods=track_periods)
+    if isinstance(stats, dict):
+        stats.pop("numpy", None)
+        stats.pop("resource_budget", None)
+    if memory_bytes is None and research_variant is None:
+        return _run_batch(requests, **options)
+    with _NUMPY_LOCK:
+        support = _numpy_support(Path(__file__).resolve().parent)
+        work = None
+        if research_variant is not None:
+            work = support["numpy_options"](research_variant, block_rows, stats)
+            if stats is not None:
+                stats["numpy"] = work
+        settings = (work, block_rows, memory_bytes, NUMPY_RESEARCH["fallback_reason"])
+        return _run_batch(requests, numpy_setup=(support, settings), **options)
+
+'''
+    execute = """    if numpy_setup is not None and jobs:
+        support, settings = numpy_setup
+        modules = {}
+
+        def build(job):
+            return build_values(layout=layout, source_values=assets[1], metadata_payload=assets[2],
+                                scenario_guard_sha256=SCENARIO_GUARD_SHA256, scenario_ids=SCENARIO_IDS,
+                                metadata_seed_bindings_sha256=METADATA_SEED_BINDINGS_SHA256,
+                                raw_overrides=job[0], external_overrides=job[1])
+
+        def finish(job, values, hits):
+            if "branch_catalog" in layout:
+                values["__branches__"] = hits
+            return _run_model(base, layout, None, None, None, assets=assets,
+                              include_cells=False, checked=job, research_values=values)
+
+        def scalar(chunk):
+            return _batch_chunk_with_stats(chunk, assets, include_cells, cache_bytes, layout)
+
+        def driver():
+            _require_period_support(assets[0])
+            binding = NUMPY_RESEARCH["binding"]
+            for filename, digest_key in (
+                ("pricing.py", "group_driver_sha256"), ("formula_families.py", "formula_families_sha256"),
+                ("numpy_families.py", "numpy_families_sha256"), ("numpy_batch.py", "runtime_sha256"),
+            ):
+                if assets[0].get(filename) != binding[digest_key]:
+                    raise runtime.CalculationBlocked(f"NumPy research binding is stale: {filename}")
+            return _batch_module(base, assets[0], "pricing", modules)["run_pricing"]
+
+        def bind():
+            return _batch_module(base, assets[0], "numpy_families", modules)["bind"]
+
+        rows = support["assemble_formal_arrays"](settings, reservation, layout, jobs, order, stats, workers,
+                                                include_cells, cache_bytes, bounded, track_periods,
+                                                build, finish, scalar, _assign, driver, bind)
+        if rows is not None:
+            return [{"case_id": case_id, **(deepcopy(rows[index]) if duplicate else rows[index])}
+                    for case_id, index, duplicate in order]
+    elif numpy_setup is not None and numpy_setup[1][0] is not None:
+        numpy_setup[0]["numpy_fallback"](numpy_setup[1][0], "empty_batch", 0)
+"""
+    return {
+        "MODEL_PARAM": ", research_values=None",
+        "VALUE_BUILDER": "research_values if research_values is not None else ",
+        "BRANCH_CONDITION": " and research_values is None",
+        "PRICING": "    if research_values is not None:\n        pass\n    elif selected is None:",
+        "BATCH_PARAM": ", numpy_setup=None",
+        "RESERVE": """            if numpy_setup is not None and not jobs:
+                support, settings = numpy_setup
+                reservation = support["formal_memory"](
+                    layout, len(requests), workers, include_cells, cache_bytes, settings[2])
+""",
+        "EXECUTE": execute,
+        "ENTRY": entry.replace("__RESEARCH_RECORD__", repr(record)),
+    }
 
 
 def _family_source(functions: dict[str, str]) -> str:
     names = sorted(functions)
     return ("import modular_runtime as runtime\n\n" + "\n\n".join(functions[name] for name in names)
             + "\n\nFAMILY_FUNCTIONS = {\n" + "\n".join(f"    {name!r}: {name}," for name in names) + "\n}\n")
+
+
+def _write_numpy_sidecars(bundle, compiled, binding, fallback_reason):
+    from excel_to_act.steps.step4.numpy_research import NUMPY_REQUIREMENT, NUMPY_VARIANT_VERSION
+
+    base = Path(__file__).parent
+    source = "\n".join(
+        (base / name).read_text(encoding="utf-8")
+        for name in ("resource_budget.py", "numpy_research.py", "numpy_formal.py")
+    )
+    runtime_path = bundle / "numpy_batch.py"
+    runtime_path.write_text(source, encoding="utf-8")
+    functions = compiled["functions"]
+    body = "\n\n".join(functions.values()) + "\n\nreturn {\n"
+    body += "".join(f"    {name!r}: {name},\n" for name in functions) + "}\n"
+    families = bundle / "numpy_families.py"
+    families.write_text("def bind(runtime):\n" + indent(body, "    "), encoding="utf-8")
+    return {
+        "version": NUMPY_VARIANT_VERSION,
+        "status": "research",
+        "dependency": NUMPY_REQUIREMENT,
+        "scope": "independent_numeric_requests_without_cell_detail",
+        "fallback_reason": fallback_reason,
+        "binding": {
+            **binding,
+            "group_driver_sha256": hash_file(bundle / "pricing.py"),
+            "formula_families_sha256": hash_file(bundle / "formula_families.py"),
+            "numpy_families_sha256": hash_file(families),
+            "runtime_sha256": hash_file(runtime_path),
+        },
+    }
 
 
 def _function_family(name: str) -> str:
@@ -2638,10 +2794,15 @@ def build_modular_bundle_files(
     calculation_plan: dict[str, Any] | None = None,
     constraint_binding: dict[str, Any] | None = None,
     hybrid: bool = False,
-    execution_refiner: Callable[[dict[str, Any], dict[str, Any], dict[str, Any]],
-                                list[dict[str, Any]]] | None = None,
+    research_variant: str | None = None,
+    execution_refiner: Callable[
+        [dict[str, Any], dict[str, Any], dict[str, Any]], list[dict[str, Any]]
+    ]
+    | None = None,
 ) -> dict[str, Any]:
     """Compile, package, and report a source-bound logical-variable bundle."""
+    if research_variant is not None and (research_variant != "numpy" or hybrid):
+        raise CalculationBlocked("NumPy research generation requires a standalone Python bundle")
     if constraint_binding is not None:
         expected = {"source_sha256": source_sha256, "design_sha256": design_sha256,
                     "semantic_plan_sha256": semantic_plan_sha256, "source_profile_sha256": source_profile_sha256,
@@ -2957,12 +3118,52 @@ def build_modular_bundle_files(
             json.dumps(variant["metadata"], indent=2, sort_keys=True, ensure_ascii=False) + "\n",
             encoding="utf-8")
     aliases, code_statistics = _write_programs(bundle, modules, optimization)
+    numpy_research = None
+    if research_variant is not None:
+        reason = (
+            "legacy_calculation"
+            if legacy_calculation
+            else "worksheet_array_formula"
+            if coverage["array_instance_count"]
+            else "partitioned_model"
+            if any(
+                "partitions" in plan
+                for plan in (
+                    calculation_plan or {},
+                    semantic_plan,
+                    semantic_plan.get("execution_plan", {}),
+                )
+            )
+            else None
+        )
+        numpy_research = _write_numpy_sidecars(
+            bundle,
+            compiled,
+            {
+                "source_sha256": source_sha256,
+                "design_sha256": design_sha256,
+                "semantic_plan_sha256": semantic_plan_sha256,
+                "trace_sha256": trace_sha256,
+                "calculation_plan_sha256": hash_bytes(json_bytes(calculation_plan))
+                if calculation_plan is not None
+                else None,
+            },
+            reason,
+        )
     metadata_seed_bindings_sha256 = _canonical_hash(metadata_seed_bindings)
     (bundle / "model.py").write_text(
-        _model_source(scenario_ids, _canonical_hash(scenario_guard),
-                      metadata_seed_bindings_sha256,
-                      _canonical_hash(variable_contract) if variable_contract is not None else None,
-                      optimization, aliases, hybrid=hybrid), encoding="utf-8")
+        _model_source(
+            scenario_ids,
+            _canonical_hash(scenario_guard),
+            metadata_seed_bindings_sha256,
+            _canonical_hash(variable_contract) if variable_contract is not None else None,
+            optimization,
+            aliases,
+            hybrid=hybrid,
+            numpy_research=numpy_research,
+        ),
+        encoding="utf-8",
+    )
     if allocation is not None:
         binding = {"source_sha256": source_sha256, "design_sha256": design_sha256,
                    "semantic_plan_sha256": semantic_plan_sha256, "trace_sha256": trace_sha256,
@@ -3084,6 +3285,8 @@ def build_modular_bundle_files(
         }
     if allocation is not None:
         manifest["hybrid"] = binding
+    if numpy_research is not None:
+        manifest["numpy_research"] = numpy_research
     (bundle / "model_manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
     files["model_manifest.json"] = hash_file(bundle / "model_manifest.json")
