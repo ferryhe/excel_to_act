@@ -1660,6 +1660,24 @@ def _execution_path_run(validation_path, validation, model, manifest):
     return model | {"execution_paths": read_json(path)}
 
 
+def _formal_path_gap(manifest, comparison):
+    if manifest.get("execution_path_evidence") != 1 or manifest.get("hybrid"):
+        return None
+    if isinstance(comparison, dict) and comparison.get("status") == "verified":
+        return None
+    reason = comparison.get("reason") if isinstance(comparison, dict) else None
+    return "Independent execution paths are required for current formal acceptance: " + (
+        reason or "execution path evidence is missing or not verified"
+    )
+
+
+def _require_formal_paths(manifest, records):
+    for record in records:
+        if gap := _formal_path_gap(manifest, record.get("execution_paths")):
+            case = record.get("case_id", record.get("case"))
+            raise ValueError(f"{case}: {gap}" if case else gap)
+
+
 def _execution_path_comparison(manifest, trace, model, _active_addresses):
     if manifest.get("hybrid"):
         execution = model.get("hybrid", {})
@@ -2025,7 +2043,9 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
             key=str.casefold,
         )
         active_formula_range_coverage = _active_formula_range_coverage(oracle, comparison_addresses)
-        status = "ready_for_review" if not mismatches and compared_targets == len(expected_targets) else "not_ready"
+        path_gap = _formal_path_gap(generated_manifest, path_comparison)
+        values_matched = not mismatches and compared_targets == len(expected_targets)
+        status = "ready_for_review" if values_matched and not path_gap else "not_ready"
         stage4_paths = report.get("path_coverage", {})
         implementation_evidence = stage4_paths.get("implementation_evidence", [])
         first_divergence = _first_divergence(
@@ -2059,7 +2079,7 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
                 if target_alias is None:
                     continue
                 comparison = {"kind": "native_named_target", "target": target_alias, "address": address}
-            if status == "ready_for_review":
+            if values_matched:
                 runtime_evidence.append({"path_id": path_id, "status": "matched", "address": address,
                                          "source_formula": source_formula, "comparison": comparison})
         condition_ids = set(stage4_paths.get("condition_only_path_ids", []))
@@ -2135,6 +2155,8 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
                    "first_divergence": first_divergence,
                    "formula_cache_inputs": False, "standalone_project_imports": False}
         payload["execution_paths"] = path_comparison
+        if path_gap:
+            payload["formal_path_gap"] = path_gap
         if variable_mode:
             if contract["support_domain"]["tolerances"] != payload["tolerances"]:
                 raise ValueError("varied reconciliation tolerances differ from approved support domain")
@@ -2167,6 +2189,7 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
                 "compared": payload["compared"],
                 "mismatch_count": payload["mismatch_count"],
                 "execution_paths": path_comparison,
+                **({"reason": path_gap} if path_gap and not mismatches else {}),
                 "first_divergence": first_divergence,
             }
         if "hybrid" in report:
@@ -2209,6 +2232,7 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
             "compared": payload["compared"],
             "mismatch_count": payload["mismatch_count"],
             "execution_paths": path_comparison,
+            **({"reason": path_gap} if path_gap and not mismatches else {}),
             "first_divergence": first_divergence,
         }
     except Exception as exc:
@@ -2485,6 +2509,7 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path],
         records, input_files = _verify_case_receipts(
             root, case_reports, contract, source_sha, stage4_sha, manifest_sha,
             sorted(targets), stage4["bundle"]["files"], **({"scope": scope} if scope else {}))
+        _require_formal_paths(model_manifest, records)
         layout = read_json(bundle / "input_layout.json")
         source_workbook = Path(workflow["source"]["workbook_path"])
         if hash_file(source_workbook) != source_sha:

@@ -1482,15 +1482,39 @@ def record_decision(
         artifact_payload = read_json(root / revision["artifact"]["json"])
         if isinstance(artifact_payload, dict) and artifact_payload.get("status") in {"blocked", "fail", "failed", "not_ready"}:
             raise ValueError("cannot approve a stage artifact whose status is blocked, failed, or not ready")
-        if stage == 5 and v2:
-            gap = _variation_gap(manifest, artifact_payload)
-            if gap:
-                raise ValueError(gap)
+        if stage == 5:
+            if v2:
+                gap = _variation_gap(manifest, artifact_payload)
+                if gap:
+                    raise ValueError(gap)
             if artifact_payload.get("schema_version") == "step5.validation_report.v1":
-                from excel_to_act.steps.seven_stage import _require_stage5
+                from excel_to_act.steps.seven_stage import _require_stage5, _require_stage5_paths
 
-                _require_stage5(artifact_payload, manifest["source"]["workbook_sha256"],
-                                revision["input_stages"]["4"]["json_sha256"])
+                if v2:
+                    _require_stage5(
+                        artifact_payload,
+                        manifest["source"]["workbook_sha256"],
+                        revision["input_stages"]["4"]["json_sha256"],
+                    )
+                stage4 = read_json(root / current_revision(manifest, 4)["artifact"]["json"])
+                bundle = stage4.get("bundle", {})
+                if bundle_hash := bundle.get("files", {}).get("model_manifest.json"):
+                    model_manifest = Path(bundle["path"]) / "model_manifest.json"
+                    if hash_file(model_manifest) != bundle_hash:
+                        raise ValueError("generated model manifest changed before Step 5 approval")
+                    _require_stage5_paths(read_json(model_manifest), artifact_payload)
+        if (
+            stage == 6
+            and v2
+            and artifact_payload.get("schema_version") == "step6.delivery_candidate.v1"
+        ):
+            from excel_to_act.steps.seven_stage import _require_stage5_paths
+
+            model_manifest = read_json(
+                Path(artifact_payload["package_path"]) / "model_manifest.json"
+            )
+            stage5_report = read_json(Path(revision["input_files"]["stage5_report"]["path"]))
+            _require_stage5_paths(model_manifest, stage5_report, artifact_payload)
         if any(item.get("decision") == "reject" for item in revision.get("decisions", [])):
             raise ValueError("cannot approve an artifact revision that already has a rejection; create a replacement revision")
         if reviewer in {"human", "typesafe", "delegate"} and not any(

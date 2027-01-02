@@ -21,7 +21,12 @@ from excel_to_act.steps.conversion_workflow import (
     load_workflow, read_json, require_stage_approved, stage_status,
     workflow_origin,
 )
-from excel_to_act.steps.step5.workflow import _bundle_file_paths, _stage4, _verify_case_receipts
+from excel_to_act.steps.step5.workflow import (
+    _bundle_file_paths,
+    _require_formal_paths,
+    _stage4,
+    _verify_case_receipts,
+)
 from excel_to_act.steps.step5.variations import variation_coverage
 from excel_to_act.steps.step5.branches import verify_branch_acceptance
 from excel_to_act.steps.native_policy import has_native_macro_policy
@@ -364,6 +369,11 @@ def _require_stage5(stage5: dict[str, Any], source_sha: str, stage4_sha: str) ->
         workflow._verification_digest.reset(token)
     if inputs:
         _last_replay = key, inputs
+
+
+def _require_stage5_paths(model_manifest, report, *additional_cases):
+    records = report["cases"] if report.get("execution_mode") == "exact_cases" else (report,)
+    _require_formal_paths(model_manifest, (*records, *additional_cases))
 
 
 def _replay_stage5(stage5: dict[str, Any], source_sha: str, stage4_sha: str) -> None:
@@ -817,6 +827,7 @@ def create_candidate(root: Path, version: str, request: Path, comparison_path: P
     _bundle_file_paths(bundle, ledger)
     previous = current_revision(manifest, 6)
     package_hash = hash_bytes(json_bytes(ledger))
+    existing = None
     if previous is not None:
         previous_payload = read_json(root / previous["artifact"]["json"])
         if (previous_payload.get("version") == version
@@ -827,9 +838,20 @@ def create_candidate(root: Path, version: str, request: Path, comparison_path: P
                 raise ValueError("this candidate was rejected; create a new version/candidate")
             if _delivery_revoked(manifest, version):
                 raise ValueError("this acceptance was revoked; create a new version/candidate")
-            if stage_status(root, manifest, 6)["status"] != "stale":
-                return {"status": "pass", "workflow": str(root), "revision": previous["revision"],
-                        "artifact": previous["artifact"], "idempotent": True}
+            state = stage_status(root, manifest, 6)["status"]
+            if state != "stale":
+                existing = {
+                    "status": "pass",
+                    "workflow": str(root),
+                    "revision": previous["revision"],
+                    "artifact": previous["artifact"],
+                    "idempotent": True,
+                }
+                if state == "approved":
+                    return existing
+    _require_stage5_paths(read_json(bundle_manifest), stage5, case)
+    if existing:
+        return existing
     staging = root / "stage6" / "packages" / version
     if any(read_json(root / old_revision["artifact"]["json"]).get("version") == version
            for old_revision in manifest["stages"]["6"]["revisions"]):

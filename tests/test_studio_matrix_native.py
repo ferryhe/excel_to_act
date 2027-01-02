@@ -249,6 +249,73 @@ def test_scalar_bundle_generation_and_reconciliation_without_excel(scalar_model,
     )
 
 
+def test_current_exact_case_needs_paths_for_new_approval_and_candidate(scalar_model, monkeypatch):
+    root = scalar_model
+    _stub_matrix_excel(monkeypatch, "Result")
+    path_evidence = calculation.FormulaEvaluator.execution_path_evidence
+    run_action = studio_actions.run_action
+
+    def older_source(self):
+        evidence = path_evidence(self)
+        evidence.pop("execution_path_source")
+        return evidence
+
+    def diagnose_before_reproducing_old_report(*args, **options):
+        result = run_action(*args, **options)
+        if args[2] != "step5-variations":
+            return result
+        assert result["status"] == "fail" and result["stage"] == "reconcile"
+        diagnostic = workflow.read_json(Path(result["result"]["artifact"]))
+        assert diagnostic["status"] == "not_ready" and diagnostic["mismatch_count"] == 0
+        assert diagnostic["target_results"]["Result"]["matched"] is True
+        assert diagnostic["execution_paths"]["status"] == "unverified"
+        assert "Independent execution paths are required" in result["reason"]
+        # Recreate the already-issued report to exercise admission without a fresh reconciliation.
+        with monkeypatch.context() as old:
+            old.setattr(comparison, "_formal_path_gap", lambda *_args: None)
+            return run_action(*args, **options)
+
+    monkeypatch.setattr(calculation.FormulaEvaluator, "execution_path_evidence", older_source)
+    with monkeypatch.context() as patch:
+        patch.setattr(studio_actions, "run_action", diagnose_before_reproducing_old_report)
+        leaked = _reconcile_scalar_matrix(root, monkeypatch, "Result")
+    reports = [Path(case["report"]["path"]) for case in leaked["cases"]]
+    repeated = comparison.finalize_cases(root, reports)
+    assert (
+        repeated["status"] == "blocked"
+        and "Independent execution paths are required" in repeated["reason"]
+    )
+    assert (
+        workflow.stage_status(root, workflow.load_workflow(root)[1], 5)["status"]
+        != "simulated_approved"
+    )
+    with pytest.raises(ValueError, match="Independent execution paths are required"):
+        _approve(root, 5)
+
+    # Only simulate the prior approval in the isolated fixture. New admission still runs normally.
+    with monkeypatch.context() as old:
+        old.setattr(comparison, "_formal_path_gap", lambda *_args: None)
+        _approve(root, 5)
+    upstream = seven_stage.require_upstream
+
+    def fixture_upstream(path, manifest):
+        assert path == root and manifest["mode"] == "synthetic_fixture"
+        upstream(path, {**manifest, "mode": "production"})
+        return path, manifest
+
+    with monkeypatch.context() as patch:
+        patch.setattr(seven_stage, "require_upstream", fixture_upstream)
+        with pytest.raises(ValueError, match="Independent execution paths are required"):
+            run_action(root, {"origin": "native"}, "step6-candidate", {}, None, print)
+        assert workflow.current_revision(workflow.load_workflow(root)[1], 6) is None
+        with monkeypatch.context() as old:
+            old.setattr(comparison, "_formal_path_gap", lambda *_args: None)
+            _assert_pass(run_action(root, {"origin": "native"}, "step6-candidate", {}, None, print))
+        with pytest.raises(ValueError, match="Independent execution paths are required"):
+            _approve(root, 6)
+    assert workflow.load_workflow(root)[1]["delivery"] is None
+
+
 def _stub_matrix_excel(monkeypatch, selector):
     observed = []
 
