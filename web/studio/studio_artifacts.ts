@@ -893,9 +893,151 @@ function showBranchGaps(el:HTMLElement,c:StudioReport["branchGaps"]) {
   search.oninput=errors.onchange=draw;
   draw();
 }
+interface ExecutionAdvice {
+  status: "suggested" | "blocked";
+  reason: string; reason_zh: string; evidence_time: string | null; request_count: number | null;
+  request: {memory_bytes: number | null} | null;
+  decision: {selected: string | null} | null;
+  options?: {id:string; detail:string; scope:string; reason_code?:string}[];
+  action: {id: string; plan: string; request: {workers: number}} | null;
+  reuse: {changed_axes: Record<string,string | null>; held_axes: string[]; held_inputs: string[]} | null;
+  limits?: {evidence: string; acceptance: string};
+  resource: {
+    launch_bytes: number; guard_scope: string | null; effective: {basis: string[]; reason: string};
+  } | null;
+}
+function executionMib(bytes:number) {
+  return new Intl.NumberFormat(studioLocale,{maximumFractionDigits:2}).format(bytes/1048576)+" MiB";
+}
+function executionAdviceDetails(advice:ExecutionAdvice) {
+  const resources=advice.resource;
+  const changes=Object.entries(advice.reuse?.changed_axes ?? {});
+  const names:Metadata={"python.cpu.full":"Python CPU",formualizer:"Formualizer",research_cuda:"CUDA"};
+  const scopes:Metadata={formal_trial:t("正式流程工程试算","Formal workflow trial"),
+    explicit_comparison:t("显式对照","Explicit comparison"),research:t("隔离研究","Isolated research")};
+  const details:Metadata={full:t("完整单元格证据","Full cell evidence"),summary:t("摘要","Summary"),
+    finite_numeric:t("有限数值输出","Finite numeric output")};
+  const reasons:Metadata={
+    detail_unavailable:t("此对照无法提供完整单元格证据。","The comparison does not provide full cell evidence."),
+    explicit_comparison:t("请使用现有的显式 Formualizer 对照操作。","Use the existing explicit Formualizer comparison action."),
+    research_only:t("请使用单独授权的研究入口及其已验证包。","Use the separately authorized research entry point and its verified package."),
+  };
+  const options=(advice.options ?? []).map(option=>{
+    const reason=option.reason_code && (reasons[option.reason_code] ?? option.reason_code);
+    return `<li data-execution-option="${esc(option.id)}"><strong>${esc(names[option.id] ?? option.id)}</strong>
+      · ${esc(scopes[option.scope] ?? option.scope)} · ${esc(details[option.detail] ?? option.detail)}
+      ${reason ? ` · ${esc(reason)}` : ""}</li>`;
+  });
+  return `<p role="status">${esc(t(advice.reason_zh,advice.reason))}</p>
+    <p>${t("审批证据时间","Approval evidence time")} ·
+      ${esc(advice.evidence_time ?? t("待核实","Unverified"))}</p>
+    ${advice.limits?.acceptance==="separate_excel_reconciliation" ? `<p>
+      ${t("工程试算保留原序和完整单元格证据。正式验收需另做 Excel 对账。",
+        "The engineering trial preserves original order and full cell evidence. Formal acceptance requires separate Excel reconciliation.")}</p>` : ""}
+    ${advice.decision?.selected ? `<p>${t("建议策略","Suggested strategy")} · <code>${esc(advice.decision.selected)}</code>
+      · ${t(`${advice.request_count} 个已批准情景`,`${advice.request_count} approved cases`)}</p>` : ""}
+    ${options.length ? `<h4>${t("候选方案","Execution options")}</h4><ul>${options.join("")}</ul>` : ""}
+    ${resources ? `<p>${t("用户内存上限","Requested memory limit")} ·
+      ${advice.request?.memory_bytes == null ? t("自动","Automatic") : esc(executionMib(advice.request.memory_bytes))}</p>
+      <p>${t("当次可预留内存","Memory available to reserve")} · ${esc(executionMib(resources.launch_bytes))}
+      · ${esc(resources.effective.basis.join(", "))}</p>
+      <p>${t("实际占用和性能待运行后核对。","Actual usage and performance require execution.")}</p>` : ""}
+    ${changes.length ? `<p>${t("经批准的变化维度","Axes of approved changes")} · ${changes.map(([name,axis])=>
+      esc(`${name} ${axis ?? t("待核实","Unverified")}`)).join(" · ")}
+      ${advice.reuse.held_axes.length ? ` · ${t("保留维度","Held axes")} ${esc(advice.reuse.held_axes.join(", "))}` : ""}</p>
+      <p>${t("未变更的已批准输入","Approved inputs held fixed")} ·
+      ${esc(advice.reuse.held_inputs.join(", ") || t("无","None"))}</p>` : ""}`;
+}
+function showExecutionAdvice() {
+  modal(t("执行方式建议","Execution advice"),`<form id="execution-advice-form">
+    <label>${t("引擎","Engine")}<select name="engine"><option value="auto">${t("自动","Automatic")}</option>
+    <option value="python">Python CPU</option><option value="gpu">${t("必须用 GPU","Require GPU")}</option>
+    <option value="formualizer">Formualizer</option></select></label>
+    <label>${t("CPU 工作进程数","CPU worker count")} <select name="workers">
+    ${[1,2,3,4].map(n=>`<option>${n}</option>`).join("")}</select></label>
+    <label>${t("内存上限（MiB，留空则自动）","Memory limit (MiB, blank for automatic)")}
+    <input name="memory" type="number" min="0" max="8589934591" step="1"></label>
+    <label>${t("明细","Detail")}<select name="detail"><option value="full">${t("完整单元格证据","Full cell evidence")}</option>
+    <option value="summary">${t("摘要","Summary")}</option></select></label>
+    <label>${t("变化的输入逻辑名（可选，逗号分隔）","Changed input names (optional, comma-separated)")}
+    <input name="changes" type="text"></label>
+    <label class="check"><input name="trial" type="checkbox"> ${t("准备受控试算","Prepare a guarded trial")}</label>
+    <div class="row">${button(t("关闭","Close"),"close")}<button class="primary">${t("查询","Check")}</button></div>
+    <div id="execution-advice-result" aria-live="polite"></div></form>`);
+  const form=$<HTMLFormElement>("execution-advice-form"), panel=$("execution-advice-result");
+  let revision=0;
+  form.oninput=()=>{revision++;panel.replaceChildren();};
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const current=++revision, values=new FormData(form), memory=String(values.get("memory"));
+    const request={manifest:live.manifest, request_set:"approved", engine:values.get("engine"),
+      detail:values.get("detail"), purpose:values.has("trial")?"trial":"explain",
+      workers:Number(values.get("workers")), memory_bytes:memory===""?null:Number(memory)*1048576,
+      changes:String(values.get("changes")).split(/[,，]/).map(value=>value.trim()).filter(Boolean)};
+    panel.textContent=t("正在核对当前证据…","Checking current evidence…");
+    try {
+      const advice=await api<ExecutionAdvice>("/api/execution-advice",{project:live.project,request});
+      if (current!==revision || !form.isConnected) return;
+      panel.innerHTML=executionAdviceDetails(advice);
+      const action=live.actions.find(item=>item.id==="calculation-batch" && !item.disabledReason);
+      if (action && advice.action) {
+        const ready=document.createElement("button");
+        ready.type="button";
+        ready.textContent=t("查看试算并确认","Review and confirm trial");
+        ready.onclick=()=>{
+          if (jobBusy) return tell(t("当前项目有任务正在执行","A project task is already running"));
+          workflowAction(action,false,advice.action);
+        };
+        panel.append(ready);
+      }
+    } catch (error) {
+      if (current===revision) panel.textContent=trStatus((error as Error).message);
+    }
+  };
+}
+type TrialPhase = "serial" | "batch";
+interface TrialExecution {
+  schema_version:string; actual_strategy:string; actual_workers:number; requested_memory_bytes:number|null;
+  revalidated_resource:Record<TrialPhase,{effective:{effective_bytes:number; basis:string[]}}>;
+  actual_resource:Partial<Record<TrialPhase,{scope:string; ceiling_bytes:number;
+    coordinator_bytes_at_finish?:number; coordinator_peak_rss_bytes?:number}>> & {tree_peak_bytes:number|null};
+}
+function trialExecutionDetails(receipt:TrialExecution) {
+  const scopes:Metadata={
+    trial_tree_private_commit:t("试算进程树私有提交量","Trial process tree private commit"),
+    sum_of_trial_process_address_space:t("试算进程地址空间总额","Sum of trial process address space"),
+    user:t("用户上限","User limit"), system:t("系统内存","System memory"),
+  };
+  const unknown=t("未测量","Not measured");
+  const requested=receipt.requested_memory_bytes == null ? t("自动","Automatic") : executionMib(receipt.requested_memory_bytes);
+  const bytes=(value:number|null|undefined)=>value == null ? unknown : executionMib(value);
+  const rows=(["serial","batch"] as const).map(phase=>{
+    const budget=receipt.revalidated_resource?.[phase]?.effective;
+    const guard=receipt.actual_resource?.[phase];
+    return `<tr><th scope="row">${phase==="serial"?t("串行对照","Serial reference"):t("批量试算","Batch trial")}</th>
+      <td>${esc(bytes(budget?.effective_bytes))}
+        ${budget?.basis?.length?" · "+esc(budget.basis.map(scope=>scopes[scope] ?? scope).join(", ")):""}</td>
+      <td>${esc(bytes(guard?.ceiling_bytes))}
+        ${guard?.scope?" · "+esc(scopes[guard.scope] ?? guard.scope):""}</td>
+      <td>${guard?.coordinator_bytes_at_finish != null
+        ? esc(`${t("协调进程结束时私有提交量","Coordinator private commit at finish")} · ${bytes(guard.coordinator_bytes_at_finish)}`)
+        : guard?.coordinator_peak_rss_bytes != null
+          ? esc(`${t("协调进程峰值常驻内存","Coordinator peak RSS")} · ${bytes(guard.coordinator_peak_rss_bytes)}`) : esc(unknown)}</td></tr>`;
+  });
+  return `<details class="batch-execution"><summary>${t("试算执行回执","Trial execution receipt")}</summary>
+    <p>${t("实际策略","Actual strategy")} · <code>${esc(receipt.actual_strategy)}</code>
+      · ${t("实际工作进程数","Actual workers")} ${esc(receipt.actual_workers)}</p>
+    <p>${t("用户内存上限","Requested memory limit")} · ${esc(requested)}</p>
+    ${matrixTable([t("阶段","Phase"),t("执行前重验额度及来源","Revalidated budget and source"),
+      t("实际守卫上限及作用域","Applied guard ceiling and scope"),t("实际占用","Observed usage")],rows)}
+    <p>${t("进程树内存峰值","Process tree memory peak")} · ${esc(bytes(receipt.actual_resource?.tree_peak_bytes))}</p>
+    </details>`;
+}
 function calculationBatch(result:CalculationReport["batch"]) {
   const action=live?.actions.find(a=>a.id==="calculation-batch" && !a.disabledReason);
-  if (!action && !result) return "";
+  const advice = live?.project ? button(t("执行方式建议","Execution advice"),"execution-advice")
+    : data.executionAdvice ? executionAdviceDetails(data.executionAdvice) : "";
+  if (!action && !result) return advice ? `<section class="pad" id="execution-advice">${advice}</section>` : "";
   const duration=result && new Intl.NumberFormat(studioLocale,{maximumFractionDigits:3}).format(result.seconds);
   const reuseByAxes=Object.entries(result?.formulaReusesByAxes ?? {}).filter(([,count])=>count>0)
     .map(([axis,count])=>`${axis==="exact"?t("依赖相同","Matching dependencies"):axis} ${count}`).join(" · ");
@@ -903,7 +1045,7 @@ function calculationBatch(result:CalculationReport["batch"]) {
     <h3 id="calculation-batch-heading">${t("工程批量试算","Engineering batch trial")}</h3>
     <p>${t("计算已确认的请求，并逐项对照同一模型的串行结果。正式验证仍使用 Excel 逐案对账。",
       "Run the confirmed requests and compare each result with the same model's serial execution. Formal validation uses case-by-case Excel reconciliation.")}</p>
-    ${action?button(action.label,"run-action",action.id):""}
+    ${advice}${action?button(action.label,"run-action",action.id):""}
     ${result?`<p>${t(`最近一次成功试算中，${result.matched}/${result.cases} 个情景与串行结果一致，共核对 ${result.outputs} 个输出值。`,
       `In the last successful trial, ${result.matched}/${result.cases} cases matched serial results across ${result.outputs} output values.`)}</p>
     <div class="row">
@@ -911,7 +1053,8 @@ function calculationBatch(result:CalculationReport["batch"]) {
     ${tag(t(`公式结果复用 ${result.formulaReuses} 次`,`${result.formulaReuses} formula result reuses`))}
     ${tag(t(`相同请求复用 ${result.requestReuses} 次`,`${result.requestReuses} repeated request reuses`))}
     ${tag(t(`批处理含启动用时 ${duration} 秒`,`Batch time including startup ${duration} s`))}</div>
-    ${reuseByAxes?`<p>${t("实际公式复用分布","Actual formula reuse by dimension")} · ${esc(reuseByAxes)}</p>`:""}`:""}
+    ${reuseByAxes?`<p>${t("实际公式复用分布","Actual formula reuse by dimension")} · ${esc(reuseByAxes)}</p>`:""}
+    ${result.execution ? trialExecutionDetails(result.execution) : ""}`:""}
     </section>`;
 }
 function paintDependencies(panel:HTMLElement,focus?:GraphNode,nameFor=displayName) {

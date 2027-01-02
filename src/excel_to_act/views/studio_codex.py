@@ -141,6 +141,13 @@ def _prompt(task, response_schema, *, excel_tools=False, project_tools=False, dy
             intro += ("查询项目改动时用 .studio/read_project_changes。先列文件，再用 path 和 state 读取需要的片段。"
                       "说明比较基准，用实际返回的文件和步骤位置。")
     elif excel_tools:
+        from excel_to_act.steps.calculation_execution import (
+            REQUEST_EXPLAIN_EXAMPLE,
+            REQUEST_TRIAL_EXAMPLE,
+        )
+
+        explain_example = json.dumps({"request": REQUEST_EXPLAIN_EXAMPLE}, separators=(",", ":"))
+        trial_example = json.dumps({"request": REQUEST_TRIAL_EXAMPLE}, separators=(",", ":"))
         intro += ("可按需使用 excel_to_act 的只读 MCP 工具查询当前项目。只读取问题所需的证据。"
                   "用带类型的对象键追踪依赖，区分草稿与已提交情景，不把缓存值当作 Excel 实算。"
                   "用户要查看已有产物时可通过 display_artifact 取得对应链接，原样单独一行放在 answer。")
@@ -148,6 +155,19 @@ def _prompt(task, response_schema, *, excel_tools=False, project_tools=False, dy
                   "查询第 3 步已保存情景的标量差异时，先调用 read_project_changes(source=scenarios)。"
                   "结果已覆盖所问的情景、输入和版本时，直接用它回答，不再查询 workflow_status 或 read_scenarios。"
                   "说明实际基准、版本和可读范围。")
+        intro += (
+            "查询执行方式时，先用 workflow_status 核对设计、计算计划和模型版本，按需查询 "
+            "recommend_batch_order 与 read_formula_capabilities，然后调用 recommend_execution。"
+            "同一版本的短证据足够时不要读取或重读完整报告。变更限制时仍须查询新的建议。"
+            '用 request_set="approved" 引用完整批准矩阵，或使用工具返回的完整矩阵摘要。'
+            "purpose 用 explain 或 trial，detail 用 full 或 summary，engine 用 auto、python、gpu 或 formualizer。"
+            "询问能否上卡用 auto，用户明确要求必须用 GPU 才用 gpu。正式试算用 1 至 4 个 workers。"
+            "memory_bytes 是字节数，1 GiB 等于 1073741824。未指定内存或取消限制时省略该字段或用 null。"
+            f"默认只读解释示例 {explain_example}。显式 Python 两进程 1 GiB 的试算建议示例 {trial_example}。"
+            "示例只说明参数，按用户实际要求填写。约束变化后重新查询。"
+            "只传已登记字段，不传工作簿、公式、自由代码或单案取值。"
+            "说明用户所求、可用选项、取舍、限制和未验证项。只有看到实际回执才报告已执行。"
+        )
     else:
         intro += "只用下面的 JSON 数据作证据。不要调用工具。"
     if response_schema is _OUTPUT:
@@ -739,6 +759,10 @@ def _conversation(task, data, stage, invoke):
             "agent-review 是独立复核，human-approve 与 human-reject 为人工决定预览，"
             "reason 只引用用户在本轮或前文给出的依据，未提供时为空。不要将 Codex 的判断写成人的决定。"
             "审批绑定 workflowActions.report 对应的当前记录。计算和提交需要由用户另行确认。"
+            "已授权且用户明确要求运行工程批量试算时，用 recommend_execution 的 purpose=trial 查询。"
+            "只有返回 action 才选择 calculation-batch；fields 包含 workers（按建议的整数转成字符串）"
+            "和 recommendation（action 的 JSON 字符串）。仍由用户确认。重验失败时重新查询。"
+            "缺少当前建议时，用 answer 说明可启用项目查询后重新获取建议；第 5 步提供使用原设置的人工批量试算。"
             "其他工作流动作只填写实际需要的表单字段。fields 是 {name,value} 的数组。"
             "请在答复中简述拟议的明确范围与取值。信息不足时提问，切勿猜测坐标、案例 ID 或版本。"
         )
@@ -761,10 +785,20 @@ def _conversation(task, data, stage, invoke):
                     or not all(_short_text(v, 250) and len(v.splitlines()) == 1 for v in values)):
                 raise ValueError("请核对输入和输出。")
         if action in available:
+            from excel_to_act.views.studio_action_plans import action_field_value_fits
+
             rows = result.get("fields")
-            if (not isinstance(rows, list) or len(rows) > 64 or any(not isinstance(row, dict)
-                    or set(row) != {"name", "value"} or not _short_text(row["name"], 250)
-                    or not isinstance(row["value"], str) or len(row["value"]) > 2000 for row in rows)):
+            if (
+                not isinstance(rows, list)
+                or len(rows) > 64
+                or any(
+                    not isinstance(row, dict)
+                    or set(row) != {"name", "value"}
+                    or not _short_text(row["name"], 250)
+                    or not action_field_value_fits(action, row["name"], row["value"])
+                    for row in rows
+                )
+            ):
                 raise ValueError("请核对改动字段和取值。")
             values = {row["name"]: row["value"] for row in rows}
             if len(values) != len(rows):

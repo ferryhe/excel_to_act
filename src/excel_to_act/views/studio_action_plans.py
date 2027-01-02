@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import secrets
 from tempfile import TemporaryDirectory
@@ -99,13 +100,33 @@ def _versions(data, stage):
             "reportJson": report.get("jsonSha256"), "reportMarkdown": report.get("mdSha256")}
 
 
+def action_field_value_fits(action, name, value):
+    if not isinstance(value, str):
+        return False
+    if action != "calculation-batch" or name != "recommendation":
+        return len(value) <= 2000
+    # The compact action can escape 128 × 128 input-name characters at 12 bytes each.
+    limit = 256 * 1024
+    try:
+        return len(value) <= limit and len(value.encode("utf-8")) <= limit
+    except UnicodeError:
+        return False
+
+
 def _fields(intent):
     if not isinstance(intent, dict) or not isinstance(intent.get("id"), str):
         raise ValueError("请选择工作流操作。")
     fields = intent.get("fields", {})
-    if (not isinstance(fields, dict) or len(fields) > 64 or any(
-            not isinstance(k, str) or len(k) > 250 or not isinstance(v, str) or len(v) > 2000
-            for k, v in fields.items())):
+    if (
+        not isinstance(fields, dict)
+        or len(fields) > 64
+        or any(
+            not isinstance(k, str)
+            or len(k) > 250
+            or not action_field_value_fits(intent["id"], k, v)
+            for k, v in fields.items()
+        )
+    ):
         raise ValueError("请核对改动字段和取值。")
     return fields
 
@@ -172,7 +193,7 @@ def _selections(root, data, fields, intent):
 
 
 def _preview(root, data, stage, intent, *, message=""):
-    fields, live = _fields(intent), data["live"]
+    fields, live = _fields(intent).copy(), data["live"]
     key, state = intent["id"], _stage(data, stage)
     label = _catalog(data, stage).get(key)
     if not label:
@@ -284,9 +305,31 @@ def _preview(root, data, stage, intent, *, message=""):
         spec = next(item for item in live["actions"] if item["id"] == key)
         if key == "step3-input" and not fields and intent.get("outputs"):
             fields = {"outputs": "\n".join(intent["outputs"])}
+        raw_recommendation = (
+            fields.pop("recommendation", None) if key == "calculation-batch" else None
+        )
+        if key == "calculation-batch" and not (raw_recommendation or "").strip():
+            raise ValueError(
+                "受控试算预览需要当前执行建议。请启用项目查询后重新获取建议。第 5 步提供使用原设置的人工批量试算。"
+            )
         values = actions.action_fields(spec, fields)
         operation, body = "run", {"action": key, "fields": values}
-        if key == "step3-input":
+        if raw_recommendation is not None:
+            from excel_to_act.steps.calculation_execution import prepare_trial
+
+            try:
+                recommendation = json.loads(raw_recommendation)
+            except ValueError:
+                recommendation = None
+            _, advice, _ = prepare_trial(root, recommendation, int(values["workers"]))
+            body["recommendation"] = recommendation
+            after.update(
+                workers=values["workers"],
+                strategy=advice["decision"]["selected"],
+                memoryBytes=advice["request"]["memory_bytes"],
+                requestCount=advice["request_count"],
+            )
+        elif key == "step3-input":
             kind = "input-boundary"
             boundary = data.get("inputBoundary") or {}
             before = {"outputs": boundary.get("boundaryOutputs", []), "revision": boundary.get("revision")}
@@ -353,8 +396,12 @@ class ActionPlans:
         preview, operation, body = prepared
         for plan in reversed(list(plans.values())):
             card = plan["card"]
-            if (card["status"] == "pending" and plan["grant"] == grant
-                    and all(card[key] == val for key, val in preview.items())):
+            if (
+                card["status"] == "pending"
+                and plan["grant"] == grant
+                and plan["body"].get("recommendation") == body.get("recommendation")
+                and all(card[key] == val for key, val in preview.items())
+            ):
                 if request and not card["request"]:
                     card["request"] = request
                 return card.copy()
@@ -404,6 +451,18 @@ class ActionPlans:
             shown = {"project": result["project"]}
         if status == "done" and card["action"] == "verify-inputs":
             shown = {"recommendation": result["answer"]}
+        if card["action"] == "calculation-batch":
+            if status == "done" and result.get("execution"):
+                shown = {
+                    "execution": result["execution"],
+                    "calculationBatch": result["calculationBatch"],
+                }
+            elif status == "error" and result.get("reason_code"):
+                shown = {
+                    key: result[key]
+                    for key in ("reason_code", "reason", "reason_zh")
+                    if key in result
+                }
         if status == "done" and card["action"] in ("matrix-review", "agent-review"):
             review = result.get("review", {}) if card["action"] == "matrix-review" else result
             if review.get("decision") in ("approve", "reject", "uncertain"):

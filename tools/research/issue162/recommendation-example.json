@@ -1,0 +1,285 @@
+{
+  "schema_version": "step5.recommend_execution.v1",
+  "status": "suggested",
+  "reason_code": "estimated",
+  "reason": "The approved Python trial preserves full cell evidence. The guarded run can still fail.",
+  "reason_zh": "已批准的 Python 试算保留完整单元格证据。受限运行仍可能失败。",
+  "request": {
+    "schema_version": "step5.recommend_execution.v1",
+    "request_set": "approved",
+    "purpose": "trial",
+    "detail": "full",
+    "engine": "python",
+    "workers": 2,
+    "memory_bytes": 1073741824,
+    "changes": [],
+    "manifest": "e1e63093bb54258aa49c0f1af3100b13632ef9994bc695fc2f9892ae8e2b3340"
+  },
+  "binding": {
+    "manifest": "e1e63093bb54258aa49c0f1af3100b13632ef9994bc695fc2f9892ae8e2b3340",
+    "source": "7feebbf8700351f5f95bf9feb396d081b2e5c7ea98e1b4a7810b00017f610f10",
+    "design": "d6493487089fc9f9b67b010103edc40ece67a4410d43e5da49aa9d442afb274d",
+    "plan": "d27902b7a4959f36099fd3d221cb561c96f99c915f6f366bc4c8cf3e50734dfa",
+    "package": "e8fbbeaa304dad43d836a0031c2704d4d2399d98c685fc421f4ddf70db374666",
+    "generation": "36f07664932bc28f8fc1df421171b84a97430b13fcf9234e92beec613e370c6e",
+    "request_set": "f6e9c0039f6ec1e690d1565d047252453db29fb66b72be875e9893708456fdcb"
+  },
+  "evidence_time": "2027-01-02T07:03:41.788502+00:00",
+  "request_count": 2,
+  "reuse": {
+    "grouping": "keep_order",
+    "candidate_counts": {
+      "P": 0,
+      "PT": 0,
+      "S": 0,
+      "ST": 0
+    },
+    "changed_axes": {},
+    "held_axes": [],
+    "held_inputs": [],
+    "status": "plan_only"
+  },
+  "resource": {
+    "requested_memory_bytes": 1073741824,
+    "memory_source": "explicit",
+    "unit": "bytes",
+    "available_cpus": 20,
+    "processes_at_most": 4,
+    "guard_scope": "trial_tree_private_commit",
+    "environment": {
+      "version": "selector.resource_budget.v1",
+      "unit": "bytes",
+      "accounting": "process_private_commit",
+      "accounted_bytes": 84750336,
+      "available_bytes": 3334348800,
+      "reserved_bytes": 65536,
+      "system_remaining_bytes": 3334283264,
+      "granularity_bytes": 65536,
+      "background_drop_bytes": 0,
+      "scope_limits": {
+        "process_commit": [
+          0,
+          9550786560
+        ],
+        "process_address_space": [
+          0,
+          140732942544896
+        ]
+      },
+      "pending_bytes": 0,
+      "minimum_bytes": 339065656,
+      "overhead_bytes": 0,
+      "additional_bytes": 3334283264,
+      "effective_bytes": 3419033600,
+      "shortfall_bytes": 0,
+      "remaining_by_scope": {
+        "system": 3334283264,
+        "process_commit": 9550786560,
+        "process_address_space": 140732942544896
+      },
+      "basis": [
+        "system"
+      ],
+      "unknown": [],
+      "reason": "admitted"
+    },
+    "effective": {
+      "version": "selector.resource_budget.v1",
+      "unit": "bytes",
+      "accounting": "process_private_commit",
+      "accounted_bytes": 84750336,
+      "available_bytes": 3334348800,
+      "reserved_bytes": 65536,
+      "system_remaining_bytes": 3334283264,
+      "granularity_bytes": 65536,
+      "background_drop_bytes": 0,
+      "scope_limits": {
+        "process_commit": [
+          0,
+          9550786560
+        ],
+        "process_address_space": [
+          0,
+          140732942544896
+        ],
+        "user": [
+          84750336,
+          1073741824
+        ]
+      },
+      "pending_bytes": 0,
+      "minimum_bytes": 339065656,
+      "overhead_bytes": 0,
+      "additional_bytes": 988991488,
+      "effective_bytes": 1073741824,
+      "shortfall_bytes": 0,
+      "remaining_by_scope": {
+        "system": 3334283264,
+        "process_commit": 9550786560,
+        "process_address_space": 140732942544896,
+        "user": 988991488
+      },
+      "basis": [
+        "user"
+      ],
+      "unknown": [],
+      "reason": "admitted"
+    },
+    "serialized_input_bytes": 16078,
+    "launch_bytes": 988991488,
+    "estimated_peak_bytes": null
+  },
+  "decision": {
+    "schema_version": "step5.selection_decision.v1",
+    "stage": "runtime",
+    "basis": {
+      "policy": "ordered_session_v1",
+      "host_budget": "selector.resource_budget.v1"
+    },
+    "task": {
+      "request_set_digest": "f6e9c0039f6ec1e690d1565d047252453db29fb66b72be875e9893708456fdcb",
+      "binding": {
+        "manifest": "e1e63093bb54258aa49c0f1af3100b13632ef9994bc695fc2f9892ae8e2b3340",
+        "source": "7feebbf8700351f5f95bf9feb396d081b2e5c7ea98e1b4a7810b00017f610f10",
+        "design": "d6493487089fc9f9b67b010103edc40ece67a4410d43e5da49aa9d442afb274d",
+        "plan": "d27902b7a4959f36099fd3d221cb561c96f99c915f6f366bc4c8cf3e50734dfa",
+        "package": "e8fbbeaa304dad43d836a0031c2704d4d2399d98c685fc421f4ddf70db374666",
+        "generation": "36f07664932bc28f8fc1df421171b84a97430b13fcf9234e92beec613e370c6e",
+        "request_set": "f6e9c0039f6ec1e690d1565d047252453db29fb66b72be875e9893708456fdcb"
+      },
+      "evidence": "approved_exact_cases",
+      "output": {
+        "detail": "full",
+        "order": "original"
+      },
+      "objective": "typical_session",
+      "batches": 1,
+      "build_state": "prebuilt",
+      "cache_state": "cold",
+      "mode": "cpu",
+      "requested_variant": null,
+      "constraints": {
+        "cpu_workers": 2,
+        "memory_bytes": 1073741824
+      },
+      "features": {
+        "request_count": 2,
+        "estimated_peak_bytes": null
+      },
+      "frequencies": {}
+    },
+    "task_digest": "5723630be658b0fa37fbff524c42f2e129557450dd7229b2e780357157c6ad87",
+    "candidates": {
+      "python.cpu.full": {
+        "id": "python.cpu.full",
+        "package": "e8fbbeaa304dad43d836a0031c2704d4d2399d98c685fc421f4ddf70db374666",
+        "mode": "cpu",
+        "variant": "full",
+        "layout": "original",
+        "options": {
+          "workers": 2
+        },
+        "verification": "36f07664932bc28f8fc1df421171b84a97430b13fcf9234e92beec613e370c6e",
+        "resource": {
+          "version": "selector.resource_budget.v1",
+          "unit": "bytes",
+          "accounting": "process_private_commit",
+          "accounted_bytes": 84750336,
+          "available_bytes": 3334348800,
+          "reserved_bytes": 65536,
+          "system_remaining_bytes": 3334283264,
+          "granularity_bytes": 65536,
+          "background_drop_bytes": 0,
+          "scope_limits": {
+            "process_commit": [
+              0,
+              9550786560
+            ],
+            "process_address_space": [
+              0,
+              140732942544896
+            ],
+            "user": [
+              84750336,
+              1073741824
+            ]
+          },
+          "pending_bytes": 0,
+          "minimum_bytes": 339065656,
+          "overhead_bytes": 0,
+          "additional_bytes": 988991488,
+          "effective_bytes": 1073741824,
+          "shortfall_bytes": 0,
+          "remaining_by_scope": {
+            "system": 3334283264,
+            "process_commit": 9550786560,
+            "process_address_space": 140732942544896,
+            "user": 988991488
+          },
+          "basis": [
+            "user"
+          ],
+          "unknown": [],
+          "reason": "admitted"
+        },
+        "status": "allow_execution",
+        "reasons": [],
+        "estimated_cost_ns": null,
+        "basis_reason": "comparison_unavailable",
+        "timing_evidence": []
+      }
+    },
+    "status": "suggested",
+    "selected": "python.cpu.full",
+    "fallback": null,
+    "reason": "explicit_constraint",
+    "unknown": [
+      "estimated_peak_bytes"
+    ]
+  },
+  "action": {
+    "id": "d8a5e1599158957b8a4c760f4c2479ba0c9e5838ba0b1bdf546a805619808e8c",
+    "plan": "d27902b7a4959f36099fd3d221cb561c96f99c915f6f366bc4c8cf3e50734dfa",
+    "request": {
+      "schema_version": "step5.recommend_execution.v1",
+      "request_set": "approved",
+      "purpose": "trial",
+      "detail": "full",
+      "engine": "python",
+      "workers": 2,
+      "memory_bytes": 1073741824,
+      "changes": [],
+      "manifest": "e1e63093bb54258aa49c0f1af3100b13632ef9994bc695fc2f9892ae8e2b3340"
+    }
+  },
+  "options": [
+    {
+      "id": "python.cpu.full",
+      "detail": "full",
+      "scope": "formal_trial"
+    },
+    {
+      "id": "formualizer",
+      "detail": "summary",
+      "scope": "explicit_comparison",
+      "reason_code": "detail_unavailable"
+    },
+    {
+      "id": "research_cuda",
+      "detail": "finite_numeric",
+      "scope": "research",
+      "reason_code": "detail_unavailable"
+    }
+  ],
+  "limits": {
+    "scope": "engineering_trial",
+    "evidence": "full_cells_in_original_order",
+    "acceptance": "separate_excel_reconciliation",
+    "resources": "live_revalidation_required"
+  },
+  "unverified": [
+    "runtime_peak",
+    "speedup",
+    "excel_reconciliation"
+  ]
+}

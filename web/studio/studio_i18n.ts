@@ -9,7 +9,13 @@ try {
   if (preference.theme === "light" || preference.theme === "dark") studioTheme = preference.theme;
 } catch { /* The controls still work without storage. */ }
 
+const trialPreviewRefusal = "未生成试算确认卡。请重新查询执行方式建议，再生成预览。";
+
 const studioStrings: Record<string, string> = {
+  [trialPreviewRefusal]:
+    "No trial confirmation card was created. Query execution advice again, then request a new preview.",
+  "受控试算预览需要当前执行建议。请启用项目查询后重新获取建议。第 5 步提供使用原设置的人工批量试算。":
+    "A guarded trial preview requires current execution advice. Enable project queries and request fresh advice. Step 5 offers a manual batch trial with its usual settings.",
   "本次合同的验证范围": "Validation scope for this contract",
   "合同输出": "Contract outputs",
   "补测通过": "Supplemental tests passed",

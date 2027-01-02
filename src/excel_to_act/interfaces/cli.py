@@ -357,14 +357,54 @@ def workflow_recommend_order(
         raise typer.Exit(code=1)
 
 
+@workflow_app.command("recommend-execution")
+def workflow_recommend_execution(
+    workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
+    request: str = typer.Option("{}", "--request", help="Structured Step 5 request as JSON"),
+) -> None:
+    """Recommend an execution method from the current approved project, without running it."""
+    from excel_to_act.steps.calculation_execution import recommend_execution
+
+    try:
+        payload = json.loads(request)
+    except ValueError:
+        payload = None
+    result = recommend_execution(workflow, payload)
+    _emit_json(result)
+    if result["status"] != "suggested":
+        raise typer.Exit(code=1)
+
+
 @workflow_app.command("batch")
 def workflow_batch(
     workflow: Path = typer.Option(..., "--workflow", exists=True, file_okay=False),
     workers: int = typer.Option(1, "--workers", min=1, max=4),
-    engine: str = typer.Option("python", "--engine", help="python or formualizer (opt-in numeric results)"),
+    engine: str = typer.Option(
+        "python", "--engine", help="python or formualizer (opt-in numeric results)"
+    ),
+    recommendation: str | None = typer.Option(
+        None, "--recommendation", help="Revalidate the advice action JSON"
+    ),
 ) -> None:
     """Run an approved Python CPU trial or a verified Formualizer numerical batch."""
+    from excel_to_act.steps.calculation_batch import BatchTrialBlocked
+
     try:
+        if recommendation is not None:
+            from excel_to_act.steps.calculation_execution import unavailable
+
+            if engine != "python":
+                raise BatchTrialBlocked(
+                    unavailable(
+                        "explicit_comparison" if engine == "formualizer" else "invalid_request"
+                    )
+                )
+            try:
+                advice = json.loads(recommendation)
+            except ValueError:
+                advice = None
+            if not isinstance(advice, dict):
+                raise BatchTrialBlocked(unavailable("invalid_request"))
         if engine == "formualizer":
             from excel_to_act.steps.formualizer_batch import run_formualizer_batch
 
@@ -374,12 +414,19 @@ def workflow_batch(
         elif engine == "python":
             from excel_to_act.steps.calculation_batch import run_batch_trial
 
-            result = run_batch_trial(workflow, workers)
+            result = (
+                run_batch_trial(workflow, workers, recommendation=advice)
+                if recommendation is not None
+                else run_batch_trial(workflow, workers)
+            )
         else:
             raise ValueError("Choose --engine python or --engine formualizer")
         _emit_json(result)
         if result["status"] != "pass":
             raise typer.Exit(code=1)
+    except BatchTrialBlocked as exc:
+        _emit_json(exc.result)
+        raise typer.Exit(code=1) from exc
     except (OSError, ValueError, KeyError, TypeError) as exc:
         _emit_json({"status": "blocked", "reason": str(exc)})
         raise typer.Exit(code=1) from exc

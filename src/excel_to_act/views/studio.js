@@ -10,7 +10,10 @@ try {
         studioTheme = preference.theme;
 }
 catch { /* The controls still work without storage. */ }
+const trialPreviewRefusal = "未生成试算确认卡。请重新查询执行方式建议，再生成预览。";
 const studioStrings = {
+    [trialPreviewRefusal]: "No trial confirmation card was created. Query execution advice again, then request a new preview.",
+    "受控试算预览需要当前执行建议。请启用项目查询后重新获取建议。第 5 步提供使用原设置的人工批量试算。": "A guarded trial preview requires current execution advice. Enable project queries and request fresh advice. Step 5 offers a manual batch trial with its usual settings.",
     "本次合同的验证范围": "Validation scope for this contract",
     "合同输出": "Contract outputs",
     "补测通过": "Supplemental tests passed",
@@ -2177,6 +2180,9 @@ document.addEventListener("click", e => {
         case "formula-capabilities":
             void showFormulaCapabilities();
             break;
+        case "execution-advice":
+            showExecutionAdvice();
+            break;
         case "codex":
             toggleCodex();
             break;
@@ -2701,6 +2707,8 @@ function updateJob(state) {
         return reloadLive();
     }
     if (state.status === "error") {
+        if (state.result?.reason_zh)
+            state.error = t(state.result.reason_zh, state.result.reason);
         if (reconciliation) {
             live.failedReconciliationJob = reconciliation;
             sessionStorage.setItem(viewKey + ".reconciliationFailure", reconciliation);
@@ -2721,7 +2729,8 @@ function updateJob(state) {
         }
         const failure = label + " · 任务失败";
         jobUI(failure, (reconciliation ? button(t("查看失败对账明细", "View failed reconciliation"), "reconciliation-failure") : "") +
-            (jobRequest ? button("重试", "job-retry") : "") + button("刷新工作台", "reload"), state.logs, state.elapsed, state);
+            (jobRequest && state.result?.schema_version !== "step5.recommend_execution.v1" ? button("重试", "job-retry") : "") +
+            button("刷新工作台", "reload"), state.logs, state.elapsed, state);
         $("live-job").scrollIntoView({ block: "start" });
         return;
     }
@@ -2816,12 +2825,12 @@ function inputMarkup(field) {
         return `<textarea ${attributes} rows="4">${esc(field.value)}</textarea>`;
     return `<input type="${field.type === "number" ? "number" : "text"}" ${field.type === "number" ? 'step="any"' : ""} ${attributes} value="${esc(field.value)}">`;
 }
-function workflowAction(action, baseline = false) {
+function workflowAction(action, baseline = false, recommendation) {
     if (["step3-preview", "calculation-plan"].includes(action.id) && !action.confirm && !action.fields.length)
         return void startJob({ label: action.label, route: "/api/run", body: { action: action.id, fields: {} } });
     modal(action.label, ui `<form id="action-form"><p>${esc(t(action.description))}</p>
     ${["step3-semantics", "step3-preview", "step3-submit"].includes(action.id) ? outputWarning() : ""}
-    ${action.fields.map(field => {
+    ${recommendation ? `<p>${esc(t("CPU 工作进程数", "CPU worker count"))} · ${esc(recommendation.request.workers)}</p>` : action.fields.map(field => {
         const values = !baseline && action.id === "step3-input" && field.name === "outputs" ? excelSelections() : [];
         return `<label>${esc(t(field.label))}${inputMarkup(values.length ? { ...field, value: values.join("\n") } : field)}</label>`;
     }).join("")}
@@ -2834,7 +2843,10 @@ function workflowAction(action, baseline = false) {
         $("dialog").close();
         if (baseline)
             return matrixJob("baseline", action.label, { outputs: fields.outputs, confirmed: true });
-        void startJob({ label: action.label, route: "/api/run", body: { action: action.id, fields } });
+        if (recommendation)
+            fields.workers = String(recommendation.request.workers);
+        void startJob({ label: action.label, route: "/api/run",
+            body: { action: action.id, fields, ...(recommendation ? { recommendation } : {}) } });
     };
 }
 function reportActions(index, boundary, reportState, priorBoundary) {
@@ -4946,6 +4958,9 @@ function applyProposal(selected = proposal) {
 }
 let conversationUI;
 const conversationActive = (status) => status === "pending" || status === "running";
+function conversationAnswer(turn) {
+    return turn.actionError && turn.answer === trialPreviewRefusal ? t(trialPreviewRefusal) : turn.answer;
+}
 function conversationReport() {
     const artifact = workspace?.activeArtifact;
     if (artifact) {
@@ -5107,7 +5122,7 @@ class ConversationUI {
                 if (this.workbook && row.status === "completed" && !row.proposal && !row.actionPlan && !this.input.value && original === this.view() &&
                     !row.tools.some(tool => tool.resultId) && !row.links.length &&
                     !extractStudioLinks(row.answer).links.size && requestedVisual(row.message))
-                    projectMessage({ role: "assistant", content: row.answer });
+                    projectMessage({ role: "assistant", content: conversationAnswer(row) });
             }
         }
     }
@@ -5409,7 +5424,7 @@ class ConversationUI {
         else if (d.conversationAnalysis !== undefined && turn)
             this.showAnalysis(turn);
         else if (d.conversationShow !== undefined && turn && this.workbook) {
-            projectMessage({ role: "assistant", content: turn.answer });
+            projectMessage({ role: "assistant", content: conversationAnswer(turn) });
         }
         else if (d.conversationActionPlan !== undefined && turn?.actionPlan && this.workbook) {
             showActionPlan(turn.actionPlan);
@@ -5469,7 +5484,8 @@ class ConversationUI {
             const label = this.label(turn.scope);
             const lookup = this.workbook ? (turn.transport === "app" ? (value) => currentConversationLink(value, turn.scope) :
                 studioDisplayUrl) : sourceLink;
-            const parsed = extractStudioLinks(turn.answer, lookup);
+            const answer = conversationAnswer(turn);
+            const parsed = extractStudioLinks(answer, lookup);
             const verified = turn.links.map(link => `<a href="${esc(link.url)}">${esc(inputEvidenceLink(link.url) ?
                 t("查看 Excel 逐项实算记录", "View Excel calculation records") : link.label)}</a>`);
             if (this.workbook)
@@ -5480,6 +5496,8 @@ class ConversationUI {
                         verified.push(button(title || t("在中间展示", "Show in center"), "studio-link", url, "link project-message"));
                 }
             const proposal = this.canApply(turn) ? turn.proposal : undefined;
+            const actionError = typeof turn.actionError === "string" ? trStatus(turn.actionError)
+                : turn.actionError && t(turn.actionError.reason_zh, turn.actionError.reason);
             if (!this.workbook)
                 for (const [url, title] of parsed.links)
                     verified.push(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(title || url)}</a>`);
@@ -5487,10 +5505,10 @@ class ConversationUI {
             this.list.insertAdjacentHTML("beforeend", `<section class="conversation-turn" data-conversation-request="${esc(turn.request)}">
         <article class="message user"><strong>${t("你", "You")}</strong><p>${esc(turn.message)}</p></article>
         <article class="message assistant"><strong>Codex</strong> <small data-conversation-state="${turn.status}">${esc(status)}${label ? ` · ${esc(label)}` : ""}${turn.transport === "cli" ? " · CLI" : ""}</small>
-        ${tools ? `<ul class="conversation-tools">${tools}</ul>` : ""}${turn.answer ? evidenceMarkup(parsed.text) : ""}
+        ${tools ? `<ul class="conversation-tools">${tools}</ul>` : ""}${answer ? evidenceMarkup(parsed.text) : ""}
         ${verified.length ? `<p class="row">${verified.join(" ")}</p>` : ""}
         ${turn.error ? `<p role="alert">${esc(conversationError(turn.error, turn.transport))}</p>` : ""}
-        ${turn.actionError ? `<p role="alert">${esc(trStatus(turn.actionError))}</p>` : ""}
+        ${actionError ? `<p role="alert">${esc(actionError)}</p>` : ""}
         ${turn.status === "running" && turn.notice === "reconnecting" ? `<p>${t("Codex 正在重新连接。", "Codex is reconnecting.")}</p>` : ""}
         ${proposal ? `<p>${esc(proposal.instruction)}</p>` : ""}
         <div class="row">
@@ -5624,6 +5642,9 @@ function drawActionPlan() {
     const canConfirm = plan.status === "pending" && !uncertain && !actionReceipt?.uncertain && !actionPending && !jobBusy;
     const needsReason = ["human-approve", "human-reject"].includes(plan.action) && !plan.after.reason;
     const review = plan.job?.result?.review;
+    const jobResult = plan.job?.result;
+    const failure = plan.reason ? trStatus(plan.reason) : jobResult?.reason_code && jobResult.reason_zh
+        ? t(jobResult.reason_zh, jobResult.reason) : trStatus(plan.job?.error || message || "");
     const verdicts = { approve: t("通过", "Approved"), reject: t("退回", "Rejected"), uncertain: t("证据不足", "Insufficient evidence") };
     const rejected = plan.status === "done" && (plan.action === "human-reject" || review?.decision === "reject");
     pane.innerHTML = `<header class="row spread"><h3>${t("操作预览", "Action preview")} · ${esc(title)}</h3>
@@ -5643,10 +5664,11 @@ function drawActionPlan() {
     ${review ? `<p data-plan-verdict="${review.decision}"><strong>${t("独立复核结论", "Independent review verdict")} · ${verdicts[review.decision]}</strong></p>
       ${excelFindings(review.checks)}<p class="matrix-note">${esc(review.answer)}</p>` : ""}
     ${plan.job?.result?.recommendation ? evidenceMarkup(plan.job.result.recommendation) : ""}
+    ${plan.status === "done" && plan.job?.result?.execution ? trialExecutionDetails(plan.job.result.execution) : ""}
     ${needsReason ? `<p>${t("请在对话中给出复核依据，再生成预览。", "Give your reason in the conversation and regenerate the preview.")}</p>` : ""}
     ${plan.status === "pending" && plan.formal && !uncertain ? `<label class="check"><input type="checkbox" data-plan-acknowledge
       ${previouslyChecked ? "checked" : ""}> ${t("我已核对项目、版本和影响，并确认执行此操作", "I have checked the project, versions and impact and approve this action")}</label>` : ""}
-    ${plan.reason || plan.job?.error || message ? `<p role="alert">${esc(trStatus(plan.reason || plan.job?.error || message))}</p>` : ""}
+    ${failure ? `<p role="alert">${esc(failure)}</p>` : ""}
     ${["running", "error"].includes(plan.status) && plan.job?.logs?.length ? `<details><summary>${t("任务记录", "Job log")}</summary><p>${esc(plan.job.logs.join("\n"))}</p></details>` : ""}
     <div class="row">${plan.status === "pending" && !uncertain ? `<button type="button" data-plan-control="cancel" ${actionPending ? "disabled" : ""}>${t("取消", "Cancel")}</button>
       <button type="button" class="primary" data-plan-control="confirm" ${(canConfirm && !needsReason && (!plan.formal || previouslyChecked)) ? "" : "disabled"}>${t("确认执行", "Confirm and run")}</button>` : ""}
@@ -6734,24 +6756,149 @@ function showBranchGaps(el, c) {
     search.oninput = errors.onchange = draw;
     draw();
 }
+function executionMib(bytes) {
+    return new Intl.NumberFormat(studioLocale, { maximumFractionDigits: 2 }).format(bytes / 1048576) + " MiB";
+}
+function executionAdviceDetails(advice) {
+    const resources = advice.resource;
+    const changes = Object.entries(advice.reuse?.changed_axes ?? {});
+    const names = { "python.cpu.full": "Python CPU", formualizer: "Formualizer", research_cuda: "CUDA" };
+    const scopes = { formal_trial: t("正式流程工程试算", "Formal workflow trial"),
+        explicit_comparison: t("显式对照", "Explicit comparison"), research: t("隔离研究", "Isolated research") };
+    const details = { full: t("完整单元格证据", "Full cell evidence"), summary: t("摘要", "Summary"),
+        finite_numeric: t("有限数值输出", "Finite numeric output") };
+    const reasons = {
+        detail_unavailable: t("此对照无法提供完整单元格证据。", "The comparison does not provide full cell evidence."),
+        explicit_comparison: t("请使用现有的显式 Formualizer 对照操作。", "Use the existing explicit Formualizer comparison action."),
+        research_only: t("请使用单独授权的研究入口及其已验证包。", "Use the separately authorized research entry point and its verified package."),
+    };
+    const options = (advice.options ?? []).map(option => {
+        const reason = option.reason_code && (reasons[option.reason_code] ?? option.reason_code);
+        return `<li data-execution-option="${esc(option.id)}"><strong>${esc(names[option.id] ?? option.id)}</strong>
+      · ${esc(scopes[option.scope] ?? option.scope)} · ${esc(details[option.detail] ?? option.detail)}
+      ${reason ? ` · ${esc(reason)}` : ""}</li>`;
+    });
+    return `<p role="status">${esc(t(advice.reason_zh, advice.reason))}</p>
+    <p>${t("审批证据时间", "Approval evidence time")} ·
+      ${esc(advice.evidence_time ?? t("待核实", "Unverified"))}</p>
+    ${advice.limits?.acceptance === "separate_excel_reconciliation" ? `<p>
+      ${t("工程试算保留原序和完整单元格证据。正式验收需另做 Excel 对账。", "The engineering trial preserves original order and full cell evidence. Formal acceptance requires separate Excel reconciliation.")}</p>` : ""}
+    ${advice.decision?.selected ? `<p>${t("建议策略", "Suggested strategy")} · <code>${esc(advice.decision.selected)}</code>
+      · ${t(`${advice.request_count} 个已批准情景`, `${advice.request_count} approved cases`)}</p>` : ""}
+    ${options.length ? `<h4>${t("候选方案", "Execution options")}</h4><ul>${options.join("")}</ul>` : ""}
+    ${resources ? `<p>${t("用户内存上限", "Requested memory limit")} ·
+      ${advice.request?.memory_bytes == null ? t("自动", "Automatic") : esc(executionMib(advice.request.memory_bytes))}</p>
+      <p>${t("当次可预留内存", "Memory available to reserve")} · ${esc(executionMib(resources.launch_bytes))}
+      · ${esc(resources.effective.basis.join(", "))}</p>
+      <p>${t("实际占用和性能待运行后核对。", "Actual usage and performance require execution.")}</p>` : ""}
+    ${changes.length ? `<p>${t("经批准的变化维度", "Axes of approved changes")} · ${changes.map(([name, axis]) => esc(`${name} ${axis ?? t("待核实", "Unverified")}`)).join(" · ")}
+      ${advice.reuse.held_axes.length ? ` · ${t("保留维度", "Held axes")} ${esc(advice.reuse.held_axes.join(", "))}` : ""}</p>
+      <p>${t("未变更的已批准输入", "Approved inputs held fixed")} ·
+      ${esc(advice.reuse.held_inputs.join(", ") || t("无", "None"))}</p>` : ""}`;
+}
+function showExecutionAdvice() {
+    modal(t("执行方式建议", "Execution advice"), `<form id="execution-advice-form">
+    <label>${t("引擎", "Engine")}<select name="engine"><option value="auto">${t("自动", "Automatic")}</option>
+    <option value="python">Python CPU</option><option value="gpu">${t("必须用 GPU", "Require GPU")}</option>
+    <option value="formualizer">Formualizer</option></select></label>
+    <label>${t("CPU 工作进程数", "CPU worker count")} <select name="workers">
+    ${[1, 2, 3, 4].map(n => `<option>${n}</option>`).join("")}</select></label>
+    <label>${t("内存上限（MiB，留空则自动）", "Memory limit (MiB, blank for automatic)")}
+    <input name="memory" type="number" min="0" max="8589934591" step="1"></label>
+    <label>${t("明细", "Detail")}<select name="detail"><option value="full">${t("完整单元格证据", "Full cell evidence")}</option>
+    <option value="summary">${t("摘要", "Summary")}</option></select></label>
+    <label>${t("变化的输入逻辑名（可选，逗号分隔）", "Changed input names (optional, comma-separated)")}
+    <input name="changes" type="text"></label>
+    <label class="check"><input name="trial" type="checkbox"> ${t("准备受控试算", "Prepare a guarded trial")}</label>
+    <div class="row">${button(t("关闭", "Close"), "close")}<button class="primary">${t("查询", "Check")}</button></div>
+    <div id="execution-advice-result" aria-live="polite"></div></form>`);
+    const form = $("execution-advice-form"), panel = $("execution-advice-result");
+    let revision = 0;
+    form.oninput = () => { revision++; panel.replaceChildren(); };
+    form.onsubmit = async (event) => {
+        event.preventDefault();
+        const current = ++revision, values = new FormData(form), memory = String(values.get("memory"));
+        const request = { manifest: live.manifest, request_set: "approved", engine: values.get("engine"),
+            detail: values.get("detail"), purpose: values.has("trial") ? "trial" : "explain",
+            workers: Number(values.get("workers")), memory_bytes: memory === "" ? null : Number(memory) * 1048576,
+            changes: String(values.get("changes")).split(/[,，]/).map(value => value.trim()).filter(Boolean) };
+        panel.textContent = t("正在核对当前证据…", "Checking current evidence…");
+        try {
+            const advice = await api("/api/execution-advice", { project: live.project, request });
+            if (current !== revision || !form.isConnected)
+                return;
+            panel.innerHTML = executionAdviceDetails(advice);
+            const action = live.actions.find(item => item.id === "calculation-batch" && !item.disabledReason);
+            if (action && advice.action) {
+                const ready = document.createElement("button");
+                ready.type = "button";
+                ready.textContent = t("查看试算并确认", "Review and confirm trial");
+                ready.onclick = () => {
+                    if (jobBusy)
+                        return tell(t("当前项目有任务正在执行", "A project task is already running"));
+                    workflowAction(action, false, advice.action);
+                };
+                panel.append(ready);
+            }
+        }
+        catch (error) {
+            if (current === revision)
+                panel.textContent = trStatus(error.message);
+        }
+    };
+}
+function trialExecutionDetails(receipt) {
+    const scopes = {
+        trial_tree_private_commit: t("试算进程树私有提交量", "Trial process tree private commit"),
+        sum_of_trial_process_address_space: t("试算进程地址空间总额", "Sum of trial process address space"),
+        user: t("用户上限", "User limit"), system: t("系统内存", "System memory"),
+    };
+    const unknown = t("未测量", "Not measured");
+    const requested = receipt.requested_memory_bytes == null ? t("自动", "Automatic") : executionMib(receipt.requested_memory_bytes);
+    const bytes = (value) => value == null ? unknown : executionMib(value);
+    const rows = ["serial", "batch"].map(phase => {
+        const budget = receipt.revalidated_resource?.[phase]?.effective;
+        const guard = receipt.actual_resource?.[phase];
+        return `<tr><th scope="row">${phase === "serial" ? t("串行对照", "Serial reference") : t("批量试算", "Batch trial")}</th>
+      <td>${esc(bytes(budget?.effective_bytes))}
+        ${budget?.basis?.length ? " · " + esc(budget.basis.map(scope => scopes[scope] ?? scope).join(", ")) : ""}</td>
+      <td>${esc(bytes(guard?.ceiling_bytes))}
+        ${guard?.scope ? " · " + esc(scopes[guard.scope] ?? guard.scope) : ""}</td>
+      <td>${guard?.coordinator_bytes_at_finish != null
+            ? esc(`${t("协调进程结束时私有提交量", "Coordinator private commit at finish")} · ${bytes(guard.coordinator_bytes_at_finish)}`)
+            : guard?.coordinator_peak_rss_bytes != null
+                ? esc(`${t("协调进程峰值常驻内存", "Coordinator peak RSS")} · ${bytes(guard.coordinator_peak_rss_bytes)}`) : esc(unknown)}</td></tr>`;
+    });
+    return `<details class="batch-execution"><summary>${t("试算执行回执", "Trial execution receipt")}</summary>
+    <p>${t("实际策略", "Actual strategy")} · <code>${esc(receipt.actual_strategy)}</code>
+      · ${t("实际工作进程数", "Actual workers")} ${esc(receipt.actual_workers)}</p>
+    <p>${t("用户内存上限", "Requested memory limit")} · ${esc(requested)}</p>
+    ${matrixTable([t("阶段", "Phase"), t("执行前重验额度及来源", "Revalidated budget and source"),
+        t("实际守卫上限及作用域", "Applied guard ceiling and scope"), t("实际占用", "Observed usage")], rows)}
+    <p>${t("进程树内存峰值", "Process tree memory peak")} · ${esc(bytes(receipt.actual_resource?.tree_peak_bytes))}</p>
+    </details>`;
+}
 function calculationBatch(result) {
     const action = live?.actions.find(a => a.id === "calculation-batch" && !a.disabledReason);
+    const advice = live?.project ? button(t("执行方式建议", "Execution advice"), "execution-advice")
+        : data.executionAdvice ? executionAdviceDetails(data.executionAdvice) : "";
     if (!action && !result)
-        return "";
+        return advice ? `<section class="pad" id="execution-advice">${advice}</section>` : "";
     const duration = result && new Intl.NumberFormat(studioLocale, { maximumFractionDigits: 3 }).format(result.seconds);
     const reuseByAxes = Object.entries(result?.formulaReusesByAxes ?? {}).filter(([, count]) => count > 0)
         .map(([axis, count]) => `${axis === "exact" ? t("依赖相同", "Matching dependencies") : axis} ${count}`).join(" · ");
     return `<section class="pad" id="calculation-batch" aria-labelledby="calculation-batch-heading">
     <h3 id="calculation-batch-heading">${t("工程批量试算", "Engineering batch trial")}</h3>
     <p>${t("计算已确认的请求，并逐项对照同一模型的串行结果。正式验证仍使用 Excel 逐案对账。", "Run the confirmed requests and compare each result with the same model's serial execution. Formal validation uses case-by-case Excel reconciliation.")}</p>
-    ${action ? button(action.label, "run-action", action.id) : ""}
+    ${advice}${action ? button(action.label, "run-action", action.id) : ""}
     ${result ? `<p>${t(`最近一次成功试算中，${result.matched}/${result.cases} 个情景与串行结果一致，共核对 ${result.outputs} 个输出值。`, `In the last successful trial, ${result.matched}/${result.cases} cases matched serial results across ${result.outputs} output values.`)}</p>
     <div class="row">
     ${tag(t(`CPU 进程使用 ${result.workersUsed} 个，选择 ${result.workers} 个`, `CPU workers used ${result.workersUsed}, requested ${result.workers}`))}
     ${tag(t(`公式结果复用 ${result.formulaReuses} 次`, `${result.formulaReuses} formula result reuses`))}
     ${tag(t(`相同请求复用 ${result.requestReuses} 次`, `${result.requestReuses} repeated request reuses`))}
     ${tag(t(`批处理含启动用时 ${duration} 秒`, `Batch time including startup ${duration} s`))}</div>
-    ${reuseByAxes ? `<p>${t("实际公式复用分布", "Actual formula reuse by dimension")} · ${esc(reuseByAxes)}</p>` : ""}` : ""}
+    ${reuseByAxes ? `<p>${t("实际公式复用分布", "Actual formula reuse by dimension")} · ${esc(reuseByAxes)}</p>` : ""}
+    ${result.execution ? trialExecutionDetails(result.execution) : ""}` : ""}
     </section>`;
 }
 function paintDependencies(panel, focus, nameFor = displayName) {
