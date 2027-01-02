@@ -445,14 +445,27 @@ def _read_selector(line):
     return None
 
 
-def _check_requests(supplied, executed, stats):
+def _check_requests(supplied, executed, stats, *, checkpoint=None):
     size = stats["rows"] * 8
     if stats.get("request_encoding") != "u64le" or stats["input_spool_bytes"] != size:
-        raise Difference(0, "executed request encoding", {"u64le_bytes": size},
-                         {"encoding": stats.get("request_encoding"), "bytes": stats["input_spool_bytes"]})
+        raise Difference(
+            0,
+            "executed request encoding",
+            {"u64le_bytes": size},
+            {"encoding": stats.get("request_encoding"), "bytes": stats["input_spool_bytes"]},
+        )
+
+    def checked_positions(positions):
+        for position in positions:
+            if (position - 1) % 4096 == 0:
+                checkpoint()
+            yield position
+        checkpoint()
+
     source_hash, executed_hash = sha256(), sha256()
+    positions = range(1, stats["rows"] + 1)
     with supplied.open("rb") as source, executed.open("rb") as raw:
-        for position in range(1, stats["rows"] + 1):
+        for position in positions if checkpoint is None else checked_positions(positions):
             expected = raw.read(8)
             if len(expected) != 8:
                 raise Difference(position, "executed selector bytes", 8, len(expected))

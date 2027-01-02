@@ -1,0 +1,2611 @@
+{
+  "schema": "issue179.evidence.v1",
+  "baseline_revision": "aa23887a69b12ade727e11c6667197c51dfe2aca",
+  "sources": {
+    "153": {
+      "committed_data": "../issue153/baseline.json",
+      "contract": "B: two exact identifiers, 25 finite amounts, absolute tolerance 1e-6",
+      "scope": "Independent positional reference and repeat complete-file shard digests"
+    },
+    "173": {
+      "pr": "https://github.com/ferryhe/excel_to_act/pull/173",
+      "code": "2341e3c2720bc5e1f8fe22ea8a95ed9ca9f04a6d",
+      "merge": "4ac9a81",
+      "pr_delivery": "Writer comparison, the phase table and six fresh-run comparisons after CI repair",
+      "committed_data": "../actuarial-series/addendum-2026-12-31.zh-CN.md#输出时间主要花在哪里",
+      "local_raw": "unverified",
+      "boundary": "Fresh process to complete ordered output and exit; encoder, packing, merge, writes and sync have separate, overlapping phases.",
+      "scope": "100,000 fixed results for phase table; no new ten-million-row writer run."
+    },
+    "174": {
+      "pr": "https://github.com/ferryhe/excel_to_act/pull/174",
+      "code": "c308830125962d915fb220690e6c313fb0d23235",
+      "merge": "8d49a4c",
+      "pr_delivery": "Same-binary CPU and CUDA Linux-container trial and Excel fixtures.",
+      "committed_data": "../issue165/README.md",
+      "committed_summary": "../actuarial-series/addendum-2026-12-31.zh-CN.md#四同一-rust-程序跑一批和连跑六批差多少",
+      "local_raw": "unverified",
+      "boundary": "Fresh process to publication and exit; resident batch preflight through fsync; independent output readback outside those clocks.",
+      "scope": "30,000 ordered rows × 25 amounts, isolated 1- and 12-CPU budgets, cold and resident Linux container."
+    },
+    "175": {
+      "pr": "https://github.com/ferryhe/excel_to_act/pull/175",
+      "code": "7ab16524d3887cfd57f8c5103de84610c05fd525",
+      "merge": "3aa6682ad2c0f2843730c4dcf876a8f6ba3999d4",
+      "pr_delivery": "Layout ablation and separate old/new large-scale evidence.",
+      "committed_data": "../issue159/README.md",
+      "committed_summary": "../actuarial-series/addendum-2026-12-31.zh-CN.md#千万行的几次试验能放在一起比较吗",
+      "boundary": "Public Python-layout runs use ordered-writing boundary; PR and README cold timings are separate records. The local large run was full, original-order with independent readback and repeat digests recorded separately.",
+      "local_raw": "Retained #159 B manifest and independent reference parts (authorized private assets). PR layout per-round raw data unverified."
+    },
+    "178": {
+      "issue": "https://github.com/ferryhe/excel_to_act/issues/178",
+      "committed_data": "../issue165/README.md",
+      "local_raw": "Historical Windows and WSL2 six-round native receipts and final-tree full-scale verification retained.",
+      "reuse": "Use for mechanism and staging context. Prior CPU budgets, candidate builds, Windows mounts, or after-process verification boundaries differ from the comparable #179 total."
+    },
+    "180": {
+      "issue": "https://github.com/ferryhe/excel_to_act/issues/180",
+      "pr": "https://github.com/ferryhe/excel_to_act/pull/187",
+      "committed_data": "../issue165/cpu-math.json",
+      "local_raw": "Retained receipts refer to original/rebuilt controls, framework controls and optional math replacements.",
+      "reuse": "No alternative qualifies for this comparison. Default and original are controls with overlapping ranges and readback outside native wall. Framework adds an optional call boundary without a qualifying gain. Windows UCRT pow was slower, and B provided no eligible replacement for fmod. WSL2 has only original arithmetic controls."
+    },
+    "series_protocol": {
+      "path": "../actuarial-series/protocol.md",
+      "placement": "../actuarial-series/placement.py",
+      "pinned_placement_revision": "3aa6682ad2c0f2843730c4dcf876a8f6ba3999d4"
+    }
+  },
+  "history": [
+    {
+      "id": "pr151-original-windows-rust12",
+      "evidence": "committed historical summary",
+      "later_median_seconds": 45.49373959982768,
+      "source": "../issue153/baseline.json",
+      "qualification": "historical reference"
+    },
+    {
+      "id": "later-original-windows-rust12",
+      "evidence": "authorized local reproduction",
+      "later_median_seconds": 46.931535199983045,
+      "qualification": "historical reproduction"
+    },
+    {
+      "id": "later-windows-fixed-template",
+      "evidence": "authorized local reproduction",
+      "later_median_seconds": 13.134643899975345,
+      "qualification": "historical prototype, different preparation and writing"
+    }
+  ],
+  "measured_scope": {
+    "native_windows_gnu": {
+      "pilot": {
+        "rows": 60000,
+        "arms_reconciled": 9,
+        "logical_cpus": 12,
+        "candidate": "reuse-segmented, combined layout, ordered pipeline",
+        "formal_rounds_reused": 0
+      },
+      "confirmation": "unverified",
+      "formal_development_v2": {
+        "status": "reconciled",
+        "session_receipt_schema": "issue179.measurement.v2",
+        "host": {
+          "system": "Windows 11 build 26300",
+          "filesystem": "NTFS",
+          "rust": "native GNU",
+          "logical_cpu_ids": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            7,
+            9,
+            11,
+            13,
+            14,
+            15
+          ],
+          "power_policy": "Balanced",
+          "gpu_model": "NVIDIA GeForce RTX 5080",
+          "gpu_driver": "610.88",
+          "memory_limit_bytes": 4294967296,
+          "memory_accounting": "sampled_process_tree_private_commit",
+          "temporary_allowance_bytes": 8589934592
+        },
+        "cohort": "frozen B, 100000 policies × 100 scenarios",
+        "rows_per_round": 10000000,
+        "rounds_per_arm": 6,
+        "reconciled_rounds": 54,
+        "failed_rounds": 0,
+        "prior_rounds_reused": 0,
+        "build": {
+          "legacy_source_rebuilt": true,
+          "native_arms_on_one_executable_plan_and_build": 8,
+          "one_time_compile_seconds": {
+            "legacy12": 18.25,
+            "native": 182.45
+          },
+          "deployment_seconds": null,
+          "custody": "Two dedicated executable artifacts with matched bytes, file identity and timestamps at observed checks. No USN journal or per-launch R4 receipt in these frozen rounds."
+        },
+        "phase_boundary": "Wall covers input preparation, ordered durable output and complete verification. Stage counters overlap. First-round independent checking and subsequent full-output digest checks are different validation costs.",
+        "arms": {
+          "legacy12": {
+            "mode": "legacy",
+            "variant": "full",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              412811553600,
+              57997875700,
+              60734676500,
+              57878656200,
+              60304989300,
+              58238353800
+            ],
+            "later_wall_median_ns": 58238353800,
+            "later_wall_range_ns": [
+              57878656200,
+              60734676500
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 1.2041141417284962e-09,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "processes": [
+                12,
+                12
+              ]
+            },
+            "stage_ns_first": {
+              "input_preparation": 1445151100,
+              "processes_including_encoding_and_shard_writes": 43751877500,
+              "ordered_merge_and_write": 6552923400,
+              "sync": 1858944100,
+              "digest": 4298995200,
+              "full_check": 354902385800
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "input_preparation": 1456800000,
+              "processes_including_encoding_and_shard_writes": 44170905100,
+              "ordered_merge_and_write": 6579500100,
+              "sync": 1827598400,
+              "digest": 4214999300
+            },
+            "peak_bytes": {
+              "execution_rss": 117694464,
+              "execution_accounted_private_commit": 10493952,
+              "session_tree_rss": 333340672,
+              "session_tree_accounted_private_commit": 213819392,
+              "device_reserved": null,
+              "sampled_device_total_used": null
+            },
+            "device_verified_all_rounds": false,
+            "five_optimizations_verified_all_rounds": false
+          },
+          "cpu-single-full": {
+            "mode": "cpu",
+            "variant": "full",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              714778496900,
+              351732889900,
+              353603257700,
+              352209724300,
+              353110318500,
+              353344767000
+            ],
+            "later_wall_median_ns": 353110318500,
+            "later_wall_range_ns": [
+              351732889900,
+              353603257700
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 1.2041141417284962e-09,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                4096,
+                4096
+              ],
+              "in_flight": [
+                1,
+                1
+              ],
+              "workers": [
+                1,
+                1
+              ],
+              "cache_growth_bytes": [
+                0,
+                0
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 345205520400,
+              "execution_readback": 7495987600,
+              "digest": 4291398000,
+              "full_check": 357784348200,
+              "native_preflight": 324522700,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 332376298100,
+              "native_queue_wait": 0,
+              "native_backpressure": 0,
+              "native_encode": 10753840500,
+              "native_stage_write": 775993400,
+              "native_stage_sync": 528719100,
+              "native_api": 345169898900
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 341385132000,
+              "execution_readback": 7465539100,
+              "digest": 4253585100,
+              "native_preflight": 328108300,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 328777735600,
+              "native_queue_wait": 0,
+              "native_backpressure": 0,
+              "native_encode": 10398430700,
+              "native_stage_write": 817761100,
+              "native_stage_sync": 533748000,
+              "native_api": 341348367200
+            },
+            "peak_bytes": {
+              "execution_rss": 14794752,
+              "execution_accounted_private_commit": 6930432,
+              "session_tree_rss": 229875712,
+              "session_tree_accounted_private_commit": 205635584,
+              "device_reserved": null,
+              "sampled_device_total_used": null
+            },
+            "device_verified_all_rounds": false,
+            "five_optimizations_verified_all_rounds": false
+          },
+          "cpu-parallel-full": {
+            "mode": "cpu",
+            "variant": "full",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              430366776300,
+              70584000500,
+              70725322600,
+              71293574600,
+              70379152500,
+              71045027600
+            ],
+            "later_wall_median_ns": 70725322600,
+            "later_wall_range_ns": [
+              70379152500,
+              71293574600
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 1.2041141417284962e-09,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                4096,
+                4096
+              ],
+              "in_flight": [
+                24,
+                24
+              ],
+              "workers": [
+                11,
+                11
+              ],
+              "cache_growth_bytes": [
+                0,
+                0
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 59666023500,
+              "execution_readback": 7551783100,
+              "digest": 4260474000,
+              "full_check": 358887295500,
+              "native_preflight": 333497700,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 484917762200,
+              "native_queue_wait": 56816391200,
+              "native_backpressure": 57512146100,
+              "native_encode": 11779311300,
+              "native_stage_write": 664888400,
+              "native_stage_sync": 1191709100,
+              "native_api": 59633256000
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 59151662500,
+              "execution_readback": 7489968400,
+              "digest": 4162002900,
+              "native_preflight": 327938000,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 483156015100,
+              "native_queue_wait": 56628387600,
+              "native_backpressure": 57213200500,
+              "native_encode": 11018713200,
+              "native_stage_write": 713656600,
+              "native_stage_sync": 981812100,
+              "native_api": 59134345000
+            },
+            "peak_bytes": {
+              "execution_rss": 41701376,
+              "execution_accounted_private_commit": 53153792,
+              "session_tree_rss": 254464000,
+              "session_tree_accounted_private_commit": 248360960,
+              "device_reserved": null,
+              "sampled_device_total_used": null
+            },
+            "device_verified_all_rounds": false,
+            "five_optimizations_verified_all_rounds": false
+          },
+          "cpu-parallel-reuse": {
+            "mode": "cpu",
+            "variant": "reuse",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              492853241100,
+              131571993600,
+              133359068300,
+              132606811700,
+              132368871900,
+              132416346800
+            ],
+            "later_wall_median_ns": 132416346800,
+            "later_wall_range_ns": [
+              131571993600,
+              133359068300
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 1.2041141417284962e-09,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                4096,
+                4096
+              ],
+              "in_flight": [
+                24,
+                24
+              ],
+              "workers": [
+                11,
+                11
+              ],
+              "cache_growth_bytes": [
+                2147483648,
+                4056888000
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 123383475900,
+              "execution_readback": 7415831200,
+              "digest": 4266150000,
+              "full_check": 357786553200,
+              "native_preflight": 334247900,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 1047656884300,
+              "native_queue_wait": 120590401100,
+              "native_backpressure": 120914880400,
+              "native_encode": 11717106500,
+              "native_stage_write": 711720800,
+              "native_stage_sync": 1023740500,
+              "native_api": 123362738400
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 120711915900,
+              "execution_readback": 7512624500,
+              "digest": 4169983100,
+              "native_preflight": 327990800,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 1034739964900,
+              "native_queue_wait": 117982273300,
+              "native_backpressure": 118228285900,
+              "native_encode": 11114797700,
+              "native_stage_write": 752802600,
+              "native_stage_sync": 996823700,
+              "native_api": 120694684100
+            },
+            "peak_bytes": {
+              "execution_rss": 985886720,
+              "execution_accounted_private_commit": 1169403904,
+              "session_tree_rss": 1192255488,
+              "session_tree_accounted_private_commit": 1368231936,
+              "device_reserved": null,
+              "sampled_device_total_used": null
+            },
+            "device_verified_all_rounds": false,
+            "five_optimizations_verified_all_rounds": false
+          },
+          "cpu-parallel-segment-full": {
+            "mode": "cpu",
+            "variant": "segment-full",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              431644027000,
+              71806927600,
+              71334400200,
+              70980470700,
+              71054852100,
+              71774524900
+            ],
+            "later_wall_median_ns": 71334400200,
+            "later_wall_range_ns": [
+              70980470700,
+              71806927600
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 1.2041141417284962e-09,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                4096,
+                4096
+              ],
+              "in_flight": [
+                24,
+                24
+              ],
+              "workers": [
+                11,
+                11
+              ],
+              "cache_growth_bytes": [
+                0,
+                0
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 59316002700,
+              "execution_readback": 7589709000,
+              "digest": 4456463800,
+              "full_check": 360279057700,
+              "native_preflight": 323394100,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 490330269100,
+              "native_queue_wait": 57300598900,
+              "native_backpressure": 57983340900,
+              "native_encode": 11674867600,
+              "native_stage_write": 666675800,
+              "native_stage_sync": 378437600,
+              "native_api": 59299812300
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 59646602000,
+              "execution_readback": 7488636800,
+              "digest": 4161837700,
+              "native_preflight": 326544400,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 489406992000,
+              "native_queue_wait": 57039872600,
+              "native_backpressure": 57645382000,
+              "native_encode": 11030708800,
+              "native_stage_write": 719189400,
+              "native_stage_sync": 1054449000,
+              "native_api": 59621693400
+            },
+            "peak_bytes": {
+              "execution_rss": 43425792,
+              "execution_accounted_private_commit": 52809728,
+              "session_tree_rss": 255467520,
+              "session_tree_accounted_private_commit": 249446400,
+              "device_reserved": null,
+              "sampled_device_total_used": null
+            },
+            "device_verified_all_rounds": false,
+            "five_optimizations_verified_all_rounds": false
+          },
+          "cpu-parallel-segmented": {
+            "mode": "cpu",
+            "variant": "segmented",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              429920984100,
+              71183458300,
+              70477650200,
+              71740054800,
+              71679916100,
+              71226662400
+            ],
+            "later_wall_median_ns": 71226662400,
+            "later_wall_range_ns": [
+              70477650200,
+              71740054800
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 1.2041141417284962e-09,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                4096,
+                4096
+              ],
+              "in_flight": [
+                24,
+                24
+              ],
+              "workers": [
+                11,
+                11
+              ],
+              "cache_growth_bytes": [
+                0,
+                0
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 60148109400,
+              "execution_readback": 7511012600,
+              "digest": 4270994500,
+              "full_check": 357989592000,
+              "native_preflight": 327668300,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 488092531400,
+              "native_queue_wait": 57254765700,
+              "native_backpressure": 57941967800,
+              "native_encode": 11665957800,
+              "native_stage_write": 673087300,
+              "native_stage_sync": 1229554000,
+              "native_api": 60112224200
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 59628544600,
+              "execution_readback": 7511738300,
+              "digest": 4178536100,
+              "native_preflight": 326836800,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 488576574100,
+              "native_queue_wait": 57039150300,
+              "native_backpressure": 57623653500,
+              "native_encode": 11042597500,
+              "native_stage_write": 718104000,
+              "native_stage_sync": 1136102100,
+              "native_api": 59605448800
+            },
+            "peak_bytes": {
+              "execution_rss": 42766336,
+              "execution_accounted_private_commit": 53391360,
+              "session_tree_rss": 256229376,
+              "session_tree_accounted_private_commit": 250208256,
+              "device_reserved": null,
+              "sampled_device_total_used": null
+            },
+            "device_verified_all_rounds": false,
+            "five_optimizations_verified_all_rounds": false
+          },
+          "cpu-parallel-reuse-segmented": {
+            "mode": "cpu",
+            "variant": "reuse-segmented",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              500106166100,
+              137867772100,
+              138387503600,
+              140824782500,
+              141091684600,
+              138613664600
+            ],
+            "later_wall_median_ns": 138613664600,
+            "later_wall_range_ns": [
+              137867772100,
+              141091684600
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 1.2041141417284962e-09,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                4096,
+                4096
+              ],
+              "in_flight": [
+                24,
+                24
+              ],
+              "workers": [
+                11,
+                11
+              ],
+              "cache_growth_bytes": [
+                2147483648,
+                4056853152
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 129227084800,
+              "execution_readback": 7527756600,
+              "digest": 4281715300,
+              "full_check": 359068416400,
+              "native_preflight": 335519800,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 1108621479000,
+              "native_queue_wait": 126398037900,
+              "native_backpressure": 126664323000,
+              "native_encode": 11810027900,
+              "native_stage_write": 715749700,
+              "native_stage_sync": 1049453600,
+              "native_api": 129207999700
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 126944480800,
+              "execution_readback": 7457444000,
+              "digest": 4145470800,
+              "native_preflight": 326651800,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 1098267153100,
+              "native_queue_wait": 124183487300,
+              "native_backpressure": 124387188200,
+              "native_encode": 11126402200,
+              "native_stage_write": 757232000,
+              "native_stage_sync": 1014629400,
+              "native_api": 126904768800
+            },
+            "peak_bytes": {
+              "execution_rss": 1027022848,
+              "execution_accounted_private_commit": 1169981440,
+              "session_tree_rss": 1222803456,
+              "session_tree_accounted_private_commit": 1368379392,
+              "device_reserved": null,
+              "sampled_device_total_used": null
+            },
+            "device_verified_all_rounds": false,
+            "five_optimizations_verified_all_rounds": false
+          },
+          "cuda-full": {
+            "mode": "require-device",
+            "variant": "full",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              393391063800,
+              34985387200,
+              35156542000,
+              35635812800,
+              34942834800,
+              35155144400
+            ],
+            "later_wall_median_ns": 35155144400,
+            "later_wall_range_ns": [
+              34942834800,
+              35635812800
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 6.111804395914078e-10,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                4096,
+                4096
+              ],
+              "in_flight": [
+                1,
+                1
+              ],
+              "workers": [
+                1,
+                1
+              ],
+              "cache_growth_bytes": [
+                0,
+                0
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 23659113200,
+              "execution_readback": 7506167100,
+              "digest": 4248101000,
+              "full_check": 357963311900,
+              "native_preflight": 326098900,
+              "native_initialization": 294012800,
+              "native_compile": 102589000,
+              "native_module_load": 2274200,
+              "native_pack": 2637675600,
+              "native_layout": 0,
+              "native_gather": 251376000,
+              "native_scatter": 0,
+              "native_writeback": 208362000,
+              "native_host_to_device": 110456000,
+              "native_device_to_host": 292915700,
+              "native_kernel_sync": 8689112300,
+              "native_cuda_event": 8628551840,
+              "native_allocation": 579200,
+              "native_calculation": 12498040100,
+              "native_queue_wait": 0,
+              "native_backpressure": 0,
+              "native_encode": 8929863700,
+              "native_stage_write": 748021500,
+              "native_stage_sync": 356409000,
+              "native_api": 23592190000
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 23399455200,
+              "execution_readback": 7478950400,
+              "digest": 4221528300,
+              "native_preflight": 325418000,
+              "native_initialization": 103958000,
+              "native_compile": 17616700,
+              "native_module_load": 2021600,
+              "native_pack": 2520377600,
+              "native_layout": 0,
+              "native_gather": 249875900,
+              "native_scatter": 0,
+              "native_writeback": 193184200,
+              "native_host_to_device": 106030900,
+              "native_device_to_host": 281642300,
+              "native_kernel_sync": 8686907200,
+              "native_cuda_event": 8628938304,
+              "native_allocation": 242600,
+              "native_calculation": 12317429600,
+              "native_queue_wait": 0,
+              "native_backpressure": 0,
+              "native_encode": 8879500500,
+              "native_stage_write": 804689800,
+              "native_stage_sync": 631525500,
+              "native_api": 23348785900
+            },
+            "peak_bytes": {
+              "execution_rss": 156225536,
+              "execution_accounted_private_commit": 477483008,
+              "session_tree_rss": 371310592,
+              "session_tree_accounted_private_commit": 674672640,
+              "device_reserved": 97783144,
+              "sampled_device_total_used": 1480130560
+            },
+            "device_verified_all_rounds": true,
+            "five_optimizations_verified_all_rounds": false,
+            "device_work_across_all_rounds": {
+              "device_rows": {
+                "minimum": 10000000,
+                "maximum": 10000000
+              },
+              "kernel_count": {
+                "minimum": 2442,
+                "maximum": 2442
+              },
+              "synchronized_round_trips": {
+                "minimum": 2442,
+                "maximum": 2442
+              },
+              "writeback_rows": {
+                "minimum": 10000000,
+                "maximum": 10000000
+              }
+            }
+          },
+          "cuda-combined": {
+            "mode": "require-device",
+            "variant": "reuse-segmented",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              386275768300,
+              28349681600,
+              28030979000,
+              28054419500,
+              27733917300,
+              28512117800
+            ],
+            "later_wall_median_ns": 28054419500,
+            "later_wall_range_ns": [
+              27733917300,
+              28512117800
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 6.111804395914078e-10,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                8192,
+                8192
+              ],
+              "in_flight": [
+                24,
+                24
+              ],
+              "workers": [
+                12,
+                12
+              ],
+              "cache_growth_bytes": [
+                2147483648,
+                3152679816
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 16326106000,
+              "execution_readback": 7517432200,
+              "digest": 4257385800,
+              "full_check": 358173626600,
+              "native_preflight": 325354000,
+              "native_initialization": 109547000,
+              "native_compile": 19144700,
+              "native_module_load": 1980700,
+              "native_pack": 12356248900,
+              "native_layout": 1435675400,
+              "native_gather": 385916900,
+              "native_scatter": 245953900,
+              "native_writeback": 228661600,
+              "native_host_to_device": 99369700,
+              "native_device_to_host": 381100200,
+              "native_kernel_sync": 10848772400,
+              "native_cuda_event": 10782712832,
+              "native_allocation": 613900,
+              "native_calculation": 27253559300,
+              "native_queue_wait": 974695400,
+              "native_backpressure": 505573600,
+              "native_encode": 11258782700,
+              "native_stage_write": 781667700,
+              "native_stage_sync": 699605500,
+              "native_api": 16245961500
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 16462992400,
+              "execution_readback": 7432366900,
+              "digest": 4230673300,
+              "native_preflight": 327522800,
+              "native_initialization": 102801700,
+              "native_compile": 16963400,
+              "native_module_load": 2059400,
+              "native_pack": 12055321600,
+              "native_layout": 1427375600,
+              "native_gather": 381638300,
+              "native_scatter": 242017900,
+              "native_writeback": 222994600,
+              "native_host_to_device": 93989200,
+              "native_device_to_host": 372329900,
+              "native_kernel_sync": 10847418700,
+              "native_cuda_event": 10783823776,
+              "native_allocation": 261300,
+              "native_calculation": 26694723800,
+              "native_queue_wait": 865652300,
+              "native_backpressure": 481556200,
+              "native_encode": 10717558600,
+              "native_stage_write": 821532400,
+              "native_stage_sync": 1113428600,
+              "native_api": 16408580500
+            },
+            "peak_bytes": {
+              "execution_rss": 263077888,
+              "execution_accounted_private_commit": 620695552,
+              "session_tree_rss": 474517504,
+              "session_tree_accounted_private_commit": 813064192,
+              "device_reserved": 97935320,
+              "sampled_device_total_used": 1480130560
+            },
+            "device_verified_all_rounds": true,
+            "five_optimizations_verified_all_rounds": true,
+            "device_work_across_all_rounds": {
+              "device_rows": {
+                "minimum": 10000000,
+                "maximum": 10000000
+              },
+              "kernel_count": {
+                "minimum": 2442,
+                "maximum": 2442
+              },
+              "synchronized_round_trips": {
+                "minimum": 2442,
+                "maximum": 2442
+              },
+              "writeback_rows": {
+                "minimum": 10000000,
+                "maximum": 10000000
+              }
+            }
+          }
+        },
+        "combined_work_all_rounds": {
+          "written_rows": 10000000,
+          "writeback_rows": 10000000,
+          "cache_hits": 119099700,
+          "reordered_rows": 9998766,
+          "omitted_segment_periods": 1505427000,
+          "skipped_formula_instructions": 3010854000,
+          "worker_threads_peak": 12,
+          "peak_in_flight": 24
+        },
+        "screen": {
+          "fastest_cpu": "legacy12",
+          "same_host_cpu": "cpu-parallel-full",
+          "fastest_cpu_is_same_control_as_legacy12": true,
+          "comparisons": {
+            "legacy12": {
+              "median_ratio": 0.48171724764651574,
+              "first_ratio": 0.9357193734802485,
+              "rss_ratio": 2.2352613628454097,
+              "engineering_margin": true,
+              "default_guard": false
+            },
+            "cpu-parallel-full": {
+              "median_ratio": 0.39666725394335633,
+              "first_ratio": 0.8975501585436859,
+              "rss_ratio": 6.308614085060406,
+              "engineering_margin": true,
+              "default_guard": false
+            }
+          },
+          "engineering_gate": "pass",
+          "default_peak_guard": "fail",
+          "hardware_recommendation": null
+        },
+        "post_screen_memory_headroom": {
+          "user_permission": "Further research may trade host memory for speed when actual use is well below the effective allowance.",
+          "decision_timing": "after review of engineering screening; separate from the frozen default peak guard",
+          "status": "adequate in the measured scope",
+          "combined_starts_observed": 6,
+          "combined_start_headroom_bytes": [
+            8583053312,
+            8673091584
+          ],
+          "combined_start_headroom_scope": "Windows system available",
+          "execution_acceptance_bytes": 4294967296,
+          "execution_accounting": "sampled_process_tree_private_commit",
+          "rss_peaks_bytes": {
+            "legacy12": {
+              "execution_rss": 117694464,
+              "session_tree_rss": 333340672
+            },
+            "cuda-combined": {
+              "execution_rss": 263077888,
+              "session_tree_rss": 474517504
+            }
+          },
+          "acceptance_headroom_execution_bytes": 3674271744,
+          "combined_execution_private_commit_bytes": 620695552
+        }
+      },
+      "public_reservoir_functional": {
+        "rows_per_arm": 25,
+        "identifiers_per_arm": 50,
+        "amounts_per_arm": 875,
+        "maximum_absolute_difference": 0,
+        "arms": [
+          {
+            "arm": "cpu-full",
+            "full_position_check": "pass",
+            "device_rows": 0,
+            "omitted_segment_periods": null
+          },
+          {
+            "arm": "cpu-segmented",
+            "full_position_check": "pass",
+            "device_rows": 0,
+            "omitted_segment_periods": 281
+          },
+          {
+            "arm": "cuda-full",
+            "full_position_check": "pass",
+            "device_rows": 25,
+            "omitted_segment_periods": null
+          }
+        ]
+      },
+      "resident_development_observation": {
+        "rows_per_batch_per_arm": 60000,
+        "identifiers_per_batch_per_arm": 120000,
+        "amounts_per_batch_per_arm": 1500000,
+        "native_arms": 8,
+        "batches_per_session": 3,
+        "reconciled_batches": 24,
+        "legacy12": "resident session unavailable",
+        "validation": "First batch per arm checked independently; both repeats checked against its full-output digest.",
+        "arms": [
+          {
+            "arm": "cpu-single-full",
+            "session_wall_ns": 8529285600,
+            "native_api_ns_by_batch": [
+              2054098700,
+              2075064500,
+              2082401800
+            ],
+            "device_verified": false,
+            "five_optimizations_verified": false
+          },
+          {
+            "arm": "cpu-parallel-full",
+            "session_wall_ns": 3773810600,
+            "native_api_ns_by_batch": [
+              475545100,
+              488958200,
+              487073100
+            ],
+            "device_verified": false,
+            "five_optimizations_verified": false
+          },
+          {
+            "arm": "cpu-parallel-reuse",
+            "session_wall_ns": 5718153900,
+            "native_api_ns_by_batch": [
+              1142527900,
+              1086061600,
+              1101563700
+            ],
+            "device_verified": false,
+            "five_optimizations_verified": false
+          },
+          {
+            "arm": "cpu-parallel-segment-full",
+            "session_wall_ns": 3832715500,
+            "native_api_ns_by_batch": [
+              479013300,
+              451840500,
+              476326300
+            ],
+            "device_verified": false,
+            "five_optimizations_verified": false
+          },
+          {
+            "arm": "cpu-parallel-segmented",
+            "session_wall_ns": 3781883300,
+            "native_api_ns_by_batch": [
+              496002300,
+              463854600,
+              488124300
+            ],
+            "device_verified": false,
+            "five_optimizations_verified": false
+          },
+          {
+            "arm": "cpu-parallel-reuse-segmented",
+            "session_wall_ns": 5813293000,
+            "native_api_ns_by_batch": [
+              1127394600,
+              1122570900,
+              1134842800
+            ],
+            "device_verified": false,
+            "five_optimizations_verified": false
+          },
+          {
+            "arm": "cuda-full",
+            "session_wall_ns": 3224573400,
+            "native_api_ns_by_batch": [
+              365718900,
+              239284100,
+              253282800
+            ],
+            "device_verified": true,
+            "five_optimizations_verified": false
+          },
+          {
+            "arm": "cuda-combined",
+            "session_wall_ns": 3106315600,
+            "native_api_ns_by_batch": [
+              318217400,
+              213728200,
+              213975300
+            ],
+            "device_verified": true,
+            "five_optimizations_verified": true
+          }
+        ]
+      },
+      "confirmation_detail": {
+        "status": "unverified",
+        "reason": "No independent B holdout was available for the same studied scope.",
+        "physical_confirmation_pairs": 0,
+        "automatic_placement": "not authorized",
+        "scoring": "Reserved for the separate #163 cohort."
+      }
+    },
+    "wsl2_linux_gnu": {
+      "pilot_process_address_space": {
+        "rows": 60000,
+        "arms_reconciled": 7,
+        "cuda_arms_failed": 2,
+        "detail": "CUDA status 2 during initialization under a process address-space cap.",
+        "failed_session_wall_ns": {
+          "cuda-full": 200623869,
+          "cuda-combined": 94203030
+        },
+        "formal_rounds_reused": 0
+      },
+      "pilot_cgroup": {
+        "rows": 60000,
+        "arms_reconciled": 3,
+        "logical_cpus": 12,
+        "cgroup_memory_max_bytes": 8589934592,
+        "rss_acceptance_bytes": 4294967296,
+        "formal_rounds_reused": 0
+      },
+      "confirmation": "unverified",
+      "formal_development_v2": {
+        "status": "reconciled",
+        "session_receipt_schema": "issue179.measurement.v2",
+        "host": {
+          "system": "WSL2 6.6.87.2 Linux GNU container on Windows 11",
+          "filesystem": "9p bind from host NTFS",
+          "rust": "Linux GNU",
+          "gpu_model": "NVIDIA GeForce RTX 5080",
+          "gpu_driver": "610.88",
+          "logical_cpu_ids": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            7,
+            9,
+            11,
+            13,
+            14,
+            15
+          ],
+          "cpu_quota_us": 1200000,
+          "cpu_period_us": 100000,
+          "power_policy": "Windows host Balanced; no Linux container level policy measured",
+          "memory_limit_bytes": 4294967296,
+          "memory_accounting": "sampled_process_tree_rss",
+          "cgroup_memory_max_bytes": 8589934592,
+          "cgroup_peak_supported": true,
+          "temporary_allowance_bytes": 8589934592,
+          "cache_state": "warm",
+          "initial_native_budget_observation": {
+            "accounting": "process_address_space",
+            "accounted_bytes": 765796352,
+            "additional_bytes": 8374411264,
+            "effective_bytes": 9140207616
+          }
+        },
+        "cohort": "frozen B, 100000 policies × 100 scenarios",
+        "rows_per_round": 10000000,
+        "rounds_per_arm": 6,
+        "reconciled_rounds": 54,
+        "failed_rounds": 0,
+        "prior_rounds_reused": 0,
+        "exit_code": 0,
+        "build": {
+          "legacy_source_rebuilt": true,
+          "native_arms_on_one_executable_plan_and_build": 8,
+          "one_time_compile_seconds": {
+            "legacy12": 8.517215008,
+            "native": 178.397749302
+          },
+          "deployment_seconds": null,
+          "custody": "Frozen builds revalidated at the launch boundary. Time for artifact preflight is reported separately."
+        },
+        "phase_boundary": "Wall covers input preparation, ordered durable output and complete verification. Stage counters overlap. First-round independent checking and subsequent full-output digest checks are different validation costs.",
+        "arms": {
+          "legacy12": {
+            "mode": "legacy",
+            "variant": "full",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              382379786872,
+              71149810779,
+              80931946756,
+              70394148443,
+              77139230013,
+              69929341828
+            ],
+            "later_wall_median_ns": 71149810779,
+            "later_wall_range_ns": [
+              69929341828,
+              80931946756
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 6.111804395914078e-10,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "processes": [
+                12,
+                12
+              ]
+            },
+            "stage_ns_first": {
+              "input_preparation": 1834994255,
+              "processes_including_encoding_and_shard_writes": 32477709292,
+              "ordered_merge_and_write": 21257419701,
+              "sync": 814153578,
+              "digest": 14442179008,
+              "full_check": 311535185932
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "input_preparation": 1858794531,
+              "processes_including_encoding_and_shard_writes": 33001695522,
+              "ordered_merge_and_write": 21287304897,
+              "sync": 819067449,
+              "digest": 14096954487
+            },
+            "launch_artifact_preflight_ns_first": 66684338,
+            "launch_artifact_preflight_median_ns_rounds_2_to_6": 98263175,
+            "peak_bytes": {
+              "execution_rss": 81264640,
+              "execution_accounted_rss": 81264640,
+              "execution_os_peak_rss": null,
+              "session_tree_rss": 312426496,
+              "session_tree_accounted_rss": 312426496,
+              "device_reserved": null,
+              "sampled_device_total_used": null
+            },
+            "device_verified_all_rounds": false,
+            "five_optimizations_verified_all_rounds": false
+          },
+          "cpu-single-full": {
+            "mode": "cpu",
+            "variant": "full",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              420572664755,
+              129495679847,
+              129188054502,
+              125808041647,
+              129701929601,
+              127649485437
+            ],
+            "later_wall_median_ns": 129188054502,
+            "later_wall_range_ns": [
+              125808041647,
+              129701929601
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 6.111804395914078e-10,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                4096,
+                4096
+              ],
+              "in_flight": [
+                1,
+                1
+              ],
+              "workers": [
+                1,
+                1
+              ],
+              "cache_growth_bytes": [
+                0,
+                0
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 109647607421,
+              "execution_readback": 5274784727,
+              "digest": 14392516555,
+              "full_check": 291247655382,
+              "native_preflight": 2224548949,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 72447575822,
+              "native_queue_wait": 0,
+              "native_backpressure": 0,
+              "native_encode": 8975788433,
+              "native_stage_write": 22229552824,
+              "native_stage_sync": 1124771820,
+              "native_api": 109623657189
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 110048895623,
+              "execution_readback": 5362787594,
+              "digest": 13738550947,
+              "native_preflight": 2228731265,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 72572067010,
+              "native_queue_wait": 0,
+              "native_backpressure": 0,
+              "native_encode": 9003858613,
+              "native_stage_write": 21881325341,
+              "native_stage_sync": 1025307922,
+              "native_api": 110023452818
+            },
+            "launch_artifact_preflight_ns_first": 162767450,
+            "launch_artifact_preflight_median_ns_rounds_2_to_6": 83629772,
+            "peak_bytes": {
+              "execution_rss": 10391552,
+              "execution_accounted_rss": 10391552,
+              "execution_os_peak_rss": 10391552,
+              "session_tree_rss": 241717248,
+              "session_tree_accounted_rss": 241717248,
+              "device_reserved": null,
+              "sampled_device_total_used": null
+            },
+            "device_verified_all_rounds": false,
+            "five_optimizations_verified_all_rounds": false
+          },
+          "cpu-parallel-full": {
+            "mode": "cpu",
+            "variant": "full",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              330776253246,
+              41072645233,
+              40897259862,
+              40009482575,
+              41742542557,
+              41280597198
+            ],
+            "later_wall_median_ns": 41072645233,
+            "later_wall_range_ns": [
+              40009482575,
+              41742542557
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 6.111804395914078e-10,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                4096,
+                4096
+              ],
+              "in_flight": [
+                24,
+                24
+              ],
+              "workers": [
+                11,
+                11
+              ],
+              "cache_growth_bytes": [
+                0,
+                0
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 21223469170,
+              "execution_readback": 5360893322,
+              "digest": 14403910903,
+              "full_check": 289779024543,
+              "native_preflight": 2240899074,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 102517590282,
+              "native_queue_wait": 1674218885,
+              "native_backpressure": 14721821578,
+              "native_encode": 11138179094,
+              "native_stage_write": 12924322880,
+              "native_stage_sync": 952530978,
+              "native_api": 21198714518
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 21605630916,
+              "execution_readback": 5335195903,
+              "digest": 14049789108,
+              "native_preflight": 2205300555,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 102673821333,
+              "native_queue_wait": 1734277371,
+              "native_backpressure": 15119404173,
+              "native_encode": 10906734749,
+              "native_stage_write": 13214598552,
+              "native_stage_sync": 1030838720,
+              "native_api": 21584878664
+            },
+            "launch_artifact_preflight_ns_first": 78578431,
+            "launch_artifact_preflight_median_ns_rounds_2_to_6": 82201118,
+            "peak_bytes": {
+              "execution_rss": 61255680,
+              "execution_accounted_rss": 61255680,
+              "execution_os_peak_rss": 61255680,
+              "session_tree_rss": 292581376,
+              "session_tree_accounted_rss": 292581376,
+              "device_reserved": null,
+              "sampled_device_total_used": null
+            },
+            "device_verified_all_rounds": false,
+            "five_optimizations_verified_all_rounds": false
+          },
+          "cpu-parallel-reuse": {
+            "mode": "cpu",
+            "variant": "reuse",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              426006561284,
+              123239551586,
+              138817732989,
+              123428097933,
+              131154296133,
+              125869566855
+            ],
+            "later_wall_median_ns": 125869566855,
+            "later_wall_range_ns": [
+              123239551586,
+              138817732989
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 6.111804395914078e-10,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                4096,
+                4096
+              ],
+              "in_flight": [
+                24,
+                24
+              ],
+              "workers": [
+                11,
+                11
+              ],
+              "cache_growth_bytes": [
+                4294967296,
+                8135805744
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 105007004890,
+              "execution_readback": 5334760045,
+              "digest": 13896348092,
+              "full_check": 301758255082,
+              "native_preflight": 2255926587,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 890921681222,
+              "native_queue_wait": 85681425838,
+              "native_backpressure": 98069097114,
+              "native_encode": 10013250411,
+              "native_stage_write": 12999285761,
+              "native_stage_sync": 1014830553,
+              "native_api": 104980837725
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 106552122637,
+              "execution_readback": 5347702883,
+              "digest": 13934383759,
+              "native_preflight": 2243667419,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 902616403988,
+              "native_queue_wait": 87154445891,
+              "native_backpressure": 99540359890,
+              "native_encode": 10103142171,
+              "native_stage_write": 13092657397,
+              "native_stage_sync": 1022804358,
+              "native_api": 106526054384
+            },
+            "launch_artifact_preflight_ns_first": 81826707,
+            "launch_artifact_preflight_median_ns_rounds_2_to_6": 83334846,
+            "peak_bytes": {
+              "execution_rss": 2090852352,
+              "execution_accounted_rss": 2090852352,
+              "execution_os_peak_rss": 2090852352,
+              "session_tree_rss": 2289082368,
+              "session_tree_accounted_rss": 2289082368,
+              "device_reserved": null,
+              "sampled_device_total_used": null
+            },
+            "device_verified_all_rounds": false,
+            "five_optimizations_verified_all_rounds": false,
+            "runtime_adjustments": {
+              "events_by_cause": {
+                "implementation": 6
+              },
+              "events_by_reason": {
+                "process_growth": 6
+              },
+              "cache_ceiling_bytes_before": [
+                8125813080,
+                8135805744
+              ],
+              "cache_ceiling_bytes_after": [
+                4294967296,
+                4294967296
+              ]
+            }
+          },
+          "cpu-parallel-segment-full": {
+            "mode": "cpu",
+            "variant": "segment-full",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              341263044977,
+              41386631867,
+              42360479542,
+              41908044929,
+              42678639765,
+              42312944216
+            ],
+            "later_wall_median_ns": 42312944216,
+            "later_wall_range_ns": [
+              41386631867,
+              42678639765
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 6.111804395914078e-10,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                4096,
+                4096
+              ],
+              "in_flight": [
+                24,
+                24
+              ],
+              "workers": [
+                11,
+                11
+              ],
+              "cache_growth_bytes": [
+                0,
+                0
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 22694198005,
+              "execution_readback": 5244341082,
+              "digest": 15491162177,
+              "full_check": 297823069192,
+              "native_preflight": 2690612152,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 111568701104,
+              "native_queue_wait": 2301266324,
+              "native_backpressure": 15860224283,
+              "native_encode": 10501307165,
+              "native_stage_write": 13547077294,
+              "native_stage_sync": 1173507627,
+              "native_api": 22671084847
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 22273052048,
+              "execution_readback": 5429747784,
+              "digest": 14385843915,
+              "native_preflight": 2211331098,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 109752449158,
+              "native_queue_wait": 1896617765,
+              "native_backpressure": 15721394958,
+              "native_encode": 10845475567,
+              "native_stage_write": 13857647528,
+              "native_stage_sync": 940199480,
+              "native_api": 22248444383
+            },
+            "launch_artifact_preflight_ns_first": 173103981,
+            "launch_artifact_preflight_median_ns_rounds_2_to_6": 82297476,
+            "peak_bytes": {
+              "execution_rss": 63430656,
+              "execution_accounted_rss": 63430656,
+              "execution_os_peak_rss": 63430656,
+              "session_tree_rss": 294264832,
+              "session_tree_accounted_rss": 294264832,
+              "device_reserved": null,
+              "sampled_device_total_used": null
+            },
+            "device_verified_all_rounds": false,
+            "five_optimizations_verified_all_rounds": false
+          },
+          "cpu-parallel-segmented": {
+            "mode": "cpu",
+            "variant": "segmented",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              332864480260,
+              41441878654,
+              41476147687,
+              42681002583,
+              42567552165,
+              41596410140
+            ],
+            "later_wall_median_ns": 41596410140,
+            "later_wall_range_ns": [
+              41441878654,
+              42681002583
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 6.111804395914078e-10,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                4096,
+                4096
+              ],
+              "in_flight": [
+                24,
+                24
+              ],
+              "workers": [
+                11,
+                11
+              ],
+              "cache_growth_bytes": [
+                0,
+                0
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 22012514989,
+              "execution_readback": 5425778618,
+              "digest": 14182898729,
+              "full_check": 291231976338,
+              "native_preflight": 2091325308,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 112198100869,
+              "native_queue_wait": 1715130433,
+              "native_backpressure": 15394327625,
+              "native_encode": 10994658427,
+              "native_stage_write": 13534088199,
+              "native_stage_sync": 921475374,
+              "native_api": 21988692760
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 22365491352,
+              "execution_readback": 5362243351,
+              "digest": 14047943051,
+              "native_preflight": 2285776893,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 109567536532,
+              "native_queue_wait": 1719105856,
+              "native_backpressure": 15620331946,
+              "native_encode": 10804756347,
+              "native_stage_write": 14041652897,
+              "native_stage_sync": 916046130,
+              "native_api": 22338847330
+            },
+            "launch_artifact_preflight_ns_first": 151558332,
+            "launch_artifact_preflight_median_ns_rounds_2_to_6": 83071158,
+            "peak_bytes": {
+              "execution_rss": 63881216,
+              "execution_accounted_rss": 63881216,
+              "execution_os_peak_rss": 63881216,
+              "session_tree_rss": 294715392,
+              "session_tree_accounted_rss": 294715392,
+              "device_reserved": null,
+              "sampled_device_total_used": null
+            },
+            "device_verified_all_rounds": false,
+            "five_optimizations_verified_all_rounds": false
+          },
+          "cpu-parallel-reuse-segmented": {
+            "mode": "cpu",
+            "variant": "reuse-segmented",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              426686151977,
+              132847527441,
+              133345728854,
+              133668222504,
+              135912118246,
+              146923891660
+            ],
+            "later_wall_median_ns": 133668222504,
+            "later_wall_range_ns": [
+              132847527441,
+              146923891660
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 6.111804395914078e-10,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                4096,
+                4096
+              ],
+              "in_flight": [
+                24,
+                24
+              ],
+              "workers": [
+                11,
+                11
+              ],
+              "cache_growth_bytes": [
+                4294967296,
+                8133691632
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 114922215126,
+              "execution_readback": 5386747614,
+              "digest": 14221730404,
+              "full_check": 292145033294,
+              "native_preflight": 2316477217,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 968924585332,
+              "native_queue_wait": 95369217538,
+              "native_backpressure": 107590697953,
+              "native_encode": 9809614896,
+              "native_stage_write": 12910103612,
+              "native_stage_sync": 1048088241,
+              "native_api": 114899610516
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 114184451672,
+              "execution_readback": 5403204003,
+              "digest": 14211076328,
+              "native_preflight": 2192365104,
+              "native_initialization": 0,
+              "native_compile": 0,
+              "native_module_load": 0,
+              "native_pack": 0,
+              "native_layout": 0,
+              "native_gather": 0,
+              "native_scatter": 0,
+              "native_writeback": 0,
+              "native_host_to_device": 0,
+              "native_device_to_host": 0,
+              "native_kernel_sync": 0,
+              "native_cuda_event": 0,
+              "native_allocation": 0,
+              "native_calculation": 968032203011,
+              "native_queue_wait": 94663871550,
+              "native_backpressure": 107291112007,
+              "native_encode": 9884147702,
+              "native_stage_write": 13370794957,
+              "native_stage_sync": 989798780,
+              "native_api": 114162972732
+            },
+            "launch_artifact_preflight_ns_first": 80141263,
+            "launch_artifact_preflight_median_ns_rounds_2_to_6": 82631125,
+            "peak_bytes": {
+              "execution_rss": 2088914944,
+              "execution_accounted_rss": 2088914944,
+              "execution_os_peak_rss": 2088914944,
+              "session_tree_rss": 2304020480,
+              "session_tree_accounted_rss": 2304020480,
+              "device_reserved": null,
+              "sampled_device_total_used": null
+            },
+            "device_verified_all_rounds": false,
+            "five_optimizations_verified_all_rounds": false,
+            "runtime_adjustments": {
+              "events_by_cause": {
+                "implementation": 6
+              },
+              "events_by_reason": {
+                "process_growth": 6
+              },
+              "cache_ceiling_bytes_before": [
+                8125633032,
+                8133691632
+              ],
+              "cache_ceiling_bytes_after": [
+                4294967296,
+                4294967296
+              ]
+            }
+          },
+          "cuda-full": {
+            "mode": "require-device",
+            "variant": "full",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              349522237115,
+              57168464236,
+              59687097361,
+              57607820567,
+              60787304043,
+              61044912913
+            ],
+            "later_wall_median_ns": 59687097361,
+            "later_wall_range_ns": [
+              57168464236,
+              61044912913
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 6.111804395914078e-10,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                4096,
+                4096
+              ],
+              "in_flight": [
+                1,
+                1
+              ],
+              "workers": [
+                1,
+                1
+              ],
+              "cache_growth_bytes": [
+                0,
+                0
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 39603316096,
+              "execution_readback": 5243961262,
+              "digest": 14378014077,
+              "full_check": 290286638835,
+              "native_preflight": 2066675890,
+              "native_initialization": 220169124,
+              "native_compile": 113430235,
+              "native_module_load": 4030774,
+              "native_pack": 1713854859,
+              "native_layout": 0,
+              "native_gather": 222074946,
+              "native_scatter": 0,
+              "native_writeback": 215284681,
+              "native_host_to_device": 150284615,
+              "native_device_to_host": 343391306,
+              "native_kernel_sync": 9568045364,
+              "native_cuda_event": 9455858048,
+              "native_allocation": 397809,
+              "native_calculation": 12689922344,
+              "native_queue_wait": 0,
+              "native_backpressure": 0,
+              "native_encode": 8885917861,
+              "native_stage_write": 13188303062,
+              "native_stage_sync": 448693681,
+              "native_api": 39540607169
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 40703533545,
+              "execution_readback": 5294578590,
+              "digest": 13711195835,
+              "native_preflight": 2176686304,
+              "native_initialization": 162863564,
+              "native_compile": 115790835,
+              "native_module_load": 2345323,
+              "native_pack": 1727720948,
+              "native_layout": 0,
+              "native_gather": 228959463,
+              "native_scatter": 0,
+              "native_writeback": 218290129,
+              "native_host_to_device": 149309077,
+              "native_device_to_host": 347027226,
+              "native_kernel_sync": 9562798647,
+              "native_cuda_event": 9443788832,
+              "native_allocation": 846982,
+              "native_calculation": 12741740355,
+              "native_queue_wait": 0,
+              "native_backpressure": 0,
+              "native_encode": 8921861886,
+              "native_stage_write": 13511429908,
+              "native_stage_sync": 1041838561,
+              "native_api": 40647159602
+            },
+            "launch_artifact_preflight_ns_first": 81959454,
+            "launch_artifact_preflight_median_ns_rounds_2_to_6": 81300269,
+            "peak_bytes": {
+              "execution_rss": 209948672,
+              "execution_accounted_rss": 209948672,
+              "execution_os_peak_rss": 209948672,
+              "session_tree_rss": 438980608,
+              "session_tree_accounted_rss": 438980608,
+              "device_reserved": 97783144,
+              "sampled_device_total_used": 1513684992
+            },
+            "device_verified_all_rounds": true,
+            "five_optimizations_verified_all_rounds": false,
+            "device_work_across_all_rounds": {
+              "device_rows": {
+                "minimum": 10000000,
+                "maximum": 10000000
+              },
+              "kernel_count": {
+                "minimum": 2442,
+                "maximum": 2442
+              },
+              "synchronized_round_trips": {
+                "minimum": 2442,
+                "maximum": 2442
+              },
+              "writeback_rows": {
+                "minimum": 10000000,
+                "maximum": 10000000
+              }
+            }
+          },
+          "cuda-combined": {
+            "mode": "require-device",
+            "variant": "reuse-segmented",
+            "reconciled": 6,
+            "wall_ns_by_round": [
+              325598104821,
+              37505810349,
+              38709261720,
+              36609993413,
+              39400996740,
+              40235575216
+            ],
+            "later_wall_median_ns": 38709261720,
+            "later_wall_range_ns": [
+              36609993413,
+              40235575216
+            ],
+            "first_full_check": {
+              "rows": 10000000,
+              "identifiers_checked": 20000000,
+              "checked": 250000000,
+              "maximum_absolute_error": 6.111804395914078e-10,
+              "method": "independent_full"
+            },
+            "later_full_output_digest_matches": 5,
+            "observed_scope": {
+              "block_rows": [
+                8192,
+                8192
+              ],
+              "in_flight": [
+                24,
+                24
+              ],
+              "workers": [
+                12,
+                12
+              ],
+              "cache_growth_bytes": [
+                4294967296,
+                7563150408
+              ]
+            },
+            "stage_ns_first": {
+              "native_process_wall": 18283807800,
+              "execution_readback": 5227406421,
+              "digest": 13718922950,
+              "full_check": 288355860698,
+              "native_preflight": 2085174090,
+              "native_initialization": 164413494,
+              "native_compile": 126697598,
+              "native_module_load": 2338768,
+              "native_pack": 12319162338,
+              "native_layout": 1193080897,
+              "native_gather": 400780853,
+              "native_scatter": 213531739,
+              "native_writeback": 219487027,
+              "native_host_to_device": 143448130,
+              "native_device_to_host": 455838472,
+              "native_kernel_sync": 10530159296,
+              "native_cuda_event": 10419545984,
+              "native_allocation": 498737,
+              "native_calculation": 26077603108,
+              "native_queue_wait": 530224425,
+              "native_backpressure": 931308535,
+              "native_encode": 9285199508,
+              "native_stage_write": 12791501761,
+              "native_stage_sync": 770447531,
+              "native_api": 18227416826
+            },
+            "stage_median_ns_rounds_2_to_6": {
+              "native_process_wall": 20060095524,
+              "execution_readback": 5363563680,
+              "digest": 13593662957,
+              "native_preflight": 2201440145,
+              "native_initialization": 158754709,
+              "native_compile": 127499031,
+              "native_module_load": 2345804,
+              "native_pack": 12399629629,
+              "native_layout": 1200295900,
+              "native_gather": 401234908,
+              "native_scatter": 231577020,
+              "native_writeback": 214002671,
+              "native_host_to_device": 146196671,
+              "native_device_to_host": 450068870,
+              "native_kernel_sync": 10532268281,
+              "native_cuda_event": 10419142592,
+              "native_allocation": 535865,
+              "native_calculation": 26172412025,
+              "native_queue_wait": 540989460,
+              "native_backpressure": 2219775955,
+              "native_encode": 9345659015,
+              "native_stage_write": 14223755906,
+              "native_stage_sync": 817638854,
+              "native_api": 19998015596
+            },
+            "launch_artifact_preflight_ns_first": 81395881,
+            "launch_artifact_preflight_median_ns_rounds_2_to_6": 83609456,
+            "peak_bytes": {
+              "execution_rss": 344604672,
+              "execution_accounted_rss": 344604672,
+              "execution_os_peak_rss": 344604672,
+              "session_tree_rss": 575602688,
+              "session_tree_accounted_rss": 575602688,
+              "device_reserved": 97935320,
+              "sampled_device_total_used": 1513684992
+            },
+            "device_verified_all_rounds": true,
+            "five_optimizations_verified_all_rounds": true,
+            "device_work_across_all_rounds": {
+              "device_rows": {
+                "minimum": 10000000,
+                "maximum": 10000000
+              },
+              "kernel_count": {
+                "minimum": 2442,
+                "maximum": 2442
+              },
+              "synchronized_round_trips": {
+                "minimum": 2442,
+                "maximum": 2442
+              },
+              "writeback_rows": {
+                "minimum": 10000000,
+                "maximum": 10000000
+              }
+            },
+            "runtime_adjustments": {
+              "events_by_cause": {
+                "implementation": 6
+              },
+              "events_by_reason": {
+                "process_growth": 6
+              },
+              "cache_ceiling_bytes_before": [
+                7555544040,
+                7563150408
+              ],
+              "cache_ceiling_bytes_after": [
+                4294967296,
+                4294967296
+              ]
+            }
+          }
+        },
+        "combined_work_all_rounds": {
+          "written_rows": 10000000,
+          "writeback_rows": 10000000,
+          "cache_hits": 119099700,
+          "reordered_rows": 9998766,
+          "omitted_segment_periods": 1505427000,
+          "skipped_formula_instructions": 3010854000,
+          "worker_threads_peak": 12,
+          "peak_in_flight": 24
+        },
+        "screen": {
+          "fastest_cpu": "cpu-parallel-full",
+          "same_host_cpu": "cpu-parallel-full",
+          "legacy12": "legacy12",
+          "fastest_cpu_is_same_control_as_legacy12": false,
+          "non_equivalent_controls": 2,
+          "comparisons": {
+            "legacy12": {
+              "median_ratio": 0.5440529116828672,
+              "first_ratio": 0.8515044884681433,
+              "rss_ratio": 4.240524193548387,
+              "engineering_margin": true,
+              "default_guard": false
+            },
+            "cpu-parallel-full": {
+              "median_ratio": 0.9424584538056212,
+              "first_ratio": 0.9843454650260247,
+              "rss_ratio": 5.6256770310932795,
+              "engineering_margin": false,
+              "default_guard": false
+            }
+          },
+          "engineering_gate": "fail",
+          "default_peak_guard": "fail",
+          "hardware_recommendation": null
+        },
+        "post_screen_memory_headroom": {
+          "user_permission": "Further research may trade host memory for speed when actual use is well below the effective allowance.",
+          "decision_timing": "after review of engineering screening; separate from the frozen default peak guard",
+          "status": "adequate in the measured scope",
+          "combined_starts_observed": 6,
+          "combined_start_headroom_bytes": [
+            8365010944,
+            8367517696
+          ],
+          "combined_start_headroom_scope": "WSL2 governing cgroup",
+          "execution_acceptance_bytes": 4294967296,
+          "execution_accounting": "sampled_process_tree_rss",
+          "rss_peaks_bytes": {
+            "legacy12": {
+              "execution_rss": 81264640,
+              "session_tree_rss": 312426496
+            },
+            "cpu-parallel-full": {
+              "execution_rss": 61255680,
+              "session_tree_rss": 292581376
+            },
+            "cuda-combined": {
+              "execution_rss": 344604672,
+              "session_tree_rss": 575602688
+            }
+          },
+          "acceptance_headroom_execution_bytes": 3950362624,
+          "combined_guest_available_at_start_bytes": [
+            14411157504,
+            14420553728
+          ],
+          "cgroup_hard_limit_bytes": 8589934592
+        }
+      },
+      "stopped_filesystem_preflight": {
+        "status": "stopped before first output",
+        "exit_code": 137,
+        "detail": "A real 9p bind mounted at the output parent was initially reported as overlay. That probe preceded the mount-root recognition fix.",
+        "formal_rounds_reused": 0
+      },
+      "public_reservoir_functional": {
+        "rows_per_arm": 25,
+        "identifiers_per_arm": 50,
+        "amounts_per_arm": 875,
+        "maximum_absolute_difference": 0,
+        "arms": [
+          {
+            "arm": "cpu-full",
+            "full_position_check": "pass",
+            "device_rows": 0,
+            "omitted_segment_periods": null
+          },
+          {
+            "arm": "cpu-segmented",
+            "full_position_check": "pass",
+            "device_rows": 0,
+            "omitted_segment_periods": 281
+          },
+          {
+            "arm": "cuda-full",
+            "full_position_check": "pass",
+            "device_rows": 25,
+            "omitted_segment_periods": null
+          }
+        ]
+      },
+      "resident_development_observation": {
+        "rows_per_batch_per_arm": 60000,
+        "identifiers_per_batch_per_arm": 120000,
+        "amounts_per_batch_per_arm": 1500000,
+        "native_arms": 8,
+        "batches_per_session": 3,
+        "reconciled_batches": 24,
+        "legacy12": "resident session unavailable",
+        "validation": "First batch per arm checked independently; both repeats checked against its full-output digest.",
+        "arms": [
+          {
+            "arm": "cpu-single-full",
+            "session_wall_ns": 4196768756,
+            "native_api_ns_by_batch": [
+              690348121,
+              662573886,
+              714153269
+            ],
+            "device_verified": false,
+            "five_optimizations_verified": false
+          },
+          {
+            "arm": "cpu-parallel-full",
+            "session_wall_ns": 2725019113,
+            "native_api_ns_by_batch": [
+              219421857,
+              195157902,
+              191410693
+            ],
+            "device_verified": false,
+            "five_optimizations_verified": false
+          },
+          {
+            "arm": "cpu-parallel-reuse",
+            "session_wall_ns": 5419707805,
+            "native_api_ns_by_batch": [
+              1111632221,
+              1065201697,
+              1005870457
+            ],
+            "device_verified": false,
+            "five_optimizations_verified": false
+          },
+          {
+            "arm": "cpu-parallel-segment-full",
+            "session_wall_ns": 2766248076,
+            "native_api_ns_by_batch": [
+              242907743,
+              184506842,
+              203713542
+            ],
+            "device_verified": false,
+            "five_optimizations_verified": false
+          },
+          {
+            "arm": "cpu-parallel-segmented",
+            "session_wall_ns": 2736292300,
+            "native_api_ns_by_batch": [
+              197157949,
+              201804789,
+              197355091
+            ],
+            "device_verified": false,
+            "five_optimizations_verified": false
+          },
+          {
+            "arm": "cpu-parallel-reuse-segmented",
+            "session_wall_ns": 5416571533,
+            "native_api_ns_by_batch": [
+              1121242103,
+              1097577685,
+              1052559932
+            ],
+            "device_verified": false,
+            "five_optimizations_verified": false
+          },
+          {
+            "arm": "cuda-full",
+            "session_wall_ns": 3326888759,
+            "native_api_ns_by_batch": [
+              593008184,
+              273294468,
+              275616424
+            ],
+            "device_verified": true,
+            "five_optimizations_verified": false
+          },
+          {
+            "arm": "cuda-combined",
+            "session_wall_ns": 3055651935,
+            "native_api_ns_by_batch": [
+              502471143,
+              205020693,
+              188544037
+            ],
+            "device_verified": true,
+            "five_optimizations_verified": true
+          }
+        ]
+      },
+      "confirmation_detail": {
+        "status": "unverified",
+        "reason": "No independent B holdout was available for the same studied scope.",
+        "physical_confirmation_pairs": 0,
+        "automatic_placement": "not authorized",
+        "scoring": "Reserved for the separate #163 cohort."
+      }
+    },
+    "native_linux_gnu": {
+      "status": "unverified",
+      "reason": "Independent native Linux GPU host unavailable."
+    }
+  },
+  "handoff": {
+    "development": "python -B -m tools.research.issue179.measure RECIPE OUT --thin-verified-repeats",
+    "screen": "python -B -m tools.research.issue179.study screen OUT SCREEN --requests FROZEN_REQUESTS",
+    "synthetic": "python -B -m tools.research.issue179.fixture synthetic OUT",
+    "freeze": "python -B -m tools.research.issue179.pairs freeze SPEC REGISTRATION",
+    "confirm": "python -B -m tools.research.issue179.study confirm RECIPE REGISTRATION SCREEN OUT",
+    "replay": "python -B -m tools.research.issue179.pairs replay REGISTRATION PAIR_LOG",
+    "qualify": "python -B -m tools.research.issue179.study qualify SCREEN CANDIDATE OUT --comparison NAME REGISTRATION PAIR_LOG",
+    "scoring_identity": "reserved for #163",
+    "auto_eligible_platforms": []
+  }
+}
