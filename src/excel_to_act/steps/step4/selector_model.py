@@ -1,5 +1,6 @@
 """Standalone numeric models with one bounded integer input and static lookup tables."""
 
+import hashlib
 import json
 import math
 from operator import add, mul, sub, truediv
@@ -81,14 +82,31 @@ def selector_fixed_condition(node, fixed_cell_value):
     return bool(value) if value is not None else None
 
 
-def write_selector_model(source, output, selector, targets, lower, upper, *, evidence=None, bounded=False,
-                         memory_bytes=None, budget_trace=None):
+def write_selector_model(
+    source,
+    output,
+    selector,
+    targets,
+    lower,
+    upper,
+    *,
+    evidence=None,
+    bounded=False,
+    memory_bytes=None,
+    budget_trace=None,
+    research_variant=None,
+):
     """Generate a .py or .rs model. The CLI reads one selector per line and writes ordered JSON arrays."""
     output = Path(output)
     if output.suffix not in (".py", ".rs") or not targets or len(set(targets)) != len(targets):
         raise ValueError("expected .py or .rs and distinct outputs")
     if type(bounded) is not bool:
         raise ValueError("bounded must be a boolean")
+    if research_variant is not None and (
+        research_variant != "numpy" or output.suffix != ".py" or bounded
+    ):
+        raise ValueError("NumPy research generation requires an untruncated Python selector")
+    source_sha256 = _selector_source_hash(source) if research_variant is not None else None
     plan, constraints, reuse = _selector_binding(source, selector, targets, lower, upper, evidence,
                                                   memory_bytes=memory_bytes, budget_trace=budget_trace)
     from excel_to_act.steps.step4.selector_evidence import _admit_serialization, _proof_limit
@@ -101,8 +119,71 @@ def write_selector_model(source, output, selector, targets, lower, upper, *, evi
                     "binding": None, "retained_formula_slots": len(plan[1]), "path_last_required_upper_bound": None,
                     "retention_reasons": ["no_verified_selector_coordinates"]})
     with _proof_limit(memory_bytes):
-        output.write_text(_source(plan, selector, targets, lower, upper, output.suffix == ".rs", constraints,
-                                  reuse=reuse, periods=periods), encoding="utf-8")
+        generated = _source(
+            plan,
+            selector,
+            targets,
+            lower,
+            upper,
+            output.suffix == ".rs",
+            constraints,
+            reuse=reuse,
+            periods=periods,
+        )
+        if research_variant is not None:
+            if _selector_source_hash(source) != source_sha256:
+                raise ValueError("selector source changed during NumPy research generation")
+            generated += _numpy_selector_source(
+                plan, lower, upper, source_sha256, constraints, reuse
+            )
+        output.write_text(generated, encoding="utf-8")
+
+
+def _selector_source_hash(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _numpy_selector_source(plan, lower, upper, source_sha256, constraints, reuse):
+    from excel_to_act.steps.step4.execution_plan import streaming_constraint_digest
+    from excel_to_act.steps.step4.numpy_research import NUMPY_REQUIREMENT, NUMPY_VARIANT_VERSION
+
+    tables, steps, outputs = plan
+    base = Path(__file__).parent
+    budget = "" if reuse is not None else (base / "resource_budget.py").read_text(encoding="utf-8")
+    record = {
+        "version": NUMPY_VARIANT_VERSION,
+        "status": "research",
+        "dependency": NUMPY_REQUIREMENT,
+        "source_sha256": source_sha256,
+        "bounds": (lower, upper),
+        "bound_slots_sha256": streaming_constraint_digest(plan),
+        "constraints_sha256": reuse["coordinate_constraints_sha256"]
+        if constraints is not None
+        else None,
+    }
+    table_refs = "{" + ", ".join(f"{name!r}: {name}" for name in tables) + "}"
+    nodes = sum(1 for _, expr in steps for _ in _walk(expr)) + sum(
+        1 for expr in outputs for _ in _walk(expr)
+    )
+    constants = [
+        f"NUMPY_RESEARCH = {record!r}",
+        f"_NUMPY_SELECTOR_BOUNDS = {(lower, upper)!r}",
+        f"_NUMPY_STEPS = {[expr for _, expr in steps]!r}",
+        f"_NUMPY_OUTPUTS = {outputs!r}",
+        f"_NUMPY_TABLES = {table_refs}",
+        f"_NUMPY_VERIFIED = {reuse is not None!r}",
+        f"_NUMPY_LANE_BYTES = {64 * (nodes + 1)}",
+        f"_NUMPY_TABLE_BYTES = {64 * sum(len(rows) * len(rows[0]) for rows in tables.values())}",
+    ]
+    return "\n".join(
+        (
+            budget,
+            (base / "numpy_research.py").read_text(encoding="utf-8"),
+            *constants,
+            (base / "numpy_selector.py").read_text(encoding="utf-8"),
+        )
+    )
 
 
 def _selector_binding(source, selector, targets, lower, upper, evidence, *, facts=None,
