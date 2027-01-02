@@ -45,6 +45,8 @@ def stage_arms(initial, rule, candidate, *, adopt_rule, adopt_candidate):
         or (adopt_candidate and candidate is None)
     ):
         raise ValueError("invalid frozen arm product")
+    if candidate is not None and candidate in (initial, rule):
+        raise ValueError("duplicate C proposal matches the original or rule product")
     rule_fallback = rule if adopt_rule else initial
     return {
         "A": {"first": initial, "proposal": None, "final": initial},
@@ -195,6 +197,10 @@ def _valid_cost(value):
     return type(value) in (int, float) and isfinite(value) and value >= 0
 
 
+def _is_regression(status, original_status):
+    return status == "regression" or (status == "silent_error" and original_status == "pass")
+
+
 def _score_rows(rows, arms, results, budget_seconds):
     if arms.keys() != results.keys():
         raise ValueError("one verifier result is required for every frozen sample")
@@ -259,9 +265,7 @@ def _score_rows(rows, arms, results, budget_seconds):
                 measurements[artifact] = (status, severe)
                 if severe or status == "major_error":
                     disqualified[artifact] = "major_error"
-                elif status == "regression" or (
-                    status == "silent_error" and final_decisions.get("A") == "pass"
-                ):
+                elif _is_regression(status, final_decisions.get("A")):
                     disqualified.setdefault(artifact, "regression")
                 if cost is not None:
                     measured_phases.append(cost)
@@ -348,8 +352,7 @@ def score(registration, frozen, results, output, *, leakage=False):
         },
         "proposal_rejections": {
             "regression": sum(
-                row["final_decisions"]["A"] == "pass"
-                and row["phases"]["C"]["proposal"] not in {None, "pass"}
+                _is_regression(row["phases"]["C"]["proposal"], row["final_decisions"]["A"])
                 for row in rows
             ),
             "major_error": sum(

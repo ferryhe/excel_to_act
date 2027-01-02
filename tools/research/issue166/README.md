@@ -66,8 +66,10 @@ criteria before any repair. Keep near duplicates on one side of the split. Recor
 common rule, diagnosis, proposal method and budget for B and C. Freeze products and
 fallback using `experiment.stage_arms` and `experiment.seal`. Run sealed products in
 the registered random arm order, in separate temporary directories. A keeps the
-original, B falls back to A, and C falls back to B. Decide fallback on the development
-set before looking at held-out outcomes.
+original, B falls back to A, and C falls back to B. A C proposal must have a different
+artifact from both the original and the rule. When C has no distinct proposal, use the
+registered fallback. Decide fallback on the development set before looking at held-out
+outcomes.
 
 A verifier request can replay an already frozen overlay. The independently hash-pinned
 authorization includes a replay object with the exact arm, overlay_sha256 and
@@ -100,7 +102,9 @@ invariant, material amount, typed error, branch and lookup observation passes. M
 arm costs in seconds, including failed attempts and fallback. A recorded whole-arm
 total above its registered cap gives a timeout in paired scoring. The report retains
 the raw phase outcomes and measured elapsed cost. Keep lack of reference, conflict,
-refusal, timeout, abandonment and missing runtime results distinct.
+refusal, timeout, abandonment and missing runtime results distinct. Proposal regressions
+count explicit regressions and observed silent errors on originally passing workbooks.
+The report counts major errors separately.
 
 ```sh
 python -m tools.research.issue166.experiment --registration REG.json --seal SEAL.json --results PRIVATE.json --out REGISTERED-SCORE

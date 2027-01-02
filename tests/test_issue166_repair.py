@@ -838,8 +838,7 @@ def test_measured_rerun_keeps_disqualifying_evidence_for_selected_product(
     selected,
     decision,
 ):
-    initial, rule = "a" * 64, "b" * 64
-    candidate = rule if selected else "c" * 64
+    initial, rule, candidate = "a" * 64, "b" * 64, "c" * 64
     registration = _single_workbook_registration(tmp_path)
     arms = stage_arms(initial, rule, candidate, adopt_rule=True, adopt_candidate=selected)
     frozen = seal(registration, {"one": arms})
@@ -966,3 +965,86 @@ def test_development_injection_is_pinned_before_workflow_lookup(tmp_path):
             run(request | {"authorization": ref(bad_permit)}, tmp_path / "rejected.json", tmp_path)
     assert not (tmp_path / "substitution.json").exists()
     assert not (tmp_path / "rejected.json").exists()
+
+
+@pytest.mark.parametrize("duplicate", ["initial", "rule"])
+@pytest.mark.parametrize("adopt", [False, True], ids=["not-adopted", "adopted"])
+def test_distinct_c_candidate_is_required_at_staging_and_sealing(tmp_path, duplicate, adopt):
+    initial, rule, candidate = "a" * 64, "b" * 64, "c" * 64
+    repeat = initial if duplicate == "initial" else rule
+    registration = _single_workbook_registration(tmp_path)
+    staged = stage_arms(initial, rule, candidate, adopt_rule=True, adopt_candidate=adopt)
+    manipulated = deepcopy(staged)
+    manipulated["C"]["proposal"] = repeat
+    manipulated["C"]["final"] = repeat if adopt else rule
+    with pytest.raises(ValueError, match="duplicate C proposal"):
+        stage_arms(initial, rule, repeat, adopt_rule=True, adopt_candidate=adopt)
+    with pytest.raises(ValueError, match="duplicate C proposal"):
+        seal(registration, {"one": manipulated})
+
+
+@pytest.mark.parametrize(
+    ("original_status", "proposal_status", "major", "expected_regressions"),
+    [
+        ("pass", "outside_domain_refusal", False, 0),
+        ("pass", "timeout", False, 0),
+        ("pass", "refusal", False, 0),
+        ("pass", "missing", False, 0),
+        ("pass", "abandoned", False, 0),
+        ("pass", "exception", False, 0),
+        ("pass", "major_error", False, 0),
+        ("pass", "pass", True, 0),
+        ("pass", "regression", True, 1),
+        ("pass", "silent_error", False, 1),
+        ("silent_error", "regression", False, 1),
+        ("silent_error", "silent_error", False, 0),
+    ],
+)
+def test_proposal_regression_counter_preserves_other_failure_categories(
+    tmp_path,
+    original_status,
+    proposal_status,
+    major,
+    expected_regressions,
+):
+    initial, rule, candidate = "a" * 64, "b" * 64, "c" * 64
+    registration = _single_workbook_registration(tmp_path)
+    arms = stage_arms(initial, rule, candidate, adopt_rule=True, adopt_candidate=False)
+    frozen = seal(registration, {"one": arms})
+
+    def result(artifact, status, cost, severe=False):
+        return {"artifact": artifact, "status": status, "cost": cost, "major": severe}
+
+    distinct_status = "major_error" if proposal_status == "pass" and major else proposal_status
+    row = {
+        "reference": "complete",
+        "outcomes": {
+            "A": {
+                "first": result(initial, original_status, 1),
+                "final": result(initial, original_status, 0),
+            },
+            "B": {
+                "first": result(initial, original_status, 1),
+                "proposal": result(rule, "pass", 1),
+                "final": result(rule, "pass", 0),
+            },
+            "C": {
+                "first": result(rule, "pass", 1),
+                "proposal": result(candidate, proposal_status, 2, major),
+                "final": result(rule, "pass", 0),
+            },
+        },
+    }
+    report = score(registration, frozen, {"one": row}, tmp_path / "once")
+    assert report["proposal_rejections"] == {
+        "regression": expected_regressions,
+        "major_error": int(major or proposal_status == "major_error"),
+    }
+    assert report["outcomes"]["C"]["proposal"] == {distinct_status: 1}
+    assert report["total_arm_costs"] == {"A": 1, "B": 2, "C": 3}
+    attempt = report["attempt_comparisons"]["proposal"]["C_vs_B"]
+    if proposal_status == "outside_domain_refusal":
+        assert attempt["paired"] == 0 and attempt["unpaired"] == 1
+    else:
+        assert attempt["cells"]["pass_fail"] == 1
+    assert report["comparisons"]["C_vs_B"]["cells"]["pass_pass"] == 1
