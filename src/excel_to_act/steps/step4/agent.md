@@ -24,6 +24,74 @@ The preflight rechecks the source, current Stage 3/capture/trace bindings, exact
 
 Review `generation_report.json/.md` and every file named in `model_manifest.json`, including `model.py`, `pricing.py`, `formula_families.py`, `modular_runtime.py`, the separate input ledgers, and the source map where required. Confirm that formulas are emitted as executable Python, the bundle imports only the Python standard library and its bundled runtime, and raw input values were reread from the unchanged workbook. Formula cells must not appear among raw inputs; saved formula-cache values must never be emitted as constants. Unsupported active formulas, cycles, external references, and unbound inputs must remain blockers.
 
+## Recommend an execution method
+
+Start with workflow status. Use the current Step 4 order recommendation and
+formula capability summary when needed. In project MCP, call
+`recommend_execution` with `{"request": {...}}`. In Python, call
+`excel_to_act.steps.calculation_execution.recommend_execution(root, request)`.
+The CLI takes the same request object as JSON.
+
+```text
+workflow recommend-execution --workflow DIR --request '{"request_set":"approved","purpose":"explain","detail":"full","engine":"auto"}'
+```
+
+The query uses schema `step5.recommend_execution.v1`. `request_set` is
+`approved` for the complete current matrix or its exact returned SHA-256.
+Optional `manifest` pins the version from workflow status. Set `purpose`
+to `explain` or `trial`. `detail` accepts `full` or `summary`. The approved
+Python trial always retains cell evidence in original order. `engine` may
+be `auto`, `python`, `gpu` or `formualizer`. Set `workers` to 1–4 for a
+formal Python trial. Omit `memory_bytes` or use JSON null for automatic
+headroom. Set a nonnegative integer byte count for an explicit limit.
+`changes` accepts registered input names or qualified scalar coordinates
+for an approved combination. It focuses the explanation on that change
+against the baseline. Trial execution still uses every approved request.
+Return to Step 3 to add an unapproved combination. Input values, arbitrary
+code and external request files are outside this request contract.
+
+Explain the user's request, options, evidence and limitations. Report
+structural reuse as a candidate, and distinguish existing approvals and
+available headroom from observed execution. A new limit, a withdrawn limit
+or a changed detail requirement needs another query. The query starts no
+model, compilation, device experiment or approval. A project MCP
+authorization covers queries only. Studio's exported HTML reports evidence
+available at export and requires the live project to check current
+conditions. The isolated CUDA work uses a separate grant and the existing
+[explicit research entry point](../../../../tools/research/issue165/selection.md).
+An explicitly chosen Formualizer comparison follows its existing command
+and supports one worker.
+
+Only after an explicit run request and under the existing project approval
+and confirmation rules, pass the whole returned `action` to the authorized
+Python trial. It contains the recommendation ID, plan digest and original
+request. For example, for an action computed with two workers:
+
+```text
+workflow batch --workflow DIR --engine python --workers 2 --recommendation 'ACTION_JSON'
+```
+
+Studio uses the existing calculation-batch confirmation. A Step 5
+conversation preview supplies the worker count and the action as a JSON
+string. The controlled execution rechecks the current plan, approval, model
+files, complete matrix, resource limits and strategy before running.
+A stale recommendation, lost approval or unsatisfied limit blocks work.
+Retry with freshly queried evidence. The ordinary manual command and its
+existing comparison options are also available without a recommendation.
+
+The resource decision reports the original byte limit, the environment,
+the effective common budget and its limiting scopes. The measured caller
+footprint and serialized input and layout sizes provide a conservative
+startup reservation per process. Windows uses a private-commit ceiling
+for the isolated trial process tree. Linux splits an address-space ceiling
+across the known trial processes and resource tracker. The two measures
+differ and neither is a reported tree peak. Model startup and execution
+can still fail under these ceilings. The receipt identifies the strategy
+used, comparison counts, pre-execution budget and guard applied. Current
+Excel equivalence remains the separate Step 6 validation. See the
+[public examples](../../../../tools/research/issue162/README.md) for a
+request, a refusal and an actual trial receipt excerpt.
+
 ## Modular-model acceptance
 
 For step3.ontology.v2 use the reviewed operator programs for preflight and generation, including each exact-case projection. Confirm that every selected member resolves to one program. Review lookup modes, prior-period seeds, fractional discount timing, aggregation endpoints and names on unselected branches. A legacy report may use the original text compiler. Never replace a missing v2 program with an Excel string.

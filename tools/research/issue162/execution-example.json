@@ -1,0 +1,22 @@
+{
+  "evidence_kind": "live_windows_public_synthetic_exact_case_trial",
+  "schema_version": "step5.batch_trial_execution.v1",
+  "strategy": "python.cpu.full",
+  "requested_workers": 2,
+  "actual_workers": 2,
+  "cases": 2,
+  "matched_complete_cases": 2,
+  "mismatches": 0,
+  "evidence": "full_cells_in_original_order_against_serial",
+  "fallback": null,
+  "requested_memory_bytes": 1073741824,
+  "effective_memory_bytes": 1073741824,
+  "effective_limit_source": [
+    "user"
+  ],
+  "enforced_trial_ceiling_bytes": 1021747200,
+  "guard_scope": "trial_tree_private_commit",
+  "trial_tree_peak_bytes": null,
+  "independent_excel_cases": 2,
+  "independent_excel_mismatches": 0
+}

@@ -83,6 +83,7 @@ interface CalculationReport extends StudioReport {
   batch?: {
     cases: number; workers: number; workersUsed: number; formulaReuses: number; requestReuses: number;
     seconds: number; matched: number; outputs: number; mismatchCount: number; formulaReusesByAxes?: Record<string, number>;
+    execution?: TrialExecution;
   };
 }
 type CalculationAxis = "fixed" | "P" | "S" | "T" | "PT" | "ST" | "PS" | "PST" | "review";
@@ -116,6 +117,7 @@ interface Snapshot {
   stages: StudioReport[]; calculation?: CalculationReport; inputBoundary?: StudioReport; ontology?: Ontology; designDraft?: Design; suggestionPacket?: SuggestionPacket;
   source: {workbook_sha256?: string}; mode: string; nextPermittedStage?: number; activeDelivery: boolean | null;
   reportsOnly?: boolean;
+  executionAdvice?: ExecutionAdvice;
   projectContext?: StudioProjectContext;
   workspace?: StudioCatalog;
   ontologyProvenance?: {kind: string; path: string; sha256?:string; classificationRevision?: number; classificationSha256?: string}; live?: LiveStudio;
@@ -1155,6 +1157,7 @@ document.addEventListener("click", e=>{
     case "run-action": workflowAction(live.actions.find(action => action.id === value)); break;
     case "verify": void startJob({label: "核验流程", route: "/api/run", body: {action: "verify", fields: {}}}); break;
     case "formula-capabilities": void showFormulaCapabilities(); break;
+    case "execution-advice": showExecutionAdvice(); break;
     case "codex": toggleCodex(); break;
     case "codex-show": toggleCodex(true); break;
     case "codex-review":
@@ -1220,8 +1223,8 @@ document.addEventListener("click", e=>{
   }
 });
 interface JobResult { project?: string; ontologyReady?: boolean; markdown?: string; answer?: string; revision?:number; retryPrompt?:string; rustStatus?:string; gpuStatus?:string; artifact?:{json_sha256:string; md_sha256:string};
-  schema_version?: string; status?: string; reason?: string; engine?: string; engine_version?: string;
-  source_sha256?: string; targets?: Record<string, unknown>;
+  schema_version?: string; status?: string; reason_code?: string; reason?: string; reason_zh?: string; engine?: string; engine_version?: string;
+  source_sha256?: string; targets?: Record<string, unknown>; execution?: TrialExecution;
 }
 interface JobState {
   status: "running" | "pausing" | "done" | "error" | "paused"; logs: string[]; elapsed?: number;
@@ -1632,6 +1635,7 @@ function updateJob(state: JobState) {
     return reloadLive();
   }
   if (state.status === "error") {
+    if (state.result?.reason_zh) state.error=t(state.result.reason_zh, state.result.reason);
     if (reconciliation) {
       live.failedReconciliationJob=reconciliation;
       sessionStorage.setItem(viewKey+".reconciliationFailure",reconciliation);
@@ -1650,7 +1654,8 @@ function updateJob(state: JobState) {
     }
     const failure=label + " · 任务失败";
     jobUI(failure, (reconciliation ? button(t("查看失败对账明细","View failed reconciliation"), "reconciliation-failure") : "") +
-      (jobRequest ? button("重试", "job-retry") : "") + button("刷新工作台", "reload"), state.logs, state.elapsed,state);
+      (jobRequest && state.result?.schema_version!=="step5.recommend_execution.v1" ? button("重试", "job-retry") : "") +
+      button("刷新工作台", "reload"), state.logs, state.elapsed,state);
     $("live-job").scrollIntoView({block:"start"});
     return;
   }
@@ -1734,12 +1739,12 @@ function inputMarkup(field: Field) {
   if (field.type === "textarea") return `<textarea ${attributes} rows="4">${esc(field.value)}</textarea>`;
   return `<input type="${field.type === "number" ? "number" : "text"}" ${field.type === "number" ? 'step="any"' : ""} ${attributes} value="${esc(field.value)}">`;
 }
-function workflowAction(action: WorkflowAction, baseline=false):void {
+function workflowAction(action: WorkflowAction, baseline=false, recommendation?: ExecutionAdvice["action"]):void {
   if (["step3-preview","calculation-plan"].includes(action.id) && !action.confirm && !action.fields.length)
     return void startJob({label:action.label,route:"/api/run",body:{action:action.id,fields:{}}});
   modal(action.label, ui`<form id="action-form"><p>${esc(t(action.description))}</p>
     ${["step3-semantics","step3-preview","step3-submit"].includes(action.id)?outputWarning():""}
-    ${action.fields.map(field => {
+    ${recommendation ? `<p>${esc(t("CPU 工作进程数","CPU worker count"))} · ${esc(recommendation.request.workers)}</p>` : action.fields.map(field => {
       const values = !baseline && action.id === "step3-input" && field.name === "outputs" ? excelSelections() : [];
       return `<label>${esc(t(field.label))}${inputMarkup(values.length ? {...field, value: values.join("\n")} : field)}</label>`;
     }).join("")}
@@ -1751,7 +1756,9 @@ function workflowAction(action: WorkflowAction, baseline=false):void {
     const fields = Object.fromEntries(new FormData(event.target as HTMLFormElement));
     $<HTMLDialogElement>("dialog").close();
     if (baseline) return matrixJob("baseline",action.label,{outputs:fields.outputs,confirmed:true});
-    void startJob({label: action.label, route: "/api/run", body: {action: action.id, fields}});
+    if (recommendation) fields.workers=String(recommendation.request.workers);
+    void startJob({label: action.label, route: "/api/run",
+      body: {action: action.id, fields, ...(recommendation ? {recommendation} : {})}});
   };
 }
 function reportActions(index: number, boundary: boolean, reportState: StudioReport, priorBoundary:boolean) {

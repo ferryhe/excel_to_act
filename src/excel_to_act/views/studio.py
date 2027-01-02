@@ -343,6 +343,22 @@ def build_studio(
     if out.exists() or out.is_symlink():
         raise FileExistsError(f"Studio output already exists: {out}")
     data = _snapshot(workflow, ontology, reports_only=reports_only)
+    if data["origin"] == "native":
+        from excel_to_act.steps.calculation_execution import unavailable
+
+        model = data["stages"][3]
+        approvals = [model.get(role) or {} for role in ("agent", "human", "typesafe", "delegate")]
+        evidence_time = None
+        if model["status"] in ("approved", "simulated_approved") and model["jsonSha256"]:
+            evidence_time = max(
+                (
+                    item["recorded_at"]
+                    for item in approvals
+                    if item.get("decision") == "approve" and item.get("recorded_at")
+                ),
+                default=None,
+            )
+        data["executionAdvice"] = unavailable("offline", evidence_time=evidence_time)
     if suggestions is not None:
         packet = conversion.read_json(suggestions.expanduser())
         if (not isinstance(packet, dict) or packet.get("schema_version") != "studio.suggestions.v1"

@@ -414,6 +414,13 @@ def test_approval_lifecycle_in_browser(tmp_path, monkeypatch):
             approve()
             page.locator("#steps button").nth(4).click()
             assert not page.locator('[data-value="calculation-batch"]').count()  # Single saved case.
+            page.get_by_role("button", name="执行方式建议").click()
+            page.locator("#execution-advice-form button.primary").click()
+            page.locator("#execution-advice-result").get_by_text(
+                "当前证据不足以确认可执行方案。"
+            ).wait_for()
+            assert not page.get_by_role("button", name="查看试算并确认").count()
+            page.click('#execution-advice-form [data-action="close"]')
             reviewed = workflow.load_workflow(root)[1]
             diagnostic = root / "stage5" / "branch-gaps.json"
             diagnostic.parent.mkdir(exist_ok=True)
@@ -443,13 +450,33 @@ def test_approval_lifecycle_in_browser(tmp_path, monkeypatch):
                 data["stages"][3]["batchModel"] = True
                 return data
 
-            def simulated_trial(trial_root, workers, _log):
+            guarded_action = {"id": "recommendation", "plan": "fixture", "request": {"workers": 2}}
+            phase = {"effective": {"effective_bytes": 1073741824, "basis": ["user"]}}
+            guard = {
+                "scope": "trial_tree_private_commit",
+                "ceiling_bytes": 1000000000,
+                "coordinator_bytes_at_finish": 30000000,
+            }
+            receipt = {
+                "schema_version": "step5.batch_trial_execution.v1",
+                "actual_strategy": "python.cpu.full",
+                "actual_workers": 2,
+                "requested_memory_bytes": 1073741824,
+                "revalidated_resource": {"serial": phase, "batch": phase},
+                "actual_resource": {"serial": guard, "batch": guard, "tree_peak_bytes": None},
+            }
+
+            def simulated_trial(trial_root, workers, _log, *, recommendation=None):
                 # The workflow fixture only has one case. Exercise the browser with a synthetic trial result.
                 assert trial_root == root and workers == 2
                 batch_summary.update(cases=2, workers=2, workersUsed=2, seconds=.125, matched=2, outputs=2,
                                      mismatchCount=0, formulaReuses=1, requestReuses=0,
                                      formulaReusesByAxes={"fixed": 1})
-                return {"status": "pass", "calculationBatch": batch_summary}
+                result = {"status": "pass", "calculationBatch": dict(batch_summary)}
+                if recommendation is not None:
+                    assert recommendation == guarded_action
+                    batch_summary["execution"] = result["execution"] = receipt
+                return result
 
             monkeypatch.setattr(studio_live, "_snapshot", eligible_snapshot)
             monkeypatch.setattr(calculation_batch, "run_batch_trial", simulated_trial)
@@ -463,10 +490,47 @@ def test_approval_lifecycle_in_browser(tmp_path, monkeypatch):
             assert "选择 2 个" in batch.inner_text()
             assert "个情景与串行结果一致" in batch.inner_text()
             assert "公式结果复用 1 次" in batch.inner_text()
+            assert not batch.locator(".batch-execution").count()
+            assert workflow.load_workflow(root)[1] == reviewed
+
+            from excel_to_act.steps import calculation_execution
+
+            def guarded_advice(query_root, request):
+                assert (
+                    query_root == root and request["purpose"] == "trial" and request["workers"] == 2
+                )
+                assert request["memory_bytes"] == 1073741824
+                return {
+                    "status": "suggested",
+                    "reason": "Bound fixture",
+                    "reason_zh": "已绑定样例",
+                    "evidence_time": None,
+                    "action": guarded_action,
+                }
+
+            monkeypatch.setattr(calculation_execution, "recommend_execution", guarded_advice)
+            batch.get_by_role("button", name="执行方式建议").click()
+            page.check('#execution-advice-form [name="trial"]')
+            page.select_option('#execution-advice-form [name="workers"]', "2")
+            page.fill('#execution-advice-form [name="memory"]', "1024")
+            page.locator("#execution-advice-form button.primary").click()
+            page.get_by_role("button", name="查看试算并确认").click()
+            submit("#action-form .primary")
+            details = batch.locator(".batch-execution")
+            details.locator("summary").click()
+            assert "python.cpu.full" in details.inner_text()
+            assert "1,024 MiB" in details.inner_text() and "用户上限" in details.inner_text()
+            assert "试算进程树私有提交量" in details.inner_text()
+            assert "未测量" in details.inner_text()
             assert workflow.load_workflow(root)[1] == reviewed
             page.reload()
             page.click("#studio-language")
             assert "matched serial results" in batch.inner_text()
+            details.locator("summary").click()
+            assert (
+                "Actual workers 2" in details.inner_text()
+                and "Not measured" in details.inner_text()
+            )
             assert "requested 2" in batch.inner_text()
             page.click('#steps [data-value="0"]')
             page.fill("#codex-input", "Show the engineering batch trial")

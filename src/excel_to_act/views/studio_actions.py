@@ -598,9 +598,19 @@ def run_action(root: Path, data: dict, action: str, fields: dict, design: dict |
     if action == "calculation-plan":
         return calculation_plan.calculate(root)
     if action == "calculation-batch":
-        from excel_to_act.steps.calculation_batch import run_batch_trial
+        from excel_to_act.steps.calculation_batch import BatchTrialBlocked, run_batch_trial
 
-        return run_batch_trial(root, int(values["workers"]), log)
+        if "recommendation" not in fields:
+            return run_batch_trial(root, int(values["workers"]), log)
+        from excel_to_act.steps.calculation_execution import unavailable
+
+        recommendation = fields["recommendation"]
+        if not isinstance(recommendation, dict):
+            return unavailable("invalid_request")
+        try:
+            return run_batch_trial(root, int(values["workers"]), log, recommendation=recommendation)
+        except BatchTrialBlocked as exc:
+            return exc.result
     if action == "step4-generate":
         return _generate(root, log)
     if action == "step4-numeric-preview":

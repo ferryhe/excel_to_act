@@ -423,8 +423,15 @@ class Studio:
                 job.log("任务开始")
                 with workflow.report_verification_to(job.log):
                     result = execute(job.log)
-                if (result.get("status") in ("blocked", "fail", "failed", "not_ready", "error")
-                        and result.get("schema_version") != "step4.numeric_preview.v1"):
+                if (
+                    result.get("schema_version") == "step5.recommend_execution.v1"
+                    and result.get("status") == "blocked"
+                ):
+                    final = {"status": "error", "error": result["reason"], "result": result}
+                elif (
+                    result.get("status") in ("blocked", "fail", "failed", "not_ready", "error")
+                    and result.get("schema_version") != "step4.numeric_preview.v1"
+                ):
                     reason = result.get("reason") or result.get("message")
                     if reconciliation_model is not None:
                         from excel_to_act.views.studio_reconciliation import failure_evidence
@@ -441,10 +448,15 @@ class Studio:
                             except (OSError, ValueError):
                                 pass
                     raise ValueError(reason or str(result)[:2000])
-                final = {"status": "done", "result": result}
+                else:
+                    final = {"status": "done", "result": result}
             except Exception as exc:
                 if reconciliation_model is not None and failure is None:
-                    failure = {"stage": getattr(exc, "stage", "preflight"), "case_id": None, "completed_case_count": 0}
+                    failure = {
+                        "stage": getattr(exc, "stage", "preflight"),
+                        "case_id": None,
+                        "completed_case_count": 0,
+                    }
                 final = {"status": "error", "error": str(exc) or type(exc).__name__}
             if manifest and "progress" in job.state:
                 summary = {"manifest": manifest, "status": final["status"], "error": final.get("error"),
@@ -745,13 +757,21 @@ class Studio:
         def finalize(result):
             intent = result.pop("actionIntent", None)
             if intent and plans is not None:
+                from excel_to_act.steps.calculation_batch import BatchTrialBlocked
+
                 try:
                     result["actionPlan"] = self.action_plans.from_turn(
                         root, data, stage, intent, (body["actionSession"], body["request"], body, plans))
+                except BatchTrialBlocked as exc:
+                    result["actionError"] = {
+                        key: exc.result[key] for key in ("reason_code", "reason", "reason_zh")
+                    }
                 except PermissionError:
                     raise
                 except (OSError, ValueError) as exc:
                     result["actionError"] = str(exc)
+                if intent["id"] == "calculation-batch" and "actionError" in result:
+                    result["answer"] = "未生成试算确认卡。请重新查询执行方式建议，再生成预览。"
             elif available_actions and available_actions.get("reviewBlocked"):
                 result["actionError"] = available_actions["reviewBlocked"]
             return result
@@ -820,6 +840,10 @@ class Studio:
             from excel_to_act.views.studio_excel import read_excel
 
             return read_excel(root, body)
+        if operation == "execution-advice":
+            from excel_to_act.steps.calculation_execution import recommend_execution
+
+            return recommend_execution(root, body.get("request"))
         if operation == "submitted-cases":
             data = self.snapshot(project, include_batch_order=False)
             if body.get("fingerprint") != data["fingerprint"] or body.get("manifest") != data["live"]["manifest"]:
@@ -927,6 +951,8 @@ class Studio:
         if spec.get("disabledReason"):
             raise ValueError(spec["disabledReason"])
         fields = action_fields(spec, body["fields"])
+        if spec["id"] == "calculation-batch" and "recommendation" in body:
+            fields["recommendation"] = body["recommendation"]
         log(spec["label"])
         design = None
         if spec["id"] != "step4-numeric-preview":

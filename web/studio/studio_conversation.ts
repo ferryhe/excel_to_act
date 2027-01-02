@@ -99,7 +99,7 @@ interface ConversationTurn {
   links:{url:string; label:string}[];
   presentation?:"answer"|"analysis";
   analysis?:{result:string;reason?:string}[];
-  actionPlan?:StudioActionPlan; actionError?:string;
+  actionPlan?:StudioActionPlan; actionError?:string | {reason_code:string; reason:string; reason_zh:string};
 }
 interface ConversationState {turns:ConversationTurn[]; busy?:boolean; unchanged?:boolean; more?:boolean}
 interface ConversationStart extends ConversationScope {
@@ -112,6 +112,10 @@ interface SavedConversation extends Omit<ConversationStart,"mcpGrant"|"actionSes
 let conversationUI:ConversationUI|undefined;
 
 const conversationActive=(status:ConversationStatus)=>status==="pending" || status==="running";
+
+function conversationAnswer(turn:ConversationTurn) {
+  return turn.actionError && turn.answer===trialPreviewRefusal ? t(trialPreviewRefusal) : turn.answer;
+}
 
 function conversationReport():ConversationReport|undefined {
   const artifact=workspace?.activeArtifact;
@@ -255,7 +259,7 @@ class ConversationUI {
         if (this.workbook && row.status==="completed" && !row.proposal && !row.actionPlan && !this.input.value && original===this.view() &&
             !row.tools.some(tool=>tool.resultId) && !row.links.length &&
             !extractStudioLinks(row.answer).links.size && requestedVisual(row.message))
-          projectMessage({role:"assistant",content:row.answer});
+          projectMessage({role:"assistant",content:conversationAnswer(row)});
       }
     }
   }
@@ -509,7 +513,7 @@ class ConversationUI {
     else if (d.conversationRetry && turn) this.retry(turn,d.conversationRetry as ConversationTransport);
     else if (d.conversationAnalysis!==undefined && turn) this.showAnalysis(turn);
     else if (d.conversationShow!==undefined && turn && this.workbook) {
-      projectMessage({role:"assistant",content:turn.answer});
+      projectMessage({role:"assistant",content:conversationAnswer(turn)});
     } else if (d.conversationActionPlan!==undefined && turn?.actionPlan && this.workbook) {
       showActionPlan(turn.actionPlan);
       void actionPlanCommand("state");
@@ -565,7 +569,8 @@ class ConversationUI {
       const label=this.label(turn.scope);
       const lookup=this.workbook?(turn.transport==="app"? (value:string)=>currentConversationLink(value,turn.scope):
         studioDisplayUrl):sourceLink;
-      const parsed=extractStudioLinks(turn.answer,lookup);
+      const answer=conversationAnswer(turn);
+      const parsed=extractStudioLinks(answer,lookup);
       const verified=turn.links.map(link=>`<a href="${esc(link.url)}">${esc(inputEvidenceLink(link.url)?
         t("查看 Excel 逐项实算记录","View Excel calculation records"):link.label)}</a>`);
       if (this.workbook) for (const [url,title] of parsed.links) {
@@ -575,16 +580,18 @@ class ConversationUI {
           verified.push(button(title || t("在中间展示","Show in center"),"studio-link",url,"link project-message"));
       }
       const proposal=this.canApply(turn)?turn.proposal:undefined;
+      const actionError=typeof turn.actionError==="string" ? trStatus(turn.actionError)
+        : turn.actionError && t(turn.actionError.reason_zh,turn.actionError.reason);
       if (!this.workbook) for (const [url,title] of parsed.links)
         verified.push(`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(title || url)}</a>`);
       const tools=turn.tools.map(tool=>`<li data-conversation-tool="${esc(tool.callId)}"><code>${esc(tool.service)}/${esc(tool.tool)}</code> · ${conversationLabel(tool.status)}</li>`).join("");
       this.list.insertAdjacentHTML("beforeend",`<section class="conversation-turn" data-conversation-request="${esc(turn.request)}">
         <article class="message user"><strong>${t("你","You")}</strong><p>${esc(turn.message)}</p></article>
         <article class="message assistant"><strong>Codex</strong> <small data-conversation-state="${turn.status}">${esc(status)}${label?` · ${esc(label)}`:""}${turn.transport==="cli"?" · CLI":""}</small>
-        ${tools?`<ul class="conversation-tools">${tools}</ul>`:""}${turn.answer?evidenceMarkup(parsed.text):""}
+        ${tools?`<ul class="conversation-tools">${tools}</ul>`:""}${answer?evidenceMarkup(parsed.text):""}
         ${verified.length?`<p class="row">${verified.join(" ")}</p>`:""}
         ${turn.error?`<p role="alert">${esc(conversationError(turn.error,turn.transport))}</p>`:""}
-        ${turn.actionError?`<p role="alert">${esc(trStatus(turn.actionError))}</p>`:""}
+        ${actionError?`<p role="alert">${esc(actionError)}</p>`:""}
         ${turn.status==="running" && turn.notice==="reconnecting"?`<p>${t("Codex 正在重新连接。","Codex is reconnecting.")}</p>`:""}
         ${proposal?`<p>${esc(proposal.instruction)}</p>`:""}
         <div class="row">
@@ -617,7 +624,7 @@ interface StudioActionPlan {
   before:Record<string,unknown>; after:Record<string,unknown>;
   recovery:{stage:number; report:string; detail?:string};
   job?:{id:string; status:string; error?:string; logs?:string[];
-    result?:Pick<JobResult,"markdown"|"project"|"ontologyReady"> & {
+    result?:Pick<JobResult,"markdown"|"project"|"ontologyReady"|"execution"|"reason_code"|"reason"|"reason_zh"> & {
       recommendation?:string;
       review?:{decision:"approve"|"reject"|"uncertain";answer:string;checks?:ExcelChecks}}};
 }
@@ -726,6 +733,9 @@ function drawActionPlan() {
   const canConfirm=plan.status==="pending" && !uncertain && !actionReceipt?.uncertain && !actionPending && !jobBusy;
   const needsReason=["human-approve","human-reject"].includes(plan.action) && !plan.after.reason;
   const review=plan.job?.result?.review;
+  const jobResult=plan.job?.result;
+  const failure=plan.reason ? trStatus(plan.reason) : jobResult?.reason_code && jobResult.reason_zh
+    ? t(jobResult.reason_zh,jobResult.reason) : trStatus(plan.job?.error || message || "");
   const verdicts={approve:t("通过","Approved"),reject:t("退回","Rejected"),uncertain:t("证据不足","Insufficient evidence")};
   const rejected=plan.status==="done" && (plan.action==="human-reject" || review?.decision==="reject");
   pane.innerHTML=`<header class="row spread"><h3>${t("操作预览","Action preview")} · ${esc(title)}</h3>
@@ -745,10 +755,11 @@ function drawActionPlan() {
     ${review?`<p data-plan-verdict="${review.decision}"><strong>${t("独立复核结论","Independent review verdict")} · ${verdicts[review.decision]}</strong></p>
       ${excelFindings(review.checks)}<p class="matrix-note">${esc(review.answer)}</p>`:""}
     ${plan.job?.result?.recommendation?evidenceMarkup(plan.job.result.recommendation):""}
+    ${plan.status==="done" && plan.job?.result?.execution ? trialExecutionDetails(plan.job.result.execution) : ""}
     ${needsReason?`<p>${t("请在对话中给出复核依据，再生成预览。","Give your reason in the conversation and regenerate the preview.")}</p>`:""}
     ${plan.status==="pending" && plan.formal && !uncertain?`<label class="check"><input type="checkbox" data-plan-acknowledge
       ${previouslyChecked?"checked":""}> ${t("我已核对项目、版本和影响，并确认执行此操作","I have checked the project, versions and impact and approve this action")}</label>`:""}
-    ${plan.reason || plan.job?.error || message?`<p role="alert">${esc(trStatus(plan.reason || plan.job?.error || message))}</p>`:""}
+    ${failure?`<p role="alert">${esc(failure)}</p>`:""}
     ${["running","error"].includes(plan.status) && plan.job?.logs?.length?`<details><summary>${t("任务记录","Job log")}</summary><p>${esc(plan.job.logs.join("\n"))}</p></details>`:""}
     <div class="row">${plan.status==="pending" && !uncertain?`<button type="button" data-plan-control="cancel" ${actionPending?"disabled":""}>${t("取消","Cancel")}</button>
       <button type="button" class="primary" data-plan-control="confirm" ${(canConfirm && !needsReason && (!plan.formal || previouslyChecked))?"":"disabled"}>${t("确认执行","Confirm and run")}</button>`:""}

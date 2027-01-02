@@ -236,6 +236,20 @@ def test_scalar_matrix_runs_all_eight_steps_with_native_excel(scalar_model, monk
 def test_scalar_bundle_generation_and_reconciliation_without_excel(scalar_model, monkeypatch, selector,
                                                                    second_reviewer):
     """Exercise the same compiler and standalone model in CI, with fixed Excel responses."""
+    observed = _stub_matrix_excel(monkeypatch, selector)
+    if selector == "Model!B1":
+        # Exercise the CLI path where generation itself first registers the interface.
+        monkeypatch.setattr(
+            studio_actions, "export_tool_interface", lambda root: {"status": "pass"}
+        )
+    compared = _reconcile_scalar_matrix(scalar_model, monkeypatch, selector)
+    assert observed == [10, 15, 10, 15]
+    _exercise_isolated_delivery(
+        scalar_model, monkeypatch, selector, compared, second_reviewer=second_reviewer
+    )
+
+
+def _stub_matrix_excel(monkeypatch, selector):
     observed = []
 
     def excel_response(command, **kwargs):
@@ -263,15 +277,10 @@ def test_scalar_bundle_generation_and_reconciliation_without_excel(scalar_model,
     monkeypatch.setattr(calculation, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(calculation, "shutil", SimpleNamespace(copy2=shutil.copy2, which=lambda _: "fixture"))
     monkeypatch.setattr(calculation, "subprocess", SimpleNamespace(run=excel_response))
-    if selector == "Model!B1":
-        # Exercise the CLI path where generation itself first registers the interface.
-        monkeypatch.setattr(studio_actions, "export_tool_interface", lambda root: {"status": "pass"})
-    compared = _reconcile_scalar_matrix(scalar_model, monkeypatch, selector)
-    assert observed == [10, 15, 10, 15]
-    _exercise_isolated_delivery(scalar_model, monkeypatch, selector, compared, second_reviewer=second_reviewer)
+    return observed
 
 
-def _reconcile_scalar_matrix(root, monkeypatch, selector):
+def _reconcile_scalar_matrix(root, monkeypatch, selector, *, inspect_trial=None):
     data = {"origin": "native"}
     matrix = _matrix()
     matrix["cases"][1]["id"] = "sealed"
@@ -358,6 +367,8 @@ def _reconcile_scalar_matrix(root, monkeypatch, selector):
     rejected = subprocess.run(command, cwd=detached, capture_output=True, text=True)
     assert rejected.returncode and "approved" in rejected.stderr
     _approve(root, 4)
+    if inspect_trial:
+        inspect_trial(root)
     app = Studio(root.parent.parent, root.parent.name)
     snapshot = app.snapshot(root.parent.name)
     assert snapshot["calculation"]["batchEnabled"]
