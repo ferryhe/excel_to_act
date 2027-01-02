@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from ast import literal_eval
 from bisect import bisect_left, bisect_right
 from functools import lru_cache, partial
@@ -488,7 +489,7 @@ def _active_trace_name(trace: dict[str, Any], name: str) -> bool:
 
 _VALUE_SLOT = re.compile(
     r"values\[(?P<quote>['\"])(?P<variable>[^'\"]+)(?P=quote)\]"
-    r"|(?P<worksheet>runtime\.mapped_worksheet_reference\(values, )"
+    r"|(?P<worksheet>(?:runtime\.mapped_worksheet_reference|bound_reference)\(values, )"
     r"(?P<anchor>'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\")"
 )
 
@@ -1331,9 +1332,16 @@ def compile_mapped_families(
                 return f"runtime.reference_argument({expression})"
 
             source = compile_formula_function(
-                "compiled_formula", formula, parsed.sheet, address,
-                reference_resolver, family_name_resolver, index_parameters=index_parameters,
-                resolve_metadata_column=lambda ref: _row_offset_column(ref, variables, source_index),
+                "compiled_formula",
+                formula,
+                parsed.sheet,
+                address,
+                reference_resolver,
+                family_name_resolver,
+                index_parameters=index_parameters,
+                resolve_metadata_column=lambda ref: _row_offset_column(
+                    ref, variables, source_index
+                ),
                 resolve_worksheet_reference=worksheet_resolver,
                 resolve_lookup_reference=lookup_reference_resolver,
                 resolve_aggregate_reference=partial(reference_resolver, aggregate_operand=True),
@@ -1341,10 +1349,21 @@ def compile_mapped_families(
                 resolve_geometry_name=geometry_name_resolver,
                 singleton_lookup_name=singleton_lookup_name,
                 array_formula=bool(member["shape"]) or member["single_cell_array"],
-                output_shape=tuple(member["shape"]) if member["shape"] or member["single_cell_array"] else None,
+                output_shape=tuple(member["shape"])
+                if member["shape"] or member["single_cell_array"]
+                else None,
                 legacy_calculation=legacy_calculation,
-                text_owner=(partial(_mapped_text_owner, parsed, member["indices"], mapping)
-                            if index_parameters and not member["shape"] else None),
+                text_owner=(
+                    partial(_mapped_text_owner, parsed, member["indices"], mapping)
+                    if index_parameters and not member["shape"]
+                    else None
+                ),
+                path_owner=partial(
+                    _mapped_text_owner,
+                    parsed,
+                    member["indices"],
+                    mapping if index_parameters and not member["shape"] else {},
+                ),
             )
             header, original_body = source.split("\n", 1)
             original_parameters = header[len("def compiled_formula("):-2].split(", ")[1:]
@@ -2838,14 +2857,25 @@ def _emit_node(
     text_owner: Callable[[], str] | None = None,
     singleton_lookup_name: Callable[[str, str], bool] | None = None,
     legacy_calculation: bool = False,
+    observe_paths: bool = False,
 ) -> str:
-    emit = partial(_emit_node, sheet=sheet, owner=owner, resolve_reference=resolve_reference,
-                   resolve_name=resolve_name, resolve_worksheet_reference=resolve_worksheet_reference,
-                   resolve_aggregate_reference=resolve_aggregate_reference, resolve_metadata_column=resolve_metadata_column,
-                   resolve_lookup_reference=resolve_lookup_reference,
-                   resolve_criteria_name=resolve_criteria_name, resolve_geometry_name=resolve_geometry_name,
-                   text_owner=text_owner, singleton_lookup_name=singleton_lookup_name,
-                   legacy_calculation=legacy_calculation)
+    emit = partial(
+        _emit_node,
+        sheet=sheet,
+        owner=owner,
+        resolve_reference=resolve_reference,
+        resolve_name=resolve_name,
+        resolve_worksheet_reference=resolve_worksheet_reference,
+        resolve_aggregate_reference=resolve_aggregate_reference,
+        resolve_metadata_column=resolve_metadata_column,
+        resolve_lookup_reference=resolve_lookup_reference,
+        resolve_criteria_name=resolve_criteria_name,
+        resolve_geometry_name=resolve_geometry_name,
+        text_owner=text_owner,
+        observe_paths=observe_paths,
+        singleton_lookup_name=singleton_lookup_name,
+        legacy_calculation=legacy_calculation,
+    )
     kind = node[0]
     if logical_operand and (kind in {"name", "reference"} or node[:2] == ("call", "INDIRECT")):
         expression = emit(node, worksheet_operand=worksheet_operand)
@@ -2985,10 +3015,20 @@ def _emit_node(
                         for arg in args[1:])
                 and all(arg[1] > 0 for arg in args[3:])):
             # A literal displacement identifies one worksheet rectangle before any values are read.
-            return resolve_worksheet_reference(
-                args[0][1], sheet, owner, tuple(int(arg[1]) for arg in args[1:]),
-                reference_only=worksheet_operand or defer_reference, indexed=defer_reference,
-                **({"criteria": True} if criteria_operand else {}))
+            selected = resolve_worksheet_reference(
+                args[0][1],
+                sheet,
+                owner,
+                tuple(int(arg[1]) for arg in args[1:]),
+                reference_only=worksheet_operand or defer_reference,
+                indexed=defer_reference,
+                **({"criteria": True} if criteria_operand else {}),
+            )
+            if observe_paths:
+                return (
+                    f"(runtime.observe_offset(lambda: {selected}, **path) if path else {selected})"
+                )
+            return selected
         if not legacy_calculation and (product_plan := reference_sumproduct(name, args)):
             refs, pairs = product_plan
             operands = ", ".join(f"lambda: {resolve_aggregate_reference(ref, sheet, owner)}" for ref in refs)
@@ -3033,7 +3073,8 @@ def _emit_node(
                 lookup = f"runtime.reference_argument({lookup}, preserve_vector=True)"
             elif aggregate_operand:
                 lookup = f"runtime.reference_argument({lookup})"
-            return f"runtime.indirect(lambda: {emitted[0]}, lambda target: {lookup})"
+            path_arg = ", **path" if observe_paths else ""
+            return f"runtime.indirect(lambda: {emitted[0]}, lambda target: {lookup}{path_arg})"
         if name == "OFFSET":
             call_args = ", ".join("None" if i >= 3 and args[i] == ("literal", None) else f"lambda: {arg}"
                                   for i, arg in enumerate(emitted))
@@ -3041,6 +3082,8 @@ def _emit_node(
                 call_args += ", materialize=False"
             if criteria_operand:
                 call_args += ", criteria=True"
+            if observe_paths:
+                call_args += ", **path"
             return f"runtime.offset({call_args})"
         call_args = ", ".join(f"lambda: {arg}" for arg in emitted)
         if sparse_lookup:
@@ -3059,6 +3102,8 @@ def _emit_node(
                 call_args += f", arm_shape={shape!r}"
         if len(node) == 4:
             call_args += f", hits=values.get('__branches__'), site={node[3]!r}"
+        if observe_paths and name in {"IF", "IFERROR", "IFNA", "INDEX", "MATCH", "VLOOKUP"}:
+            call_args += ", **path"
         if name == "INDEX" and match_vector:
             call_args += ", keep_vector=True"
         if name in DATE_FUNCTIONS:
@@ -3100,6 +3145,24 @@ def _returns_index_or_offset(node):
     return name in {"IFERROR", "IFNA"} and any(_returns_index_or_offset(arm) for arm in node[2])
 
 
+class _ObserveLogicalReads(ast.NodeTransformer):
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "logical_reference"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "runtime"
+            and node.args
+            and isinstance(slot := node.args[0], ast.Subscript)
+            and isinstance(slot.value, ast.Name)
+            and slot.value.id == "values"
+        ):
+            node.func = ast.Name(id="bound_reference", ctx=ast.Load())
+            node.args[:1] = [slot.value, slot.slice]
+        return node
+
+
 def compile_formula_function(
     function_name: str,
     formula: str | tuple,
@@ -3120,6 +3183,7 @@ def compile_formula_function(
     singleton_lookup_name: Callable[[str, str], bool] | None = None,
     resolve_lookup_reference: Callable[[CellRange, str, str], tuple[str, bool]] | None = None,
     legacy_calculation: bool = False,
+    path_owner: Callable[[], str] | None = None,
 ) -> str:
     """Return Python source for a direct formula expression over named variables.
 
@@ -3150,16 +3214,25 @@ def compile_formula_function(
         return f"runtime.reference_argument({expression}{shape})"
 
     node = _Parser(formula, sheet).parse() if isinstance(formula, str) else formula
-    expression = _emit_node(node, sheet=sheet, owner=owner,
-                            resolve_reference=resolve_reference, resolve_name=resolve_name,
-                            resolve_worksheet_reference=resolve_worksheet_reference or direct_worksheet_reference,
-                            resolve_aggregate_reference=resolve_aggregate_reference or direct_aggregate_reference,
-                            resolve_lookup_reference=resolve_lookup_reference,
-                            resolve_metadata_column=resolve_metadata_column, resolve_criteria_name=resolve_criteria_name,
-                            resolve_geometry_name=resolve_geometry_name,
-                            singleton_lookup_name=singleton_lookup_name,
-                            aggregate_operand="array_formula" if array_formula else None, text_owner=text_owner,
-                            legacy_calculation=legacy_calculation)
+    expression = _emit_node(
+        node,
+        sheet=sheet,
+        owner=owner,
+        resolve_reference=resolve_reference,
+        resolve_name=resolve_name,
+        resolve_worksheet_reference=resolve_worksheet_reference or direct_worksheet_reference,
+        resolve_aggregate_reference=resolve_aggregate_reference or direct_aggregate_reference,
+        resolve_lookup_reference=resolve_lookup_reference,
+        resolve_metadata_column=resolve_metadata_column,
+        resolve_criteria_name=resolve_criteria_name,
+        resolve_geometry_name=resolve_geometry_name,
+        singleton_lookup_name=singleton_lookup_name,
+        aggregate_operand="array_formula" if array_formula else None,
+        text_owner=text_owner,
+        legacy_calculation=legacy_calculation,
+        observe_paths=path_owner is not None,
+    )
+
     def scalar_name(name):
         reference = resolve_geometry_name(name, sheet) if resolve_geometry_name is not None else None
         return reference is not None and reference.single
@@ -3181,4 +3254,31 @@ def compile_formula_function(
         result = f"runtime.formula_result({expression}{options})"
     else:
         result = f"runtime.reference_value({expression})"
-    return f"def {function_name}({parameters}):\n    return {result}\n"
+    path_setup = ""
+    if "**path" in expression and path_owner is not None:
+        path_setup = (
+            "    observed = values.get('__execution_paths__')\n"
+            f"    path = {{}} if observed is None else {{'path': observed.setdefault({path_owner()}, [])}}\n"
+        )
+    observe_if = "runtime.excel_if(" in expression
+    observe_error_handler = any(
+        f"runtime.{function}(" in expression
+        for function in ("excel_iferror", "excel_ifna", "array_error_range", "count_error_range")
+    )
+    if path_setup and (observe_if or observe_error_handler or "runtime.vlookup(" in expression):
+        observed = ast.unparse(_ObserveLogicalReads().visit(ast.parse(result, mode="eval")))
+        if observed != ast.unparse(ast.parse(result, mode="eval")):
+            result = observed
+            path_setup += (
+                "    bound_reference = getattr(runtime, 'bound_reference', None) or "
+                "(lambda values, key, *args, **options: runtime.logical_reference(values[key], *args, **options))\n"
+            )
+        if observe_if:
+            path_setup += "    capture = runtime.begin_source_reads() if path else None\n"
+            body = (
+                f"    try:\n        return {result}\n    finally:\n"
+                "        if capture is not None:\n"
+                "            runtime.finish_source_reads(path['path'], 'SOURCE_READS', capture)\n"
+            )
+            return f"def {function_name}({parameters}):\n{path_setup}{body}"
+    return f"def {function_name}({parameters}):\n{path_setup}    return {result}\n"

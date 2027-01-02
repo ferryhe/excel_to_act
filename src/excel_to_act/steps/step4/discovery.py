@@ -446,6 +446,7 @@ def discover_active_trace(workflow_dir: Path, *, formualizer_preview: bool = Fal
                  "active_formula_member_count": len(formula_cells),
                  "external_boundary_cell_count": len(external_cells),
                  "raw_source_cell_count": len(source_cells)}
+        trace.update(evaluator.execution_path_evidence())
         if external_context is not None:
             exact = _exact_matrix_baseline(external_context, trace, bound=bound)
             for item in formula_cells:

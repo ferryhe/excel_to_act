@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ast
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from functools import lru_cache
 from graphlib import CycleError, TopologicalSorter
@@ -49,9 +49,28 @@ from excel_to_act.steps.native_policy import has_native_macro_policy
 
 
 _LEGACY_GP_PRIMARY = {"C3", "C4", "C6", "C7", "C8", "J48", "O26"}
-_STDLIB = {"__future__", "argparse", "collections", "copy", "dataclasses", "datetime", "decimal", "functools",
-           "hashlib", "itertools", "json", "math", "operator", "pathlib", "re",
-           "statistics", "sys", "typing", "unicodedata"}
+_STDLIB = {
+    "__future__",
+    "argparse",
+    "collections",
+    "contextvars",
+    "copy",
+    "dataclasses",
+    "datetime",
+    "decimal",
+    "functools",
+    "hashlib",
+    "itertools",
+    "json",
+    "math",
+    "operator",
+    "pathlib",
+    "re",
+    "statistics",
+    "sys",
+    "typing",
+    "unicodedata",
+}
 _VARIANT_IMPORTS = {
     ast.dump(ast.parse(f'importlib.import_module(f"{prefix}_{{variant_id}}")', mode="eval").body)
     for prefix in ("formula_families", "pricing")
@@ -554,6 +573,7 @@ def validate_generated(workflow_dir: Path, request_path: Path | None = None, *,
         _workflow, stage4_revision, report, bundle = _stage4(root)
         manifest = read_json(bundle / "model_manifest.json")
         hybrid = "hybrid" in report
+        observe_paths = not hybrid and manifest.get("execution_path_evidence") == 1
         if hybrid:
             if request_path is not None:
                 raise ValueError("hybrid generation supports only the saved scenario")
@@ -587,10 +607,18 @@ def validate_generated(workflow_dir: Path, request_path: Path | None = None, *,
                           "Path(sys.argv[2]).write_text(json.dumps(result, sort_keys=True), encoding='utf-8')")
                 option = hybrid_mode
             else:
-                runner = ("import runpy,sys; model_dir=sys.argv[1]; output=sys.argv[2]; "
-                          "sys.path.insert(0,model_dir); sys.argv=[model_dir+'/model.py','--out',output]"
-                          "+(['--inputs',model_dir+'/input_request.json'] if sys.argv[3]=='1' else []); "
-                          "runpy.run_path(sys.argv[0],run_name='__main__')")
+                runner = (
+                    "import runpy,sys; model_dir=sys.argv[1]; output=sys.argv[2]; "
+                    "sys.path.insert(0,model_dir); sys.argv=[model_dir+'/model.py','--out',output]"
+                    "+(['--inputs',model_dir+'/input_request.json'] if sys.argv[3]=='1' else [])"
+                    + (
+                        "+['--execution-paths',model_dir+'/execution_paths.json']"
+                        if observe_paths
+                        else ""
+                    )
+                    + "; "
+                    + "runpy.run_path(sys.argv[0],run_name='__main__')"
+                )
                 option = "1" if request_bytes is not None else "0"
             completed = subprocess.run([sys.executable, "-I", "-c", runner, str(isolated), str(result_path), option],
                                        cwd=isolated, capture_output=True, text=True, timeout=600, check=False)
@@ -599,6 +627,14 @@ def validate_generated(workflow_dir: Path, request_path: Path | None = None, *,
                 raise ValueError(f"generated standalone run failed with exit {completed.returncode}: {detail}")
             result_bytes = result_path.read_bytes()
             result = json.loads(result_bytes)
+            path_reference = {}
+            if observe_paths:
+                source = isolated / "execution_paths.json"
+                if not source.is_file() or not isinstance(read_json(source), dict):
+                    raise ValueError("generated standalone run omitted its execution paths")
+                observation = attempt_dir / source.name
+                shutil.copyfile(source, observation)
+                path_reference = {"execution_paths_sha256": hash_file(observation)}
             if hybrid and (result.get("execution_mode") != "saved_scenario"
                            or result.get("source_sha256") != report["source_sha256"]
                            or result.get("hybrid_binding") != report["hybrid"]
@@ -626,6 +662,7 @@ def validate_generated(workflow_dir: Path, request_path: Path | None = None, *,
                     "result_summary": {"cell_count": result.get("cell_count"),
                                        "formula_count": result.get("formula_count"),
                                        "targets": result.get("targets", {})}}
+        evidence.update(path_reference)
         if hybrid:
             evidence.update(hybrid=result["hybrid"], hybrid_binding=report["hybrid"])
         evidence_path = attempt_dir / "execution_validation.json"
@@ -689,14 +726,25 @@ def _with_native_errors(value: Any, errors: Any) -> Any:
 
 
 def _compare_named_targets(
-    expected_names: set[str], actual_targets: Any, native_targets: Any,
-    target_specs: dict[str, Any], abs_tol: float, rel_tol: float,
+    expected_names: set[str],
+    actual_targets: Any,
+    native_targets: Any,
+    target_specs: dict[str, Any],
+    abs_tol: float,
+    rel_tol: float,
+    *,
+    reject_extra=False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
     results: dict[str, Any] = {}
     mismatches: list[dict[str, Any]] = []
     compared = 0
     actual_targets = actual_targets if isinstance(actual_targets, dict) else {}
     native_targets = native_targets if isinstance(native_targets, dict) else {}
+    if reject_extra:
+        mismatches.extend(
+            {"kind": "target_outside_approved_scope", "target": name}
+            for name in sorted(actual_targets.keys() - expected_names)
+        )
     for name in sorted(expected_names):
         native = native_targets.get(name)
         if not isinstance(native, dict) or "value" not in native:
@@ -1127,10 +1175,16 @@ def _active_formula_addresses(report: dict[str, Any], manifest: dict[str, Any]) 
     return addresses
 
 
-def _compare_active_formula_members(addresses: list[str], native_cells: dict[str, dict[str, Any]],
-                                    model_cells: dict[str, Any], expected_formulas: dict[str, str],
-                                    abs_tol: float, rel_tol: float
-                                    ) -> tuple[int, int, float | None, set[str], list[dict[str, Any]]]:
+def _compare_active_formula_members(
+    addresses: list[str],
+    native_cells: dict[str, dict[str, Any]],
+    model_cells: dict[str, Any],
+    expected_formulas: dict[str, str],
+    abs_tol: float,
+    rel_tol: float,
+    *,
+    reject_extra: bool = False,
+) -> tuple[int, int, float | None, set[str], list[dict[str, Any]]]:
     compared = 0
     formula_identity_matches = 0
     max_abs_difference: float | None = None
@@ -1170,6 +1224,12 @@ def _compare_active_formula_members(addresses: list[str], native_cells: dict[str
                 and math.isfinite(float(model_value)) and math.isfinite(float(excel_value))):
             difference = abs(float(model_value) - float(excel_value))
             max_abs_difference = difference if max_abs_difference is None else max(max_abs_difference, difference)
+    if reject_extra:
+        approved = {_address_key(address) for address in addresses}
+        mismatches.extend(
+            {"kind": "extra_formula_value", "address": address}
+            for address in sorted(model_cells.keys() - approved)
+        )
     return compared, formula_identity_matches, max_abs_difference, compared_addresses, mismatches
 
 
@@ -1591,6 +1651,226 @@ def _compare_external_boundary(manifest: dict[str, Any], bundle: Path,
     return metrics, mismatches
 
 
+def _execution_path_run(validation_path, validation, model, manifest):
+    if manifest.get("execution_path_evidence") != 1 or manifest.get("hybrid"):
+        return model
+    path = validation_path.parent / "execution_paths.json"
+    if not path.is_file() or hash_file(path) != validation.get("execution_paths_sha256"):
+        raise ValueError("isolated execution path evidence is missing or changed")
+    return model | {"execution_paths": read_json(path)}
+
+
+def _execution_path_comparison(manifest, trace, model, _active_addresses):
+    if manifest.get("hybrid"):
+        execution = model.get("hybrid", {})
+        contribution = execution.get("direct_targets", 0) + execution.get("downstream_targets", 0)
+        if execution.get("mode") == "require-device" and (
+            not contribution or not execution.get("kernel_count")
+        ):
+            return {"status": "failed"}, [{"kind": "missing_device_contribution"}]
+        if execution.get("mode") == "auto" and not contribution:
+            return {
+                "status": "fallback",
+                "reason": "no CUDA result contributed to a model target",
+            }, []
+        return {"status": "research_only", "reason": "hybrid has separate research evidence"}, []
+    if manifest.get("execution_path_evidence") != 1:
+        return {
+            "status": "unverified",
+            "reason": "historical package has no execution path evidence",
+        }, []
+    if trace.get("execution_path_source") != "independent-v4":
+        return {
+            "status": "unverified",
+            "reason": "source trace predates independent execution path evidence",
+        }, []
+
+    def normalize(observations):
+        if not isinstance(observations, dict):
+            raise ValueError("execution paths must be a source-addressed object")
+        normalized = {}
+        for address, events in observations.items():
+            key = _address_key(address)
+            if key in normalized or not isinstance(events, list) or not events:
+                raise ValueError(f"invalid execution paths at {address}")
+            normalized[key] = events
+        return normalized
+
+    def split_reads(paths):
+        choices, reads, opaque = {}, {}, set()
+        for address, events in paths.items():
+            members = Counter()
+            for event in events:
+                op = event[0]
+                if op == "SOURCE_READS":
+                    reads[address, op, 0, "", 0, 0] = Counter(set(event[1]))
+                elif op in {"VLOOKUP_READ", "INDEX_READ", "OFFSET_READ"}:
+                    reads[address, op, members[op.removesuffix("_READ")], "", 0, 0] = Counter(
+                        event[1]
+                    )
+                else:
+                    members[op] += 1
+                    if op in {"IF", "IFERROR", "IFNA"} and len(event) == 3:
+                        witness = event[2]
+                        opaque.update(
+                            (address, op, int(arm)) for arm in witness.get("unverified_arms", ())
+                        )
+                        # A scalar can be read again or reused after materialization.
+                        # Check the contributing addresses here and the array positions below.
+                        reads[address, f"{op}_TEST_READ", members[op], "", 0, 0] = Counter(
+                            set(witness["predicate"])
+                        )
+                        for arm, coordinates in witness["arms"].items():
+                            reads[address, f"{op}_ARM_READ", members[op], arm, 0, 0] = Counter(
+                                set(coordinates)
+                            )
+                        for row, column, coordinates in witness.get("elements", ()):
+                            reads[address, f"{op}_ELEMENT_READ", members[op], "", row, column] = (
+                                Counter(set(coordinates))
+                            )
+                        event = event[:2]
+                    choices.setdefault(address, []).append(event)
+        return choices, reads, opaque
+
+    expected, source_reads, source_opaque = split_reads(normalize(trace["execution_paths"]))
+    actual, model_reads, model_opaque = split_reads(normalize(model.get("execution_paths")))
+    counts = {
+        "observations": sum(map(len, actual.values())),
+        "observed_cells": len(actual),
+        "required_observations": sum(map(len, expected.values())),
+    }
+    unobserved = [
+        {
+            "address": address,
+            "operation": operation,
+            "arm": arm,
+            "reason": "array arm produced values without observable source coordinates per element",
+        }
+        for address, operation, arm in sorted(source_opaque | model_opaque)
+    ]
+    mismatches = []
+    for address in sorted(expected.keys() | actual.keys()):
+        source, generated = expected.get(address, []), actual.get(address, [])
+        # Optimized range reads can produce values without returning a worksheet reference.
+        # Keep a missing coordinate unverified and still compare the other choices.
+        for operation in ("OFFSET", "INDIRECT"):
+            if any(event[0] == operation for event in source) and not any(
+                event[0] == operation for event in generated
+            ):
+                unobserved.append({"address": address, "operation": operation})
+                source = [event for event in source if event[0] != operation]
+        for member in range(1, 1 + sum(event[0] == "OFFSET" for event in source)):
+            key = (address, "OFFSET_READ", member, "", 0, 0)
+            if key not in source_reads or key not in model_reads:
+                unobserved.append(
+                    {
+                        "address": address,
+                        "operation": "OFFSET_READ",
+                        "reason": "no reference read observation",
+                    }
+                )
+        comparable = []
+        for event in source:
+            if isinstance(event[1], dict) and event[1].get("event") is False:
+                unobserved.append(
+                    {"address": address, "operation": event[0], "reason": event[1]["unverified"]}
+                )
+            else:
+                comparable.append(event)
+        source = comparable
+        for position, (expected_event, actual_event) in enumerate(zip(source, generated)):
+            if expected_event[0] != actual_event[0]:
+                continue
+            if isinstance(expected_event[1], dict) and (
+                reason := expected_event[1].get("unverified")
+            ):
+                unobserved.append(
+                    {"address": address, "operation": expected_event[0], "reason": reason}
+                )
+                source[position] = actual_event
+                continue
+            if (
+                expected_event[0] in {"INDEX", "MATCH", "VLOOKUP"}
+                and expected_event[0] == actual_event[0]
+                and expected_event[-1]
+                and actual_event[-1] is None
+            ):
+                unobserved.append({"address": address, "operation": expected_event[0]})
+                source[position] = [*expected_event[:-1], None]
+        # Serialized comparison keeps booleans distinct from integral positions.
+        if json.dumps(source, sort_keys=True) != json.dumps(generated, sort_keys=True):
+            difference = {
+                "kind": "execution_path",
+                "address": address,
+                "source": source,
+                "model": generated,
+            }
+            for expected_event, actual_event in zip(source, generated):
+                if expected_event == actual_event:
+                    continue
+                if (
+                    expected_event[0] in {"IF", "IFERROR", "IFNA"}
+                    and expected_event[0] == actual_event[0]
+                    and isinstance(expected_event[1], list)
+                    and isinstance(actual_event[1], list)
+                ):
+                    for row, (expected_row, actual_row) in enumerate(
+                        zip(expected_event[1], actual_event[1]), 1
+                    ):
+                        column = next(
+                            (
+                                c
+                                for c, (left, right) in enumerate(zip(expected_row, actual_row), 1)
+                                if left != right
+                            ),
+                            None,
+                        )
+                        if column is not None:
+                            difference["element"] = {"row": row, "column": column}
+                            break
+                break
+            mismatches.append(difference)
+    for key, required in sorted(source_reads.items()):
+        address, operation, _member, arm, row, column = key
+        actual_reads = model_reads.get(key, Counter())
+        location = {"arm": int(arm)} if arm else {}
+        if row:
+            location["element"] = {"row": row, "column": column}
+        if extra := sorted((actual_reads - required).elements()):
+            mismatches.append(
+                {
+                    "kind": "execution_source_read",
+                    "address": address,
+                    "operation": operation,
+                    "source": sorted(required.elements()),
+                    "model": sorted(actual_reads.elements()),
+                    "read_extra": extra,
+                    **location,
+                }
+            )
+        elif missing := sorted((required - actual_reads).elements()):
+            unobserved.append(
+                {
+                    "address": address,
+                    "operation": operation,
+                    "source": missing[0],
+                    "reason": "actual source coordinate was not observed",
+                    **location,
+                }
+            )
+    if mismatches:
+        return {"status": "failed", **counts}, mismatches
+    if unobserved:
+        return {
+            "status": "unverified",
+            "reason": "some execution choices lack independent path evidence",
+            "unobserved_count": len(unobserved),
+            "first_unobserved": unobserved[0],
+            **counts,
+        }, []
+    return {"status": "verified", **counts}, []
+
+
 def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
               abs_tol: float = 1e-12, rel_tol: float = 1e-12) -> dict[str, Any]:
     """Write the Stage 5 comparison report from standalone output and a valid oracle."""
@@ -1636,9 +1916,17 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
         compared_targets = 0
         design = _bound_stage3_design(root, workflow_manifest, stage4_revision)
         expected_targets, target_specs = _reconciliation_targets(report, design)
+        generated_manifest = read_json(bundle / "model_manifest.json")
         target_results, target_mismatches, compared_targets = _compare_named_targets(
-            expected_targets, model_result.get("targets"), oracle.get("named_targets"),
-            target_specs, abs_tol, rel_tol)
+            expected_targets,
+            model_result.get("targets"),
+            oracle.get("named_targets"),
+            target_specs,
+            abs_tol,
+            rel_tol,
+            reject_extra=generated_manifest.get("execution_path_evidence") == 1
+            and not generated_manifest.get("hybrid"),
+        )
         mismatches.extend(target_mismatches)
         if variable_mode:
             axes = model_result.get("target_axes")
@@ -1648,7 +1936,6 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
                     mismatches.append({"kind": "target_axis", "target": name,
                                        "declared": declared, "model": axes.get(name) if isinstance(axes, dict) else None})
         primary_mismatches = []
-        generated_manifest = read_json(bundle / "model_manifest.json")
         rate_readback = _check_direct_rates(bundle, generated_manifest, oracle, model_result, variable_mode)
         if variable_mode:
             raw = model_result.get("raw_inputs")
@@ -1697,11 +1984,41 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
             if key in model_formula_values:
                 raise ValueError(f"standalone model result contains duplicate cell addresses: {address}")
             model_formula_values[key] = value
-        (compared_formulas, formula_identity_matches, max_abs_formula_difference,
-         compared_formula_addresses, formula_mismatches) = _compare_active_formula_members(
-            active_formula_addresses, native_formula_values, model_formula_values,
-            expected_formula_texts, abs_tol, rel_tol)
+        (
+            compared_formulas,
+            formula_identity_matches,
+            max_abs_formula_difference,
+            compared_formula_addresses,
+            formula_mismatches,
+        ) = _compare_active_formula_members(
+            active_formula_addresses,
+            native_formula_values,
+            model_formula_values,
+            expected_formula_texts,
+            abs_tol,
+            rel_tol,
+            reject_extra=generated_manifest.get("execution_path_evidence") == 1
+            and not generated_manifest.get("hybrid"),
+        )
         mismatches.extend(formula_mismatches)
+        if (
+            generated_manifest.get("execution_path_evidence") == 1
+            and "hybrid" not in report
+            and (
+                validation.get("bundle_files") != report["bundle"]["files"]
+                or validation.get("generation_report_sha256")
+                != stage4_revision["artifact"]["json_sha256"]
+                or model_result.get("source_sha256") != workflow["source"]["workbook_sha256"]
+            )
+        ):
+            raise ValueError("isolated execution path evidence belongs to another generated model")
+        path_comparison, path_mismatches = _execution_path_comparison(
+            generated_manifest,
+            active_trace,
+            _execution_path_run(validation_path, validation, model_result, generated_manifest),
+            active_formula_addresses,
+        )
+        mismatches.extend(path_mismatches)
         comparison_addresses = sorted(
             (address for address in active_formula_addresses
              if _address_key(address) in compared_formula_addresses),
@@ -1817,6 +2134,7 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
                    "mismatch_count": len(mismatches), "mismatch_examples": mismatches[:50],
                    "first_divergence": first_divergence,
                    "formula_cache_inputs": False, "standalone_project_imports": False}
+        payload["execution_paths"] = path_comparison
         if variable_mode:
             if contract["support_domain"]["tolerances"] != payload["tolerances"]:
                 raise ValueError("varied reconciliation tolerances differ from approved support domain")
@@ -1838,12 +2156,19 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
             (case_dir / "case_report.md").write_text(_reconciliation_markdown(
                 payload, design=design, machine_link="case_report.json",
                 workflow_link="../../../workflow.json"), encoding="utf-8")
-            return {"schema_version": payload["schema_version"], "tool": payload["tool"],
-                    "status": "pass" if status == "ready_for_review" else "fail",
-                    "artifact": str(case_path), "artifact_sha256": hash_file(case_path),
-                    "input_sha256": input_sha256, "native_verified_exact_input": payload["native_verified_exact_input"],
-                    "compared": payload["compared"], "mismatch_count": payload["mismatch_count"],
-                    "first_divergence": first_divergence}
+            return {
+                "schema_version": payload["schema_version"],
+                "tool": payload["tool"],
+                "status": "pass" if status == "ready_for_review" else "fail",
+                "artifact": str(case_path),
+                "artifact_sha256": hash_file(case_path),
+                "input_sha256": input_sha256,
+                "native_verified_exact_input": payload["native_verified_exact_input"],
+                "compared": payload["compared"],
+                "mismatch_count": payload["mismatch_count"],
+                "execution_paths": path_comparison,
+                "first_divergence": first_divergence,
+            }
         if "hybrid" in report:
             payload.update(hybrid=model_result["hybrid"], hybrid_binding=report["hybrid"])
         if baseline_only:
@@ -1853,22 +2178,46 @@ def reconcile(workflow_dir: Path, validation_path: Path, oracle_path: Path,
         if revision_dir.exists():
             raise ValueError("Stage 5 report output already exists; preserve it and create a new workflow revision")
         markdown = _reconciliation_markdown(payload, design=design)
-        revision = append_stage_artifact(root, 5, "validation_report.json", payload, markdown,
-                                         input_files={"standalone_validation": validation_path,
-                                                      "standalone_result": result_path,
-                                                      "native_oracle": oracle_path,
-                                                      "source_workbook": source_workbook,
-                                                      **{f"generated:{name}": bundle / name for name in report["bundle"]["files"]}},
-                                         input_stages={4: stage4_revision["artifact"]["json_sha256"]})
-        return {"schema_version": payload["schema_version"], "tool": payload["tool"],
-                "status": "pass" if status == "ready_for_review" else "fail",
-                "workflow": str(root), "revision": revision["revision"], "artifact": revision["artifact"],
-                **({"acceptance_scope": "baseline_only"} if baseline_only else {}),
-                "compared": payload["compared"], "mismatch_count": payload["mismatch_count"],
-                "first_divergence": first_divergence}
+        revision = append_stage_artifact(
+            root,
+            5,
+            "validation_report.json",
+            payload,
+            markdown,
+            input_files={
+                "standalone_validation": validation_path,
+                "standalone_result": result_path,
+                "native_oracle": oracle_path,
+                "source_workbook": source_workbook,
+                **(
+                    {"execution_paths": validation_path.parent / "execution_paths.json"}
+                    if validation.get("execution_paths_sha256")
+                    else {}
+                ),
+                **{f"generated:{name}": bundle / name for name in report["bundle"]["files"]},
+            },
+            input_stages={4: stage4_revision["artifact"]["json_sha256"]},
+        )
+        return {
+            "schema_version": payload["schema_version"],
+            "tool": payload["tool"],
+            "status": "pass" if status == "ready_for_review" else "fail",
+            "workflow": str(root),
+            "revision": revision["revision"],
+            "artifact": revision["artifact"],
+            **({"acceptance_scope": "baseline_only"} if baseline_only else {}),
+            "compared": payload["compared"],
+            "mismatch_count": payload["mismatch_count"],
+            "execution_paths": path_comparison,
+            "first_divergence": first_divergence,
+        }
     except Exception as exc:
-        return {"schema_version": "step5.validation_report.v1", "tool": "step5.reconcile",
-                "status": "blocked", "reason": str(exc)}
+        return {
+            "schema_version": "step5.validation_report.v1",
+            "tool": "step5.reconcile",
+            "status": "blocked",
+            "reason": str(exc),
+        }
 
 
 def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any],
@@ -2010,19 +2359,72 @@ def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any
         model_cells_by_address = {_address_key(address): value for address, value in model_cells.items()}
         if len(model_cells_by_address) != len(model_cells):
             raise ValueError(f"{case_id}: isolated model has duplicate formula-cell addresses")
+        generated_manifest = {}
+        if "bundle_path" in validation:
+            manifest_path = Path(validation["bundle_path"]) / "model_manifest.json"
+            if (
+                not _inside(manifest_path, root / "stage4")
+                or hash_file(manifest_path) != manifest_sha
+            ):
+                raise ValueError(f"{case_id}: generated manifest binding changed")
+            generated_manifest = read_json(manifest_path)
         formula_results = _compare_active_formula_members(
-            sorted(formula_addresses), native_cells, model_cells_by_address,
-            formulas, tolerances["absolute"], tolerances["relative"])
+            sorted(formula_addresses),
+            native_cells,
+            model_cells_by_address,
+            formulas,
+            tolerances["absolute"],
+            tolerances["relative"],
+            reject_extra=generated_manifest.get("execution_path_evidence") == 1
+            and not generated_manifest.get("hybrid"),
+        )
         target_results, target_mismatches, target_count = _compare_named_targets(
-            set(target_names), model.get("targets"), oracle.get("named_targets"), target_specs,
-            tolerances["absolute"], tolerances["relative"])
-        if (formula_results[0] != len(formula_addresses)
-                or formula_results[1] != len(formula_addresses)
-                or formula_results[4] or target_mismatches or target_count != len(target_names)
-                or receipt.get("target_results") != target_results
-                or any(model.get("target_axes", {}).get(name) != spec["axes"]
-                       for name, spec in target_specs.items() if name in target_names)):
+            set(target_names),
+            model.get("targets"),
+            oracle.get("named_targets"),
+            target_specs,
+            tolerances["absolute"],
+            tolerances["relative"],
+            reject_extra=generated_manifest.get("execution_path_evidence") == 1,
+        )
+        if target_mismatches:
+            raise ValueError(
+                f"{case_id}: current native/model targets differ: {target_mismatches[0]}"
+            )
+        if formula_results[4]:
+            raise ValueError(
+                f"{case_id}: current native/model formula or target values do not reconcile: {formula_results[4][0]}"
+            )
+        if (
+            formula_results[0] != len(formula_addresses)
+            or formula_results[1] != len(formula_addresses)
+            or target_count != len(target_names)
+            or receipt.get("target_results") != target_results
+            or any(
+                model.get("target_axes", {}).get(name) != spec["axes"]
+                for name, spec in target_specs.items()
+                if name in target_names
+            )
+        ):
             raise ValueError(f"{case_id}: current native/model formula or target values do not reconcile")
+        path_comparison = None
+        if generated_manifest:
+            path_model = _execution_path_run(validation_path, validation, model, generated_manifest)
+            path_comparison, path_mismatches = _execution_path_comparison(
+                generated_manifest, trace, path_model, addresses
+            )
+            if path_mismatches:
+                first = _first_divergence(
+                    path_mismatches, trace, [], model_cells_by_address, native_cells
+                )
+                raise ValueError(f"{case_id}: source and generated execution path differ: {first}")
+            if (
+                generated_manifest.get("execution_path_evidence") == 1
+                or "execution_paths" in receipt
+            ) and (receipt.get("execution_paths") != path_comparison):
+                raise ValueError(f"{case_id}: execution path evidence differs from the receipt")
+        elif "execution_paths" in receipt:
+            raise ValueError(f"{case_id}: execution path evidence has no generated model binding")
         if scope is not None:
             scope.check_case(trace, model.get("branch_hits"))
         record = {"case_id": case_id, "input_sha256": variant["input_sha256"],
@@ -2036,11 +2438,15 @@ def _verify_case_receipts(root: Path, paths: list[Path], contract: dict[str, Any
                   "model_result": {"path": str(result_path), "sha256": validation["result_sha256"]},
                   "native_oracle": {"path": str(oracle_path), "sha256": oracle_ref["sha256"]},
                   "formula_member_count": len(formula_addresses)}
+        if "execution_paths" in receipt:
+            record["execution_paths"] = path_comparison
         records.append(record)
         prefix = f"exact_case_{len(records):02d}"
         inputs.update({f"{prefix}_{name}": file for name, file in
                        (("report", path), ("validation", validation_path), ("model_result", result_path),
                         ("native_oracle", oracle_path), ("public_request", request_path))})
+        if validation.get("execution_paths_sha256"):
+            inputs[f"{prefix}_execution_paths"] = validation_path.parent / "execution_paths.json"
         for name, ref in case.items():
             inputs[f"{prefix}_{name}"] = Path(ref["path"])
         plan = read_json(Path(case["plan"]["path"]))
@@ -2189,6 +2595,13 @@ def finalize_cases(workflow_dir: Path, case_reports: list[Path],
                                                      coverage["single_input_pairs"].keys())) or "none"), ""]
                                 if "single_input_pairs" in coverage else []),
                               "No Agent or human decision is recorded by this report.", ""])
+        path_rows = [
+            f"- {item['case_id']}: {item['execution_paths']['status']}"
+            for item in records
+            if "execution_paths" in item
+        ]
+        if path_rows:
+            markdown += "\n## Execution paths\n\n" + "\n".join(path_rows) + "\n"
         if scope:
             from .output_scope import supplemental_summary, scope_markdown
             from .supplement import run_supplement
@@ -2282,25 +2695,44 @@ def run_variations(
 
 def _reconciliation_evidence_markdown(value: dict[str, Any], design: dict[str, Any] | None = None) -> str:
     compared = value["compared"]
-    lines = ["# Validation and Reconciliation", "",
-             f"Status: **{'Ready for review' if value['status'] == 'ready_for_review' else 'Not ready'}**", "",
-             f"Source SHA-256: `{value['source_sha256']}`",
-             f"Approved generation report: `{value['stage4_artifact_sha256']}`", "",
-             "## Standalone execution and native Excel comparison", "",
-             "- Generated code compile and isolated execution: passed.",
-             f"- Microsoft Excel engine: `{value['oracle']['engine']}`",
-             f"- Private copy SHA-256: `{value['oracle']['source_copy_sha256']}`",
-             f"- Native macro policy verified: `{has_native_macro_policy(value['oracle'])}`; "
-             f"input overrides: `{value['oracle']['input_overrides']}`",
-             f"- Primary inputs matched: {compared['primary_inputs']} / {compared.get('required_primary_inputs')}",
-             f"- Named targets matched: {compared['named_targets']} / {compared['required_targets']}",
-             f"- Active source formula members compared: {compared['active_formula_members']} / {compared['required_active_formula_members']}",
-             f"- Active source formula identities matched: {compared.get('active_formula_identity_matches', 'unknown')} / {compared.get('required_active_formula_identities', 'unknown')}",
-             f"- Maximum absolute difference across numeric active formula values: {compared.get('active_formula_max_abs_difference') if compared.get('active_formula_max_abs_difference') is not None else 'unknown'}",
-             f"- External input coordinates compared: {compared.get('external_input_coordinates', 0)} / {compared.get('required_external_input_coordinates', 0)}; source formula cuts checked: {compared.get('external_formula_cut_members', 0)} / {compared.get('required_external_formula_cut_members', 0)}; key-axis values checked: {compared.get('external_age_axis_keys', 0)} / {compared.get('required_external_age_axis_keys', 0)}.",
-             f"- Active Premium formula cells compared: {compared['active_premium_formula_cells']}",
-             f"- Tolerances: abs={value['tolerances']['absolute']}, rel={value['tolerances']['relative']}",
-             f"- Mismatches: {value['mismatch_count']}", ""]
+    lines = [
+        "# Validation and Reconciliation",
+        "",
+        f"Status: **{'Ready for review' if value['status'] == 'ready_for_review' else 'Not ready'}**",
+        "",
+        f"Source SHA-256: `{value['source_sha256']}`",
+        f"Approved generation report: `{value['stage4_artifact_sha256']}`",
+        "",
+        "## Standalone execution and native Excel comparison",
+        "",
+        "- Generated code compile and isolated execution: passed.",
+        *(
+            [
+                f"- Execution path comparison: **{value['execution_paths']['status']}**."
+                + (
+                    f" {value['execution_paths']['reason']}."
+                    if "reason" in value["execution_paths"]
+                    else ""
+                )
+            ]
+            if "execution_paths" in value
+            else []
+        ),
+        f"- Microsoft Excel engine: `{value['oracle']['engine']}`",
+        f"- Private copy SHA-256: `{value['oracle']['source_copy_sha256']}`",
+        f"- Native macro policy verified: `{has_native_macro_policy(value['oracle'])}`; "
+        f"input overrides: `{value['oracle']['input_overrides']}`",
+        f"- Primary inputs matched: {compared['primary_inputs']} / {compared.get('required_primary_inputs')}",
+        f"- Named targets matched: {compared['named_targets']} / {compared['required_targets']}",
+        f"- Active source formula members compared: {compared['active_formula_members']} / {compared['required_active_formula_members']}",
+        f"- Active source formula identities matched: {compared.get('active_formula_identity_matches', 'unknown')} / {compared.get('required_active_formula_identities', 'unknown')}",
+        f"- Maximum absolute difference across numeric active formula values: {compared.get('active_formula_max_abs_difference') if compared.get('active_formula_max_abs_difference') is not None else 'unknown'}",
+        f"- External input coordinates compared: {compared.get('external_input_coordinates', 0)} / {compared.get('required_external_input_coordinates', 0)}; source formula cuts checked: {compared.get('external_formula_cut_members', 0)} / {compared.get('required_external_formula_cut_members', 0)}; key-axis values checked: {compared.get('external_age_axis_keys', 0)} / {compared.get('required_external_age_axis_keys', 0)}.",
+        f"- Active Premium formula cells compared: {compared['active_premium_formula_cells']}",
+        f"- Tolerances: abs={value['tolerances']['absolute']}, rel={value['tolerances']['relative']}",
+        f"- Mismatches: {value['mismatch_count']}",
+        "",
+    ]
     if value["oracle"].get("external_source_mode") == "rate_file":
         lines.extend(["Excel received the bundle's literal rates in a private workbook copy before rebuilding.",
                       f"The oracle records the original formulas and the readback for "

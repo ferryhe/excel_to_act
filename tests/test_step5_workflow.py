@@ -1535,9 +1535,24 @@ def test_first_divergence_prefers_a_mismatch_linked_to_the_result(tmp_path: Path
     assert len(differences) == 3
 
 
-@pytest.mark.parametrize(("native", "omit_target"), [(True, False), (False, False), (True, True)])
+@pytest.mark.parametrize(
+    ("native", "omit_target", "modern", "extra"),
+    [
+        (True, False, False, False),
+        (False, False, False, False),
+        (True, True, False, False),
+        (True, False, True, False),
+        (True, False, True, True),
+        (True, False, False, True),
+    ],
+)
 def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(
-    tmp_path: Path, monkeypatch, native, omit_target,
+    tmp_path: Path,
+    monkeypatch,
+    native,
+    omit_target,
+    modern,
+    extra,
 ) -> None:
     root = tmp_path / "workflow"
     source = root / "source" / "fixture.xlsm"
@@ -1573,6 +1588,7 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(
     bundle.mkdir(parents=True)
     contract = {"mutable": {"X": {"bindings": [{"address": "main!C3", "indices": []}]}},
                 "support_domain": {"external_policy": {}, "tolerances": {"absolute": 1e-12, "relative": 1e-12}}}
+    extra_targets = {"UNAPPROVED": 973} if extra else {}
     files = {
         "model.py": (
             "import argparse, hashlib, json\n"
@@ -1581,12 +1597,15 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(
             "    parser = argparse.ArgumentParser()\n"
             "    parser.add_argument('--out', type=Path, default=Path('model_result.json'))\n"
             "    parser.add_argument('--inputs', type=Path)\n"
+            "    parser.add_argument('--execution-paths', type=Path)\n"
             "    args = parser.parse_args()\n"
+            "    if args.execution_paths: args.execution_paths.write_text('{}', encoding='utf-8')\n"
             "    request = json.loads(args.inputs.read_text()) if args.inputs else None\n"
             "    value = request['inputs']['X']['values'] if request else 1\n"
             "    effective = request['inputs'] if request else None\n"
             "    digest = hashlib.sha256((json.dumps(effective,sort_keys=True,separators=(',',':'))+'\\n').encode()).hexdigest() if request else None\n"
-            "    args.out.write_text(json.dumps({'status':'pass','targets':{'GP':value},"
+            f"    args.out.write_text(json.dumps({{'status':'pass','source_sha256':{source_hash!r},"
+            f"'targets':{{'GP':value, **{extra_targets!r}}},"
             "'cells':{'Main!A1':value+1},'cell_count':1,'formula_count':1,"
             "'execution_mode':'variable_input' if request else 'saved_scenario',"
             "'input_sha256':digest,'raw_inputs':{'main!C3':value} if request else {},"
@@ -1595,10 +1614,14 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(
             "if __name__ == '__main__': main()\n"
         ),
         "modular_runtime.py": "VALUE = 1\n",
-        "input_layout.json": json.dumps({"external_bindings": [], "external_capture": None,
-                                           "variable_contract": contract}) + "\n",
-        "source_values.json": json.dumps({f"main!{address}": 1 for address in
-                                           ("C3", "C4", "C6", "C7", "C8", "J48", "O26")}) + "\n",
+        "input_layout.json": json.dumps(
+            {"external_bindings": [], "external_capture": None, "variable_contract": contract}
+        )
+        + "\n",
+        "source_values.json": json.dumps(
+            {f"main!{address}": 1 for address in ("C3", "C4", "C6", "C7", "C8", "J48", "O26")}
+        )
+        + "\n",
     }
     for name, content in files.items():
         (bundle / name).write_text(content, encoding="utf-8")
@@ -1611,15 +1634,33 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(
         "raw_input_addresses": ["main!C3", "main!C4", "main!C6", "main!C7", "main!C8", "main!J48", "main!O26"],
         "active_formula_addresses": ["Main!A1"], "formula_cache_inputs": False,
     }
+    if modern:
+        manifest["execution_path_evidence"] = 1
     (bundle / "model_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     report_files = {**bundle_files, "model_manifest.json": hash_file(bundle / "model_manifest.json")}
     trace_path = root / "stage4" / "active_trace.json"
     trace_path.parent.mkdir(parents=True, exist_ok=True)
-    trace_path.write_text(json.dumps({"source_sha256": source_hash, "cells": [
-        {"address": "Main!A1", "role": "calculated_formula", "formula": "=C3+1"},
-        {"address": "Main!C3", "role": "source_value"},
-    ], "edges": [{"consumer": "Main!A1", "prerequisite": "Main!C3", "relationship": "cell_reference"}]}),
-        encoding="utf-8")
+    trace_path.write_text(
+        json.dumps(
+            {
+                "source_sha256": source_hash,
+                "execution_path_source": "independent-v4",
+                "execution_paths": {},
+                "cells": [
+                    {"address": "Main!A1", "role": "calculated_formula", "formula": "=C3+1"},
+                    {"address": "Main!C3", "role": "source_value"},
+                ],
+                "edges": [
+                    {
+                        "consumer": "Main!A1",
+                        "prerequisite": "Main!C3",
+                        "relationship": "cell_reference",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
     append_stage_artifact(
         root, 4, "generation_report.json",
         {"schema_version": "step4.generation_report.v1", "status": "ready_for_review",
@@ -1636,7 +1677,7 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(
     assert result["status"] == "pass", result
     evidence = json.loads(Path(result["validation"]).read_text(encoding="utf-8"))
     assert evidence["status"] == "pass"
-    assert evidence["result_summary"]["targets"] == {"GP": 1}
+    assert evidence["result_summary"]["targets"] == {"GP": 1, **extra_targets}
 
     current_root, current_workflow = load_workflow(root)
     stage4_hash = current_workflow["stages"]["4"]["revisions"][-1]["artifact"]["json_sha256"]
@@ -1695,6 +1736,13 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(
         assert "missing: ['Main!H2']" in reconciled["reason"]
         assert len(load_workflow(root)[1]["stages"]["5"]["revisions"]) == revisions_before
         return
+    if modern and extra:
+        assert reconciled["status"] == "fail", reconciled
+        report = json.loads((root / reconciled["artifact"]["json"]).read_bytes())
+        assert report["mismatch_examples"] == [
+            {"kind": "target_outside_approved_scope", "target": "UNAPPROVED"}
+        ]
+        return
     assert reconciled["status"] == "pass", reconciled
     report_path = root / reconciled["artifact"]["json"]
     report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -1720,6 +1768,8 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(
     assert "Captured selector `Main!B1`: captured-only for active-formula comparison; no active formula address from this selector was compared." in markdown
     assert "The report lists named targets, primary inputs, external values, formula cuts, and age keys separately." in markdown
     assert "ExtraTarget" not in report["target_results"]
+    if modern or extra:
+        return
 
     fault_path = stage5_root / "oracle-with-input-divergence.json"
     fault_oracle = json.loads(Path(captured["artifact"]).read_bytes())
@@ -1789,3 +1839,859 @@ def test_step5_reconciles_synthetic_generation_and_separates_extra_capture(
     assert varied_b["status"] == "pass" and varied_b["input_sha256"] != varied_a["input_sha256"]
     cross_input = reconcile(root, Path(varied_b["validation"]), Path(varied_oracle["artifact"]))
     assert cross_input["status"] == "blocked" and "exact input" in cross_input["reason"]
+
+
+@pytest.mark.parametrize("fault", [None, "branch", "lookup", "index", "table"])
+def test_execution_paths_compare_same_value_independently(tmp_path, monkeypatch, fault):
+    from contextlib import closing
+
+    from openpyxl import Workbook
+
+    from excel_to_act.steps.step3.calculation import FormulaEvaluator
+    from excel_to_act.steps.step4 import modular_runtime as runtime
+    from excel_to_act.steps.step4.modular_compiler import compile_formula_function
+    from excel_to_act.steps.step5.workflow import _execution_path_comparison
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Main"
+    formulas = {
+        "D1": "=IF(TRUE,7,7)",
+        "D2": "=VLOOKUP(1,A1:B2,2,FALSE)",
+        "D3": "=INDEX(B1:B2,1)",
+    }
+    for address, value in {"A1": 1, "A2": 2, "B1": 7, "B2": 7, **formulas}.items():
+        sheet[address] = value
+    source = tmp_path / "source.xlsx"
+    book.save(source)
+    if fault == "branch":
+        monkeypatch.setattr(runtime, "if_condition", lambda *_, **__: False)
+    if fault == "lookup":
+
+        def wrong_match(_needle, keys, *_):
+            tuple(keys)
+            return 2
+
+        monkeypatch.setattr(runtime, "exact_match", wrong_match)
+    if fault == "index":
+        monkeypatch.setattr(runtime, "index_window", lambda *_, **__: ((1, 0), (1, 1), False))
+    with closing(FormulaEvaluator(source)) as evaluator:
+        for address in formulas:
+            evaluator.evaluate_cell("Main", int(address[1:]), 4)
+        source_trace = evaluator.execution_path_evidence()
+
+    observed = {}
+    for row, (address, formula) in enumerate(formulas.items(), 1):
+
+        def lookup_reference(ref, *_):
+            table = "[[1, 7], [2, 7]]"
+            start = (2, 1) if fault == "table" else (1, 1)
+            return (
+                f"runtime.worksheet_reference(lambda: runtime.logical_reference({table}, (0, 0), (2, 2)),"
+                f"'Main', {start!r}, (2, 2))",
+                False,
+            )
+
+        compiled = compile_formula_function(
+            "calculate",
+            formula,
+            "Main",
+            f"Main!{address}",
+            lambda ref, *_: (
+                "runtime.logical_reference([[1, 7], [2, 7]], (0, 0), (2, 2))"
+                if ref.min_col == 1
+                else "runtime.logical_reference([7, 7], (0,), (2,))"
+            ),
+            lambda *_: "None",
+            path_owner=lambda: f"('main', {row}, 4)",
+            resolve_lookup_reference=lookup_reference,
+        )
+        namespace = {"runtime": runtime}
+        exec(compiled, namespace)
+        assert namespace["calculate"]({"__execution_paths__": observed}) == 7
+    result, differences = _execution_path_comparison(
+        {"execution_path_evidence": 1},
+        source_trace,
+        {
+            "execution_paths": runtime.execution_path_result(observed),
+            "cells": {f"Main!{item}": 7 for item in formulas},
+        },
+        [f"Main!{item}" for item in formulas],
+    )
+    if fault is None:
+        assert result["status"] == "unverified"
+        assert result["first_unobserved"]["operation"] == "VLOOKUP_READ"
+        assert result["observations"] == 3
+        assert not differences
+    else:
+        assert result["status"] == "failed"
+        assert (
+            differences[0]["address"]
+            == {"branch": "main!D1", "lookup": "main!D2", "index": "main!D3", "table": "main!D2"}[
+                fault
+            ]
+        )
+
+
+@pytest.mark.parametrize("handler", ["IFERROR", "IFNA"])
+@pytest.mark.parametrize("array_formula", [False, True], ids=["count", "cse"])
+@pytest.mark.parametrize("wrong_element", [False, True], ids=["control", "wrong-element"])
+def test_execution_paths_reject_error_replacement_at_the_wrong_element(
+    tmp_path,
+    handler,
+    array_formula,
+    wrong_element,
+):
+    from contextlib import closing
+
+    from openpyxl import Workbook
+
+    from excel_to_act.steps.step3.calculation import FormulaEvaluator
+    from excel_to_act.steps.step4 import modular_runtime as runtime
+    from excel_to_act.steps.step4.modular_compiler import compile_formula_function
+    from excel_to_act.steps.step5.workflow import _execution_path_comparison
+
+    replacement = 7 if wrong_element else 9
+    formula = (
+        f"={handler}(OFFSET(B1,0,0,2,1),{replacement})"
+        if array_formula
+        else f"=COUNT({handler}(B1:B2,{replacement}))"
+    )
+    source = tmp_path / "source.xlsx"
+    with closing(Workbook()) as book:
+        sheet = book.active
+        sheet.title = "Main"
+        sheet["B1"], sheet["B2"] = "#N/A", 7
+        book.save(source)
+    with closing(FormulaEvaluator(source)) as evaluator:
+        expected = evaluator.evaluate_formula(
+            formula, "Main", "Main!D1", array_formula=array_formula
+        )
+        source_trace = evaluator.execution_path_evidence()
+
+    values = [runtime.ExcelError("#N/A"), 7]
+    if wrong_element:
+        values.reverse()
+    code = compile_formula_function(
+        "calculate",
+        formula,
+        "Main",
+        "Main!D1",
+        lambda *_: "runtime.logical_reference(values['test_column'], (0, 0), (2, 1), (2, 1))",
+        lambda *_: "None",
+        resolve_worksheet_reference=lambda *_, **__: (
+            "runtime._worksheet_reference('Main', (1, 2), (2, 1), read)"
+        ),
+        array_formula=array_formula,
+        output_shape=(2, 1) if array_formula else None,
+        path_owner=lambda: "('main', 1, 4)",
+    )
+    namespace = {
+        "runtime": runtime,
+        "read": lambda row, _col: runtime.source_literal(
+            {"__source_values__": {f"Main!B{i}": item for i, item in enumerate(values, 1)}},
+            f"Main!B{row}",
+        ),
+    }
+    exec(code, namespace)
+    observed = {}
+    actual = namespace["calculate"](
+        {
+            "__execution_paths__": observed,
+            "__source_slots__": {
+                ("test_column", (0, 0)): "Main!B1",
+                ("test_column", (1, 0)): "Main!B2",
+            },
+            "test_column": [[item] for item in values],
+        }
+    )
+    assert actual == expected == ([[replacement], [7]] if array_formula else 2)
+    result, differences = _execution_path_comparison(
+        {"execution_path_evidence": 1},
+        source_trace,
+        {"execution_paths": runtime.execution_path_result(observed), "cells": {"Main!D1": actual}},
+        ["Main!D1"],
+    )
+    if wrong_element:
+        assert result["status"] == "failed"
+        assert differences[0]["address"] == "main!D1"
+        assert differences[0]["element"] == {"row": 1, "column": 1}
+    else:
+        assert result["status"] == "verified"
+        assert not differences
+
+
+@pytest.mark.parametrize(
+    "mode", ["match-control", "match-shared-fault", "fraction", "out-of-range-fraction"]
+)
+def test_execution_paths_distinguish_independent_lookup_from_unproved_coercion(
+    tmp_path,
+    monkeypatch,
+    mode,
+):
+    from contextlib import closing
+
+    from openpyxl import Workbook
+
+    from excel_to_act.steps.step3.calculation import FormulaEvaluator
+    from excel_to_act.steps.step4 import modular_runtime as runtime
+    from excel_to_act.steps.step4.modular_compiler import compile_formula_function
+    from excel_to_act.steps.step5.workflow import _execution_path_comparison
+
+    selector = {"fraction": "1.1", "out-of-range-fraction": "3.1"}.get(mode, "MATCH(2,A1:A2,0)")
+    formula = f"=IFERROR(INDEX(B1:B2,{selector}),7)"
+    source = tmp_path / "source.xlsx"
+    with closing(Workbook()) as book:
+        sheet = book.active
+        sheet.title = "Main"
+        sheet["A1"], sheet["A2"] = 1, 2
+        sheet["B1"], sheet["B2"] = 7, 7
+        book.save(source)
+    if mode == "match-shared-fault":
+        monkeypatch.setattr(runtime, "exact_match", lambda *_, **__: 1)
+    with closing(FormulaEvaluator(source)) as evaluator:
+        assert evaluator.evaluate_formula(formula, "Main", "Main!D1") == 7
+        source_trace = evaluator.execution_path_evidence()
+
+    def operand(ref, *_, **__):
+        return (
+            f"runtime._worksheet_reference('Main', (1, {ref.min_col}), (2, 1), "
+            "lambda row, col: read(values, row, col), scalar=False)"
+        )
+
+    code = compile_formula_function(
+        "calculate",
+        formula,
+        "Main",
+        "Main!D1",
+        operand,
+        lambda *_: "None",
+        resolve_worksheet_reference=operand,
+        resolve_aggregate_reference=operand,
+        path_owner=lambda: "('main', 1, 4)",
+    )
+
+    def read(values, row, col):
+        return runtime.source_literal(values, f"main!{'AB'[col - 1]}{row}")
+
+    namespace = {"runtime": runtime, "read": read}
+    exec(code, namespace)
+    observed = {}
+    assert (
+        namespace["calculate"](
+            {
+                "__execution_paths__": observed,
+                "__source_values__": {"main!A1": 1, "main!A2": 2, "main!B1": 7, "main!B2": 7},
+            }
+        )
+        == 7
+    )
+    result, differences = _execution_path_comparison(
+        {"execution_path_evidence": 1},
+        source_trace,
+        {"execution_paths": runtime.execution_path_result(observed), "cells": {"Main!D1": 7}},
+        ["Main!D1"],
+    )
+    if mode == "match-shared-fault":
+        assert result["status"] == "failed"
+        assert differences[0]["source"][0][:2] == ["MATCH", 2]
+        assert differences[0]["model"][0][:2] == ["MATCH", 1]
+    elif mode == "match-control":
+        assert result["status"] == "verified"
+        assert not differences
+    else:
+        assert result["status"] == "unverified"
+        assert result["first_unobserved"]["operation"] == "INDEX"
+        assert "independent integer rule" in result["first_unobserved"]["reason"]
+        assert not differences
+
+
+@pytest.mark.parametrize("wrong_arms", [False, True], ids=["control", "shared-fault"])
+def test_execution_paths_compare_actual_array_if_choices(tmp_path, monkeypatch, wrong_arms):
+    from contextlib import closing
+
+    from openpyxl import Workbook
+
+    from excel_to_act.steps.step3.calculation import FormulaEvaluator
+    from excel_to_act.steps.step4 import modular_runtime as runtime
+    from excel_to_act.steps.step4.modular_compiler import compile_formula_function
+    from excel_to_act.steps.step5.workflow import _execution_path_comparison
+
+    formula = "=SUM(IF(B1:B2,7,7))"
+    source = tmp_path / "source.xlsx"
+    with closing(Workbook()) as book:
+        book.active.title = "Main"
+        book.active["B1"], book.active["B2"] = 1, 0
+        book.save(source)
+    if wrong_arms:
+        monkeypatch.setattr(runtime, "if_condition", lambda value, *_: not value)
+    with closing(FormulaEvaluator(source)) as evaluator:
+        assert evaluator.evaluate_formula(formula, "Main", "Main!D1") == 14
+        source_trace = evaluator.execution_path_evidence()
+
+    code = compile_formula_function(
+        "calculate",
+        formula,
+        "Main",
+        "Main!D1",
+        lambda *_: "runtime.logical_reference(values['condition'], (0,), (2,))",
+        lambda *_: "None",
+        path_owner=lambda: "('main', 1, 4)",
+    )
+    namespace = {"runtime": runtime}
+    exec(code, namespace)
+    observed = {}
+    assert (
+        namespace["calculate"](
+            {
+                "__execution_paths__": observed,
+                "condition": [1, 0],
+                "__source_slots__": {
+                    ("condition", (0,)): "main!B1",
+                    ("condition", (1,)): "main!B2",
+                },
+            }
+        )
+        == 14
+    )
+    result, differences = _execution_path_comparison(
+        {"execution_path_evidence": 1},
+        source_trace,
+        {"execution_paths": runtime.execution_path_result(observed), "cells": {"Main!D1": 14}},
+        ["Main!D1"],
+    )
+    if wrong_arms:
+        assert result["status"] == "failed"
+        assert differences[0]["element"] == {"row": 1, "column": 1}
+    else:
+        assert result["status"] == "verified"
+        assert not differences
+
+
+@pytest.mark.parametrize(
+    "fault", [None, "branch-binding", "branch-with-repeated-read", "lookup-binding", "opaque"]
+)
+def test_execution_paths_compare_coordinates_actually_read(tmp_path, fault):
+    from contextlib import closing
+
+    from openpyxl import Workbook
+
+    from excel_to_act.steps.step3.calculation import FormulaEvaluator
+    from excel_to_act.steps.step4 import modular_runtime as runtime
+    from excel_to_act.steps.step4.modular_compiler import compile_formula_function
+    from excel_to_act.steps.step5.workflow import _execution_path_comparison
+
+    branch = "=IF(B1+B2>0,B1,B2)" if fault == "branch-with-repeated-read" else "=IF(TRUE,B1,B2)"
+    formulas = (branch, "=VLOOKUP(1,A1:B2,2,FALSE)")
+    cells = {"main!A1": 1, "main!A2": 2, "main!B1": 7, "main!B2": 7}
+    source = tmp_path / "physical-reads.xlsx"
+    with closing(Workbook()) as book:
+        sheet = book.active
+        sheet.title = "Main"
+        for address, value in cells.items():
+            sheet[address.rsplit("!", 1)[1]] = value
+        for row, formula in enumerate(formulas, 1):
+            sheet[f"D{row}"] = formula
+        book.save(source)
+    with closing(FormulaEvaluator(source)) as evaluator:
+        expected = {f"Main!D{row}": evaluator.evaluate_cell("Main", row, 4) for row in (1, 2)}
+        source_trace = evaluator.execution_path_evidence()
+
+    observed = {}
+    actual = {}
+    for row, formula in enumerate(formulas, 1):
+        reads = []
+
+        def read(values, r, c):
+            reads.append((r, c))
+            shift = (
+                (row == 1 and fault == "branch-binding")
+                or (row == 1 and fault == "branch-with-repeated-read" and len(reads) == 3)
+                or (row == 2 and fault == "lookup-binding")
+            )
+            if shift and (r, c) == (1, 2):
+                r = 2
+            address = f"main!{'AB'[c - 1]}{r}"
+            return cells[address] if fault == "opaque" else runtime.source_literal(values, address)
+
+        code = compile_formula_function(
+            "calculate",
+            formula,
+            "Main",
+            f"Main!D{row}",
+            lambda ref, *_: f"read(values, {ref.min_row}, {ref.min_col})",
+            lambda *_: "None",
+            path_owner=lambda: f"('main', {row}, 4)",
+            resolve_lookup_reference=lambda *_: (
+                "runtime._worksheet_reference('Main', (1, 1), (2, 2), "
+                "lambda r, c: read(values, r, c), scalar=False)",
+                False,
+            ),
+        )
+        namespace = {"runtime": runtime, "read": read}
+        exec(code, namespace)
+        actual[f"Main!D{row}"] = namespace["calculate"](
+            {
+                "__execution_paths__": observed,
+                "__source_values__": cells,
+            }
+        )
+
+    assert actual == expected == {"Main!D1": 7, "Main!D2": 7}
+    result, differences = _execution_path_comparison(
+        {"execution_path_evidence": 1},
+        source_trace,
+        {"execution_paths": runtime.execution_path_result(observed), "cells": actual},
+        actual,
+    )
+    if fault == "opaque":
+        assert result["status"] == "unverified"
+        assert not differences
+    elif fault:
+        assert result["status"] == "failed"
+        assert (
+            differences[0]["address"]
+            == {
+                "branch-binding": "main!D1",
+                "branch-with-repeated-read": "main!D1",
+                "lookup-binding": "main!D2",
+            }[fault]
+        )
+        assert differences[0]["read_extra"] == ["main!B2"]
+    else:
+        assert result["status"] == "verified"
+        assert not differences
+
+
+def test_execution_paths_leave_all_differences_for_dependency_order(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from openpyxl import Workbook
+
+    from excel_to_act.steps.step3.calculation import FormulaEvaluator
+    from excel_to_act.steps.step4 import modular_runtime as runtime
+    from excel_to_act.steps.step4.modular_compiler import compile_formula_function
+    from excel_to_act.steps.step5.workflow import _execution_path_comparison, _first_divergence
+
+    source = tmp_path / "order.xlsx"
+    formulas = {"A2": "=IF(TRUE,7,7)", "A10": "=IF(A2=7,7,7)"}
+    with closing(Workbook()) as book:
+        book.active.title = "Main"
+        for address, formula in formulas.items():
+            book.active[address] = formula
+        book.save(source)
+    with closing(FormulaEvaluator(source)) as evaluator:
+        assert evaluator.evaluate_cell("Main", 10, 1) == 7
+        trace = evaluator.execution_path_evidence() | {
+            "cells": list(evaluator.cells.values()),
+            "edges": list(evaluator.edges.values()),
+        }
+    monkeypatch.setattr(runtime, "if_condition", lambda *_: False)
+    observed, cells = {}, {}
+    for address, formula in formulas.items():
+        code = compile_formula_function(
+            "calculate",
+            formula,
+            "Main",
+            f"Main!{address}",
+            lambda *_: "7",
+            lambda *_: "None",
+            path_owner=lambda: f"('main', {address[1:]}, 1)",
+        )
+        module = {"runtime": runtime}
+        exec(code, module)
+        cells[f"Main!{address}"] = module["calculate"]({"__execution_paths__": observed})
+    assert list(cells.values()) == [7, 7]
+    result, differences = _execution_path_comparison(
+        {"execution_path_evidence": 1},
+        trace,
+        {"execution_paths": runtime.execution_path_result(observed), "cells": cells},
+        cells,
+    )
+    assert result["status"] == "failed"
+    if isinstance(differences, dict):
+        differences = [differences]
+    first = _first_divergence(differences, trace, [], {}, {})
+    assert first["address"] == "Main!A2"
+    assert {item["address"] for item in differences} == {"main!A2", "main!A10"}
+
+
+@pytest.mark.parametrize("modern", [True, False], ids=["current", "historical"])
+@pytest.mark.parametrize("extra", ["target", "formula"])
+def test_exact_case_replay_checks_model_scope(tmp_path, monkeypatch, modern, extra):
+    contract, reports = _synthetic_receipt_set(tmp_path, monkeypatch, count=1)
+    root = tmp_path / "workflow"
+    report_path = reports[0]
+    report = json.loads(report_path.read_bytes())
+    validation_path = Path(report["standalone_validation"]["path"])
+    validation = json.loads(validation_path.read_bytes())
+    result_path = Path(validation["result_path"])
+    result = json.loads(result_path.read_bytes())
+    if extra == "target":
+        result["targets"]["UNAPPROVED"] = 973
+        reason = "target_outside_approved_scope.*UNAPPROVED"
+    else:
+        result["cells"]["Main!A2"] = 973
+        reason = "extra_formula_value.*main!A2"
+    result_path.write_text(json.dumps(result), encoding="utf-8")
+    manifest_sha = "manifest"
+    if modern:
+        bundle = root / "stage4" / "bundle"
+        bundle.mkdir(parents=True)
+        manifest = bundle / "model_manifest.json"
+        manifest.write_text('{"execution_path_evidence":1}', encoding="utf-8")
+        manifest_sha = hash_file(manifest)
+        validation["bundle_path"] = str(bundle)
+        sidecar = validation_path.parent / "execution_paths.json"
+        sidecar.write_text("{}", encoding="utf-8")
+        validation["execution_paths_sha256"] = hash_file(sidecar)
+        report["stage4_bundle_manifest_sha256"] = manifest_sha
+        report["execution_paths"] = {
+            "status": "unverified",
+            "reason": "source trace predates independent execution path evidence",
+        }
+    validation["result_sha256"] = hash_file(result_path)
+    validation_path.write_text(json.dumps(validation), encoding="utf-8")
+    report["standalone_validation"]["sha256"] = hash_file(validation_path)
+    report["standalone_validation"]["result_sha256"] = validation["result_sha256"]
+    oracle_path = Path(report["oracle"]["path"])
+    oracle = json.loads(oracle_path.read_bytes())
+    oracle["validation_sha256"] = hash_file(validation_path)
+    oracle_path.write_text(json.dumps(oracle), encoding="utf-8")
+    report["oracle"]["sha256"] = hash_file(oracle_path)
+    report_path.write_text(json.dumps(report), encoding="utf-8")
+    args = (
+        root,
+        reports,
+        contract,
+        "source",
+        "stage4",
+        manifest_sha,
+        ["GP"],
+        {"model.py": "synthetic-hash"},
+    )
+    if modern:
+        with pytest.raises(ValueError, match=reason):
+            step5_workflow._verify_case_receipts(*args)
+    else:
+        records, _ = step5_workflow._verify_case_receipts(*args)
+        assert len(records) == 1
+
+
+def test_generated_index_and_if_reads_preserve_actual_roles(tmp_path):
+    import subprocess
+    import sys
+    from contextlib import closing
+
+    from openpyxl import Workbook
+
+    from excel_parity_support import build_plan, generate_standalone, read_source, source_programs
+    from excel_to_act.steps.step3.calculation import FormulaEvaluator
+    from excel_to_act.steps.step5.workflow import _execution_path_comparison
+
+    formulas = {
+        "lookup": "=INDEX(B1:B2,1)",
+        "branch": "=IF(B1>0,B2,B1)",
+        "range_result": "=SUM(INDEX(B1:B2,0))",
+        "shape_only": "=ROWS(INDEX(B1:B2,0))",
+        "nested": "=IF(B1>0,IF(B2>0,B1,B2),B2)",
+        "array_branch": "=SUM(IF(B1:B2>0,B1:B2,0))",
+    }
+    source = tmp_path / "source.xlsx"
+    outputs = {key: f"Main!D{row}" for row, key in enumerate(formulas, 1)}
+    with closing(Workbook()) as book:
+        sheet = book.active
+        sheet.title = "Main"
+        sheet["B1"] = sheet["B2"] = 7
+        for key, formula in formulas.items():
+            sheet[outputs[key].split("!")[1]] = formula
+        book.save(source)
+    addresses = list(outputs.values())
+    _, trace = read_source(source, addresses)
+    with closing(FormulaEvaluator(source)) as evaluator:
+        for row in range(1, len(addresses) + 1):
+            evaluator.evaluate_cell("Main", row, 4)
+        trace.update(evaluator.execution_path_evidence())
+    plan, _ = build_plan(trace, {"equal_values": "Main!B1:B2"}, outputs)
+    bundle = Path(
+        generate_standalone(
+            source,
+            plan,
+            trace,
+            source_programs(trace),
+            {"Main!B1": 7, "Main!B2": 7},
+            addresses,
+            "physical-reads",
+            tmp_path,
+        )["bundle"]
+    )
+    manifest = json.loads((bundle / "model_manifest.json").read_bytes())
+    program = """
+import json
+import runpy
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+model = runpy.run_path(str(Path(sys.argv[1]) / "model.py"))
+runtime = model["runtime"]
+original_at = runtime.at
+original_logical = runtime._logical_read
+ordinary = model["run_model"]()
+for fault in (None, "INDEX", "IF"):
+    def read_index(values, variable, indices):
+        if fault == "INDEX" and variable == "equal_values" and indices in ((0,), (1,)):
+            indices = (1 - indices[0],)
+        return original_at(values, variable, indices)
+
+    def read_branch(reference, indices):
+        if (fault == "IF" and reference.source_slot is not None
+                and reference.source_slot[1] == "equal_values" and indices in ((0,), (1,))):
+            indices = (1 - indices[0],)
+        return original_logical(reference, indices)
+
+    runtime.at = read_index
+    runtime._logical_read = read_branch
+    result = model["run_model"](trace_paths=True)
+    print(json.dumps([fault, ordinary, result]))
+"""
+    completed = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", program, str(bundle)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    for line in completed.stdout.splitlines():
+        fault, ordinary, observed = json.loads(line)
+        paths = observed["execution_paths"]
+        result, differences = _execution_path_comparison(manifest, trace, observed, addresses)
+        assert ordinary == {
+            key: value for key, value in observed.items() if key != "execution_paths"
+        }
+        if fault is None:
+            assert result["status"] == "verified", (result, differences)
+            assert ["INDEX_READ", ["main!B1", "main!B2"]] in paths["main!D3"]
+            assert ["INDEX_READ", []] in paths["main!D4"]
+            nested = [event[2] for event in paths["main!D5"] if event[0] == "IF"]
+            assert [proof["predicate"] for proof in nested] == [["main!B1"], ["main!B2"]]
+            assert nested[1]["arms"] == {"1": ["main!B1"]}
+            assert [
+                "IF",
+                [[1], [1]],
+                {
+                    "predicate": ["main!B1", "main!B2"],
+                    "arms": {"1": ["main!B1", "main!B2"]},
+                    "elements": [[1, 1, ["main!B1"]], [2, 1, ["main!B2"]]],
+                },
+            ] in paths["main!D6"]
+        else:
+            assert result["status"] == "failed", (result, differences)
+            address = "main!D1" if fault == "INDEX" else "main!D2"
+            reads = {item["operation"]: item for item in differences if item["address"] == address}
+            if fault == "INDEX":
+                assert reads["INDEX_READ"]["source"] == ["main!B1"]
+                assert reads["INDEX_READ"]["model"] == ["main!B2"]
+            else:
+                assert reads["IF_TEST_READ"]["model"] == ["main!B2"]
+                assert reads["IF_ARM_READ"]["model"] == ["main!B1"]
+
+
+def test_generated_conditionals_reconcile_ordered_and_error_arm_reads(tmp_path):
+    import subprocess
+    import sys
+    from contextlib import closing
+
+    from openpyxl import Workbook
+
+    from excel_parity_support import build_plan, generate_standalone, read_source, source_programs
+    from excel_to_act.steps.step3.calculation import FormulaEvaluator
+    from excel_to_act.steps.step5.workflow import _execution_path_comparison
+
+    formulas = {
+        "ordered": ("=SUM(IF(A1:A2>0,B1:B2,0))", 14),
+        "fallback_error": ("=IFERROR(1/0,B1)", 7),
+        "fallback_na": ("=IFNA(#N/A,B1)", 7),
+        "unused_error_arm": ("=IFERROR(B2,1/0)", 7),
+        "unused_na_arm": ("=IFNA(B2,1/0)", 7),
+        "other_error": ("=IFERROR(IFNA(1/0,B1),19)", 19),
+        "repeated": ("=SUM(IF(A1:A2>0,B2,B1))", 14),
+        "deferred_error_arm": ("=SUM(IFERROR(1/0,INDEX(B1:B2,0)))", 14),
+        "unconsumed_error_arm": ("=ROWS(IFNA(#N/A,INDEX(B1:B2,0)))", 2),
+    }
+    inputs = {"Main!A1": 1, "Main!A2": 1, "Main!B1": 7, "Main!B2": 7}
+    outputs = {name: f"Main!D{row}" for row, name in enumerate(formulas, 1)}
+    addresses = list(outputs.values())
+    source = tmp_path / "source.xlsx"
+    with closing(Workbook()) as book:
+        sheet = book.active
+        sheet.title = "Main"
+        for address, datum in inputs.items():
+            sheet[address.split("!")[1]] = datum
+        for name, (formula, _) in formulas.items():
+            sheet[outputs[name].split("!")[1]] = formula
+        book.save(source)
+    _, trace = read_source(source, addresses)
+    with closing(FormulaEvaluator(source)) as evaluator:
+        for row, (_, value) in enumerate(formulas.values(), 1):
+            assert evaluator.evaluate_cell("Main", row, 4) == value
+        trace.update(evaluator.execution_path_evidence())
+    plan, _ = build_plan(trace, {"conditions": "Main!A1:A2", "equal_values": "Main!B1:B2"}, outputs)
+    bundle = Path(
+        generate_standalone(
+            source, plan, trace, source_programs(trace), inputs, addresses, "arms", tmp_path
+        )["bundle"]
+    )
+    manifest = json.loads((bundle / "model_manifest.json").read_bytes())
+    program = """
+import json
+import runpy
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+model = runpy.run_path(str(Path(sys.argv[1]) / "model.py"))
+runtime = model["runtime"]
+original_at = runtime.at
+original_reference = runtime.logical_reference
+ordinary = model["run_model"]()
+for fault in ("control", "array", "fallback"):
+    def read(values, variable, indices):
+        if fault == "array" and variable == "equal_values" and indices in ((0,), (1,)):
+            indices = (1 - indices[0],)
+        return original_at(values, variable, indices)
+
+    def reference(data, start, shape, *args):
+        if fault == "fallback" and data == [7, 7] and start == (0,) and shape == ():
+            start = (1,)
+        return original_reference(data, start, shape, *args)
+
+    runtime.at = read
+    runtime.logical_reference = reference
+    print(json.dumps([fault, ordinary, model["run_model"](trace_paths=True)]))
+"""
+    completed = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", program, str(bundle)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    for line in completed.stdout.splitlines():
+        fault, ordinary, observed = json.loads(line)
+        paths = observed["execution_paths"]
+        result, differences = _execution_path_comparison(manifest, trace, observed, addresses)
+        assert ordinary == {
+            key: value for key, value in observed.items() if key != "execution_paths"
+        }
+        if fault == "control":
+            assert result["status"] == "verified", (result, differences)
+            assert all("2" not in paths[f"main!D{row}"][0][2]["arms"] for row in (4, 5, 6))
+            assert paths["main!D7"][0][2]["elements"] == [[1, 1, ["main!B2"]], [2, 1, ["main!B2"]]]
+            assert paths["main!D8"][0][2]["arms"]["2"] == ["main!B1", "main!B2"]
+            assert paths["main!D9"][0][2]["arms"]["2"] == []
+        elif fault == "array":
+            assert result["status"] == "failed"
+            assert differences[0]["address"] == "main!D1"
+            assert differences[0]["operation"] == "IF_ELEMENT_READ"
+            assert differences[0]["element"] == {"row": 1, "column": 1}
+        else:
+            assert result["status"] == "failed"
+            for row, handler in ((2, "IFERROR"), (3, "IFNA")):
+                difference = next(item for item in differences if item["address"] == f"main!D{row}")
+                assert difference["operation"] == f"{handler}_ARM_READ"
+                assert difference["source"] == ["main!B1"]
+                assert difference["model"] == ["main!B2"]
+
+
+def test_generated_offset_reads_follow_actual_consumption(tmp_path):
+    import subprocess
+    import sys
+    from contextlib import closing
+
+    from openpyxl import Workbook
+
+    from excel_parity_support import build_plan, generate_standalone, read_source, source_programs
+    from excel_to_act.steps.step3.calculation import FormulaEvaluator
+    from excel_to_act.steps.step5.workflow import _execution_path_comparison
+
+    formulas = {
+        "dynamic": ("=OFFSET(B1,C1,0)", 7, ["main!B1"]),
+        "static": ("=OFFSET(B1,0,0)", 7, ["main!B1"]),
+        "total": ("=SUM(OFFSET(B1,C1,0,2,1))", 14, ["main!B1", "main!B2"]),
+        "selection": ("=INDEX(OFFSET(B1,C1,0,2,1),2)", 7, ["main!B2"]),
+        "geometry": ("=ROWS(OFFSET(B1,C1,0,2,1))", 2, []),
+    }
+    inputs = {"Main!B1": 7, "Main!B2": 7, "Main!C1": 0}
+    outputs = {name: f"Main!D{row}" for row, name in enumerate(formulas, 1)}
+    addresses = list(outputs.values())
+    source = tmp_path / "source.xlsx"
+    with closing(Workbook()) as book:
+        sheet = book.active
+        sheet.title = "Main"
+        for address, datum in inputs.items():
+            sheet[address.split("!")[1]] = datum
+        for name, (formula, _, _) in formulas.items():
+            sheet[outputs[name].split("!")[1]] = formula
+        book.save(source)
+    _, trace = read_source(source, addresses)
+    with closing(FormulaEvaluator(source)) as evaluator:
+        for row, (_, value, _) in enumerate(formulas.values(), 1):
+            assert evaluator.evaluate_cell("Main", row, 4) == value
+        trace.update(evaluator.execution_path_evidence())
+    plan, _ = build_plan(trace, {"amount_column": "Main!B1:B2", "shift": "Main!C1"}, outputs)
+    bundle = Path(
+        generate_standalone(
+            source, plan, trace, source_programs(trace), inputs, addresses, "offset", tmp_path
+        )["bundle"]
+    )
+    manifest = json.loads((bundle / "model_manifest.json").read_bytes())
+    program = """
+import json
+import runpy
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+model = runpy.run_path(str(Path(sys.argv[1]) / "model.py"))
+runtime = model["runtime"]
+original = runtime.mapped_worksheet_reference
+ordinary = model["run_model"]()
+print(json.dumps([ordinary, model["run_model"](trace_paths=True)]))
+
+def wrong_row(values, anchor, shape, owner, *args, **kwargs):
+    reference = original(values, anchor, shape, owner, *args, **kwargs)
+    if owner == "dynamic":
+        def read_column(row, col, height):
+            return reference.read_column(row + 1, col, height)
+        return replace(reference, read_column=read_column)
+    return reference
+
+runtime.mapped_worksheet_reference = wrong_row
+print(json.dumps(model["run_model"](trace_paths=True)))
+"""
+    completed = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", program, str(bundle)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    matched, wrong = completed.stdout.splitlines()
+    ordinary, observed = json.loads(matched)
+    wrong = json.loads(wrong)
+    for result, change in ((observed, False), (wrong, True)):
+        assert ordinary == {key: value for key, value in result.items() if key != "execution_paths"}
+        paths = result["execution_paths"]
+        for row, (_, _, reads) in enumerate(formulas.values(), 1):
+            assert ["OFFSET_READ", ["main!B2"] if change and row == 1 else reads] in paths[
+                f"main!D{row}"
+            ]
+    found, differences = _execution_path_comparison(manifest, trace, observed, addresses)
+    assert found["status"] == "verified" and not differences, (found, differences)
+    found, differences = _execution_path_comparison(manifest, trace, wrong, addresses)
+    assert found["status"] == "failed"
+    assert [(item["address"], item["operation"]) for item in differences] == [
+        ("main!D1", "OFFSET_READ")
+    ]
+    observed["execution_paths"]["main!D1"] = [["OFFSET", "main", 1, 2, 1, 1]]
+    found, differences = _execution_path_comparison(manifest, trace, observed, addresses)
+    assert found["status"] == "unverified" and not differences

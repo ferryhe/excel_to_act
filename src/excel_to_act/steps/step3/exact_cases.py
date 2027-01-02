@@ -481,6 +481,7 @@ def _produce_case(case: dict[str, Any], boundary: dict[str, Any], source: Path,
                  "cells": list(evaluator.cells.values()), "edges": list(evaluator.edges.values()),
                  "names": list(evaluator.names.values()), "lookups": evaluator.lookups,
                  "branches": evaluator.branches, "dynamic_ranges": evaluator.dynamic_ranges}
+        trace.update(evaluator.execution_path_evidence())
     finally:
         evaluator.close()
     trace_path = case_out / "trace.json"

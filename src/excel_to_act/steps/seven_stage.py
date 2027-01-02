@@ -283,7 +283,11 @@ def _comparison_case(comparison: dict[str, Any], request: Path) -> dict[str, Any
         if (not isinstance(case.get("case_id"), str) or not isinstance(result, dict)
                 or not isinstance(result.get("sha256"), str)):
             raise ValueError("native comparison case result is incomplete")
-        return {"case": case["case_id"], "public_result_sha256": result["sha256"]}
+        return {
+            "case": case["case_id"],
+            "public_result_sha256": result["sha256"],
+            **({"execution_paths": case["execution_paths"]} if "execution_paths" in case else {}),
+        }
     matches = [item for item in cases
                if item.get("request_sha256") == request_hash and item.get("status") == "pass"]
     if len(matches) != 1:
@@ -755,14 +759,18 @@ def candidate_staleness(root: Path, manifest: dict[str, Any], revision: dict[str
             hash_file(Path(inputs["stage4_report"]["path"])), bundle_manifest)
         if not isinstance(candidate.get("smoke"), dict):
             raise ValueError("candidate smoke record is missing")
-        if (candidate.get("request_sha256") != hash_file(request)
-                or candidate.get("comparison_sha256") != pinned_sha
-                or candidate.get("smoke", {}).get("exit_code") != 0
-                or candidate["smoke"].get("request_sha256") != hash_file(request)
-                or candidate["smoke"].get("result_sha256") != hash_file(smoke_result)
-                or candidate["smoke"].get("result_sha256") != _comparison_case(
-                    compared, request)["public_result_sha256"]
-                or candidate.get("comparison_case") != _comparison_case(compared, request)["case"]):
+        case = _comparison_case(compared, request)
+        if candidate.get("execution_paths") != case.get("execution_paths"):
+            raise ValueError("candidate execution path evidence differs from the exact comparison")
+        if (
+            candidate.get("request_sha256") != hash_file(request)
+            or candidate.get("comparison_sha256") != pinned_sha
+            or candidate.get("smoke", {}).get("exit_code") != 0
+            or candidate["smoke"].get("request_sha256") != hash_file(request)
+            or candidate["smoke"].get("result_sha256") != hash_file(smoke_result)
+            or candidate["smoke"].get("result_sha256") != case["public_result_sha256"]
+            or candidate.get("comparison_case") != case["case"]
+        ):
             raise ValueError("candidate smoke or scenario binding changed")
         if (candidate.get("stage4_artifact_sha256") != inputs["stage4_report"]["sha256"]
                 or candidate.get("stage5_artifact_sha256") != inputs["stage5_report"]["sha256"]):
@@ -844,6 +852,8 @@ def create_candidate(root: Path, version: str, request: Path, comparison_path: P
                "interface_sha256": read_json(bundle_manifest).get("variable_input_contract_sha256"),
                "comparison_sha256": hash_file(comparison_path), "request_sha256": hash_file(request),
                "comparison_case": case["case"], "smoke": smoke}
+    if "execution_paths" in case:
+        payload["execution_paths"] = case["execution_paths"]
     review_text = ("Candidate smoke passed. Agent then actual human review of this exact JSON/Markdown pair "
                    "is required before internal delivery.")
     if payload["origin"] == "native":
@@ -857,6 +867,9 @@ def create_candidate(root: Path, version: str, request: Path, comparison_path: P
                 f"Exact scenario: `{case['case']}`; request SHA-256: `{hash_file(request)}`; "
                 f"result SHA-256: `{smoke['result_sha256']}`.\n\n"
                 f"{review_text} This candidate is not an active registration.\n")
+    if "execution_paths" in payload:
+        paths = payload["execution_paths"]
+        markdown += f"Execution path comparison for this request: {paths['status']}.\n"
     input_files = {"stage4_report": stage4_path, "stage5_report": stage5_path,
                    "native_comparison": comparison_path, "smoke_request": request,
                    "smoke_result": smoke_result,
@@ -897,14 +910,17 @@ def require_delivery(root: Path) -> dict[str, Any]:
     if (state.get("reviewer_pair") == ["agent", "human"] and isinstance(delegate, dict)
             and delegate.get("decision") == "approve" and delegate.get("receipt_id")):
         receipt_ids.append(delegate["receipt_id"])
-    if (accepted is None
-            or record.get("schema_version") != "step6.delivery_record.v1"
-            or record not in manifest.get("delivery_history", [])
-            or record.get("receipt_id") not in receipt_ids
-            or record.get("candidate_artifact") != revision["artifact"]
-            or record.get("package_sha256") != candidate.get("package_sha256")
-            or record.get("version") != candidate.get("version")
-            or record.get("permission") != candidate.get("permission")):
+    if (
+        accepted is None
+        or record.get("schema_version") != "step6.delivery_record.v1"
+        or record not in manifest.get("delivery_history", [])
+        or record.get("receipt_id") not in receipt_ids
+        or record.get("candidate_artifact") != revision["artifact"]
+        or record.get("package_sha256") != candidate.get("package_sha256")
+        or record.get("version") != candidate.get("version")
+        or record.get("permission") != candidate.get("permission")
+        or record.get("execution_paths") != candidate.get("execution_paths")
+    ):
         raise ValueError("delivery does not bind the current accepted candidate")
     if _delivery_revoked(manifest, record["version"]):
         raise ValueError("delivery receipt was revoked")
@@ -987,6 +1003,8 @@ def deliver(root: Path) -> dict[str, Any]:
               "receipt_id": accepted["receipt_id"], "candidate_artifact": revision["artifact"],
               "package_sha256": candidate["package_sha256"], "version": candidate["version"],
               "permission": candidate["permission"], "path": str(final), "readback": readback}
+    if "execution_paths" in candidate:
+        record["execution_paths"] = candidate["execution_paths"]
     with _manifest_commit_lock(root, manifest):
         manifest["delivery"] = record
         manifest.setdefault("delivery_history", []).append(record)
