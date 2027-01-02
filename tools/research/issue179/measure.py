@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 from shutil import copyfileobj, disk_usage
 from statistics import median
 import subprocess
@@ -280,14 +281,39 @@ def _linux_cgroup():
         return {**info, "cgroup_observation_error": str(problem)}, None, None
 
 
+def _output_partitions():
+    if psutil is not None:
+        return [(part.mountpoint, part.fstype, part.opts) for part in psutil.disk_partitions(all=True)]
+    if sys.platform != "linux":
+        raise ValueError("output filesystem observation requires psutil on this platform")
+    partitions = []
+    for line in Path("/proc/self/mounts").read_text().splitlines():
+        fields = line.split()
+        if len(fields) >= 4:
+            mount, filesystem, options = fields[1:4]
+            mount = re.sub(r"\\([0-7]{3})", lambda value: chr(int(value[1], 8)), mount)
+            partitions.append((mount, filesystem, options))
+    return partitions
+
+
+def current_cpu_ids():
+    """Read the process affinity rather than the machine's CPU sample IDs."""
+    try:
+        cpu_ids, _ = _affinity()
+    except (OSError, RuntimeError, getattr(psutil, "Error", OSError)) as error:
+        raise ValueError("current process CPU affinity is unavailable") from error
+    if not cpu_ids:
+        raise ValueError("current process CPU affinity is unavailable")
+    return sorted(cpu_ids)
+
+
 def environment(directory):
     target = directory.resolve()
-    partitions = [
-        part for part in psutil.disk_partitions(all=True) if target.is_relative_to(part.mountpoint)
-    ]
-    partition = max(partitions, key=lambda part: len(part.mountpoint), default=None)
+    partitions = (part for part in _output_partitions() if target.is_relative_to(part[0]))
+    partition = max(partitions, key=lambda part: len(part[0]), default=None)
     if partition is None:
         raise ValueError("output filesystem could not be identified")
+    mount, filesystem, options = partition
     cgroup = (
         _linux_cgroup()[0]
         if sys.platform == "linux"
@@ -310,9 +336,9 @@ def environment(directory):
         "system": platform.platform(),
         "cpu": platform.processor(),
         "python": platform.python_version(),
-        "filesystem": partition.fstype,
-        "mount": partition.mountpoint,
-        "mount_options": partition.opts,
+        "filesystem": filesystem,
+        "mount": mount,
+        "mount_options": options,
         "cpu_quota": cgroup["cpu_quota"],
         "power_policy": cpu_power,
         "gpu": gpu,

@@ -352,8 +352,6 @@ def test_pair_capture_binds_provider_at_capture_and_rechecks_launch(package_case
 
 @pytest.mark.parametrize("phase", ["selection_preflight", "transfer_from_device"])
 def test_only_pre_work_calibration_failure_can_fall_back(package_case, tmp_path, monkeypatch, phase):
-    from types import SimpleNamespace
-
     from tools.research.issue179 import measure
 
     policy, _, requests, refs, limits, incumbent, _ = package_case
@@ -361,7 +359,7 @@ def test_only_pre_work_calibration_failure_can_fall_back(package_case, tmp_path,
     monkeypatch.setattr(policy, "_prepare", lambda *_: (facts, inventory, incumbent, task))
     monkeypatch.setattr(policy, "calibrations", (calibration,))
     monkeypatch.setattr(measure, "environment", lambda _: calibration["registration"]["spec"]["environment"])
-    monkeypatch.setattr(measure.psutil, "Process", lambda: SimpleNamespace(cpu_affinity=lambda: [0]))
+    monkeypatch.setattr(measure, "current_cpu_ids", lambda: [0])
     monkeypatch.setattr(selection, "_candidate_timing", lambda *args: (
         selection.Timing(incumbent, cuda.id, (100,) * 30, (80,) * 30, "case", "paired_advantage"),
         None,
@@ -405,8 +403,6 @@ def test_only_pre_work_calibration_failure_can_fall_back(package_case, tmp_path,
 
 @pytest.mark.parametrize("incumbent_fails", [True, False], ids=["blocked", "admitted"])
 def test_preflight_fallback_returns_a_receipt(package_case, tmp_path, monkeypatch, incumbent_fails):
-    from types import SimpleNamespace
-
     from tools.research.issue179 import measure
 
     policy, _, requests, refs, limits, incumbent, _ = package_case
@@ -414,7 +410,7 @@ def test_preflight_fallback_returns_a_receipt(package_case, tmp_path, monkeypatc
     monkeypatch.setattr(policy, "_prepare", lambda *_: (facts, inventory, incumbent, task))
     monkeypatch.setattr(policy, "calibrations", (calibration,))
     monkeypatch.setattr(measure, "environment", lambda _: calibration["registration"]["spec"]["environment"])
-    monkeypatch.setattr(measure.psutil, "Process", lambda: SimpleNamespace(cpu_affinity=lambda: [0]))
+    monkeypatch.setattr(measure, "current_cpu_ids", lambda: [0])
     monkeypatch.setattr(selection, "_candidate_timing", lambda *args: (
         selection.Timing(incumbent, cuda.id, (100,) * 30, (80,) * 30, "case", "paired_advantage"),
         None,
@@ -511,6 +507,8 @@ def test_public_portfolio_weights_distinct_verified_workloads_and_gates_actual_r
 ):
     from tools.research.issue179 import measure
 
+    if sys.platform == "linux":
+        monkeypatch.setattr(measure, "psutil", None)
     policy, _, requests, refs, limits, incumbent, order = package_case
     pkg = policy.package
     env = {"kind": "synthetic timings, real native preflights and execution"}
@@ -668,3 +666,45 @@ def test_bounded_native_failure_keeps_receipt_visible_without_overspending(packa
     assert "request spool exceeds" in failure["message"]
     assert not (root / "1" / "failure.json").exists()
     assert storage.record()["observed_peak_bytes"] <= 10
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires native Linux affinity and mount observations")
+def test_linux_observation_replays_without_psutil(package_case, tmp_path, monkeypatch):
+    from tools.research.issue165.measure import _expand_cpus
+    from tools.research.issue179 import measure
+
+    monkeypatch.setattr(measure, "psutil", None)
+    policy, _, requests, refs, limits, incumbent, _ = package_case
+    issued = policy.observe(requests, refs, tmp_path, variant=incumbent, constraints=limits)
+    observation = issued["observation"]
+    assert issued["cpu_ids"] == sorted(os.sched_getaffinity(0))
+    assert _expand_cpus(observation["cpu_affinity"]) == issued["cpu_ids"]
+    assert observation["reason"] == "admitted" and issued["environment"]["filesystem"]
+    policy = selection.ResearchSelection(
+        policy.package, policy.verification, policy.expected_verification,
+        observation_digests=[observation["observation_digest"]],
+    )
+    kwargs = {"constraints": limits, "cache_state": "warm", "environment": issued["environment"],
+              "observations": {incumbent: observation}}
+    assert policy.suggest(requests, refs, **kwargs, cpu_ids=issued["cpu_ids"])["selected"] == incumbent
+    assert policy.suggest(requests, refs, **kwargs, cpu_ids=[])["selected"] is None
+
+
+def test_unobservable_affinity_retains_cpu_without_a_device_probe(package_case, tmp_path, monkeypatch):
+    from tools.research.issue179 import measure
+
+    policy, _, requests, refs, limits, incumbent, _ = package_case
+    facts, inventory, task, _, _, calibration = _comparison_fixture(policy, requests, refs, limits, incumbent)
+    monkeypatch.setattr(policy, "_prepare", lambda *_: (facts, inventory, incumbent, task))
+    monkeypatch.setattr(policy, "calibrations", (calibration,))
+
+    def unavailable():
+        raise OSError("affinity permission denied")
+
+    monkeypatch.setattr(measure, "_affinity", unavailable)
+    monkeypatch.setattr(measure, "environment", lambda _: pytest.fail("environment probe without affinity"))
+    with pytest.raises(ValueError, match="CPU affinity is unavailable"):
+        policy.observe(requests, refs, tmp_path, variant=incumbent, constraints=limits)
+    result = policy.run(requests, refs, tmp_path / "cpu-fallback", constraints=limits, cache_state="warm")
+    assert result["status"] == "executed" and result["actual_candidate"] == incumbent
+    assert result["native"][0]["initialization_ns"] == result["native"][0]["device_rows"] == 0

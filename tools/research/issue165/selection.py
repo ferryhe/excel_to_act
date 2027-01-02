@@ -771,7 +771,7 @@ class ResearchSelection:
 
         requests = Path(requests)
         root = Path(output_parent) / "preflight"
-        cpu_ids = sorted(measure.psutil.Process().cpu_affinity())
+        cpu_ids = measure.current_cpu_ids()
         facts, inventory, _, task = self._prepare(
             requests, references, "auto", variant, "typical_session", batches, cache_state,
             constraints, None, cpu_ids,
@@ -829,14 +829,18 @@ class ResearchSelection:
             if plausible:
                 from tools.research.issue179 import measure
 
-                cpu_ids = sorted(measure.psutil.Process().cpu_affinity())
-                environment = measure.environment(root.parent)
-                task = replace(task, features=task.features | {"cpu_ids": cpu_ids})
-                calibrated = {
-                    item["candidate"] for item in plausible if
-                    item["registration"]["spec"]["environment"] == environment
-                    and item["registration"]["spec"]["limits"]["cpu_ids"] == cpu_ids
-                }
+                try:
+                    cpu_ids = measure.current_cpu_ids()
+                    environment = measure.environment(root.parent)
+                except (OSError, ValueError):
+                    pass
+                else:
+                    task = replace(task, features=task.features | {"cpu_ids": cpu_ids})
+                    calibrated = {
+                        item["candidate"] for item in plausible if
+                        item["registration"]["spec"]["environment"] == environment
+                        and item["registration"]["spec"]["limits"]["cpu_ids"] == cpu_ids
+                    }
         for ident, (candidate, _) in sorted(inventory.items(), key=lambda item: (item[1][0].mode, item[0])):
             if (candidate.verification is None or mode != "auto" and candidate.mode != mode
                     or requested_variant is not None and requested_variant != ident
