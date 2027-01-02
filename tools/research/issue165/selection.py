@@ -1271,6 +1271,7 @@ class ResearchSelection:
             "schema_version": RECEIPT,
             "decision": decision,
             "status": "blocked",
+            "acceptance": {"status": "unverified"},
             "actual_candidate": None,
             "fallback": None,
             "native": [],
@@ -1409,6 +1410,7 @@ class ResearchSelection:
         except subprocess.TimeoutExpired as error:
             return receipt | {
                 "status": "failed",
+                "acceptance": {"status": "failed"},
                 "actual_candidate": selected,
                 "temporary": storage.record(),
                 "failure": {"phase": "execution_timeout", "message": str(error)},
@@ -1416,6 +1418,7 @@ class ResearchSelection:
         except (OSError, ValueError) as error:
             return receipt | {
                 "status": "failed",
+                "acceptance": {"status": "failed"},
                 "temporary": storage.record(),
                 "failure": {"phase": "preflight", "message": str(error)},
             }
@@ -1428,4 +1431,13 @@ class ResearchSelection:
             "temporary": storage.record(),
             "native": [report["execution"] for report in runs],
             "reconciliations": [report["reconciliation_id"] for report in runs],
+            "acceptance": {
+                "status": "failed"
+                if failure
+                else "fallback"
+                if receipt["fallback"]
+                else "research_only",
+                "evidence_profile": "ordered_full",
+                "checks": [report["checks"] for report in runs],
+            },
         }

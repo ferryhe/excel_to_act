@@ -5,11 +5,12 @@ from __future__ import annotations
 import ast
 from bisect import bisect_left
 from collections import OrderedDict
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP, getcontext
 from functools import cached_property, lru_cache, partial
-from itertools import groupby
+from itertools import product, groupby
 import math
 import operator as op
 import re
@@ -187,10 +188,160 @@ class LogicalReference:
     criteria_range: Callable[[tuple[int, int], tuple[int, int]], CriteriaRange | ExcelError] | None = None
     read_index_cell: Callable[..., Any] | None = None
     read_index_column: Callable[[int, int, int], list[Any] | None] | None = None
+    source_slot: tuple[Any, str] | None = None
+    read_paths: tuple[list[str], ...] = ()
 
 
 class IndexedReference(LogicalReference):
     """A return from INDEX that still has worksheet reference semantics."""
+
+
+def execution_path_result(observed):
+    result = {}
+    for (sheet, row, column), events in observed.items():
+        if not events:
+            continue
+        letters = ""
+        while column > 0:
+            column, letter = divmod(column - 1, 26)
+            letters = chr(ord("A") + letter) + letters
+        result[f"{sheet.casefold()}!{letters}{row}"] = events
+    return result
+
+
+_SOURCE_READS = ContextVar("source_reads", default=None)
+
+
+def begin_source_reads():
+    reads = []
+    return reads, _SOURCE_READS.set(reads)
+
+
+def _finish_source_reads(capture):
+    reads, token = capture
+    _SOURCE_READS.reset(token)
+    previous = _SOURCE_READS.get()
+    if previous is not None:
+        previous.extend(reads)
+    return reads
+
+
+def finish_source_reads(path, operation, capture):
+    path.append([operation, sorted(_finish_source_reads(capture))])
+
+
+def observe_source_reads(path, operation, read):
+    capture = begin_source_reads()
+    try:
+        return read()
+    finally:
+        finish_source_reads(path, operation, capture)
+
+
+def _read_with_observer(reads, read, *args, **kwargs):
+    first = len(reads)
+    token = _SOURCE_READS.set(reads)
+    try:
+        return read(*args, **kwargs)
+    finally:
+        _SOURCE_READS.reset(token)
+        previous = _SOURCE_READS.get()
+        if previous is not None and previous is not reads:
+            previous.extend(reads[first:])
+
+
+def _track_reference_reads(reference, reads):
+    if isinstance(reference, CriteriaRange):
+        resize = reference.resize
+        return replace(
+            reference,
+            read=partial(_read_with_observer, reads, reference.read),
+            resize=(lambda shape: _track_reference_reads(resize(shape), reads))
+            if resize is not None
+            else None,
+        )
+    if not isinstance(reference, LogicalReference):
+        return reference
+    if reference.source_slot is not None and reference.read_cell is None:
+        return replace(reference, read_paths=(*reference.read_paths, reads))
+
+    def wrap(read):
+        return partial(_read_with_observer, reads, read) if read is not None else None
+
+    def criteria_range(start, shape):
+        return _track_reference_reads(reference.criteria_range(start, shape), reads)
+
+    return replace(
+        reference,
+        read_cell=wrap(reference.read_cell),
+        read_column=wrap(reference.read_column),
+        read_index_cell=wrap(reference.read_index_cell),
+        read_index_column=wrap(reference.read_index_column),
+        criteria_range=criteria_range if reference.criteria_range is not None else None,
+    )
+
+
+def _track_selection_reads(reference, path, operation, reads=None):
+    reads = [] if reads is None else reads
+    path.append([f"{operation}_READ", reads])
+    return _track_reference_reads(reference, reads)
+
+
+def _record_source(address, read_paths=()):
+    if address is not None:
+        current = _SOURCE_READS.get()
+        if current is not None or read_paths:
+            sheet, _, cell = address.rpartition("!")
+            coordinate = f"{sheet.casefold()}!{cell.upper()}"
+            if current is not None:
+                current.append(coordinate)
+            for reads in read_paths:
+                if reads is not current:
+                    reads.append(coordinate)
+
+
+def _record_slot(values, variable, indices, read_paths=()):
+    _record_source(values.get("__source_slots__", {}).get((variable, tuple(indices))), read_paths)
+
+
+def source_slots(layout, variant=None):
+    slots = {}
+    ledger = [*layout["raw_bindings"], *(variant or layout)["formula_cells"]]
+    if variant is not None:
+        ledger.extend(variant.get("fixed_raw_bindings", ()))
+    for binding in ledger:
+        key = binding["variable_id"], tuple(binding["indices"])
+        address = binding["address"]
+        slots[key] = address if slots.get(key, address) == address else None
+    for binding in layout.get("external_bindings", ()):
+        for i, address in enumerate(binding["addresses"]):
+            slots[binding["variable_id"], (i,)] = address
+    for group, binding in layout.get("adapter_metadata_groups", {}).items():
+        for i, address in enumerate(binding["addresses"]):
+            slots[group, (i,)] = address
+    return slots
+
+
+def _lookup_origin(value):
+    if isinstance(value, LogicalReference) and value.sheet is not None:
+        return [value.sheet.casefold(), *value.start]
+    return None
+
+
+def observe_reference(value, path, operation):
+    if path is not None and isinstance(value, LogicalReference) and value.sheet is not None:
+        path.append([operation, value.sheet.casefold(), *value.start, *value.source_shape])
+    return value
+
+
+def observe_offset(resolve, path):
+    # The range may materialize now or keep its reader until a consumer uses it.
+    reads = []
+    reference = _read_with_observer(reads, resolve)
+    if isinstance(reference, LogicalReference) and reference.sheet is not None:
+        observe_reference(reference, path, "OFFSET")
+        return _track_selection_reads(reference, path, "OFFSET", reads)
+    return reference
 
 
 def force(value: Any) -> Any:
@@ -214,6 +365,13 @@ def logical_reference(data: Any, start: tuple[int, ...], shape: tuple[int, ...],
     return LogicalReference(data, start, shape, source_shape)
 
 
+def bound_reference(values, variable, start, shape, source_shape=None):
+    if "__source_slots__" not in values:
+        return LogicalReference(values[variable], start, shape, source_shape)
+    reference = logical_reference(values[variable], start, shape, source_shape)
+    return replace(reference, source_slot=(values, variable))
+
+
 def table_view(rows: list[list[Any]]) -> TableView:
     """Materialize mapped scalar cells in worksheet order."""
     return TableView(tuple(tuple(reference_value(item) for item in row) for row in rows))
@@ -225,12 +383,28 @@ def _nested_at(value: Any, indices: tuple[int, ...]) -> Any:
     return value
 
 
+def _logical_read(reference, indices):
+    if reference.source_slot is not None:
+        _record_slot(*reference.source_slot, indices, reference.read_paths)
+    return _nested_at(reference.data, indices)
+
+
 def _reference_values(reference: LogicalReference) -> list[Any]:
     if reference.read_cell is not None:
         if reference.data is not None:
             return reference.data
         return _worksheet_values(reference.start, reference.source_shape,
                                  reference.read_cell, reference.read_column)
+    if reference.source_slot is not None:
+        return [
+            literal(_logical_read(reference, indices))
+            for indices in product(
+                *(
+                    range(start, start + size)
+                    for start, size in zip(reference.start, reference.shape)
+                )
+            )
+        ]
     if not reference.shape:
         return [literal(_nested_at(reference.data, reference.start))]
     if len(reference.shape) == 1:
@@ -253,6 +427,8 @@ def reference_value(value: Any) -> Any:
     if not value.shape:
         if value.read_cell is not None:
             return literal(value.read_cell(*value.start))
+        if value.source_slot is not None:
+            return literal(_logical_read(value, value.start))
         return literal(_nested_at(value.data, value.start))
     return _reference_values(value)
 
@@ -328,12 +504,19 @@ def worksheet_reference(resolve, sheet, start, shape):
             indices = (base.start[0] + varying,) if fixed == 0 else None
         else:
             indices = (base.start[0] + row_delta, base.start[1] + col_delta)
+        if indices is not None and base.source_slot is not None:
+            _record_slot(*base.source_slot, indices, base.read_paths)
         return _offset_value(base.data, indices)
 
     def read_column(row, col, height):
         base, horizontal = binding()
         if len(base.start) == 1 and not horizontal and col == start[1]:
-            return _literal_slice(base.data, base.start[0] + row - start[0], height)
+            offset = base.start[0] + row - start[0]
+            result = _literal_slice(base.data, offset, height)
+            if result is not None and base.source_slot is not None:
+                for position in range(offset, offset + height):
+                    _record_slot(*base.source_slot, (position,), base.read_paths)
+            return result
 
     return _worksheet_reference(sheet, start, shape, read_cell, scalar=shape == (1, 1),
                                 logical_rank=lambda: len(binding()[0].start), read_column=read_column)
@@ -385,8 +568,12 @@ def mapped_worksheet_reference(values, anchor, shape, owner, logical_rank=None, 
         if run is not None:
             first, last, variable, indices, _axis = run
             if len(indices) == 1 and coordinate + height - 1 <= last:
-                return _literal_slice(values.get(variable), indices[0] + coordinate - first, height,
-                                      metrics=metrics)
+                start = indices[0] + coordinate - first
+                result = _literal_slice(values.get(variable), start, height, metrics=metrics)
+                if result is not None and _SOURCE_READS.get() is not None:
+                    for index in range(start, start + height):
+                        _record_slot(values, variable, (index,))
+                return result
 
     def read_binding(binding):
         kind, key, indices = binding
@@ -537,9 +724,17 @@ def _offset_value(data, indices):
         raise CalculationBlocked("OFFSET has no source binding for the selected coordinate") from exc
 
 
-def offset(reference: Callable[[], Any], rows: Callable[[], Any], columns: Callable[[], Any],
-           height: Callable[[], Any] | None = None, width: Callable[[], Any] | None = None,
-           *, materialize: bool = True, criteria: bool = False) -> Any:
+def offset(
+    reference: Callable[[], Any],
+    rows: Callable[[], Any],
+    columns: Callable[[], Any],
+    height: Callable[[], Any] | None = None,
+    width: Callable[[], Any] | None = None,
+    *,
+    materialize: bool = True,
+    criteria: bool = False,
+    path=None,
+) -> Any:
     base = force(reference)
     if isinstance(base, ExcelError):
         return base
@@ -569,7 +764,18 @@ def offset(reference: Callable[[], Any], rows: Callable[[], Any], columns: Calla
         start = (base.start[0] + row_delta, base.start[1] + col_delta)
         try:
             if criteria and base.criteria_range is not None:
-                return base.criteria_range(start, (height, width))
+                result = base.criteria_range(start, (height, width))
+                if path is not None and not isinstance(result, ExcelError):
+                    path.append(["OFFSET", base.sheet.casefold(), *start, height, width])
+                    return _track_selection_reads(result, path, "OFFSET")
+                return result
+            if path is not None:
+                return observe_offset(
+                    lambda: _resize_worksheet_reference(
+                        base, start, (height, width), materialize=materialize
+                    ),
+                    path,
+                )
             return _resize_worksheet_reference(base, start, (height, width), materialize=materialize)
         except (IndexError, KeyError, TypeError) as exc:
             raise CalculationBlocked("OFFSET has no source binding for the selected coordinate") from exc
@@ -612,6 +818,8 @@ def lookup_name(values: dict[str, Any], name: str, *, criteria: bool = False, in
         variable_id = binding.get("variable_id")
         if not isinstance(variable_id, str) or variable_id not in values:
             raise CalculationBlocked(f"dynamic source name has no logical variable: {name!r}")
+        if _SOURCE_READS.get() is not None:
+            _record_slot(values, variable_id, ())
         return values[variable_id]
     if kind == "coordinate":
         variable_id, indices = binding.get("variable_id"), binding.get("indices")
@@ -622,8 +830,7 @@ def lookup_name(values: dict[str, Any], name: str, *, criteria: bool = False, in
         address = binding.get("address")
         if not isinstance(address, str):
             raise CalculationBlocked(f"dynamic source name has no declared source address: {name!r}")
-        source_values = values.get("__source_values__", {})
-        return literal(source_values.get(address, MissingSourceValue(address)))
+        return source_literal(values, address)
     index_names = values.get("__lookup_index_names__")
     index_keys = cache is not None and (index_names is None or key in index_names)
     if kind == "vector":
@@ -699,6 +906,7 @@ def source_literal(values: dict[str, Any], address: str) -> Any:
     source_values = values.get("__source_values__", {})
     if not isinstance(address, str) or not isinstance(source_values, dict):
         raise CalculationBlocked("source metadata literal has an invalid address ledger")
+    _record_source(address)
     return literal(source_values.get(address, MissingSourceValue(address)))
 
 
@@ -708,6 +916,8 @@ def adapter_metadata(values: dict[str, Any], group_id: str, indices: tuple[int, 
     if not isinstance(group_id, str) or not isinstance(groups, dict) or group_id not in groups:
         raise CalculationBlocked(f"adapter metadata group is missing: {group_id!r}")
     value = groups[group_id]
+    if _SOURCE_READS.get() is not None:
+        _record_slot(values, group_id, indices)
     for index in indices:
         if not isinstance(index, int) or isinstance(index, bool):
             raise CalculationBlocked(f"adapter metadata index is invalid: {index!r}")
@@ -745,14 +955,16 @@ def _binding_item(values: dict[str, Any], item: dict[str, Any], *, criteria: boo
     address = item.get("address") or item.get("missing_address")
     if not isinstance(address, str):
         raise CalculationBlocked("named table cell binding has no logical variable or source address")
-    source_values = values.get("__source_values__", {})
-    return literal(source_values.get(address, MissingSourceValue(address)))
+    return source_literal(values, address)
 
 
 def at(values: dict[str, Any], variable_id: str, indices: Iterable[int]) -> Any:
     if variable_id not in values:
         raise CalculationBlocked(f"logical variable is missing: {variable_id}")
     value = values[variable_id]
+    if _SOURCE_READS.get() is not None:
+        indices = tuple(indices)
+        _record_slot(values, variable_id, indices)
     for index in indices:
         if not isinstance(index, int) or isinstance(index, bool):
             raise CalculationBlocked(f"logical index is invalid for {variable_id}: {index!r}")
@@ -1706,7 +1918,7 @@ def index_selected(matrix, start, shape, *, keep_vector=False):
     return [list(items[col:col + width]) for items in matrix[row:row + height]]
 
 
-def index(array, row, column=None, *, keep_vector=False, metrics=None):
+def index(array, row, column=None, *, keep_vector=False, metrics=None, path=None):
     value = force(array)
     row_number = reference_value(force(row))
     column_number = () if column is None else (reference_value(force(column)),)
@@ -1726,6 +1938,8 @@ def index(array, row, column=None, *, keep_vector=False, metrics=None):
     if isinstance(selection, ExcelError):
         return selection
     start, size, whole_axis = selection
+    if path is not None:
+        path.append(["INDEX", *start, *size, _lookup_origin(value)])
     if worksheet:
         anchor = (value.start[0] + start[0], value.start[1] + start[1])
         scalar = size == (1, 1)
@@ -1737,17 +1951,34 @@ def index(array, row, column=None, *, keep_vector=False, metrics=None):
                 # Count the selected cells lazily, keeping range reads outside the scalar cache.
                 read = partial(value.read_index_cell, reuse=False)
                 read_column = value.read_index_column
-        return _worksheet_reference(value.sheet, anchor, size, read, scalar=scalar,
-                                    read_column=read_column, criteria_range=value.criteria_range, indexed=True,
-                                    read_index_cell=value.read_index_cell, read_index_column=value.read_index_column)
+        reference = _worksheet_reference(
+            value.sheet,
+            anchor,
+            size,
+            read,
+            scalar=scalar,
+            read_column=read_column,
+            criteria_range=value.criteria_range,
+            indexed=True,
+            read_index_cell=value.read_index_cell,
+            read_index_column=value.read_index_column,
+        )
+        return _track_selection_reads(reference, path, "INDEX") if path is not None else reference
     if isinstance(value, ColumnOverlayTable):
         def read_named_cell(row, column):
             if metrics is not None:
                 metrics.index_reads += 1
             return value.cell(column, row - 1)
 
-        return _worksheet_reference(None, (start[0] + 1, start[1] + 1), size,
-                                    read_named_cell, scalar=size == (1, 1), indexed=True)
+        reference = _worksheet_reference(
+            None,
+            (start[0] + 1, start[1] + 1),
+            size,
+            read_named_cell,
+            scalar=size == (1, 1),
+            indexed=True,
+        )
+        return _track_selection_reads(reference, path, "INDEX") if path is not None else reference
     if isinstance(value, (LogicalReference, TableView)):
         return _worksheet_reference(None, (start[0] + 1, start[1] + 1), size,
                                     lambda r, c: matrix[r - 1][c - 1], scalar=size == (1, 1), indexed=True)
@@ -1807,59 +2038,130 @@ def if_result(value):
     return 0 if value is None else value
 
 
-def array_if(conditions, branch, record, error_type=ExcelError, *, arm_shape=(1, 1)):
+def array_if(
+    conditions,
+    branch,
+    record,
+    error_type=ExcelError,
+    *,
+    arm_shape=(1, 1),
+    observe=None,
+    witness=None,
+):
     tests = [[if_condition(item, error_type) for item in row] for row in conditions]
     selected = {test for row in tests for test in row if isinstance(test, bool)}
     record((1 if True in selected else 0) | (2 if False in selected else 0))
+    choices = [] if observe is not None else None
+    if observe is not None:
+        observe(choices)
+
     # Keep worksheet arms lazy until the corresponding condition chooses a coordinate.
-    def arm(value):
+    def arm(selected):
+        value = branch(selected)
         if isinstance(value, LogicalReference) and value.read_cell is not None:
             return value.source_shape, lambda r, c: value.read_cell(value.start[0] + r, value.start[1] + c)
         matrix = _array_matrix(value)
         if matrix is None:
             matrix = [[reference_value(value)]]
-        return (len(matrix), len(matrix[0])), lambda r, c: matrix[r][c]
+        height, width = len(matrix), len(matrix[0])
+        if witness is not None and (height, width) != (1, 1):
+            number = "1" if selected else "2"
+            if witness["arms"][number]:
+                witness.setdefault("unverified_arms", []).append(number)
+        return (height, width), lambda r, c: matrix[r][c]
 
-    arms = {key: arm(branch(key)) for key in (True, False) if key in selected}
+    arms = {key: arm(key) for key in (True, False) if key in selected}
     shapes = [(len(tests), len(tests[0])), arm_shape, *(shape for shape, _ in arms.values())]
 
     def choose(row, col):
         try:
             test = _broadcast_at(tests, row, col)
         except IndexError:
-            return error_type("#N/A")
+            test = error_type("#N/A")
+        if choices is not None:
+            choices[row].append(1 if test is True else 2 if test is False else 0)
         if isinstance(test, error_type):
             return test
         (height, width), read = arms[test]
-        row, col = 0 if height == 1 else row, 0 if width == 1 else col
-        if row >= height or col >= width:
+        source_row, source_col = 0 if height == 1 else row, 0 if width == 1 else col
+        if source_row >= height or source_col >= width:
             return error_type("#N/A")
-        item = read(row, col)
+        if witness is None:
+            item = read(source_row, source_col)
+        else:
+            reads = witness["arms"]["1" if test else "2"]
+            first = len(reads)
+            item = read(source_row, source_col)
+            coordinates = reads[first:]
+            if not coordinates and (height, width) == (1, 1):
+                # A materialized scalar also feeds every output that broadcasts it.
+                coordinates = reads[:first]
+            if coordinates:
+                witness["elements"].append([row + 1, col + 1, coordinates])
         return 0 if item is None else item
 
     height, width = map(max, zip(*shapes))
+    if choices is not None:
+        choices.extend([] for _ in range(height))
     return [[choose(row, col) for col in range(width)] for row in range(height)]
 
 
-def excel_if(test: Callable[[], Any], yes: Callable[[], Any], no: Callable[[], Any],
-             *, hits=None, site=None, arm_shape=(1, 1)) -> Any:
+def _conditional_arm_value(witness, number, read, *args, **kwargs):
+    if witness is None:
+        return read(*args, **kwargs)
+    reads = witness["arms"].setdefault(str(number), [])
+    return _track_reference_reads(_read_with_observer(reads, read, *args, **kwargs), reads)
+
+
+def excel_if(
+    test: Callable[[], Any],
+    yes: Callable[[], Any],
+    no: Callable[[], Any],
+    *,
+    hits=None,
+    site=None,
+    arm_shape=(1, 1),
+    path=None,
+) -> Any:
     def record(mask):
         record_branch_hit(hits, site, mask)
 
-    def branch(selected):
-        return force(yes if selected else no)
+    witness = {"predicate": [], "arms": {}, "elements": []} if path is not None else None
 
+    def branch(selected):
+        operand = yes if selected else no
+        return _conditional_arm_value(witness, 1 if selected else 2, force, operand)
+
+    predicate = begin_source_reads() if witness is not None else None
     try:
-        condition = force(test)
-        if isinstance(condition, LogicalReference) and condition.source_shape == (1, 1):
-            condition = _error_handler_value(condition)
-        if (matrix := _array_matrix(condition)) is not None:
-            return array_if(matrix, branch, record, arm_shape=arm_shape)
-        selected = if_condition(reference_value(condition))
+        try:
+            condition = force(test)
+            if isinstance(condition, LogicalReference) and condition.source_shape == (1, 1):
+                condition = _error_handler_value(condition)
+            matrix = _array_matrix(condition)
+            if matrix is None:
+                selected = if_condition(reference_value(condition))
+        finally:
+            if predicate is not None:
+                witness["predicate"] = _finish_source_reads(predicate)
+    except ExcelError as exc:
+        if path is not None:
+            path.append(["IF", 0, witness])
+        return exc
+    try:
+        if matrix is not None:
+            observe = None if path is None else lambda arms: path.append(["IF", arms, witness])
+            return array_if(
+                matrix, branch, record, arm_shape=arm_shape, observe=observe, witness=witness
+            )
+        if path is not None:
+            path.append(
+                ["IF", 0 if isinstance(selected, ExcelError) else 1 if selected else 2, witness]
+            )
         if isinstance(selected, ExcelError):
             return selected
         record(1 if selected else 2)
-        return force(yes if selected else no)
+        return branch(selected) if witness is not None else force(yes if selected else no)
     except ExcelError as exc:
         return exc
 
@@ -1883,32 +2185,23 @@ def _match_branch_value(value, array):
     return value
 
 
-def excel_iferror(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=None, site=None,
-                  aggregate_operand=False, match_vector=False, preserve_blank=False) -> Any:
+def _excel_error_handler(
+    name,
+    value: Callable[[], Any],
+    fallback: Callable[[], Any],
+    *,
+    hits=None,
+    site=None,
+    aggregate_operand=False,
+    match_vector=False,
+    preserve_blank=False,
+    path=None,
+    witness=None,
+) -> Any:
     array = False
-    try:
-        result = force(value)
-        array = match_vector and is_singleton_matrix(result)
-        tested = (result[0][0] if array else
-                  _aggregate_branch_value(result, preserve_blank=preserve_blank) if aggregate_operand else
-                  _error_handler_value(result))
-        failed = caught_error("IFERROR", tested)
-    except ExcelError:
-        failed = True
-    if hits is not None:
-        hits[site] = hits.get(site, 0) | (2 if failed else 1)
-    if failed:
-        result = force(fallback)
-        if aggregate_operand:
-            return _aggregate_branch_value(result, preserve_blank=preserve_blank)
-    elif aggregate_operand:
-        return tested
-    return _match_branch_value(result, array) if match_vector else result
-
-
-def excel_ifna(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=None, site=None,
-               aggregate_operand=False, match_vector=False, preserve_blank=False) -> Any:
-    array = False
+    if path is not None and witness is None:
+        witness = {"predicate": [], "arms": {}, "elements": []}
+    capture = begin_source_reads() if witness is not None else None
     try:
         result = force(value)
         array = match_vector and is_singleton_matrix(result)
@@ -1917,9 +2210,25 @@ def excel_ifna(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=No
                   _error_handler_value(result))
     except ExcelError as exc:
         result = tested = exc
-    failed = caught_error("IFNA", tested)
-    if hits is not None:
-        hits[site] = hits.get(site, 0) | (2 if failed else 1)
+    finally:
+        if capture is not None:
+            witness["predicate"].extend(_finish_source_reads(capture))
+    failed = caught_error(name, tested)
+    if path is not None:
+        path.append([name, 2 if failed else 1, witness])
+    record_branch_hit(hits, site, 2 if failed else 1)
+    if witness is not None:
+
+        def selected(result):
+            if aggregate_operand:
+                return _aggregate_branch_value(result, preserve_blank=preserve_blank)
+            return _match_branch_value(result, array) if match_vector else result
+
+        if not failed and aggregate_operand:
+            return tested
+        if failed:
+            return _conditional_arm_value(witness, 2, lambda: selected(force(fallback)))
+        return _conditional_arm_value(witness, 1, selected, result)
     if failed:
         result = force(fallback)
         if aggregate_operand:
@@ -1927,6 +2236,10 @@ def excel_ifna(value: Callable[[], Any], fallback: Callable[[], Any], *, hits=No
     elif aggregate_operand:
         return tested
     return _match_branch_value(result, array) if match_vector else result
+
+
+excel_iferror = partial(_excel_error_handler, "IFERROR")
+excel_ifna = partial(_excel_error_handler, "IFNA")
 
 
 def _aggregate_branch_value(value: Any, *, preserve_blank=False) -> Any:
@@ -1943,39 +2256,106 @@ def _aggregate_branch_value(value: Any, *, preserve_blank=False) -> Any:
     return 0 if item is None and not preserve_blank else item
 
 
-def array_error_values(name, rows, fallback, error_type=ExcelError, *, consumer):
+def record_array_reads(witness, rows, reads):
+    # The range readers return cells in worksheet order. Reads from operand setup
+    # or an opaque materializer cannot supply a coordinate for each result element.
+    if len(reads) == sum(map(len, rows)):
+        addresses = iter(reads)
+        witness["elements"].extend(
+            [r, c, [next(addresses)]]
+            for r, row in enumerate(rows, 1)
+            for c in range(1, len(row) + 1)
+        )
+
+
+def array_error_values(
+    name, rows, fallback, error_type=ExcelError, *, consumer, path=None, witness=None
+):
     def catches(item):
         return caught_error(name, item, error_type)
 
     caught = next((item for row in rows for item in row if catches(item)), None)
+    choices = [] if path is not None else None
+    if path is not None:
+        path.append([name, choices, witness])
     replacement = fallback() if caught is not None else None
     if isinstance(replacement, (LogicalReference, TableView, ColumnOverlayTable, CriteriaRange, list, tuple)):
         raise CalculationBlocked(f"{consumer} error replacement must be a scalar")
-    return [[replacement if catches(item) else 0 if item is None else item for item in row] for row in rows], caught
+    if choices is None:
+        return [
+            [replacement if catches(item) else 0 if item is None else item for item in row]
+            for row in rows
+        ], caught
+
+    result = []
+    for row in rows:
+        arms, values = [], []
+        for item in row:
+            replace = catches(item)
+            arms.append(2 if replace else 1)
+            values.append(replacement if replace else 0 if item is None else item)
+        choices.append(arms)
+        result.append(values)
+    return result, caught
 
 
-def array_error_range(name, value, fallback, *, hits=None, site=None):
+def _array_error_range(name, value, fallback, *, consumer, hits, site, path):
+    witness = {"predicate": [], "arms": {}, "elements": []} if path is not None else None
     try:
-        result = force(value)
+        result = (
+            force(value)
+            if witness is None
+            else _read_with_observer(witness["predicate"], force, value)
+        )
     except ExcelError as error:
+        if consumer == "COUNT":
+            raise
         result = error
-    rows = _array_matrix(result)
-    if rows is None or is_singleton_matrix(rows):
-        handler = excel_iferror if name == "IFERROR" else excel_ifna
-        return handler(result, fallback, hits=hits, site=site, aggregate_operand=True)
-    result, caught = array_error_values(name, rows, lambda: _aggregate_branch_value(force(fallback)),
-                                        consumer="CSE OFFSET")
-    if hits is not None:
-        hits[site] = hits.get(site, 0) | (2 if caught is not None else 1)
+    if witness is None:
+        rows = _array_matrix(result)
+    else:
+        addresses = []
+        rows = _read_with_observer(addresses, _array_matrix, result)
+        witness["predicate"].extend(addresses)
+        if rows is not None:
+            record_array_reads(witness, rows, addresses)
+    if consumer != "COUNT" and (rows is None or is_singleton_matrix(rows)):
+        return _excel_error_handler(
+            name,
+            result,
+            fallback,
+            hits=hits,
+            site=site,
+            aggregate_operand=True,
+            path=path,
+            witness=witness,
+        )
+
+    def replace_error():
+        return _aggregate_branch_value(force(fallback))
+
+    result, caught = array_error_values(
+        name,
+        rows,
+        lambda: _conditional_arm_value(witness, 2, replace_error),
+        consumer=consumer,
+        path=path,
+        witness=witness,
+    )
+    record_branch_hit(hits, site, 2 if caught is not None else 1)
     return result
 
 
-def count_error_range(name, value, fallback, *, hits=None, site=None):
-    rows = _array_matrix(force(value))
-    result, caught = array_error_values(name, rows, lambda: _aggregate_branch_value(force(fallback)), consumer="COUNT")
-    if hits is not None:
-        hits[site] = hits.get(site, 0) | (2 if caught is not None else 1)
-    return result
+def array_error_range(name, value, fallback, *, hits=None, site=None, path=None):
+    return _array_error_range(
+        name, value, fallback, consumer="CSE OFFSET", hits=hits, site=site, path=path
+    )
+
+
+def count_error_range(name, value, fallback, *, hits=None, site=None, path=None):
+    return _array_error_range(
+        name, value, fallback, consumer="COUNT", hits=hits, site=site, path=path
+    )
 
 
 def _aggregate_items(value: Any) -> list[Any]:
@@ -2339,9 +2719,27 @@ def match_error_result(keys, error, error_type=ExcelError):
     return [[item if isinstance(item, error_type) else error for item in row] for row in keys]
 
 
-def match(lookup: Callable[[], Any], values: Callable[[], Any], mode: Callable[[], Any] | None = None,
-          *, epoch=None) -> Any:
+def match(
+    lookup: Callable[[], Any],
+    values: Callable[[], Any],
+    mode: Callable[[], Any] | None = None,
+    *,
+    epoch=None,
+    path=None,
+) -> Any:
+    def selected(result):
+        if path is not None:
+
+            def encode(item):
+                if isinstance(item, list):
+                    return [encode(member) for member in item]
+                return {"excel_error": item.code} if isinstance(item, ExcelError) else item
+
+            path.append(["MATCH", encode(result), origin])
+        return result
+
     lookup_value, candidates = force(lookup), force(values)
+    origin = _lookup_origin(candidates) if path is not None else None
     keys = _array_matrix(lookup_value)
     key = reference_value(lookup_value) if keys is None else None
     if isinstance(key, ExcelError):
@@ -2371,11 +2769,11 @@ def match(lookup: Callable[[], Any], values: Callable[[], Any], mode: Callable[[
     else:
         return match_error_result(keys, ExcelError("#N/A"))
     if match_mode == 0 and keys is not None:
-        return exact_match(keys, source, epoch=epoch)
+        return selected(exact_match(keys, source, epoch=epoch))
     if keys is not None:
         raise CalculationBlocked("array MATCH requires exact mode")
     if match_mode == 0:
-        return exact_match(key, source)
+        return selected(exact_match(key, source))
     error = _first_error([key, *source])
     if error:
         return error
@@ -2385,9 +2783,9 @@ def match(lookup: Callable[[], Any], values: Callable[[], Any], mode: Callable[[
         choices = [(index, value) for index, value in candidates if value <= key] if match_mode == 1 else [
             (index, value) for index, value in candidates if value >= key]
         if not choices:
-            return ExcelError("#N/A")
-        return (max if match_mode == 1 else min)(choices, key=lambda pair: pair[1])[0]
-    return ExcelError("#N/A")
+            return selected(ExcelError("#N/A"))
+        return selected((max if match_mode == 1 else min)(choices, key=lambda pair: pair[1])[0])
+    return selected(ExcelError("#N/A"))
 
 
 def _table_rows(table: Any) -> tuple[tuple[Any, ...], ...]:
@@ -2460,10 +2858,25 @@ def vlookup_column_error(column, width, error_type=ExcelError):
     return None
 
 
-def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callable[[], Any],
-            approximate: Callable[[], Any] | None = None, *, sparse_table=False) -> Any:
+def vlookup(
+    lookup: Callable[[], Any],
+    table: Callable[[], Any],
+    column: Callable[[], Any],
+    approximate: Callable[[], Any] | None = None,
+    *,
+    sparse_table=False,
+    path=None,
+) -> Any:
     key = reference_value(force(lookup))
-    table_value = literal(force(table))
+    if _SOURCE_READS.get() is None:
+        table_value = literal(force(table))
+    else:
+        # Materializing a table can load values that the lookup never consumes.
+        token = _SOURCE_READS.set(None)
+        try:
+            table_value = literal(force(table))
+        finally:
+            _SOURCE_READS.reset(token)
     column_operand = force(column)
     column_value = reference_value(column_operand)
     mode_value = reference_value(force(approximate)) if approximate is not None else True
@@ -2500,6 +2913,13 @@ def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callabl
         def cell(row: int, column_index: int) -> Any:
             if table_value.read_cell is not None:
                 return table_value.read_cell(start[0] + row, start[1] + column_index)
+            if table_value.source_slot is not None:
+                indices = (
+                    (start[0] + row, start[1] + column_index)
+                    if len(shape) == 2
+                    else (start[0] + row * width + column_index,)
+                )
+                return _logical_read(table_value, indices)
             if len(shape) == 2:
                 return data[start[0] + row][start[1] + column_index]
             return data[start[0] + row * width + column_index]
@@ -2511,10 +2931,19 @@ def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callabl
             keys = list(keys)
         selected = _lookup_row(keys, key, approx)
         if isinstance(selected, ExcelError):
+            if path is not None:
+                path.append(["VLOOKUP", None, col, _lookup_origin(table_value)])
             return selected
         if not approx and (error := vlookup_column_error(col, width)) is not None:
             return error
-        result = reference_value(cell(selected, col - 1))
+        if path is not None:
+            path.append(["VLOOKUP", selected, col, _lookup_origin(table_value)])
+        if path is not None:
+            result = observe_source_reads(
+                path, "VLOOKUP_READ", lambda: reference_value(cell(selected, col - 1))
+            )
+        else:
+            result = reference_value(cell(selected, col - 1))
         return 0 if result is None or approx and result == "" else result
     error = _first_error([key, table_value])
     if error:
@@ -2529,10 +2958,19 @@ def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callabl
                 keys = (table_value.cell(1, row) for row in range(table_value.row_count))
             selected = _lookup_row(keys, key, approx)
             if isinstance(selected, ExcelError):
+                if path is not None:
+                    path.append(["VLOOKUP", None, col, _lookup_origin(table_value)])
                 return selected
             if not approx and (error := vlookup_column_error(col, table_value.column_count)) is not None:
                 return error
-            result = reference_value(table_value.cell(col, selected))
+            if path is not None:
+                path.append(["VLOOKUP", selected, col, _lookup_origin(table_value)])
+            if path is not None:
+                result = observe_source_reads(
+                    path, "VLOOKUP_READ", lambda: reference_value(table_value.cell(col, selected))
+                )
+            else:
+                result = reference_value(table_value.cell(col, selected))
             return 0 if result is None or approx and result == "" else result
         except ExcelError as exc:
             return exc
@@ -2545,10 +2983,19 @@ def vlookup(lookup: Callable[[], Any], table: Callable[[], Any], column: Callabl
     keys = [row[0] for row in rows]
     selected = _lookup_row(keys, key, approx)
     if isinstance(selected, ExcelError):
+        if path is not None:
+            path.append(["VLOOKUP", None, col, _lookup_origin(table_value)])
         return selected
     if not approx and (error := vlookup_column_error(col, len(rows[0]))) is not None:
         return error
-    result = reference_value(rows[selected][col - 1])
+    if path is not None:
+        path.append(["VLOOKUP", selected, col, _lookup_origin(table_value)])
+    if path is not None:
+        result = observe_source_reads(
+            path, "VLOOKUP_READ", lambda: reference_value(rows[selected][col - 1])
+        )
+    else:
+        result = reference_value(rows[selected][col - 1])
     return 0 if result is None or approx and result == "" else result
 
 
@@ -2597,14 +3044,14 @@ def transpose(value: Callable[[], Any], *, aggregate_operand=False) -> Any:
     return _aggregate_branch_value(result) if aggregate_operand else result
 
 
-def indirect(value: Callable[[], Any], resolve: Callable[[str], Any]) -> Any:
+def indirect(value: Callable[[], Any], resolve: Callable[[str], Any], *, path=None) -> Any:
     name = reference_value(force(value))
     if _error(name):
         return name
     if not isinstance(name, str):
         return ExcelError("#REF!")
     try:
-        return resolve(name)
+        return observe_reference(resolve(name), path, "INDIRECT")
     except (CalculationBlocked, FormulaRequired):
         raise
     except Exception:
@@ -2700,7 +3147,22 @@ def _precedents(expression):
 
 
 def _family_reader(body, name):
-    reads = _precedents(ast.parse("def formula(_shift, " + body).body[0].body[0].value)
+    statement = ast.parse("def formula(_shift, " + body).body[0].body[-1]
+    expression = statement.body[0].value if isinstance(statement, ast.Try) else statement.value
+    for call in ast.walk(expression):
+        if (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "bound_reference"
+        ):
+            values, key = call.args[:2]
+            call.func = ast.Attribute(
+                value=ast.Name(id="runtime", ctx=ast.Load()),
+                attr="logical_reference",
+                ctx=ast.Load(),
+            )
+            call.args[:2] = [ast.Subscript(value=values, slice=key, ctx=ast.Load())]
+    reads = _precedents(expression)
     if not reads:
         return ""
     signature = body.partition("\n")[0]
@@ -2861,11 +3323,30 @@ def checked_families(source, axes, *, bounded=False):
         return None
     families = {}
     result = r"(?:reference_value|formula_result|fit_array)" if bounded else "reference_value"
+    path_setup = (
+        r"(?:    observed = values.get\('__execution_paths__'\)\n"
+        r"    path = \{\} if observed is None else \{'path': observed.setdefault\(.+, \[\]\)\}\n)?"
+    )
+    binding_hook = (
+        r"(?:    bound_reference = getattr\(runtime, 'bound_reference', None\) or "
+        r"\(lambda values, key, \*args, \*\*options: runtime\.logical_reference"
+        r"\(values\[key\], \*args, \*\*options\)\)\n)?"
+    )
+    read_scope = r"    capture = runtime\.begin_source_reads\(\) if path else None\n    try:\n    "
+    read_finish = (
+        r"\n    finally:\n        if capture is not None:\n"
+        r"            runtime\.finish_source_reads\(path\['path'\], 'SOURCE_READS', capture\)"
+    )
     for chunk in chunks:
         name, _, body = chunk.rstrip("\n").partition("(")
-        if (not name.isidentifier() or name in families or
-                not re.fullmatch(fr"values, refs(?:, i0(?:, i1)?)?\):\n    return runtime\.{result}\(.+\)(?:\[0\]\[0\])?",
-                                 body)):
+        if (
+            not name.isidentifier()
+            or name in families
+            or not re.fullmatch(
+                rf"values, refs(?:, i0(?:, i1)?)?\):\n{path_setup}{binding_hook}(?P<scope>{read_scope})?    return runtime\.{result}\(.+\)(?:\[0\]\[0\])?(?(scope){read_finish})",
+                body,
+            )
+        ):
             return None
         formula, read = _bind_family(body)
         family = re.sub(r"_variant_\d+$", "", name)

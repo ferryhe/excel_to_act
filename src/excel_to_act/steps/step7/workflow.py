@@ -30,6 +30,11 @@ def _publication_details(candidate: dict[str, Any], comparison_path: Path,
     if comparison.get("schema_version") == "step5.validation_report.v1":
         if comparison.get("case_count") != len(cases):
             raise ValueError("exact-case comparison count does not match its cases")
+        paths = {
+            item["case_id"]: item["execution_paths"] for item in cases if "execution_paths" in item
+        }
+        if paths:
+            details["execution_paths"] = paths
     else:
         details["sample"] = comparison["sample"]
     return {"interface_sha256": candidate["interface_sha256"],
@@ -1254,6 +1259,7 @@ def _report_markdown(
         comparison = publication.get("comparison", {})
         assets = publication.get("asset_ledger", {})
         sample = comparison.get("sample", {})
+        path_details = comparison.get("execution_paths", {})
         axes = comparison.get("axes")
         if exact_results:
             scope_text = ("- Compared exact-case axes: " + "; ".join(
@@ -1266,20 +1272,31 @@ def _report_markdown(
                           f"sex tokens {_cell(sample.get('sex_tokens'))}; "
                           f"benefit terms {_cell(sample.get('benefit_terms'))}; "
                           f"payment periods {_cell(sample.get('payment_periods'))}.")
-        lines.extend(["", "## Internal package delivery", "",
-                      f"- Version: {_cell(delivery.get('version'))}; permission: {_cell(delivery.get('permission'))}.",
-                      f"- Entry: {_link('delivered model.py', str(Path(delivery['path']) / 'model.py'), workflow_root, report_directory)}.",
-                      f"- Accepted package SHA-256: `{delivery.get('package_sha256')}`.",
-                      f"- Accepted interface contract SHA-256: `{publication.get('interface_sha256')}`.",
-                      f"- Accepted {comparison.get('case_count')}-case comparison: "
-                      f"{_link('comparison evidence', comparison.get('path'), workflow_root, report_directory)}; "
-                      f"SHA-256 `{comparison.get('sha256')}`.",
-                      scope_text,
-                      f"- Delivered asset ledger: {_link('model_manifest.json', assets.get('path'), workflow_root, report_directory)}; "
-                      f"{len(assets.get('files', {}))} exact files in the readback ledger.",
-                      f"- Acceptance receipt: `{delivery.get('receipt_id')}`; exact readback result: "
-                      f"`{delivery.get('readback', {}).get('result_sha256')}`.",
-                      "- This internal delivery and this draft report do not authorize production activation."])
+        lines.extend(
+            [
+                "",
+                "## Internal package delivery",
+                "",
+                f"- Version: {_cell(delivery.get('version'))}; permission: {_cell(delivery.get('permission'))}.",
+                f"- Entry: {_link('delivered model.py', str(Path(delivery['path']) / 'model.py'), workflow_root, report_directory)}.",
+                f"- Accepted package SHA-256: `{delivery.get('package_sha256')}`.",
+                f"- Accepted interface contract SHA-256: `{publication.get('interface_sha256')}`.",
+                f"- Accepted {comparison.get('case_count')}-case comparison: "
+                f"{_link('comparison evidence', comparison.get('path'), workflow_root, report_directory)}; "
+                f"SHA-256 `{comparison.get('sha256')}`.",
+                scope_text,
+                *(
+                    f"- Execution paths for {case}: {item['status']}."
+                    + (f" {item['reason']}." if "reason" in item else "")
+                    for case, item in sorted(path_details.items())
+                ),
+                f"- Delivered asset ledger: {_link('model_manifest.json', assets.get('path'), workflow_root, report_directory)}; "
+                f"{len(assets.get('files', {}))} exact files in the readback ledger.",
+                f"- Acceptance receipt: `{delivery.get('receipt_id')}`; exact readback result: "
+                f"`{delivery.get('readback', {}).get('result_sha256')}`.",
+                "- This internal delivery and this draft report do not authorize production activation.",
+            ]
+        )
     lines.extend(["", "## Acceptance", "",
                   f"This report is generated ready for review. {acceptance_text} "
                   "Later acceptance receipts are recorded in the workflow ledger; do not edit this report after acceptance. "

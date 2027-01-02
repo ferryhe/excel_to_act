@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace as replace_range
 import hashlib
 import json
 import math
@@ -41,11 +41,16 @@ _SHEET_PREFIX = re.compile(r"^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$")
 _UNCACHED = object()
 
 
-class IndexedRange(CellRange):
+@dataclass(frozen=True)
+class _ObservedRange(CellRange):
+    read_paths: tuple[list[str], ...] = field(default=(), compare=False, repr=False)
+
+
+class IndexedRange(_ObservedRange):
     """An INDEX result remains a reference until it is returned from a worksheet formula."""
 
 
-class OffsetRange(CellRange):
+class OffsetRange(_ObservedRange):
     """A selected OFFSET range retains blank cells until a worksheet formula publishes its value."""
 
 
@@ -58,7 +63,19 @@ def offset_reference(base, rows, columns, height=None, width=None):
     last_row, last_col = first_row + height - 1, first_col + width - 1
     if height < 1 or width < 1 or first_row < 1 or first_col < 1 or last_row > 1_048_576 or last_col > 16_384:
         return None
-    return OffsetRange(base.sheet, first_row, first_col, last_row, last_col)
+    return OffsetRange(
+        base.sheet, first_row, first_col, last_row, last_col, getattr(base, "read_paths", ())
+    )
+
+
+def _track_reference_reads(value, reads):
+    if isinstance(value, _ObservedRange):
+        return replace_range(value, read_paths=(*value.read_paths, reads))
+    if isinstance(value, CellRange):
+        return _ObservedRange(
+            value.sheet, value.min_row, value.min_col, value.max_row, value.max_col, (reads,)
+        )
+    return value
 
 
 class CalculationBlocked(ValueError):
@@ -345,6 +362,9 @@ class FormulaEvaluator:
         self._branch_sites = {} if track_branch_sites else None
         self.legacy_calculation = legacy_calculation
         self.lookups: list[dict[str, Any]] = []
+        self.execution_paths: dict[str, list] = {}
+        self._source_reads: dict[str, list[str]] = {}
+        self._current_reads = None
         self.names: dict[str, dict[str, Any]] = {}
         self.dynamic_ranges: list[dict[str, Any]] = []
         self.name_stack: list[str] = []
@@ -428,6 +448,8 @@ class FormulaEvaluator:
             raise CalculationBlocked(f"worksheet not found in source workbook: {sheet}")
         sheet = canonical_sheet
         key = (sheet_key, row, col)
+        if self._current_reads is not None:
+            self._current_reads.append(self._address(sheet_key, row, col))
         address = None
         if dependency and self._active_address is not None:
             address = self._address(sheet, row, col)
@@ -566,6 +588,13 @@ class FormulaEvaluator:
             self._power_selections[owner.casefold()] = {}
         else:
             self._power_sites = {}
+        previous_reads = self._current_reads
+        upper = formula.upper()
+        self._current_reads = (
+            self._source_reads.setdefault(owner, [])
+            if any(name in upper for name in ("IF(", "IFERROR(", "IFNA("))
+            else None
+        )
         try:
             value = self._evaluate(tree, sheet, owner, array_formula=array_formula)
             if array_formula and isinstance(value, CellRange) and not value.single:
@@ -586,6 +615,7 @@ class FormulaEvaluator:
                         return 0
             return result
         finally:
+            self._current_reads = previous_reads
             self._branch_sites = previous
             self._may_have_power_chain = previous_power_check
             self._power_sites = previous_power_sites
@@ -650,11 +680,16 @@ class FormulaEvaluator:
             self._power_selections[owner.casefold()][site] = selected
         return site
 
+    def _reference_cell(self, reference, row, col, *, dependency=True):
+        for reads in getattr(reference, "read_paths", ()):
+            reads.append(self._address(reference.sheet.casefold(), row, col))
+        return self.evaluate_cell(reference.sheet, row, col, dependency=dependency)
+
     def _scalar(self, value: Any) -> Any:
         if isinstance(value, CellRange):
             if not value.single:
                 raise CalculationBlocked(f"multi-cell reference used as a scalar: {value.address}")
-            return self.evaluate_cell(value.sheet, value.min_row, value.min_col)
+            return self._reference_cell(value, value.min_row, value.min_col)
         return value
 
     def _range_values(self, reference: CellRange) -> list[list[Any]]:
@@ -664,6 +699,7 @@ class FormulaEvaluator:
         external = self.external_overrides
         sheet_key = reference.sheet.casefold()
         columns = range(reference.min_col, reference.max_col + 1)
+        read_paths = getattr(reference, "read_paths", ())
         matrix = []
         for row in range(reference.min_row, reference.max_row + 1):
             values = []
@@ -672,6 +708,10 @@ class FormulaEvaluator:
                 value = cached.get(key, _UNCACHED)
                 if value is _UNCACHED or (external and key in external):
                     value = self.evaluate_cell(reference.sheet, row, col, dependency=False)
+                elif self._current_reads is not None:
+                    self._current_reads.append(self._address(sheet_key, row, col))
+                for reads in read_paths:
+                    reads.append(self._address(sheet_key, row, col))
                 values.append(value)
             matrix.append(values)
         return matrix
@@ -785,6 +825,24 @@ class FormulaEvaluator:
             return value
         return 0 if item is None and not preserve_blank else item
 
+    def execution_path_evidence(self):
+        paths = {
+            address: [*events, ["SOURCE_READS", sorted(self._source_reads.get(address, ()))]]
+            if any(event[0] == "IF" for event in events)
+            else events
+            for address, events in self.execution_paths.items()
+        }
+        return {"execution_paths": paths, "execution_path_source": "independent-v4"}
+
+    def _record_path(self, owner, operation, *selection):
+        self.execution_paths.setdefault(owner, []).append([operation, *selection])
+
+    @staticmethod
+    def _lookup_origin(value):
+        if isinstance(value, CellRange):
+            return [value.sheet.casefold(), value.min_row, value.min_col]
+        return None
+
     def _record_branch(self, owner, name, args, selected, **detail):
         record = {"formula_cell": owner, "function": name, "selected_argument": selected, **detail}
         if self._branch_sites is not None:
@@ -824,12 +882,16 @@ class FormulaEvaluator:
                 self.cells.setdefault(address, {"sheet": sheet, "address": address, "role": "structural_blank",
                                                 "formula": None, "value": None})
                 return None
-            return self.evaluate_cell(sheet, row, col)
+            return self._reference_cell(reference, row, col)
 
         def resize(shape):
             bottom = reference.min_row + shape[0] - 1
             right = reference.min_col + shape[1] - 1
             area = CellRange(sheet, reference.min_row, reference.min_col, bottom, right)
+            if isinstance(reference, _ObservedRange):
+                area = _ObservedRange(
+                    sheet, reference.min_row, reference.min_col, bottom, right, reference.read_paths
+                )
             self.dynamic_ranges.append({"formula_cell": sumif_owner, "function": "SUMIF",
                                         "base": reference.address, "selected_range": area.address})
             return self._criteria_range(area)
@@ -939,16 +1001,36 @@ class FormulaEvaluator:
             if not valid_call_arguments(name, len(args)):
                 raise CalculationBlocked(f"IF requires two or three arguments at {owner}")
 
+            witness = {"predicate": [], "arms": {}, "elements": []}
+
             def branch(selected):
                 index = 1 if selected else 2
-                return False if index == len(args) else self._evaluate(
-                    args[index], sheet, owner, aggregate_operand=aggregate_operand,
-                    criteria_operand=criteria_operand, match_vector=match_vector, array_formula=array_formula,
-                    lookup_column=lookup_column)
+                reads = witness["arms"][str(index)] = []
+                current = self._current_reads
+                first = len(current) if current is not None else 0
+                if index == len(args):
+                    return False
+                value = self._evaluate(
+                    args[index],
+                    sheet,
+                    owner,
+                    aggregate_operand=aggregate_operand,
+                    criteria_operand=criteria_operand,
+                    match_vector=match_vector,
+                    array_formula=array_formula,
+                    lookup_column=lookup_column,
+                )
+                if current is not None:
+                    reads.extend(current[first:])
+                return _track_reference_reads(value, reads)
 
+            predicate = self._current_reads
+            start_reads = len(predicate) if predicate is not None else 0
             condition = self._evaluate(args[0], sheet, owner, aggregate_operand=aggregate_operand)
             if isinstance(condition, list) or isinstance(condition, CellRange) and not condition.single:
                 tests = self._matrix(condition)
+                if predicate is not None:
+                    witness["predicate"] = predicate[start_reads:]
                 if self._may_have_power_chain:
                     self._check_power_consumer(args[:1], sheet, owner)
 
@@ -957,23 +1039,62 @@ class FormulaEvaluator:
                               {"condition_error": if_condition(tests[0][0], ExcelError).code})
                     self._record_branch(owner, "IF", args, mask or None, **detail)
 
+                selected_ranges = {}
+
                 def arm(selected):
                     value = branch(selected)
                     if not isinstance(value, CellRange):
                         return value
+                    selected_ranges[1 if selected else 2] = value
                     start = value.min_row, value.min_col
                     shape = value.max_row - value.min_row + 1, value.max_col - value.min_col + 1
-                    return LogicalReference(None, start, shape, shape, value.sheet,
-                                            partial(self.evaluate_cell, value.sheet))
+                    return LogicalReference(
+                        None, start, shape, shape, value.sheet, partial(self._reference_cell, value)
+                    )
 
                 def shape_name(name, sheet):
                     definition, _ = static_name_definition(self.workbook, sheet, name)
                     if definition and _parse_reference((definition.attr_text or "").removeprefix("="), sheet):
                         return self._name(name, sheet, criteria_operand=True)
 
-                return array_if(tests, arm, record, ExcelError, arm_shape=if_arm_shape(args[1:], sheet, shape_name))
+                shape = if_arm_shape(args[1:], sheet, shape_name)
+                choices = []
+                self._record_path(owner, "IF", choices, witness)
+                result = array_if(tests, arm, record, ExcelError, arm_shape=shape, witness=witness)
+                height, width = len(tests), len(tests[0])
+                positioned = {(row, col): reads for row, col, reads in witness["elements"]}
+                witness["elements"].clear()
+                for row, values in enumerate(result):
+                    r = 0 if height == 1 else row
+                    arms = []
+                    for col in range(len(values)):
+                        selected = (
+                            _source_if_arm(tests[r][0 if width == 1 else col])
+                            if r < height and (width == 1 or col < width)
+                            else 0
+                        )
+                        arms.append(selected)
+                        if (area := selected_ranges.get(selected)) is not None:
+                            rr = area.min_row + (0 if area.min_row == area.max_row else row)
+                            cc = area.min_col + (0 if area.min_col == area.max_col else col)
+                            # Derive source positions from the worksheet range and independent mask.
+                            # Shared calculation cannot supply the expected coordinate.
+                            reads = (
+                                [self._address(area.sheet.casefold(), rr, cc)]
+                                if rr <= area.max_row and cc <= area.max_col
+                                else []
+                            )
+                        else:
+                            reads = positioned.get((row + 1, col + 1), ())
+                        if reads:
+                            witness["elements"].append([row + 1, col + 1, reads])
+                    choices.append(arms)
+                return result
             condition = self._scalar(condition)
+            if predicate is not None:
+                witness["predicate"] = predicate[start_reads:]
             selected = if_condition(condition, ExcelError)
+            self._record_path(owner, "IF", _source_if_arm(condition), witness)
             if self._may_have_power_chain and not isinstance(selected, ExcelError):
                 self._check_power_consumer(args[:1], sheet, owner)
             if isinstance(selected, ExcelError):
@@ -986,6 +1107,29 @@ class FormulaEvaluator:
             name = name.removeprefix("_XLFN.")
             if len(args) != 2:
                 raise CalculationBlocked(f"{name} requires two arguments at {owner}")
+            witness = {"predicate": [], "arms": {}, "elements": []}
+            current = self._current_reads
+            start = len(current) if current is not None else 0
+
+            def fallback(read, /, **options):
+                first = len(current) if current is not None else 0
+                result = self._evaluate(args[1], sheet, owner, **options)
+                result = read(result)
+                reads = current[first:] if current is not None else []
+                witness["arms"]["2"] = reads
+                return _track_reference_reads(result, reads)
+
+            def record_array(operand):
+                from excel_to_act.steps.step4.modular_runtime import record_array_reads
+
+                first = len(current) if current is not None else 0
+                rows = self._range_values(operand)
+                if current is not None:
+                    witness["predicate"] = current[start:]
+                    record_array_reads(witness, rows, current[first:])
+                self._record_path(owner, name, _source_error_arms(name, rows), witness)
+                return rows
+
             value = self._evaluate(args[0], sheet, owner, aggregate_operand=aggregate_operand,
                                    match_vector=match_vector)
             if array_formula and isinstance(value, CellRange) and not value.single:
@@ -993,26 +1137,35 @@ class FormulaEvaluator:
                 from excel_to_act.steps.step4.modular_runtime import array_error_values
 
                 if array_offset_error_handler(name, args):
-                    def replace():
-                        replacement = self._evaluate(args[1], sheet, owner, array_formula=True)
+
+                    def replace(replacement):
                         if isinstance(replacement, CellRange) and not replacement.single:
                             raise CalculationBlocked("CSE OFFSET error replacement must be a scalar")
                         return self._scalar(self._aggregate_branch_value(replacement))
 
-                    result, caught = array_error_values(name, self._range_values(value), replace, ExcelError,
-                                                        consumer="CSE OFFSET")
+                    result, caught = array_error_values(
+                        name,
+                        record_array(value),
+                        lambda: fallback(replace, array_formula=True),
+                        ExcelError,
+                        consumer="CSE OFFSET",
+                    )
                     self._record_branch(owner, name, args, 2 if caught else 1, caught_error=caught.code if caught else None)
                     return result
             if (criteria_operand == "COUNT" and args[0][0] == "reference"
                     and not value.single and (value.min_row, value.max_row) != (1, 1_048_576)):
                 from excel_to_act.steps.step4.modular_runtime import array_error_values
 
-                def fallback():
-                    replacement = self._evaluate(args[1], sheet, owner)
+                def scalar(replacement):
                     return self._scalar(self._aggregate_branch_value(replacement))
 
-                result, caught = array_error_values(name, self._range_values(value), fallback, ExcelError,
-                                                    consumer="COUNT")
+                result, caught = array_error_values(
+                    name,
+                    record_array(value),
+                    lambda: fallback(scalar),
+                    ExcelError,
+                    consumer="COUNT",
+                )
                 self._record_branch(owner, name, args, 2 if caught else 1, caught_error=caught.code if caught else None)
                 return result
             array = False
@@ -1032,18 +1185,40 @@ class FormulaEvaluator:
 
             caught = tested.code if isinstance(tested, ExcelError) else None
             failed = caught_error(name, tested, ExcelError)
+            if current is not None:
+                witness["predicate"] = current[start:]
+            self._record_path(owner, name, _source_error_arm(name, tested), witness)
             self._record_branch(owner, name, args, 2 if failed else 1, caught_error=caught)
-            if failed:
-                value = self._evaluate(args[1], sheet, owner, aggregate_operand=aggregate_operand,
-                                       match_vector=match_vector, array_formula=array_formula)
-                if lookup_column:
-                    return self._scalar(value)
+
+            def selected(result):
+                if (
+                    lookup_column
+                    or match_vector
+                    and isinstance(result, CellRange)
+                    and result.single
+                ):
+                    return self._scalar(result)
                 if collapse:
-                    return self._aggregate_branch_value(value, preserve_blank=preserve_blank)
+                    return self._aggregate_branch_value(result, preserve_blank=preserve_blank)
+                return result
+
+            if failed:
+                value = fallback(
+                    selected,
+                    aggregate_operand=aggregate_operand,
+                    match_vector=match_vector,
+                    array_formula=array_formula,
+                )
+                if lookup_column or collapse:
+                    return value
             elif collapse or lookup_column:
                 return tested
-            if match_vector and isinstance(value, CellRange) and value.single:
-                value = self._scalar(value)
+            else:
+                first = len(current) if current is not None else 0
+                value = selected(value)
+                reads = current[first:] if current is not None else []
+                witness["arms"]["1"] = reads
+                value = _track_reference_reads(value, reads)
             return [[value]] if array and not isinstance(value, (CellRange, list)) else value
         if name in {"AND", "OR"}:
             values = []
@@ -1207,14 +1382,35 @@ class FormulaEvaluator:
         else:
             matrix = self._matrix(value)
             shape = (len(matrix), len(matrix[0]) if matrix else 0)
+        expected = _source_index_window(shape, row, column)
         selection = index_window(shape, row, column, error_type=ExcelError)
+        if expected is _UNPROVED:
+            self._record_path(
+                owner,
+                "INDEX",
+                {
+                    "unverified": "INDEX selector coercion is outside the independent integer rule",
+                    "event": not isinstance(selection, ExcelError),
+                },
+            )
+        elif expected is not None:
+            self._record_path(owner, "INDEX", *expected, self._lookup_origin(value))
         if isinstance(selection, ExcelError):
             return selection
         start, size, whole_axis = selection
         if isinstance(value, CellRange):
             first_row, first_col = value.min_row + start[0], value.min_col + start[1]
-            result = IndexedRange(value.sheet, first_row, first_col,
-                                  first_row + size[0] - 1, first_col + size[1] - 1)
+            reads = []
+            self._record_path(owner, "INDEX_READ", reads)
+            inherited = getattr(value, "read_paths", ())
+            result = IndexedRange(
+                value.sheet,
+                first_row,
+                first_col,
+                first_row + size[0] - 1,
+                first_col + size[1] - 1,
+                (*inherited, reads),
+            )
             if self._power_sites:
                 self._record_power_selection(args, owner, result)
             return result
@@ -1261,6 +1457,28 @@ class FormulaEvaluator:
             self.lookups.append(lookup)
         if mode == 0:
             result = exact_match(needle if keys is None else keys, values, ExcelError, epoch=self.workbook.epoch)
+            if keys is None:
+                expected = _source_exact_match(needle, values, len(values))
+            else:
+                expected = [
+                    [_source_exact_match(key, values, len(values)) for key in row] for row in keys
+                ]
+            if (
+                expected is _UNPROVED
+                or isinstance(expected, list)
+                and any(item is _UNPROVED for row in expected for item in row)
+            ):
+                self._record_path(
+                    owner,
+                    "MATCH",
+                    {
+                        "unverified": "MATCH key coercion or wildcard is outside the independent exact scan"
+                    },
+                )
+            else:
+                self._record_path(
+                    owner, "MATCH", _json_value(expected), self._lookup_origin(lookup_range)
+                )
             if isinstance(lookup_range, CellRange):
                 lookup["matched_index"] = _json_value(result)
                 if isinstance(result, int):
@@ -1276,7 +1494,9 @@ class FormulaEvaluator:
             index = next((i for i, value in enumerate(values) if not isinstance(value, ExcelError) and _excel_compare(value, needle) >= 0), None)
             if index is not None and any(_excel_compare(values[i], values[i + 1]) < 0 for i in range(len(values) - 1)):
                 raise CalculationBlocked(f"MATCH reverse approximate lookup range is not descending at {owner}: {label}")
-        return index + 1 if index is not None else ExcelError("#N/A")
+        result = index + 1 if index is not None else ExcelError("#N/A")
+        self._record_path(owner, "MATCH", _json_value(result), self._lookup_origin(lookup_range))
+        return result
 
     def _vlookup(self, args: list[Any], sheet: str, owner: str) -> Any:
         from excel_to_act.steps.step4.modular_runtime import (
@@ -1294,17 +1514,49 @@ class FormulaEvaluator:
         if isinstance(approximate, ExcelError):
             return approximate
         exact = not approximate
+
+        def record(keys, size, width):
+            position = _source_vlookup_position(needle, keys, size, column_value, mode_value)
+            if position is _UNPROVED:
+                self._record_path(
+                    owner,
+                    "VLOOKUP",
+                    {
+                        "unverified": "VLOOKUP key, mode, return column or unread keys are outside the independent scan"
+                    },
+                )
+            elif position[0] is None or 1 <= position[1] <= width:
+                self._record_path(owner, "VLOOKUP", *position, self._lookup_origin(table))
+                row, column = position
+                if row is not None:
+                    addresses = (
+                        [
+                            self._address(
+                                table.sheet.casefold(),
+                                table.min_row + row,
+                                table.min_col + column - 1,
+                            )
+                        ]
+                        if isinstance(table, CellRange)
+                        else []
+                    )
+                    self._record_path(owner, "VLOOKUP_READ", addresses)
+
         if exact:
             column_reference = isinstance(column_operand, CellRange) and column_operand.single
             column = exact_vlookup_column(column_value, ExcelError, reference=column_reference)
             if isinstance(column, ExcelError):
                 return column
             if isinstance(table, list) and table and table[0]:
-                selected = exact_match(needle, [row[0] for row in table], ExcelError)
+                candidates = [row[0] for row in table]
+                selected = exact_match(needle, candidates, ExcelError)
+                column_error = vlookup_column_error(column, len(table[0]), ExcelError)
+                if isinstance(selected, ExcelError) or column_error is None:
+                    record(candidates, len(table), len(table[0]))
                 if isinstance(selected, ExcelError):
                     return selected
-                if (error := vlookup_column_error(column, len(table[0]), ExcelError)) is not None:
-                    return error
+                if column_error is not None:
+                    return column_error
                 result = table[selected - 1][column - 1]
                 return 0 if result is None else result
         else:
@@ -1319,20 +1571,32 @@ class FormulaEvaluator:
         column_error = vlookup_column_error(column, width, ExcelError)
         if not exact and column_error is not None:
             return column_error
-        keys = (self.evaluate_cell(table.sheet, row, table.min_col, dependency=False)
-                for row in range(table.min_row, table.max_row + 1))
+        keys = (
+            self._reference_cell(table, row, table.min_col, dependency=False)
+            for row in range(table.min_row, table.max_row + 1)
+        )
+        size = table.max_row - table.min_row + 1
         match_index: int | None = None
         if exact:
-            selected = exact_match(needle, keys, ExcelError)
+            observed_keys = []
+
+            def observed():
+                for key in keys:
+                    observed_keys.append(key)
+                    yield key
+
+            selected = exact_match(needle, observed(), ExcelError)
             if column_error is not None:
                 end = table.min_row + selected - 1 if isinstance(selected, int) else table.max_row
                 key_column = CellRange(table.sheet, table.min_row, table.min_col, end, table.min_col)
                 self._record_edge(key_column.address, "range_read")
+                if isinstance(selected, ExcelError):
+                    record(observed_keys, size, width)
                 return selected if isinstance(selected, ExcelError) else column_error
             if isinstance(selected, int):
                 match_index = selected - 1
         else:
-            keys = list(keys)
+            observed_keys = keys = list(keys)
             candidate_start = 0
             if (isinstance(needle, (int, float)) and keys and isinstance(keys[0], str)
                     and len(keys) > 1 and all(isinstance(key, (int, float)) for key in keys[1:])):
@@ -1354,10 +1618,13 @@ class FormulaEvaluator:
                              "table_range": table.address, "lookup_column": 1,
                              "return_column": column, "match_mode": "exact" if exact else "approximate",
                              "matched_row": table.min_row + match_index if match_index is not None else None})
+        record(observed_keys, size, width)
         if match_index is None:
             return ExcelError("#N/A")
         # Only the selected return cell is evaluated; unselected columns may contain GP feedback.
-        result = self.evaluate_cell(table.sheet, table.min_row + match_index, table.min_col + column - 1, dependency=False)
+        result = self._reference_cell(
+            table, table.min_row + match_index, table.min_col + column - 1, dependency=False
+        )
         return 0 if result is None else result
 
     def _offset(self, args: list[Any], sheet: str, owner: str) -> Any:
@@ -1385,7 +1652,18 @@ class FormulaEvaluator:
         if (site := self._record_power_selection(args, owner, result)) is not None:
             record["site"] = site
         self.dynamic_ranges.append(record)
-        return result
+        self._record_path(
+            owner,
+            "OFFSET",
+            result.sheet.casefold(),
+            result.min_row,
+            result.min_col,
+            result.max_row - result.min_row + 1,
+            result.max_col - result.min_col + 1,
+        )
+        reads = []
+        self._record_path(owner, "OFFSET_READ", reads)
+        return _track_reference_reads(result, reads)
 
     def _indirect(self, args: list[Any], sheet: str, owner: str) -> Any:
         if len(args) not in {1, 2}:
@@ -1412,6 +1690,16 @@ class FormulaEvaluator:
         if (site := self._record_power_selection(args, owner, value, text if reference is None else None)) is not None:
             record["site"] = site
         self.dynamic_ranges.append(record)
+        if isinstance(value, CellRange):
+            self._record_path(
+                owner,
+                "INDIRECT",
+                value.sheet.casefold(),
+                value.min_row,
+                value.min_col,
+                value.max_row - value.min_row + 1,
+                value.max_col - value.min_col + 1,
+            )
         return value
 
 
@@ -1442,6 +1730,101 @@ def _number(value: Any) -> float:
         except ValueError as exc:
             raise CalculationBlocked(f"unsupported text-to-number coercion: {value!r}") from exc
     raise CalculationBlocked(f"unsupported numeric value type: {type(value).__name__}")
+
+
+_UNPROVED = object()
+
+
+def _source_if_arm(value):
+    if value is None:
+        return 2
+    if type(value) in (bool, int, float):
+        return 1 if value else 2
+    if isinstance(value, str):
+        return {"true": 1, "false": 2}.get(value.casefold(), 0)
+    return 0
+
+
+def _source_error_arm(name, value):
+    return 2 if isinstance(value, ExcelError) and (name == "IFERROR" or value.code == "#N/A") else 1
+
+
+def _source_error_arms(name, rows):
+    return [[_source_error_arm(name, value) for value in row] for row in rows]
+
+
+def _source_index_window(shape, row, column):
+    # Only integral selectors use this proof. Their source grid positions need no runtime coercion.
+    height, width = shape
+    selectors = [0 if value is None else value for value in (row, *column)]
+    if any(
+        type(value) not in (int, float, bool) or not math.isfinite(value) or int(value) != value
+        for value in selectors
+    ):
+        return _UNPROVED
+    r = int(selectors[0])
+    c = int(selectors[1]) if column else 0
+    if not column and height == 1 < width:
+        r, c = 1, r
+    if not 0 <= r <= height or not 0 <= c <= width:
+        return None
+    return max(r - 1, 0), max(c - 1, 0), 1 if r else height, 1 if c else width
+
+
+def _source_exact_match(needle, values, total):
+    if isinstance(needle, ExcelError):
+        return needle
+    if needle is None:
+        needle = 0
+    if type(needle) is str and (not needle.isascii() or any(mark in needle for mark in "*?~")):
+        return _UNPROVED
+    if type(needle) not in (int, float, bool, str):
+        return _UNPROVED
+    if type(needle) is float and not math.isfinite(needle):
+        return _UNPROVED
+    for index, key in enumerate(values, 1):
+        if type(needle) is str and isinstance(key, str):
+            if not key.isascii():
+                return _UNPROVED
+            matches = needle.lower() == key.lower()
+        elif type(needle) in (int, float):
+            matches = type(key) in (int, float) and needle == key
+        else:
+            matches = type(needle) is type(key) and needle == key
+        if matches:
+            return index
+    return ExcelError("#N/A") if len(values) == total else _UNPROVED
+
+
+def _source_vlookup_position(needle, keys, total, column, mode):
+    if isinstance(mode, str) and mode.isascii() and mode.lower() in {"true", "false"}:
+        mode = mode.lower() == "true"
+    if mode is not None and type(mode) not in (bool, int, float):
+        return _UNPROVED
+    if column is None and not mode:
+        column = 0
+    if type(column) not in (bool, int, float) or not math.isfinite(column):
+        return _UNPROVED
+    if mode:
+        if len(keys) != total or type(needle) not in (int, float):
+            return _UNPROVED
+        start = int(bool(keys and isinstance(keys[0], str)))
+        ordered = keys[start:]
+        if not ordered or any(
+            type(key) not in (int, float) or not math.isfinite(key) for key in ordered
+        ):
+            return _UNPROVED
+        if any(left > right for left, right in zip(ordered, ordered[1:])):
+            return _UNPROVED
+        match = next(
+            (index for index in range(total - 1, start - 1, -1) if keys[index] <= needle), None
+        )
+    else:
+        index = _source_exact_match(needle, keys, total)
+        if index is _UNPROVED:
+            return _UNPROVED
+        match = index - 1 if isinstance(index, int) else None
+    return match, int(column)
 
 
 def _truthy(value: Any) -> bool:
@@ -1896,30 +2279,58 @@ def calculate_gp(workbook_path: Path, baseline_path: Path, out_dir: Path, *, tar
                  "dynamic_ranges": evaluator.dynamic_ranges,
                  "source_error_values": [item for item in evaluator.cells.values()
                                          if isinstance(item.get("value"), dict) and "excel_error" in item["value"]]}
+        trace.update(evaluator.execution_path_evidence())
     except (CalculationBlocked, ValueError, KeyError, TypeError) as exc:
         if input_mismatches:
-            return {"schema_version": "gp.calculation_result.v1", "tool": "step3.gp", "status": "blocked",
-                    "target": target, "source_path": str(source), "source_sha256": source_hash,
-                    "reason": f"saved scenario does not match native baseline: {input_mismatches}",
-                    "input_mismatches": input_mismatches}
-        result = {"schema_version": "gp.calculation_result.v1", "tool": "step3.gp", "status": "blocked",
-                  "target": target, "target_location": "Premium!J1", "source_path": str(source),
-                  "source_sha256": source_hash, "reason": str(exc),
-                  "scenario": {"primary_inputs": source_inputs},
-                  "formula_cache_policy": _FORMULA_CACHE_POLICY, "input_mismatches": input_mismatches,
-                  "reconciliation": {"status": "blocked", "abs_tol": abs_tol, "rel_tol": rel_tol}}
+            return {
+                "schema_version": "gp.calculation_result.v1",
+                "tool": "step3.gp",
+                "status": "blocked",
+                "target": target,
+                "source_path": str(source),
+                "source_sha256": source_hash,
+                "reason": f"saved scenario does not match native baseline: {input_mismatches}",
+                "input_mismatches": input_mismatches,
+            }
+        result = {
+            "schema_version": "gp.calculation_result.v1",
+            "tool": "step3.gp",
+            "status": "blocked",
+            "target": target,
+            "target_location": "Premium!J1",
+            "source_path": str(source),
+            "source_sha256": source_hash,
+            "reason": str(exc),
+            "scenario": {"primary_inputs": source_inputs},
+            "formula_cache_policy": _FORMULA_CACHE_POLICY,
+            "input_mismatches": input_mismatches,
+            "reconciliation": {"status": "blocked", "abs_tol": abs_tol, "rel_tol": rel_tol},
+        }
         if evaluator is not None:
             _lookup_headers(evaluator)
-            trace = {"schema_version": "gp.active_trace.v1", "source_path": str(source), "source_sha256": source_hash,
-                     "operator_semantics_version": OPERATOR_SEMANTICS_VERSION,
-                     "cells": sorted(evaluator.cells.values(), key=lambda item: item["address"]),
-                     "discovery_order": list(evaluator.cells),
-                     "completion_order": [evaluator._address(evaluator.sheet_names[key[0]], key[1], key[2])
-                                          for key in evaluator.cache],
-                     "edges": sorted(evaluator.edges.values(), key=lambda item: (item["consumer"], item["prerequisite"])),
-                     "names": sorted(evaluator.names.values(), key=lambda item: (item["scope"], item["name"])),
-                     "lookups": evaluator.lookups, "branches": evaluator.branches,
-                     "dynamic_ranges": evaluator.dynamic_ranges}
+            trace = {
+                "schema_version": "gp.active_trace.v1",
+                "source_path": str(source),
+                "source_sha256": source_hash,
+                "operator_semantics_version": OPERATOR_SEMANTICS_VERSION,
+                "cells": sorted(evaluator.cells.values(), key=lambda item: item["address"]),
+                "discovery_order": list(evaluator.cells),
+                "completion_order": [
+                    evaluator._address(evaluator.sheet_names[key[0]], key[1], key[2])
+                    for key in evaluator.cache
+                ],
+                "edges": sorted(
+                    evaluator.edges.values(),
+                    key=lambda item: (item["consumer"], item["prerequisite"]),
+                ),
+                "names": sorted(
+                    evaluator.names.values(), key=lambda item: (item["scope"], item["name"])
+                ),
+                "lookups": evaluator.lookups,
+                "branches": evaluator.branches,
+                "dynamic_ranges": evaluator.dynamic_ranges,
+            }
+            trace.update(evaluator.execution_path_evidence())
     finally:
         if evaluator is not None:
             evaluator.close()

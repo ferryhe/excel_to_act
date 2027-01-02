@@ -1876,7 +1876,8 @@ def _model_source(scenario_ids: list[str], scenario_guard_sha256: str,
                   metadata_seed_bindings_sha256: str, variable_contract_sha256: str | None = None,
                   optimization: dict[str, Any] | None = None,
                   module_aliases: dict[str, str] | None = None, *, hybrid=False) -> str:
-    template = '''"""Run the standalone named-variable model through approved input adapters."""
+    template = (
+        '''"""Run the standalone named-variable model through approved input adapters."""
 from __future__ import annotations
 
 import argparse
@@ -1899,7 +1900,9 @@ METADATA_SEED_BINDINGS_SHA256 = __METADATA_SEED_BINDINGS_SHA256__
 VARIABLE_CONTRACT_SHA256 = __VARIABLE_CONTRACT_SHA256__
 OPTIMIZATION = __OPTIMIZATION__
 
-''' + _value_checks_source() + '''
+'''
+        + _value_checks_source()
+        + """
 def _bundle_assets(base, layout, layout_bytes=None):
     manifest = json.loads((base / "model_manifest.json").read_text(encoding="utf-8"))
     files = manifest.get("files")
@@ -2032,12 +2035,18 @@ def _variable_inputs(layout, inputs, external_data, assets=None):
                     or not {f"formula_families_{variant_id}.py", f"pricing_{variant_id}.py",
                             f"variant_{variant_id}.json"} <= files.keys()):
                 raise runtime.CalculationBlocked("selected formula variant is invalid or missing from the bundle")
-''' + ('''            if ("schedule_version" in selected or "schedule_sha256" in selected) and (
+"""
+        + (
+            """            if ("schedule_version" in selected or "schedule_sha256" in selected) and (
                     selected.get("schedule_version") not in ("step4.calculation_steps.v1", "step4.calculation_steps.v2")
                     or not selected.get("schedule_sha256")
                     or files.get(f"schedule_{variant_id}.json.gz") != selected["schedule_sha256"]):
                 raise runtime.CalculationBlocked("selected formula schedule is missing or stale")
-''' if variable_contract_sha256 is not None else "") + '''            contract = {**contract, "selected_variant": selected}
+"""
+            if variable_contract_sha256 is not None
+            else ""
+        )
+        + '''            contract = {**contract, "selected_variant": selected}
     return overrides, external_values, input_digest, dependency_digest, contract
 
 def _checked_source(path, digest):
@@ -2096,7 +2105,7 @@ def _period_modules(base, files):
 
 def _run_model(base, layout, layout_bytes, inputs, external_data, rates=None,
                assets=None, modules=None, include_cells=True, checked=None, reuse=None, index_reuse=None,
-               period_work=None, build_input_values=None__HYBRID_PARAM__):
+               period_work=None, build_input_values=None, trace_paths=False__HYBRID_PARAM__):
     rate_digest = None
     if checked is not None:
         overrides, external_values, input_digest, dependency_digest, contract = checked
@@ -2127,6 +2136,10 @@ def _run_model(base, layout, layout_bytes, inputs, external_data, rates=None,
 __HYBRID_BIND__    selected = contract.get("selected_variant") if contract is not None else None
     if "branch_catalog" in layout:
         values["__branches__"] = {}
+    if trace_paths:
+        values["__execution_paths__"] = {}
+        if selected is None:
+            values["__source_slots__"] = runtime.source_slots(layout)
     if period_work is not None:
         reason = ("observable_detail" if include_cells else
                   "exact_case_variant" if selected is not None else None)
@@ -2185,6 +2198,8 @@ __HYBRID_BIND__    selected = contract.get("selected_variant") if contract is no
                 replaced.update(item["variable_id"] for item in metadata.get(field, ()))
             replaced.update(metadata["extra_variable_shapes"])
             replaced.update(metadata.get("resized_derived_shapes", {}))
+        if trace_paths:
+            values["__source_slots__"] = runtime.source_slots(layout, metadata)
         values["__names__"] = metadata["named_bindings"]
         values["__worksheet_bindings__"] = metadata.get("worksheet_bindings", {})
         if "criteria_epoch" in metadata:
@@ -2235,6 +2250,8 @@ __HYBRID_BIND__    selected = contract.get("selected_variant") if contract is no
         age_axis = _json_value(values["__adapter_metadata__"][age_record["metadata_group"]])
     return {"schema_version": "step4.modular_model_result.v1", "status": "pass",
             **({"branch_hits": values["__branches__"]} if "branch_catalog" in layout else {}),
+            **({"execution_paths": runtime.execution_path_result(values["__execution_paths__"])}
+               if trace_paths else {}),
             "source_sha256": layout["source_sha256"], "targets": targets,
             "execution_mode": ("rate_input" if rate_digest else
                                "variable_input" if contract is not None else "saved_scenario"),
@@ -2268,13 +2285,16 @@ def _finish_period_work(work):
         work["path_last_required_upper_bound"] = max(limits.values())
     return work
 
-def run_model(inputs=None, external_data=None, *, rates=None, include_cells=True, bounded=False, stats=None):
+def run_model(inputs=None, external_data=None, *, rates=None, include_cells=True, bounded=False, stats=None,
+              trace_paths=False):
     if type(bounded) is not bool or type(include_cells) is not bool:
         raise runtime.CalculationBlocked("bounded and include_cells must be booleans")
     if stats is not None and not isinstance(stats, dict):
         raise runtime.CalculationBlocked("period stats must be a dictionary")
     if bounded and any(arg is not None for arg in (inputs, external_data, rates)):
         raise runtime.CalculationBlocked("bounded run_model uses the approved saved scenario")
+    if trace_paths and (bounded or not include_cells):
+        raise runtime.CalculationBlocked("execution path evidence requires full untruncated results")
     base = Path(__file__).resolve().parent
     layout_bytes = (base / "input_layout.json").read_bytes()
     layout = json.loads(layout_bytes)
@@ -2287,7 +2307,7 @@ def run_model(inputs=None, external_data=None, *, rates=None, include_cells=True
         modules, build_input_values = _period_modules(base, assets[0])
     result = _run_model(base, layout, layout_bytes, inputs, external_data, rates,
                         include_cells=include_cells, assets=assets, modules=modules,
-                        period_work=work, build_input_values=build_input_values)
+                        period_work=work, build_input_values=build_input_values, trace_paths=trace_paths)
     if stats is not None:
         stats["period_work"] = _finish_period_work(work)
     return result
@@ -2436,28 +2456,33 @@ def main():
     request_options.add_argument("--inputs", type=Path, help="JSON request with inputs and same-request external_data")
     request_options.add_argument("--rates", type=Path, help="Replace the directly bound rate vectors from JSON")
     request_options.add_argument("--bounded", action="store_true", help="Run the approved saved scenario and return targets with period statistics")
+    parser.add_argument("--execution-paths", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     request = json.loads(args.inputs.read_text(encoding="utf-8")) if args.inputs is not None else None
     if args.inputs is not None and (not isinstance(request, dict) or set(request) != {"inputs", "external_data"}):
         raise runtime.CalculationBlocked("variable request must contain inputs and external_data")
     if args.inputs is not None:
-        result = run_model(request["inputs"], request["external_data"])
+        result = run_model(request["inputs"], request["external_data"], trace_paths=args.execution_paths is not None)
     elif args.rates is not None:
         rates = json.loads(args.rates.read_bytes())
         if not isinstance(rates, dict):
             raise runtime.CalculationBlocked("rate file must be a JSON object")
-        result = run_model(rates=rates)
+        result = run_model(rates=rates, trace_paths=args.execution_paths is not None)
     elif args.bounded:
         stats = {}
-        result = run_model(bounded=True, include_cells=False, stats=stats)
+        result = run_model(bounded=True, include_cells=False, stats=stats, trace_paths=args.execution_paths is not None)
         print(json.dumps(stats), file=sys.stderr)
     else:
-        result = run_model()
+        result = run_model(trace_paths=args.execution_paths is not None)
+    if args.execution_paths is not None:
+        args.execution_paths.write_text(json.dumps(result.pop("execution_paths"), sort_keys=True) + "\\n",
+                                        encoding="utf-8")
     args.out.write_text(json.dumps(result, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
 
 if __name__ == "__main__":
     main()
 '''
+    )
     enabled = {key: (optimization or {}).get(key) is True for key in
                ("reuse_batch_assets", "deduplicate_modules", "index_stable_lookups",
                 "reuse_shared_formulas", "reuse_identical_requests",
@@ -2953,19 +2978,26 @@ def build_modular_bundle_files(
     external_business_input_count = sum(item.get("role") == "external" for item in variables.values())
     derived_variable_count = sum(item.get("role") == "derived" for item in variables.values())
     manifest = {
-        "schema_version": "step4.modular_model.v1", "execution_kind": "modular",
+        "schema_version": "step4.modular_model.v1",
+        "execution_kind": "modular",
+        "execution_path_evidence": 1,
         "operator_semantics_version": OPERATOR_SEMANTICS_VERSION,
         "source_sha256": source_sha256,
-        "design_sha256": design_sha256, "semantic_plan_sha256": semantic_plan_sha256,
-        "source_profile_sha256": source_profile_sha256, "trace_sha256": trace_sha256,
-        "trace_path": str(trace_path), "trace_source": trace_source, "scenario_ids": scenario_ids,
+        "design_sha256": design_sha256,
+        "semantic_plan_sha256": semantic_plan_sha256,
+        "source_profile_sha256": source_profile_sha256,
+        "trace_sha256": trace_sha256,
+        "trace_path": str(trace_path),
+        "trace_source": trace_source,
+        "scenario_ids": scenario_ids,
         "target_names": target_names,
         "formula_count": coverage["active_formula_member_count"],
         "array_member_count": coverage["array_follower_count"],
         "formula_addresses": [item["address"] for item in formula_cells],
         "raw_input_addresses": sorted(source_values),
-        "external_input_addresses": sorted(address for binding in external_bindings
-                                             for address in binding["addresses"]),
+        "external_input_addresses": sorted(
+            address for binding in external_bindings for address in binding["addresses"]
+        ),
         "active_formula_addresses": [item["address"] for item in formula_cells],
         "ordinary_formula_count": coverage["ordinary_formula_count"],
         "array_follower_count": coverage["array_follower_count"],
@@ -2980,7 +3012,8 @@ def build_modular_bundle_files(
         "raw_business_input_count": raw_business_input_count,
         "external_input_count": sum(len(binding["addresses"]) for binding in external_bindings),
         "external_business_input_count": external_business_input_count,
-        "model_variable_count": len(variables), "derived_variable_count": derived_variable_count,
+        "model_variable_count": len(variables),
+        "derived_variable_count": derived_variable_count,
         "raw_source_coordinate_count": len(raw_binding_addresses),
         "source_metadata_coordinate_count": len(metadata_addresses),
         "metadata_seed_binding_count": len(metadata_seed_bindings),
@@ -2989,31 +3022,49 @@ def build_modular_bundle_files(
         "external_capture_artifact_sha256": external_capture_artifact_sha256,
         "external_source_mode": external_source_mode,
         "external_values_sha256": external_value_hash,
-        "external_input_ranges": ([item["source_range"] for item in external_capture.get("boundaries", [])]
-                                  if external_capture else []),
+        "external_input_ranges": (
+            [item["source_range"] for item in external_capture.get("boundaries", [])]
+            if external_capture
+            else []
+        ),
         "external_age_axis": (external_age_axis if external_capture else None),
-        "external_formula_cut_member_count": (external_capture.get("formula_cut_member_count")
-                                               if external_capture else 0),
-        "external_formula_cut_formula_set_sha256": (external_capture.get("formula_cut_formula_set_sha256")
-                                                       if external_capture else None),
-        "external_age_axis_sha256": (external_capture.get("age_axis", {}).get("value_sha256")
-                                      if external_capture else None),
+        "external_formula_cut_member_count": (
+            external_capture.get("formula_cut_member_count") if external_capture else 0
+        ),
+        "external_formula_cut_formula_set_sha256": (
+            external_capture.get("formula_cut_formula_set_sha256") if external_capture else None
+        ),
+        "external_age_axis_sha256": (
+            external_capture.get("age_axis", {}).get("value_sha256") if external_capture else None
+        ),
         "implementation_plan_sha256": implementation_plan_sha256,
         "scenario_guard_sha256": _canonical_hash(scenario_guard),
         "scenario_guard_coordinate_count": len(scenario_guard),
         "unmapped_count": 0,
-        "files": files, "runtime_dependencies": (["Python standard library", "optional cuda-bindings and NVRTC"]
-                                                 if hybrid else ["Python standard library only"]),
-        "source_workbook_at_runtime": False, "project_package_at_runtime": False,
+        "files": files,
+        "runtime_dependencies": (
+            ["Python standard library", "optional cuda-bindings and NVRTC"]
+            if hybrid
+            else ["Python standard library only"]
+        ),
+        "source_workbook_at_runtime": False,
+        "project_package_at_runtime": False,
         "formula_cache_inputs": False,
-        "scope": ("saved scenario plus exact verified request variants"
-                  if variant_sources else "approved saved scenario plus guarded fixed-trace variable inputs"
-                  if variable_contract is not None else "approved saved scenario and source-bound logical plan"),
-        "variable_input_contract_sha256": (_canonical_hash(variable_contract)
-                                           if variable_contract is not None else None),
-        "support_certificate_sha256": (_canonical_hash(variable_contract["support_certificate"])
-                                       if variable_contract is not None
-                                       and "support_certificate" in variable_contract else None),
+        "scope": (
+            "saved scenario plus exact verified request variants"
+            if variant_sources
+            else "approved saved scenario plus guarded fixed-trace variable inputs"
+            if variable_contract is not None
+            else "approved saved scenario and source-bound logical plan"
+        ),
+        "variable_input_contract_sha256": (
+            _canonical_hash(variable_contract) if variable_contract is not None else None
+        ),
+        "support_certificate_sha256": (
+            _canonical_hash(variable_contract["support_certificate"])
+            if variable_contract is not None and "support_certificate" in variable_contract
+            else None
+        ),
     }
     if constraints is not None:
         identifier = constraints_file.name

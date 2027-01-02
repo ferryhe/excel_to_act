@@ -478,6 +478,49 @@ for model, targets in zip((first, load(paths[1]), first), (*expected, expected[0
         assert output.returncode == 0, output.stderr
 
 
+def test_execution_path_capture_preserves_public_result_bytes(tmp_path):
+    import json
+    import subprocess
+    import sys
+    from contextlib import closing
+
+    from excel_to_act.steps.step3.calculation import FormulaEvaluator
+    from excel_to_act.steps.step5.workflow import _execution_path_comparison
+
+    bundle, _ = formal_fixture(tmp_path, branch_catalog="bound", saved_only=True)
+    ordinary, observed, evidence = (
+        tmp_path / name for name in ("ordinary.json", "observed.json", "paths.json")
+    )
+    command = [
+        sys.executable,
+        "-I",
+        "-B",
+        "-c",
+        "import runpy,sys; sys.path.insert(0,sys.argv[1]); "
+        "sys.argv=sys.argv[2:]; runpy.run_path(sys.argv[0],run_name='__main__')",
+        str(bundle),
+        str(bundle / "model.py"),
+        "--out",
+    ]
+    subprocess.run([*command, str(ordinary)], check=True)
+    subprocess.run([*command, str(observed), "--execution-paths", str(evidence)], check=True)
+    assert observed.read_bytes() == ordinary.read_bytes()
+    model = json.loads(observed.read_bytes())
+    with closing(FormulaEvaluator(tmp_path / "public-scope.xlsx")) as evaluator:
+        evaluator.evaluate_cell("M", 3, 1)
+        trace = evaluator.execution_path_evidence()
+    manifest = json.loads((bundle / "model_manifest.json").read_bytes())
+    result, differences = _execution_path_comparison(
+        manifest,
+        trace,
+        model | {"execution_paths": json.loads(evidence.read_bytes())},
+        model["cells"],
+    )
+    assert not differences, differences
+    assert result["status"] == "verified"
+    assert result["observations"] == 24
+
+
 @pytest.mark.parametrize("incompatible", ["modular_runtime", "input_adapter"])
 @pytest.mark.parametrize("saved_only", [True, False])
 def test_bounded_model_rejects_incompatible_loaded_support(tmp_path, incompatible, saved_only):
