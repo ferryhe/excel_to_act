@@ -80,7 +80,7 @@ def run_batch_trial(
         request_bytes, count = workflow.json_bytes(requests), len(requests)
         run = _invoke
     else:
-        from .calculation_execution import prepare_trial
+        from .calculation_execution import prepare_trial, unavailable
 
         log("正在核验模型和已确认的请求。")
         checked, advice, run = prepare_trial(root, recommendation, workers)
@@ -98,6 +98,10 @@ def run_batch_trial(
         log("正在运行 CPU 批量试算。")
         batch = run(folder, source, workers)
     if batch["hashes"] != reference["hashes"] or len(batch["hashes"]) != count:
+        if recommendation is not None:
+            raise BatchTrialBlocked(
+                unavailable("run_failed", resource=batch["revalidated_resource"])
+            )
         raise ValueError("CPU batch differs from serial execution. No comparison has been saved.")
     stats = batch["stats"]
     summary = {
@@ -114,6 +118,8 @@ def run_batch_trial(
         "outputs": batch["outputs"],
     }
     if workflow.load_workflow(root)[1] != manifest:
+        if recommendation is not None:
+            raise BatchTrialBlocked(unavailable("stale"))
         raise ValueError("Workflow changed during the CPU trial.")
     receipt = {"generation": revision["artifact"]["json_sha256"],
                "plan": pointer["artifact"]["json_sha256"], "summary": summary}

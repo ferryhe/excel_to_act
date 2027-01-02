@@ -507,6 +507,137 @@ def test_conversation_transports_bounded_compact_trial_advice(kind):
             studio_action_plans._fields({"id": action, "fields": {name: text}})
 
 
+@pytest.mark.parametrize("failure", ["run_failed", "stale"])
+def test_guarded_result_failures_keep_the_shared_contract(scalar_model, monkeypatch, failure):  # noqa: F811
+    import sys
+
+    from excel_to_act.steps import calculation_batch
+    from excel_to_act.steps.step4.resource_budget import BUDGET_VERSION
+    from excel_to_act.views.studio_live import Studio
+    from test_studio_action_plans import _ask_result, _job, _plan, _session
+
+    if sys.platform not in ("win32", "linux"):
+        pytest.skip("guarded trials require Windows or Linux")
+    gib = 1024**3
+    snapshot = {
+        "version": BUDGET_VERSION,
+        "unit": "bytes",
+        "accounting": "fixture",
+        "available_bytes": 4 * gib,
+        "accounted_bytes": 128 * 1024**2,
+        "granularity_bytes": 4096,
+        "background_drop_bytes": 0,
+        "limits": {},
+    }
+    monkeypatch.setattr(execution, "memory_snapshot", lambda: snapshot)
+    _stub_matrix_excel(monkeypatch, "Result")
+
+    def exercise(root):
+        request = {"purpose": "trial", "workers": 2, "memory_bytes": gib}
+        action = execution.recommend_execution(root, request)["action"]
+        assert action
+        manifest = root / workflow.MANIFEST_NAME
+        original_manifest = manifest.read_bytes()
+        before = {file: workflow.hash_file(file) for file in root.rglob("*") if file.is_file()}
+        assert root / "calculation" / "batch.json" not in before
+        invoke = calculation_batch._invoke
+        calls = []
+
+        def with_failure(folder, source, workers, *, guard=None):
+            result = invoke(folder, source, workers, guard=guard)
+            calls.append((workers, bool(guard)))
+            if workers and failure == "run_failed":
+                first, *remaining = result["hashes"]
+                result["hashes"] = [("0" if first[0] != "0" else "1") + first[1:], *remaining]
+            if workers and failure == "stale":
+                workflow.record_decision(root, 4, "human", "approve", "Concurrent fixture review")
+            return result
+
+        def check_writes():
+            after = {file: workflow.hash_file(file) for file in root.rglob("*") if file.is_file()}
+            if failure == "stale":
+                assert after.pop(manifest) != before[manifest]
+                assert after == {
+                    file: digest for file, digest in before.items() if file != manifest
+                }
+                workflow._atomic_write(manifest, original_manifest)
+            else:
+                assert after == before
+
+        with monkeypatch.context() as patch:
+            patch.setattr(calculation_batch, "_invoke", with_failure)
+            legacy_text = (
+                "differs from serial" if failure == "run_failed" else "changed during the CPU trial"
+            )
+            with pytest.raises(ValueError, match=legacy_text) as legacy:
+                calculation_batch.run_batch_trial(root, 2)
+            assert type(legacy.value) is ValueError
+            check_writes()
+
+            with pytest.raises(ValueError) as python:
+                calculation_batch.run_batch_trial(root, 2, recommendation=action)
+            check_writes()
+
+            cli = CliRunner().invoke(
+                app,
+                [
+                    "workflow",
+                    "batch",
+                    "--workflow",
+                    str(root),
+                    "--engine",
+                    "python",
+                    "--workers",
+                    "2",
+                    "--recommendation",
+                    json.dumps(action),
+                ],
+            )
+            assert cli.exit_code == 1, cli.output
+            check_writes()
+
+            studio = Studio(root.parent.parent, root.parent.name)
+            session = _session(studio, root.parent.name)
+            intent = {
+                "action": "calculation-batch",
+                "fields": [
+                    {"name": "workers", "value": "2"},
+                    {"name": "recommendation", "value": json.dumps(action)},
+                ],
+            }
+            plan = _ask_result(studio, session, patch, intent, stage=4)["actionPlan"]
+            assert plan["status"] == "pending"
+            with pytest.raises(ValueError):
+                _plan(studio, session, plan, "confirm")
+            assert calls == [(0, False), (2, False), (0, True), (2, True), (0, True), (2, True)]
+            _plan(studio, session, plan, "confirm", confirmed=True)
+            confirmed = _job(studio, session, plan)
+            assert confirmed["status"] == "error"
+            job = studio.jobs[confirmed["job"]["id"]].state
+            assert calls[-2:] == [(0, True), (2, True)] and len(calls) == 8
+            check_writes()
+
+        observed = {
+            "python": getattr(python.value, "result", str(python.value)),
+            "cli": json.loads(cli.output),
+            "studio": job.get("result", job["error"]),
+        }
+        expected = execution.unavailable(failure)
+        assert all(isinstance(result, dict) for result in observed.values()), observed
+        for result in observed.values():
+            if failure == "run_failed":
+                assert result["resource"]["requested_memory_bytes"] == gib
+                assert result == {**expected, "resource": result["resource"]}
+            else:
+                assert result == expected
+        assert len({json.dumps(result, sort_keys=True) for result in observed.values()}) == 1
+        assert confirmed["job"]["result"] == {
+            name: expected[name] for name in ("reason_code", "reason", "reason_zh")
+        }
+
+    _reconcile_scalar_matrix(scalar_model, monkeypatch, "Result", inspect_trial=exercise)
+
+
 def test_chromium_shows_the_shared_trial_refusal_in_both_languages(scalar_model, monkeypatch):  # noqa: F811
     import sys
     from unittest.mock import Mock
