@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 from shutil import copyfileobj, disk_usage
 from statistics import median
 import subprocess
@@ -32,6 +33,7 @@ from tools.research.issue153.protocol import (
     write_rows,
 )
 from tools.research.issue165.measure import _expand_cpus
+from tools.research.issue165.math_build import math_implementation
 from tools.research.issue165.replay import (
     _check_execution,
     _check_requests,
@@ -279,14 +281,41 @@ def _linux_cgroup():
         return {**info, "cgroup_observation_error": str(problem)}, None, None
 
 
+def _output_partitions():
+    if psutil is not None:
+        return [
+            (part.mountpoint, part.fstype, part.opts) for part in psutil.disk_partitions(all=True)
+        ]
+    if sys.platform != "linux":
+        raise ValueError("output filesystem observation requires psutil on this platform")
+    partitions = []
+    for line in Path("/proc/self/mounts").read_text().splitlines():
+        fields = line.split()
+        if len(fields) >= 4:
+            mount, filesystem, options = fields[1:4]
+            mount = re.sub(r"\\([0-7]{3})", lambda value: chr(int(value[1], 8)), mount)
+            partitions.append((mount, filesystem, options))
+    return partitions
+
+
+def current_cpu_ids():
+    """Read the process affinity rather than the machine's CPU sample IDs."""
+    try:
+        cpu_ids, _ = _affinity()
+    except (OSError, RuntimeError, getattr(psutil, "Error", OSError)) as error:
+        raise ValueError("current process CPU affinity is unavailable") from error
+    if not cpu_ids:
+        raise ValueError("current process CPU affinity is unavailable")
+    return sorted(cpu_ids)
+
+
 def environment(directory):
     target = directory.resolve()
-    partitions = [
-        part for part in psutil.disk_partitions(all=True) if target.is_relative_to(part.mountpoint)
-    ]
-    partition = max(partitions, key=lambda part: len(part.mountpoint), default=None)
+    partitions = (part for part in _output_partitions() if target.is_relative_to(part[0]))
+    partition = max(partitions, key=lambda part: len(part[0]), default=None)
     if partition is None:
         raise ValueError("output filesystem could not be identified")
+    mount, filesystem, options = partition
     cgroup = (
         _linux_cgroup()[0]
         if sys.platform == "linux"
@@ -309,9 +338,9 @@ def environment(directory):
         "system": platform.platform(),
         "cpu": platform.processor(),
         "python": platform.python_version(),
-        "filesystem": partition.fstype,
-        "mount": partition.mountpoint,
-        "mount_options": partition.opts,
+        "filesystem": filesystem,
+        "mount": mount,
+        "mount_options": options,
         "cpu_quota": cgroup["cpu_quota"],
         "power_policy": cpu_power,
         "gpu": gpu,
@@ -631,6 +660,7 @@ def _artifacts(arm, base, manifest):
     binary_sha = file_sha(binary)
     if receipt["binary_sha256"].lower() != binary_sha:
         raise ValueError("binary differs from compilation receipt")
+    provider = None
     if arm["mode"] == "legacy":
         source = _resolve(base, arm["source"])
         plan_sha = file_sha(source)
@@ -653,7 +683,9 @@ def _artifacts(arm, base, manifest):
             manifest["contract"], plan, load(bundle / "binding.json").get("identity_keys")
         )
         plan_file = ("plan", bundle / "plan.json", plan_sha)
-        if "cpu_math" in plan:
+        if plan.get("selection_preflight"):
+            provider, _ = math_implementation(bundle, binary, plan, receipt)
+        elif "cpu_math" in plan:
             math_environment(bundle, binary)
     options = arm.get("options", {})
     if not set(options) <= {
@@ -676,6 +708,8 @@ def _artifacts(arm, base, manifest):
         "options": options,
         "combined": arm.get("combined", False),
     }
+    if provider is not None:
+        binding["math"] = provider
     paths = [
         ("binary", binary, binding["binary"]),
         ("receipt", receipt_path, binding["build"]),
@@ -698,7 +732,13 @@ def _artifacts(arm, base, manifest):
                         0, f"frozen artifact {name}", "launch-verified file", "file changed"
                     )
 
-        env = math_environment(bundle, binary) if plan is not None and "cpu_math" in plan else None
+        env = None
+        if provider is not None:
+            actual_provider, env = math_implementation(bundle, binary, plan, receipt)
+            if actual_provider != provider:
+                raise Difference(0, "frozen math provider", provider, actual_provider)
+        elif plan is not None and "cpu_math" in plan:
+            env = math_environment(bundle, binary)
         if env is not None and env["SELECTOR_MATH_RECEIPT"] != binding["build"]:
             raise Difference(
                 0, "frozen artifact math receipt", binding["build"], env["SELECTOR_MATH_RECEIPT"]

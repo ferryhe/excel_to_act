@@ -116,6 +116,30 @@ def _execution_constraints(model, bundle, files, cases, programs, layout):
         case["execution_constraints_sha256"] = constraint_digest(proof)
 
 
+def rust_partition_refusal(plan):
+    """Return the established formal Rust refusal for a checked non-CPU partition."""
+    for partition in plan["partitions"]:
+        if partition["device"] != "cpu":
+            return (
+                f"Partition {partition['id']} has GPU intent for: "
+                f"{', '.join(partition['objects'])}. Approve a CPU plan for this trial."
+            )
+    return None
+
+
+def external_producer_refusal(backend, producers):
+    if producers:
+        return f"{backend} does not yet support external producers: " + ", ".join(producers)
+    return None
+
+
+def scalar_output_refusal(backend, targets):
+    for item in targets:
+        if item["shape"]:
+            return f"{item['target_id']} ({item['selector']}): {backend} requires an approved scalar output."
+    return None
+
+
 def bound_cases(root, manifest, files, backend, bind):
     if workflow.workflow_origin(manifest) != 'native':
         raise ValueError('Open a native workflow with an approved V6a execution plan.')
@@ -127,10 +151,8 @@ def bound_cases(root, manifest, files, backend, bind):
     checked = validate_execution_plan(execution_context(report), report['design']['execution_plan'])
     if checked != plan:
         raise ValueError('The saved V6a execution plan differs from the current formula evidence.')
-    for partition in plan['partitions']:
-        if backend == 'Rust' and partition['device'] != 'cpu':
-            raise ValueError(f'Partition {partition["id"]} has GPU intent for: '
-                             f'{", ".join(partition["objects"])}. Approve a CPU plan for this trial.')
+    if backend == "Rust" and (refusal := rust_partition_refusal(plan)):
+        raise ValueError(refusal)
     state = calculation_plan.plan_status(root, manifest, 'approved')
     if state['status'] != 'pass':
         raise ValueError('Refresh automatic calculation classification for the approved design. '
@@ -155,14 +177,13 @@ def bound_cases(root, manifest, files, backend, bind):
     contract = comparison._exact_case_contract(bundle)
     if contract['design']['artifact'] != approved['artifact'] or model.get('calculation_plan') != pointer:
         raise ValueError('Regenerate and approve the Python model for this V6a design and classification.')
-    if contract.get('external_specs'):
-        raise ValueError(f'{backend} does not yet support external producers: ' + ', '.join(contract['external_specs']))
+    if refusal := external_producer_refusal(backend, contract.get("external_specs")):
+        raise ValueError(refusal)
     targets = {item['selector']: item for item in report['design']['targets']}
     if targets.keys() != layout['target_bindings'].keys() or set(targets) != set(model['target_names']):
         raise ValueError('The Step 3 targets do not match the approved Step 4 output bindings.')
-    for selector, item in targets.items():
-        if item['shape']:
-            raise ValueError(f'{item["target_id"]} ({selector}): {backend} requires an approved scalar output.')
+    if refusal := scalar_output_refusal(backend, targets.values()):
+        raise ValueError(refusal)
     semantic = report['analysis']['artifacts']['semantic_plan']
     base = workflow.read_json(_track(files, semantic['path'], semantic['sha256']))
     ontology = ModelOntology.model_validate(report['ontology'])

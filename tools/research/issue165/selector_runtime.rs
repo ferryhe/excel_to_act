@@ -46,11 +46,17 @@ const SEGMENT_COUNTS: &[&str] = &[
     "retained_formula_instructions", "device_dispatched_formula_instructions",
 ];
 
+struct DeviceObservation {
+    name: String,
+    verification: Option<String>,
+    budget: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Stats {
     values: BTreeMap<&'static str, usize>,
     pub formula_reuses: [usize; 4],
-    pub device: Option<String>,
+    device: Option<Box<DeviceObservation>>,
     pub kernel_epoch: Option<Instant>,
     pub launches: Vec<[u64; 3]>,
     budget: Option<String>,
@@ -67,9 +73,22 @@ pub struct Stats {
     pub cache_budget: Option<String>,
     position: usize,
     selector: Option<u64>,
+    pub failure_phase: &'static str,
 }
 
 impl Stats {
+    pub fn record_device_budget(&mut self, free: usize, effective: usize, required: usize) {
+        if let Some(device) = &mut self.device {
+            device.budget = Some(device_budget_json(free, effective, required));
+        }
+    }
+
+    pub fn record_live_device(&mut self, effective: usize) {
+        let low = self.values.entry("device_live_effective_min_bytes").or_insert(effective);
+        *low = (*low).min(effective);
+        self.peak("device_live_effective_max_bytes", effective);
+    }
+
     pub fn add(&mut self, name: &'static str, amount: usize) {
         *self.values.entry(name).or_default() += amount;
     }
@@ -159,6 +178,14 @@ impl Stats {
                 r#","layout":{},"active_kernel_sha256":"{}","device_ordinal":{},"device_limit_bytes":{},"group_cut":{}"#,
                 options.layout.as_deref().map_or("null".to_owned(), quoted), options.image().id,
                 options.ordinal.unwrap_or(0), optional_number(options.device_bytes.map(|n| n as u64)), options.group_cut()));
+            let observation = self.device.as_deref();
+            fields.push_str(&format!(",\"device_budget\":{},\"device_verification\":{}",
+                observation.and_then(|item| item.budget.as_deref()).unwrap_or("null"),
+                observation.and_then(|item| item.verification.as_deref()).map_or("null".to_owned(), quoted)));
+            if let Some(low) = self.values.get("device_live_effective_min_bytes") {
+                let high = self.get("device_live_effective_max_bytes");
+                fields.push_str(&format!(",\"device_live_effective_bytes\":[{low},{high}]"));
+            }
             let adjusted = self.get("adjusted_launches");
             fields.push_str(&format!(
                 r#","adjusted_launches":{adjusted},"adjusted_threads_per_block":{}"#,
@@ -172,10 +199,17 @@ impl Stats {
         observations.record(&mut fields, self.active_threads, options.sample_threads());
         fields.push_str(&format!(
             ",\"device\":{},\"position\":{},\"selector\":{},\"error\":{}}}",
-            self.device.as_deref().map_or("null".to_owned(), quoted),
+            self.device.as_deref().map_or("null".to_owned(), |item| quoted(&item.name)),
             self.position, optional_number(self.selector),
             error.map_or("null".to_owned(), quoted),
         ));
+        if error.is_some() {
+            fields.pop();
+            if let Some(observed) = self.values.get("observed_temp_bytes") {
+                fields.push_str(&format!(",\"observed_temp_bytes\":{observed}"));
+            }
+            fields.push_str(&format!(",\"failure_phase\":{}}}", quoted(self.failure_phase)));
+        }
         fields.push('\n');
         Ok(fields)
     }
@@ -202,12 +236,45 @@ fn optional_number(value: Option<u64>) -> String {
     value.map_or("null".to_owned(), |number| number.to_string())
 }
 
+struct SelectionLimits {
+    window: [usize; 3],
+    capacity: usize,
+    cache: std::ops::RangeInclusive<u64>,
+    launch_host: std::ops::RangeInclusive<u64>,
+    initial_host: std::ops::RangeInclusive<u64>,
+    live_host: std::ops::RangeInclusive<u64>,
+    device: std::ops::RangeInclusive<u64>,
+    live_device: std::ops::RangeInclusive<u64>,
+}
+
+impl SelectionLimits {
+    fn parse(value: &str) -> Outcome<Self> {
+        let values: Vec<u64> = value.split(':').map(str::parse).collect::<Result<_, _>>()?;
+        let [rows, flights, workers, capacity, cache_lo, cache_hi, launch_lo, launch_hi, initial_lo,
+             initial_hi, live_lo, live_hi, device_lo, device_hi, live_device_lo, live_device_hi] = values[..]
+            else { return Err("invalid selector calibration limits".into()); };
+        if [rows, flights, workers, capacity].contains(&0)
+            || cache_lo > cache_hi || launch_lo > launch_hi || initial_lo > initial_hi
+            || live_lo > live_hi || device_lo > device_hi || live_device_lo > live_device_hi
+        {
+            return Err("invalid selector calibration limits".into());
+        }
+        Ok(Self {
+            window: [rows.try_into()?, flights.try_into()?, workers.try_into()?],
+            capacity: capacity.try_into()?, cache: cache_lo..=cache_hi, launch_host: launch_lo..=launch_hi,
+            initial_host: initial_lo..=initial_hi, live_host: live_lo..=live_hi, device: device_lo..=device_hi,
+            live_device: live_device_lo..=live_device_hi,
+        })
+    }
+}
+
 struct Options {
     mode: String,
     variant: String,
     root: PathBuf,
     repeats: usize,
     temp_bytes: usize,
+    bounded_failure_receipt: bool,
     requests: Vec<PathBuf>,
     memory: Option<u64>,
     cache_entries: Option<usize>,
@@ -219,6 +286,7 @@ struct Options {
     layout: Option<String>,
     device_bytes: Option<usize>,
     ordinal: Option<i32>,
+    selection: Option<Box<SelectionLimits>>,
 }
 
 impl Options {
@@ -234,6 +302,8 @@ impl Options {
         let mut cache_entries = None;
         let (mut workers, mut block, mut in_flight, mut cancel) = (None, None, None, None);
         let mut pipeline = false;
+        let mut bounded_failure_receipt = false;
+        let mut selection = None;
         let (mut layout, mut ordinal, mut device_bytes) = (None, None, None);
         let mut requests = Vec::new();
         while let Some(argument) = args.next() {
@@ -250,6 +320,10 @@ impl Options {
                 Some("--device-bytes") if device_bytes.is_none() => device_bytes = Some(string(args.next())?.parse()?),
                 Some("--device-ordinal") if ordinal.is_none() => ordinal = Some(string(args.next())?.parse()?),
                 Some("--pipeline") if !pipeline => pipeline = true,
+                Some("--bounded-failure-receipt") if !bounded_failure_receipt => bounded_failure_receipt = true,
+                Some("--selection-limits") if selection.is_none() => {
+                    selection = Some(Box::new(SelectionLimits::parse(&string(args.next())?)?));
+                }
                 Some(arg) if arg.starts_with("--") => return Err(usage.into()),
                 _ => requests.push(PathBuf::from(argument)),
             }
@@ -261,8 +335,8 @@ impl Options {
         {
             return Err(usage.into());
         }
-        Ok(Self { mode, variant, root, repeats, temp_bytes, requests, memory, cache_entries,
-                  workers, block, in_flight, cancel, pipeline, layout, ordinal, device_bytes })
+        Ok(Self { mode, variant, root, repeats, temp_bytes, bounded_failure_receipt, requests, memory, cache_entries,
+                  workers, block, in_flight, cancel, pipeline, layout, ordinal, device_bytes, selection })
     }
 
     fn trace_schedule(&self) -> bool {
@@ -457,27 +531,124 @@ fn refresh_publication_limit(stats: &mut Stats, options: &Options) -> Outcome<bo
     Ok(stats.hard_limit != Some(previous))
 }
 
+struct WorkingSet {
+    workspace: usize,
+    row_bytes: usize,
+    capacity_limit: usize,
+    budget: resource_budget::Budget,
+}
+
+impl WorkingSet {
+    fn admit(options: &Options, snapshot: &resource_budget::Snapshot) -> Self {
+        let device = options.mode == "require-device";
+        let image = options.image();
+        let workspace = 64 * 1024 + if device { image.fixed() * 2 } else { 0 };
+        let row_bytes = pipeline::row_bytes(device, image);
+        let cache = Optimization::required_cache_bytes(&options.variant, options.cache_entries);
+        let fixed = workspace.saturating_add(cache);
+        let budget = resource_budget::decide(snapshot, options.memory, 0, fixed.saturating_add(row_bytes) as u64, 0);
+        let capacity_limit = (budget.additional_bytes.saturating_sub(fixed as u64) / row_bytes as u64)
+            .min(TILE as u64) as usize;
+        Self { workspace, row_bytes, capacity_limit, budget }
+    }
+
+    fn capacity(limit: usize, count: usize, device: bool) -> usize {
+        let limited = count.min(limit);
+        if device {
+            let rounded = limited.next_power_of_two();
+            if rounded > limit { rounded / 2 } else { rounded }
+        } else { limited }
+    }
+}
+
+pub fn device_budget_json(free: usize, effective: usize, required: usize) -> String {
+    format!(r#"{{"available_bytes":{free},"effective_bytes":{effective},"required_bytes":{required}}}"#)
+}
+
+fn selection_preflight(options: Options, count: usize) -> Outcome<()> {
+    options.validate_variant()?;
+    if count == 0 { return Err("empty selector batch".into()); }
+    let mut stats = Stats::default();
+    let snapshot = platform::snapshot(&mut stats, &options)?;
+    let working = WorkingSet::admit(&options, &snapshot);
+    let resources = platform::resources(false);
+    let cpus = if resources.hidden_job { 1 } else { resources.parallelism.unwrap_or(1) };
+    let mut status = working.budget.reason;
+    let (mut device, mut device_budget, mut initial, mut schedule_budget, mut config, mut error) =
+        ("null".to_owned(), "null".to_owned(), "null".to_owned(), "null".to_owned(),
+         "null".to_owned(), "null".to_owned());
+    let mut capacity = 0;
+    let mut device_verification = "null".to_owned();
+    if status == "admitted" {
+        let wants_device = options.mode == "require-device";
+        capacity = WorkingSet::capacity(working.capacity_limit, count, wants_device);
+        if wants_device {
+            match Device::open(options.image(), options.ordinal.unwrap_or(0)) {
+                Ok(opened) => {
+                    device = quoted(opened.identity());
+                    device_verification = opened.verification_identity().as_deref()
+                        .map_or("null".to_owned(), quoted);
+                    let (selected, free, effective, required) =
+                        opened.admit(capacity, options.device_bytes, &mut stats)?;
+                    capacity = selected;
+                    device_budget = device_budget_json(free, effective, required);
+                    if capacity == 0 { status = "device_budget"; }
+                }
+                Err(problem) => {
+                    status = "device_unavailable";
+                    error = quoted(&problem.to_string());
+                }
+            }
+        }
+        if status == "admitted" {
+            let mut admission = pipeline::admit(&options, snapshot, wants_device, count, capacity,
+                                                 working.workspace, working.row_bytes, cpus);
+            if let Some(mut schedule) = admission.schedule.take() {
+                admission.scopes(&options, &mut schedule)?;
+                initial = schedule.window_json();
+                config = quoted(&schedule.config(capacity));
+            }
+            status = admission.budget.reason;
+            schedule_budget = admission.budget.json;
+        }
+    }
+    let (temp_upper, receipt_upper) = pipeline::temp_upper(&options, count, cpus, working.budget.json.len());
+    println!(
+        concat!(r#"{{"schema_version":"step5.selector_preflight.v1","native_contract_sha256":"{}","#,
+                r#""reason":"{}","resource_budget":{},"initial_budget":{},"initial_config":{},"config":{},"#,
+                r#""capacity":{},"device":{},"device_budget":{},"temp_upper_bytes":{},"receipt_upper_bytes":{},"effective_cpus":{},"#,
+                r#""cpu_affinity":{},"device_verification":{},"active_kernel_sha256":{},"error":{}}}"#),
+        crate::NATIVE_CONTRACT, status, working.budget.json, schedule_budget, initial, config, capacity,
+        device, device_budget, temp_upper, receipt_upper, cpus,
+        resources.affinity.as_deref().map_or("null".to_owned(), quoted), device_verification,
+        if options.mode == "require-device" { quoted(options.image().id) } else { "null".to_owned() }, error);
+    Ok(())
+}
+
 fn run_attempt(
     session: &mut Session, options: &Options, request: &Path, attempt: &Path, stats: &mut Stats,
 ) -> Outcome<()> {
     let started = Instant::now();
+    stats.failure_phase = "preflight";
     options.validate_variant()?;
     #[cfg(selector_math_build)]
     crate::selector_math::start(&options.mode)?;
     options.check_cancel()?;
     let requires_device = options.mode == "require-device";
     let image = options.image();
-    let workspace = 64 * 1024 + if requires_device { image.fixed() * 2 } else { 0 };
-    let row_bytes = pipeline::row_bytes(requires_device, image);
     stats.hard_limit = session.hard_limit;
     let snapshot = platform::snapshot(stats, options)?;
-    let cache_required = Optimization::required_cache_bytes(&options.variant, options.cache_entries);
-    let fixed = workspace.saturating_add(cache_required);
-    let budget = resource_budget::decide(&snapshot, options.memory, 0, fixed.saturating_add(row_bytes) as u64, 0);
-    stats.budget = Some(budget.json);
-    if budget.reason != "admitted" {
-        stats.observation_missing = budget.reason == "measurement_unavailable";
-        return Err(format!("selector memory budget rejected native working set: {}", budget.reason).into());
+    let working = WorkingSet::admit(options, &snapshot);
+    stats.budget = Some(working.budget.json);
+    if working.budget.reason != "admitted" {
+        stats.observation_missing = working.budget.reason == "measurement_unavailable";
+        return Err(format!("selector memory budget rejected native working set: {}", working.budget.reason).into());
+    }
+    if let Some(selection) = &options.selection {
+        if !selection.launch_host.contains(&working.budget.effective_bytes) {
+            stats.failure_phase = "selection_preflight";
+            return Err("selector launch resource snapshot is outside the selected calibration".into());
+        }
     }
     if let Some(memory) = options.memory {
         if session.hard_limit.is_none() {
@@ -490,20 +661,15 @@ fn run_attempt(
             platform::check_working_set(stats, options)?;
         }
     }
-    let capacity_limit = ((budget.additional_bytes - fixed as u64) / row_bytes as u64).min(TILE as u64) as usize;
     let staging = attempt.join("unverified");
     fs::create_dir(&staging)?;
     let spool_path = staging.join("requests.bin");
     let mut spool = File::options().read(true).write(true).create_new(true).open(&spool_path)?;
     let count = preflight(request, &mut spool, stats, options.temp_bytes)?;
-    let capacity = if requires_device {
-        let rounded = count.min(capacity_limit).next_power_of_two();
-        if rounded > capacity_limit { rounded / 2 } else { rounded }
-    } else {
-        count.min(capacity_limit)
-    };
+    let capacity = WorkingSet::capacity(working.capacity_limit, count, requires_device);
 
     let mut output = BufWriter::new(File::create(staging.join("rows.jsonl"))?);
+    stats.failure_phase = "device_setup";
     if requires_device && session.device.is_none() {
         let tick = Instant::now();
         let device = Device::open(image, options.ordinal.unwrap_or(0));
@@ -511,20 +677,26 @@ fn run_attempt(
         session.device = Some(device?);
     }
     let capacity = if let Some(device) = &mut session.device {
-        stats.device = Some(device.identity().to_owned());
+        stats.device = Some(Box::new(DeviceObservation {
+            name: device.identity().to_owned(), verification: device.verification_identity(), budget: None,
+        }));
         let serial_full = options.variant == "full" && !options.trace_schedule() && count >= TILE;
-        device.configure(capacity, options.device_bytes, serial_full, stats)?
+        let limits = options.selection.as_ref().map(|s| (s.device.clone(), s.live_device.clone()));
+        device.configure(capacity, options.device_bytes, serial_full, limits, stats)?
     } else { capacity };
     stats.add("capacity", capacity);
     let mut input = BufReader::new(spool);
+    stats.failure_phase = "preflight";
     pipeline::process(session, options, &staging, stats, &mut input, &mut output, started,
-                      count, capacity, workspace, row_bytes)?;
+                      count, capacity, working.workspace, working.row_bytes)?;
+    stats.failure_phase = "validation";
     options.check_cancel()?;
     if stats.get("written_rows") != count || (options.mode == "require-device" &&
         (stats.get("device_rows") != count || stats.get("synchronized_round_trips") != stats.get("shards")))
     {
         return Err("incomplete ordered selector result or missing CUDA contribution".into());
     }
+    stats.failure_phase = "publication";
     let tick = Instant::now();
     output.flush()?;
     output.get_ref().sync_all()?;
@@ -570,8 +742,31 @@ fn run_attempt(
     }
     #[cfg(windows)]
     platform::check_working_set(stats, options)?;
+    if let Some(selection) = &options.selection {
+        let snapshot = platform::snapshot(stats, options)?;
+        let latest = resource_budget::decide(&snapshot, options.memory, 0, 0, 0);
+        if latest.reason != "admitted" || !selection.live_host.contains(&latest.effective_bytes) {
+            return Err("selector resources left the selected calibration before publication".into());
+        }
+        if let Some(device) = &session.device {
+            device.check_live_resources(stats)?;
+        }
+    }
     fs::rename(staging, attempt.join("complete"))?;
     Ok(())
+}
+
+fn staged_failure_bytes(attempt: &Path) -> io::Result<usize> {
+    let staged = attempt.join("unverified");
+    let mut files = match fs::read_dir(staged) {
+        Ok(files) => files,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    files.try_fold(0usize, |total, file| {
+        let bytes = usize::try_from(file?.metadata()?.len()).map_err(io::Error::other)?;
+        Ok(total.saturating_add(bytes))
+    })
 }
 
 fn experiment(options: Options) -> Outcome<()> {
@@ -593,16 +788,37 @@ fn experiment(options: Options) -> Outcome<()> {
             Err(error) => error.downcast_ref::<String>().map(String::as_str)
                 .or_else(|| error.downcast_ref::<&str>().copied()).unwrap_or("numeric selector panicked").to_owned(),
         };
+        if options.bounded_failure_receipt {
+            if let Ok(observed) = staged_failure_bytes(&attempt) {
+                stats.peak("observed_temp_bytes", observed);
+            }
+        }
         let _ = fs::remove_file(attempt.join("unverified/stats.json"));
         stats.values.insert("api_ns", started.elapsed().as_nanos() as usize);
-        fs::write(attempt.join("failure.json"), stats.receipt(&options, Some(&error))?)?;
+        let receipt = stats.receipt(&options, Some(&error))?;
+        if options.bounded_failure_receipt && staged_failure_bytes(&attempt)
+            .map_or(true, |staged| receipt.len() > options.temp_bytes.saturating_sub(staged))
+        {
+            print!("{receipt}");
+        } else {
+            fs::write(attempt.join("failure.json"), receipt)?;
+        }
         return Err(error.into());
     }
     Ok(())
 }
 
 pub fn main() -> ExitCode {
-    match Options::parse(std::env::args_os().skip(1)).and_then(experiment) {
+    fn run(mut args: std::iter::Peekable<impl Iterator<Item = OsString>>) -> Outcome<()> {
+        if args.peek().is_some_and(|arg| arg == "--selection-preflight") {
+            args.next();
+            let count = args.next().and_then(|arg| arg.to_str()?.parse().ok())
+                .ok_or("selection preflight requires the validated request count")?;
+            return selection_preflight(Options::parse(args)?, count);
+        }
+        experiment(Options::parse(args)?)
+    }
+    match run(std::env::args_os().skip(1).peekable()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("selector: {error}");

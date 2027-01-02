@@ -6,7 +6,6 @@ from pathlib import Path
 
 from excel_to_act.steps.step3.calculation import OPERATOR_SEMANTICS_VERSION
 from excel_to_act.steps.step4.period_bounds import (
-    selector_period_bounds,
     selector_period_segments,
     selector_segment_starts,
 )
@@ -17,7 +16,7 @@ from excel_to_act.steps.step4.selector_hybrid import (
     _digest,
     _kernel,
     _layout_period_groups,
-    _partition,
+    native_partition,
     _slots,
 )
 from excel_to_act.steps.step4.selector_model import (
@@ -347,6 +346,8 @@ def native_contract(plan):
     )
     if "cpu_math" in plan:
         keys += ("cpu_math",)
+    if "selection_preflight" in plan:
+        keys += ("selection_preflight",)
     return _digest({key: plan.get(key) for key in keys})
 
 
@@ -396,10 +397,8 @@ def generate(
         )
     with _proof_limit(memory_bytes):
         tables, steps, outputs = plan
-        periods = selector_period_bounds(plan, constraints) if constraints is not None else None
+        periods, (host, inputs, fixed, direct, links) = native_partition(plan, constraints)
         groups = periods["groups"] if periods is not None else []
-        period_groups = [{slot for slot, _ in group["members"]} for group in groups]
-        host, inputs, fixed, direct, links = _partition(steps, outputs, period_groups=period_groups)
         tile = min(4096, max(128, upper - lower + 1))
         kernel, constants, templates = _kernel(plan, host, inputs, fixed, direct, tile)
         reuse_members = _reuse_members(steps, reuse)
@@ -414,7 +413,9 @@ def generate(
             if reuse_members:
                 variants["cpu"].append("reuse-bounded")
         variants["auto"] = list(variants["cpu"])
-        period_count = f"Some({sum(map(len, period_groups))})" if period_groups else "None"
+        period_count = (
+            f"Some({sum(len(group['members']) for group in groups)})" if groups else "None"
+        )
         period_slots = {slot: {"group": i, "period": period} for i, group in enumerate(groups)
                         for slot, period in group["members"]}
         bound = {
@@ -495,6 +496,7 @@ def generate(
         metadata = {
             "schema_version": "step5.selector_native_research.v1",
             "qualification": "research_only",
+            "selection_preflight": "step5.selector_preflight.v1",
             "source_sha256": source_sha,
             "ordered_sha256": ordered_digest,
             "mapping_sha256": mapping_digest,

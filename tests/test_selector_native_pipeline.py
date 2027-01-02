@@ -245,7 +245,7 @@ def test_windows_job_changes_after_receipt_sync(tmp_path):
     source = runtime.read_text(encoding="utf-8")
     wait = "io::stdin().read_line(&mut String::new())?;"
     for point, signal in [
-        ("options.validate_variant()?;", ""),
+        ('stats.failure_phase = "preflight";\n    options.validate_variant()?;', ""),
         ("drop(file);", 'fs::write(options.root.join("ready"), b"")?;'),
     ]:
         assert source.count(point) == 1
