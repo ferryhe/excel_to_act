@@ -238,15 +238,21 @@ def math_implementation(bundle, binary, plan, build):
         # The independently pinned executable is already checked before asking the loader.
         output = subprocess.check_output(["ldd", binary], text=True)
         runtimes = {
-            fields[0]: file_sha(Path(fields[2])) for line in output.splitlines()
-            if (fields := line.split()) and fields[0].startswith(("libm.so.", "libc.so."))
+            fields[0]: file_sha(Path(fields[2]))
+            for line in output.splitlines()
+            if (fields := line.split())
+            and fields[0].startswith(("libm.so.", "libc.so."))
             and len(fields) >= 3
         }
         if not runtimes:
             raise ValueError("native math providers are unavailable")
     else:
-        raise ValueError("native research selection requires a verified Windows or Linux math provider")
-    return constraint_digest({"target": target, "compiler": build["rustc"], "providers": runtimes}), env
+        raise ValueError(
+            "native research selection requires a verified Windows or Linux math provider"
+        )
+    return constraint_digest(
+        {"target": target, "compiler": build["rustc"], "providers": runtimes}
+    ), env
 
 
 def check_execution(stats, env):

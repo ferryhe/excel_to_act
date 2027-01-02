@@ -196,16 +196,31 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
                      "formula_members": members})
 
     boundary_payload = {
-        "schema_version": "step3.input_boundary.v1", "phase": "input_boundary", "status": "ready_for_review",
+        "schema_version": "step3.input_boundary.v1",
+        "phase": "input_boundary",
+        "status": "ready_for_review",
         "boundary_sha256": "e" * 64,
         "source": {"workbook_sha256": source_hash},
-        "target_selection": {"scenario": scenario, "targets": [
-            {"target_id": f"T_{target_name}", "selector": target_name, "shape": [], "result_order": 0,
-             "start_cells": ["Premium!J1"]},
-        ]},
+        "target_selection": {
+            "scenario": scenario,
+            "targets": [
+                {
+                    "target_id": f"T_{target_name}",
+                    "selector": target_name,
+                    "shape": [],
+                    "result_order": 0,
+                    "start_cells": ["Premium!J1"],
+                },
+            ],
+        },
         "variables": catalog_variables,
-        "axis_metadata": [{"axis_id": axis_id, "shape": [axis_max_row - axis_min_row + 1],
-                            "source_extents": [{"sheet": axis_sheet, "range": axis_local}]}],
+        "axis_metadata": [
+            {
+                "axis_id": axis_id,
+                "shape": [axis_max_row - axis_min_row + 1],
+                "source_extents": [{"sheet": axis_sheet, "range": axis_local}],
+            }
+        ],
     }
     if offset_selector is not None:
         catalog_variables[0].update(role="source_raw", kind="scalar", selector_values=[0, 1])
@@ -287,17 +302,33 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
                                     "semantic_map_input_sha256": semantic_map_hash,
                                     "source_family_profile_sha256": _sha(candidate_profile_path)})
     stage3_payload = {
-        "schema_version": "step3.analysis_design.v1", "status": "ready_for_review",
-        "source": {"workbook_path": str(source_path), "workbook_sha256": source_hash,
-                   "source_id": "fixture-source", "run_id": "fixture-run"},
+        "schema_version": "step3.analysis_design.v1",
+        "status": "ready_for_review",
+        "source": {
+            "workbook_path": str(source_path),
+            "workbook_sha256": source_hash,
+            "source_id": "fixture-source",
+            "run_id": "fixture-run",
+        },
         "input_boundary_reference": boundary_reference,
-        "analysis": {"artifacts": {
-            "semantic_plan": {"path": str(plan_path), "sha256": plan_hash},
-            "semantic_check": {"path": str(check_path), "sha256": check_hash},
-        }},
-        "design": {"semantic_mapping_required": generation_ready, "scenarios": [scenario], "targets": [
-            {"target_id": f"T_{target_name}", "selector": target_name, "shape": [], "result_order": 0,
-             "start_cells": ["Premium!J1"]}],
+        "analysis": {
+            "artifacts": {
+                "semantic_plan": {"path": str(plan_path), "sha256": plan_hash},
+                "semantic_check": {"path": str(check_path), "sha256": check_hash},
+            }
+        },
+        "design": {
+            "semantic_mapping_required": generation_ready,
+            "scenarios": [scenario],
+            "targets": [
+                {
+                    "target_id": f"T_{target_name}",
+                    "selector": target_name,
+                    "shape": [],
+                    "result_order": 0,
+                    "start_cells": ["Premium!J1"],
+                }
+            ],
         },
     }
     if use_rates:
@@ -522,8 +553,16 @@ def test_step4_generation_runs_only_through_current_modular_preflight(
     assert advice["task"]["binding"]["source"] == _sha(source)
     assert advice["task"]["binding"]["plan"] == _sha(Path(preflight["artifact"]))
     assert generation_selection(workflow, targets=["Rates!B1"])["reason"] == "unapproved_targets"
-    assert generation_selection(workflow, workflow="research_selector", targets=["Premium!J1"],
-                                selector="Inputs!A1", bounds=(1, 5))["reason"] == "unapproved_selector_domain"
+    assert (
+        generation_selection(
+            workflow,
+            workflow="research_selector",
+            targets=["Premium!J1"],
+            selector="Inputs!A1",
+            bounds=(1, 5),
+        )["reason"]
+        == "unapproved_selector_domain"
+    )
 
     workflow_before_stale_trace = (workflow / "workflow.json").read_bytes()
     stale_generation = generate_model(workflow, older_trace_path)

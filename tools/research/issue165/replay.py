@@ -496,7 +496,9 @@ class _ReconciliationBudget(ValueError):
 def _save_reconciliation(path, report, receipt_budget=None):
     payload = json_line(report)
     if receipt_budget is not None and len(payload) > receipt_budget:
-        raise _ReconciliationBudget("reconciliation receipt exceeds the remaining temporary byte budget")
+        raise _ReconciliationBudget(
+            "reconciliation receipt exceeds the remaining temporary byte budget"
+        )
     with _staging_file(path, path.parent) as (stream, staged):
         stream.write(payload)
         _sync(stream)
@@ -509,8 +511,17 @@ def require_references(references):
         raise ValueError("at least one reference is required for ordered reconciliation")
 
 
-def verify_attempt(bundle, attempt, requests, contract, references, *, frozen=None, binary=None,
-                   receipt_budget=None):
+def verify_attempt(
+    bundle,
+    attempt,
+    requests,
+    contract,
+    references,
+    *,
+    frozen=None,
+    binary=None,
+    receipt_budget=None,
+):
     """Check the native attempt and preserve each distinct set of verification evidence."""
     require_references(references)
     plan = checked_plan(bundle)
@@ -522,13 +533,31 @@ def verify_attempt(bundle, attempt, requests, contract, references, *, frozen=No
     receipt = attempt / "reconciliation.json"
     with _publication_locks(receipt):
         return _reconcile(
-            bundle, plan, attempt, receipt, requests, contract, references, frozen, math_proof,
+            bundle,
+            plan,
+            attempt,
+            receipt,
+            requests,
+            contract,
+            references,
+            frozen,
+            math_proof,
             receipt_budget,
         )
 
 
-def _reconcile(bundle, plan, attempt, receipt, requests, contract, references, frozen, math_proof,
-               receipt_budget):
+def _reconcile(
+    bundle,
+    plan,
+    attempt,
+    receipt,
+    requests,
+    contract,
+    references,
+    frozen,
+    math_proof,
+    receipt_budget,
+):
     complete, quarantine = attempt / "complete", attempt / "quarantine"
     previous = read_json(receipt) if receipt.exists() else None
     later_failure = attempt / "reconciliation_failure.json"

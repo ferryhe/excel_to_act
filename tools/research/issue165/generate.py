@@ -413,7 +413,9 @@ def generate(
             if reuse_members:
                 variants["cpu"].append("reuse-bounded")
         variants["auto"] = list(variants["cpu"])
-        period_count = f"Some({sum(len(group['members']) for group in groups)})" if groups else "None"
+        period_count = (
+            f"Some({sum(len(group['members']) for group in groups)})" if groups else "None"
+        )
         period_slots = {slot: {"group": i, "period": period} for i, group in enumerate(groups)
                         for slot, period in group["members"]}
         bound = {

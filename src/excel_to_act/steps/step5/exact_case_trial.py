@@ -120,8 +120,10 @@ def rust_partition_refusal(plan):
     """Return the established formal Rust refusal for a checked non-CPU partition."""
     for partition in plan["partitions"]:
         if partition["device"] != "cpu":
-            return (f'Partition {partition["id"]} has GPU intent for: '
-                    f'{", ".join(partition["objects"])}. Approve a CPU plan for this trial.')
+            return (
+                f"Partition {partition['id']} has GPU intent for: "
+                f"{', '.join(partition['objects'])}. Approve a CPU plan for this trial."
+            )
     return None
 
 
@@ -134,7 +136,7 @@ def external_producer_refusal(backend, producers):
 def scalar_output_refusal(backend, targets):
     for item in targets:
         if item["shape"]:
-            return f'{item["target_id"]} ({item["selector"]}): {backend} requires an approved scalar output.'
+            return f"{item['target_id']} ({item['selector']}): {backend} requires an approved scalar output."
     return None
 
 

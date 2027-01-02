@@ -283,7 +283,9 @@ def _linux_cgroup():
 
 def _output_partitions():
     if psutil is not None:
-        return [(part.mountpoint, part.fstype, part.opts) for part in psutil.disk_partitions(all=True)]
+        return [
+            (part.mountpoint, part.fstype, part.opts) for part in psutil.disk_partitions(all=True)
+        ]
     if sys.platform != "linux":
         raise ValueError("output filesystem observation requires psutil on this platform")
     partitions = []
