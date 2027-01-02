@@ -357,7 +357,7 @@ def _scope(boot, api, samples, context, side, backend, host_scope, iteration, ou
                           "space_after_free_bytes": boot["space_after_free_bytes"]}}
 
 
-def _digests(path):
+def _digests(path, *, checkpoint=None):
     digests, segment, rows, size = [], sha256(), 0, 0
     with path.open("rb") as stream:
         for line in stream:
@@ -367,6 +367,10 @@ def _digests(path):
             if rows % SHARD == 0:
                 digests.append({"rows": SHARD, "sha256": segment.hexdigest()})
                 segment = sha256()
+                if checkpoint is not None:
+                    checkpoint()
+    if checkpoint is not None:
+        checkpoint()
     if rows % SHARD:
         digests.append({"rows": rows % SHARD, "sha256": segment.hexdigest()})
     return {"rows": rows, "bytes": size, "shards": digests}

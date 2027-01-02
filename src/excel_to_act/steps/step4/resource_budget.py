@@ -158,34 +158,46 @@ def _linux_memory_at(proc, soft, unlimited):
     limits = {} if soft == unlimited else {"process_address_space": (used, soft)}
     unknown = []
     membership = (proc / "self/cgroup").read_text().splitlines()
-    group = next((line[3:] for line in membership if line.startswith("0::")), None)
-    if group is not None:
-        group = Path(group)
-        for line in (proc / "self/mountinfo").read_text().splitlines():
-            fields, filesystem = line.split(" - ", 1)
-            if filesystem.split()[0] != "cgroup2":
-                continue
-            root, mount = (Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), name))
-                           for name in fields.split()[3:5])
-            if not group.is_relative_to(root) or ".." in group.parts:
-                continue
-            member = mount / group.relative_to(root)
-            if not (member / "cgroup.procs").is_file():
-                continue
-            for level, parent in enumerate((member, *member.parents)):
-                ceiling = parent / "memory.max"
-                if ceiling.is_file() and (value := ceiling.read_text().strip()) != "max":
-                    limits[f"container_memory_{level}"] = (int((parent / "memory.current").read_text()), int(value))
-                if parent == mount:
-                    break
-            break
-        else:
-            unknown.append("container_memory_limit")
+    groups = linux_cgroup_paths(proc, membership=membership)
+    if groups is None:
+        unknown.append("container_memory_limit")
+    else:
+        for level, parent in enumerate(groups):
+            ceiling = parent / "memory.max"
+            if ceiling.is_file() and (value := ceiling.read_text().strip()) != "max":
+                limits[f"container_memory_{level}"] = (
+                    int((parent / "memory.current").read_text()),
+                    int(value),
+                )
     if ("container_memory_limit" not in unknown
             and any("memory" in line.split(":")[1].split(",") for line in membership)):
         unknown.append("container_memory_limit")
     return {"available_bytes": available, "accounted_bytes": used, "granularity_bytes": page,
             "accounting": "process_address_space", "limits": limits, "unknown": unknown}
+
+
+def linux_cgroup_paths(proc, *, membership=None):
+    """Return the cgroup v2 member and its ancestors through the visible mount."""
+    if membership is None:
+        membership = (proc / "self/cgroup").read_text().splitlines()
+    group = next((line[3:] for line in membership if line.startswith("0::")), None)
+    if group is None:
+        return ()
+    group = Path(group)
+    for line in (proc / "self/mountinfo").read_text().splitlines():
+        fields, filesystem = line.split(" - ", 1)
+        if filesystem.split()[0] != "cgroup2":
+            continue
+        root, mount = (
+            Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), name))
+            for name in fields.split()[3:5]
+        )
+        if not group.is_relative_to(root) or ".." in group.parts:
+            continue
+        member = mount / group.relative_to(root)
+        if (member / "cgroup.procs").is_file():
+            return (member, *(parent for parent in member.parents if parent.is_relative_to(mount)))
+    return None
 
 
 def _windows_memory():
