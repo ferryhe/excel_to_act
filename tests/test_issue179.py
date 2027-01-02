@@ -313,6 +313,15 @@ def test_explicit_child_memory_is_not_reduced_by_the_coordinator(monkeypatch):
     assert limits["memory_bytes"] == limits["requested_memory_bytes"] == requested
 
 
+def _resource_sample(size=10):
+    return {
+        "accounted_bytes": size,
+        "rss_bytes": size,
+        "affinity_matches": True,
+        "observation_error": None,
+    }
+
+
 @pytest.mark.parametrize(
     ("actual", "position", "field"),
     [
@@ -386,6 +395,11 @@ def development_runs(tmp_path, monkeypatch):
 
     def run_session(name, *args, **kwargs):
         number = next(count)
+        shard_details = {
+            "rows": 1,
+            "bytes": 16,
+            "shards": [{"rows": 1, "sha256": pairs.fingerprint("result")}],
+        }
         return {
             "name": name,
             "session_id": f"session-{number}",
@@ -395,8 +409,9 @@ def development_runs(tmp_path, monkeypatch):
             "native": [],
             "checks": [
                 {
-                    "digest": pairs.fingerprint("result"),
-                    "rows": 1,
+                    **shard_details,
+                    "digest": pairs.fingerprint(shard_details),
+                    "canonical_sha256": pairs.fingerprint("ordered result"),
                     "checked": 1,
                     "method": "independent_full" if number == 1 else "verified_shard_digest",
                     "identifiers_checked": 1,
@@ -404,8 +419,8 @@ def development_runs(tmp_path, monkeypatch):
                 }
             ],
             "execution": {"mode": "legacy", "variant": "full"},
-            "resources": {"accounted_bytes": 10, "rss_bytes": 10},
-            "session_process_tree": {"observation_error": None},
+            "resources": _resource_sample(),
+            "session_process_tree": _resource_sample(15),
         }
 
     monkeypatch.setattr(measure, "run_session", run_session)
@@ -513,9 +528,119 @@ def _live_attempts(comparison, spec, topology):
             arm = spec["arms"][side]
             row["native"] = [_native_stats(arm["mode"], arm["variant"], 2, topology)]
             row["execution"]["device_verified"] = arm["mode"] == "require-device"
+            row["resources"] = _resource_sample()
+            row["session_process_tree"] = _resource_sample(15)
             if spec["limits"]["memory_accounting"] != "sampled_process_tree_rss":
                 row["observation"]["before"]["process_memory"] = _launch_budget(8 * 1024**3)
     return registration, rows
+
+
+@pytest.mark.parametrize(
+    "change", ["sampler_error", "child_over_budget", "missing_executed_memory", "session_peak_only"]
+)
+def test_confirmation_replays_measured_resource_evidence(comparison, change):
+    spec = _live_spec(comparison[0])
+    topology = {"workers": 2, "block_rows": 16, "in_flight": 2, "cache_growth_bytes": 100}
+    registration, rows = _live_attempts(comparison, spec, topology)
+    assert pairs.replay(registration, rows)["valid_pairs"] == 30
+    arm = next(row for row in rows[2]["sessions"] if row["arm"] == "candidate")
+    if change == "sampler_error":
+        arm["session_process_tree"]["observation_error"] = "could not sample a descendant"
+    elif change == "child_over_budget":
+        arm["resources"]["accounted_bytes"] = spec["limits"]["memory_bytes"] + 1
+    elif change == "missing_executed_memory":
+        del arm["resources"]["accounted_bytes"]
+    else:
+        arm["session_process_tree"]["accounted_bytes"] = spec["limits"]["memory_bytes"] + 1
+    result = pairs.replay(registration, rows)
+    if change == "session_peak_only":
+        assert result["valid_pairs"] == 30
+    else:
+        assert result["valid_pairs"] == 29 and result["recommendation"] is None
+        assert result["failures"][0]["reasons"] == ["candidate:resource_budget"]
+
+
+@pytest.mark.parametrize(
+    "change", ["repeat_method", "shard_digest", "missing_peak", "whole_session_peak"]
+)
+def test_screen_replays_ordered_checks_and_correct_memory_scope(development_runs, change):
+    _, directory = development_runs
+    rounds = directory / "rounds.jsonl"
+    rows = list(read_rows(rounds))
+    assert study.screen(directory)["fastest_eligible_cpu"] == "legacy12"
+    row = rows[2]
+    if change == "repeat_method":
+        row["checks"][0]["method"] = "independent_full"
+    elif change == "shard_digest":
+        row["checks"][0]["shards"][0]["sha256"] = pairs.fingerprint("different bytes")
+    elif change == "missing_peak":
+        del row["session_process_tree"]["accounted_bytes"]
+    else:
+        row["session_process_tree"]["accounted_bytes"] = 101
+    rounds.write_bytes(b"".join(map(measure.json_line, rows)))
+    result = study.screen(directory)["arms"]["legacy12"]
+    if change == "whole_session_peak":
+        assert result["eligible"]
+    else:
+        expected = (
+            "resource_evidence_missing_or_over_budget"
+            if change == "missing_peak"
+            else "ordered_result_not_proved"
+        )
+        assert result["exclusion"] == expected
+        assert not result["summary"]["qualified_for_ranking"]
+
+
+@pytest.mark.parametrize(
+    "change", ["scope", "reading", "missing", "no_start_headroom", "compact", "scoped"]
+)
+def test_screen_checks_development_cgroup_observations(development_runs, change):
+    _, directory = development_runs
+    configuration = directory / "configuration.json"
+    config = measure.load(configuration)
+    levels = [{"path": "/scope", "cpu_max": "1200000 100000", "memory_max": "200"}]
+    config["environment"].update(
+        system="Linux-WSL2", cgroup_levels=levels, cgroup_observation_error=None
+    )
+    config["limits"].update(memory_accounting="sampled_process_tree_rss", cgroup_memory_max=200)
+    if change != "compact":
+        config["cgroup_observation"] = "scoped"
+    configuration.write_bytes(measure.json_line(config))
+    source = directory / "rounds.jsonl"
+    rows = list(read_rows(source))
+    for row in rows:
+        row["context"] = pairs.fingerprint(config)
+        for mark in ("before", "after"):
+            probe = row["observation"][mark]
+            probe.update(
+                cgroup_observation_error=None, cgroup_used_bytes=10, cgroup_member_used_bytes=10
+            )
+            if change != "compact":
+                probe.update(cgroup_levels=deepcopy(levels), cgroup_memory_usage={"/scope": 10})
+    observed = rows[2]["observation"]["before"]
+    if change == "scope":
+        observed["cgroup_levels"][0]["memory_max"] = "300"
+    elif change == "reading":
+        observed["cgroup_observation_error"] = "memory.current unavailable"
+    elif change == "missing":
+        del observed["cgroup_memory_usage"]
+    elif change == "no_start_headroom":
+        observed.update(
+            cgroup_used_bytes=120, cgroup_member_used_bytes=120, cgroup_memory_usage={"/scope": 120}
+        )
+    source.write_bytes(b"".join(map(measure.json_line, rows)))
+    arm = study.screen(directory)["arms"]["legacy12"]
+    assert (
+        arm["exclusion"]
+        == {
+            "scope": "cgroup_scope_mismatch",
+            "reading": "cgroup_observation_missing",
+            "missing": "cgroup_observation_missing",
+            "no_start_headroom": "cgroup_headroom_below_floor",
+            "compact": None,
+            "scoped": None,
+        }[change]
+    )
 
 
 def _launch_budget(
@@ -769,6 +894,8 @@ def test_live_execute_preflight_records_started_arms(
                 "end_ns": now[0],
                 "checks": [check],
                 "wall_ns": elapsed,
+                "resources": _resource_sample(),
+                "session_process_tree": _resource_sample(15),
                 "execution": {**sample["execution"], "device_verified": name == "candidate"},
                 "native": [
                     _native_stats(
@@ -926,11 +1053,15 @@ def test_linux_environment_uses_member_and_ancestor_limits(tmp_path, monkeypatch
     observation = measure._probe()
     assert observation["cgroup_used_bytes"] == 250
     assert observation["cgroup_member_used_bytes"] == 150
+    development = measure._probe(cgroup_details=True)
+    assert development["background_cpu_pct"] == observation["background_cpu_pct"] == 5
     monkeypatch.setattr(measure, "_cpu_sample_ids", lambda: [0, 1])
     monkeypatch.setattr(measure.psutil, "cpu_percent", lambda **_: [0.0, 5.0])
     confirm = measure._probe([0, 1])
     assert confirm["cgroup_levels"] == environment["cgroup_levels"]
     assert confirm["cgroup_memory_usage"] == {str(member): 150, str(member.parent): 250}
+    assert development["cgroup_levels"] == confirm["cgroup_levels"]
+    assert development["cgroup_memory_usage"] == confirm["cgroup_memory_usage"]
     assert "cgroup_memory_usage" not in observation
     monkeypatch.setattr(
         measure,
@@ -1029,6 +1160,26 @@ def test_qualify_needs_all_controls_and_counts_equivalent_labels_once(comparison
     assert result["hardware_recommendation"] == "rust_cuda"
     assert result["valid_pairs"] == 60 and len(result["comparisons"]) == 2
     assert result["comparisons"][0]["aliases"] == ["parallel", "fastest"]
+
+    different_envelope = deepcopy(base)
+    different_envelope["runtime_scope"]["cpu"]["workers"] = [2, 4]
+    alternate_registration, alternate_rows = _live_attempts(
+        comparison, different_envelope, topology
+    )
+    for attempt in alternate_rows:
+        for row in attempt["sessions"]:
+            row["session_id"] = "alternate-" + row["session_id"]
+            row["start_ns"] += 2_000_000
+            row["end_ns"] += 2_000_000
+    with pytest.raises(
+        ValueError, match="one independent confirmation log per distinct required control"
+    ):
+        study.qualify(
+            screen,
+            "combined",
+            {"parallel": native_log, "fastest": (alternate_registration, alternate_rows)},
+        )
+
     wrong_scope = deepcopy(legacy_spec)
     wrong_scope["profiles"]["confirmation"]["requests"] = pairs.fingerprint("another holdout")
     other = _live_attempts(comparison, wrong_scope, topology)

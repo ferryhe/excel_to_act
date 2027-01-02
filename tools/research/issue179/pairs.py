@@ -245,27 +245,31 @@ def _cgroup_ceilings(levels):
     return ceilings
 
 
-def cgroup_observation_problem(probe, spec, *, starting=False):
+def cgroup_observation_problem(probe, spec, *, starting=False, compact=False):
     limits = spec["limits"]
     if limits.get("memory_accounting") != "sampled_process_tree_rss":
         return None
-    levels = spec["environment"]["cgroup_levels"]
-    usage = probe.get("cgroup_memory_usage")
-    if (
-        probe.get("cgroup_observation_error", "absent") is not None
-        or not isinstance(probe.get("cgroup_levels"), list)
-        or not isinstance(usage, dict)
-    ):
+    if not isinstance(probe, dict) or probe.get("cgroup_observation_error", "absent") is not None:
         return "cgroup_observation_missing"
-    if probe["cgroup_levels"] != levels:
-        return "cgroup_scope_mismatch"
+    levels = spec["environment"].get("cgroup_levels")
     ceilings = _cgroup_ceilings(levels)
+    if not ceilings or min(ceilings.values()) != limits.get("cgroup_memory_max"):
+        return "cgroup_scope_mismatch"
+    used, member_used = probe.get("cgroup_used_bytes"), probe.get("cgroup_member_used_bytes")
+    usage = probe.get("cgroup_memory_usage")
+    if compact and len(levels) == 1 and not {"cgroup_levels", "cgroup_memory_usage"} & probe.keys():
+        # Original development receipts kept both readings for a single bound cgroup.
+        usage = {levels[0]["path"]: used}
+    else:
+        if not isinstance(probe.get("cgroup_levels"), list) or not isinstance(usage, dict):
+            return "cgroup_observation_missing"
+        if probe["cgroup_levels"] != levels:
+            return "cgroup_scope_mismatch"
     if set(usage) != set(ceilings) or any(
         type(used) is not int or used < 0 for used in usage.values()
     ):
         return "cgroup_observation_missing"
     governing = min(ceilings, key=ceilings.get)
-    used, member_used = probe.get("cgroup_used_bytes"), probe.get("cgroup_member_used_bytes")
     if (
         type(used) is not int
         or used != usage[governing]
@@ -278,7 +282,7 @@ def cgroup_observation_problem(probe, spec, *, starting=False):
     headroom = min(limit - usage[path] for path, limit in ceilings.items())
     if headroom < 0:
         return "cgroup_memory_limit_exceeded"
-    minimum = spec["disturbances"]["min_available_bytes"]
+    minimum = spec.get("disturbances", {}).get("min_available_bytes", 0)
     if starting:
         minimum = max(minimum, limits["memory_bytes"])
     return "cgroup_headroom_below_floor" if headroom < minimum else None
@@ -357,21 +361,11 @@ def output_proof(checks, binding, context):
     return {**proof, "id": fingerprint(proof)}
 
 
-def _check_output_proof(row, spec, verified):
-    proof = row.get("output_proof")
-    if not isinstance(proof, dict) or not isinstance(proof.get("checks"), list):
-        return False
-    checks = proof["checks"]
-    if (
-        len(checks) != spec["batches"]
-        or proof != output_proof(checks, row["binding"], row["context"])
-        or row.get("output_digest") != fingerprint([check.get("digest") for check in checks])
-    ):
-        return False
-    key = (row["binding"], row["context"])
-    expected = verified.get(key)
-    profile = spec["profiles"][spec["purpose"]]
+def checked_output_chain(checks, profile, expected=None):
+    """Validate a complete receipt chain against one independent positional result."""
     for check in checks:
+        if not isinstance(check, dict):
+            return None
         full = check.get("method") == "independent_full"
         shards = check.get("shards")
         if (
@@ -388,7 +382,7 @@ def _check_output_proof(row, spec, verified):
             or type(check.get("bytes")) is not int
             or check["bytes"] <= 0
         ):
-            return False
+            return None
         if (
             check.get("digest")
             != fingerprint({key: check[key] for key in ("rows", "bytes", "shards")})
@@ -399,7 +393,7 @@ def _check_output_proof(row, spec, verified):
             or not _numeric(check.get("maximum_absolute_error"))
             or not 0 <= check["maximum_absolute_error"] <= profile["tolerance"]
         ):
-            return False
+            return None
         observed = tuple(
             check[field]
             for field in (
@@ -414,9 +408,43 @@ def _check_output_proof(row, spec, verified):
         if expected is None and full:
             expected = observed
         if observed != expected or not (full or check.get("method") == "verified_shard_digest"):
-            return False
+            return None
+    return expected
+
+
+def _check_output_proof(row, spec, verified):
+    proof = row.get("output_proof")
+    if not isinstance(proof, dict) or not isinstance(proof.get("checks"), list):
+        return False
+    checks = proof["checks"]
+    if len(checks) != spec["batches"]:
+        return False
+    key = (row["binding"], row["context"])
+    profile = spec["profiles"][spec["purpose"]]
+    expected = checked_output_chain(checks, profile, verified.get(key))
+    if (
+        expected is None
+        or proof != output_proof(checks, row["binding"], row["context"])
+        or row.get("output_digest") != fingerprint([check["digest"] for check in checks])
+    ):
+        return False
     verified[key] = expected
     return True
+
+
+def resource_evidence_matches(row, limits):
+    for name in ("resources", "session_process_tree"):
+        sample = row.get(name)
+        if (
+            not isinstance(sample, dict)
+            or sample.get("observation_error", "missing") is not None
+            or sample.get("affinity_matches") is not True
+            or type(sample.get("accounted_bytes")) is not int
+            or sample["accounted_bytes"] <= 0
+        ):
+            return False
+    # The coordinator-inclusive tree is also sampled, with a separate reporting scope.
+    return row["resources"]["accounted_bytes"] <= limits["memory_bytes"]
 
 
 def measured_configuration(row):
@@ -538,7 +566,9 @@ def native_execution_matches(native, arm, rows, batches):
 def _arm_result(row, spec, side, verified):
     if row["status"] != "reconciled":
         return f"{side}:{row.get('failure', 'execution_failed')}"
-    if row.get("within_budget") is not True:
+    if row.get("within_budget") is not True or (
+        not spec["synthetic"] and not resource_evidence_matches(row, spec["limits"])
+    ):
         return f"{side}:resource_budget"
     if not _check_output_proof(row, spec, verified):
         return f"{side}:summary_mismatch"

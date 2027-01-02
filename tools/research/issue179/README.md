@@ -352,8 +352,10 @@ and observed resource conditions. The operating system retains its existing disk
   Engine work and output checks remain separately recorded, even on failures.
 - Native stage clocks can overlap across workers and across the host and device.
   Use the recorded wall. `resources` measures the execution process or all
-  sampled legacy children. `session_process_tree` independently samples the
-  coordinator and all active descendants through verification. Native OS peaks,
+  sampled legacy children and supplies the frozen execution allowance check.
+  `session_process_tree` independently samples the coordinator and all active
+  descendants through verification. Screening and confirmation require both
+  samples. Native OS peaks,
   sampled RSS, Windows private commit, Linux address space, container memory,
   controlled device allocation, and driver-observed device usage have separate
   boundaries. Use each peak within its measured scope. Legacy process-tree memory is sampled.
@@ -368,6 +370,9 @@ and observed resource conditions. The operating system retains its existing disk
   governing CPU quota relative to its period, effective memory cap and the
   observed member and governing-group memory usage. Report those limits along
   with the mount and GPU. The failed explicit address-space cohort remains separate.
+  New development rounds record the bounded groups' limits and usage before and
+  after each run. The original single-group WSL2 matrix records governing and
+  member readings against its frozen cgroup configuration.
 - Build and staging are outside the session clock, with their own commands,
   artifact digests and elapsed values where recorded. `api_ns` in the
   resident receipt has its native boundary and is descriptive. Neither the
@@ -441,8 +446,10 @@ pair receipt with the executed side and actual cost. Streaming readback checks
 the deadline in bounded chunks. A blocking filesystem call can return after the
 deadline before the process can stop.
 
-The replay checks digest proofs tied to the exact arm, file coverage,
-input and environment. Live confirmation requires the registered combined CUDA
+The development screen checks the full-reference-first, digest-repeat chain in
+the bound round records. Confirmation replay validates its arm and context proof,
+file coverage, and measured execution allowance before accepting the session.
+Live confirmation requires the registered combined CUDA
 variant and evidence of all five optimizations in each native batch. Raw receipts
 must agree with the expected execution path and show completed rows without
 fallback. CUDA batches must show device identity, device rows, launches, completed

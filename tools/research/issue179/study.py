@@ -11,6 +11,7 @@ from tools.research.issue179.pairs import (
     ARMS,
     aliases,
     cgroup_observation_problem,
+    checked_output_chain,
     combined_work,
     cpu_optimization_problem,
     fingerprint,
@@ -21,6 +22,7 @@ from tools.research.issue179.pairs import (
     output_proof,
     process_memory_problem,
     replay,
+    resource_evidence_matches,
 )
 
 
@@ -53,7 +55,7 @@ def profile(identity, workload, requests=None):
     return result
 
 
-def _checked_rounds(rows, name, coverage, limits, context):
+def _checked_rounds(rows, name, coverage, config, context):
     binding = fingerprint(name)
     if any(row.get("binding") != binding or row.get("context") != context for row in rows):
         return "frozen_identity_mismatch"
@@ -65,19 +67,22 @@ def _checked_rounds(rows, name, coverage, limits, context):
         return "six_distinct_rounds_required"
     if any(row["status"] != "reconciled" for row in rows):
         return "round_failed"
-    first = rows[0]["checks"][0]
-    if first["method"] != "independent_full":
-        return "independent_reference_missing"
-    for row in rows:
-        check = row["checks"][0]
+    checks = []
+    for index, row in enumerate(rows):
+        batch = row.get("checks")
+        method = "verified_shard_digest" if index else "independent_full"
         if (
-            check["digest"] != first["digest"]
-            or check["rows"] != coverage["rows"]
-            or check["checked"] != coverage["rows"] * coverage["amount_columns"]
-            or check["identifiers_checked"] != coverage["rows"] * coverage["identifier_columns"]
-            or check["maximum_absolute_error"] > coverage["tolerance"]
+            not isinstance(batch, list)
+            or len(batch) != 1
+            or not isinstance(batch[0], dict)
+            or batch[0].get("method") != method
         ):
-            return "ordered_result_not_proved"
+            return "ordered_result_not_proved" if index else "independent_reference_missing"
+        checks.extend(batch)
+    if checked_output_chain(checks, coverage) is None:
+        return "ordered_result_not_proved"
+    limits = config["limits"]
+    for row in rows:
         if (
             row["execution"]["mode"] != name["mode"]
             or row["execution"]["variant"] != name["variant"]
@@ -98,11 +103,21 @@ def _checked_rounds(rows, name, coverage, limits, context):
             problem := cpu_optimization_problem(name["variant"], native, 1)
         ):
             return problem
-        if (
-            row["resources"]["accounted_bytes"] > limits["memory_bytes"]
-            or row["session_process_tree"]["observation_error"]
-        ):
+        if not resource_evidence_matches(row, limits):
             return "resource_evidence_missing_or_over_budget"
+        if limits.get("memory_accounting") == "sampled_process_tree_rss":
+            observation = row.get("observation")
+            if not isinstance(observation, dict):
+                return "cgroup_observation_missing"
+            for boundary in ("before", "after"):
+                problem = cgroup_observation_problem(
+                    observation.get(boundary),
+                    config,
+                    starting=boundary == "before",
+                    compact="cgroup_observation" not in config,
+                )
+                if problem:
+                    return problem
     return None
 
 
@@ -135,7 +150,7 @@ def screen(directory, requests=None):
         reason = (
             "linux_cgroup_scope_unverified"
             if linux_scope_unverified
-            else _checked_rounds(records, identity, coverage, config["limits"], context)
+            else _checked_rounds(records, identity, coverage, config, context)
         )
         summary = measure._summary(records).get(name, {})
         if summary and reason is not None:
@@ -563,7 +578,8 @@ def execute(recipe_path, registered_path, screened_path, root, *, thin=False):
                         "context": context,
                         "observation": observation,
                         "binding": binding,
-                        "within_budget": record["status"] == "reconciled",
+                        "within_budget": record["status"] == "reconciled"
+                        and resource_evidence_matches(record, limits),
                         "output_digest": fingerprint([check["digest"] for check in checks]),
                         "output_proof": output_proof(checks, binding, context),
                     }

@@ -338,7 +338,7 @@ def _cpu_sample_ids():
     return []
 
 
-def _probe(cpu_ids=None):
+def _probe(cpu_ids=None, *, cgroup_details=False):
     freq = psutil.cpu_freq()
     observation = {
         "background_cpu_pct": psutil.cpu_percent(interval=0.1) if cpu_ids is None else None,
@@ -373,7 +373,7 @@ def _probe(cpu_ids=None):
                 observation["cgroup_member_used_bytes"] = int(own) if own is not None else None
                 if used is None or own is None:
                     observation["cgroup_observation_error"] = "memory.current unavailable"
-                if cpu_ids is not None:
+                if cpu_ids is not None or cgroup_details:
                     levels = info["cgroup_levels"]
                     known = {str(governing): used, str(member): own}
                     usage = {}
@@ -1104,6 +1104,10 @@ def run(recipe_path, root, *, pilot=False, thin=False, resident_batches=0):
         if resident_batches
         else [],
     }
+    probe_options = {}
+    if limits.get("memory_accounting") == "sampled_process_tree_rss":
+        probe_options["cgroup_details"] = True
+        config_record["cgroup_observation"] = "scoped"
     write_rows(root / "configuration.json", (config_record,))
     context = fingerprint(config_record)
     bindings = {name: fingerprint(info[-1]) for name, info in artifacts.items()}
@@ -1120,7 +1124,7 @@ def run(recipe_path, root, *, pilot=False, thin=False, resident_batches=0):
                 directory = root / f"{round_number:02}-{name}"
                 if file_sha(frozen[2]) != frozen[-1]["requests"]:
                     raise ValueError("pre-session request digest differs from the frozen input")
-                before = _probe()
+                before = _probe(**probe_options)
                 result = run_session(
                     name,
                     artifacts[name],
@@ -1137,7 +1141,7 @@ def run(recipe_path, root, *, pilot=False, thin=False, resident_batches=0):
                     context=context,
                     observation={
                         "before": before,
-                        "after": _probe(),
+                        "after": _probe(**probe_options),
                         "cache_state": config.get("cache_state"),
                     },
                 )
