@@ -8,6 +8,9 @@ from pathlib import Path
 import platform
 import re
 import subprocess
+import sys
+
+from excel_to_act.steps.step4.execution_plan import constraint_digest
 
 from tools.research.issue153.protocol import file_sha
 from tools.research.issue165.math_sites import SYMBOLS
@@ -216,6 +219,34 @@ def checked_math_environment(bundle, binary, plan):
         "SELECTOR_MATH_TRACE": str(config["trace"]),
         "SELECTOR_MATH_RUNTIME": json.dumps(config["runtime"]),
     }
+
+
+def math_implementation(bundle, binary, plan, build):
+    """Return the live identity and any explicit environment for this verified native build."""
+    target = platform.machine()
+    if "cpu_math" in plan:
+        env = checked_math_environment(bundle, binary, plan)
+        return env["SELECTOR_MATH_ID"], env
+    env = None
+    if sys.platform == "win32":
+        runtimes = {
+            name: _windows_library(name, ())["sha256"] for name in ("msvcrt.dll", "ucrtbase.dll")
+        }
+    elif sys.platform == "linux":
+        if os.getenv("LD_PRELOAD") or os.getenv("LD_AUDIT"):
+            raise ValueError("unverified Linux math library interposition")
+        # The independently pinned executable is already checked before asking the loader.
+        output = subprocess.check_output(["ldd", binary], text=True)
+        runtimes = {
+            fields[0]: file_sha(Path(fields[2])) for line in output.splitlines()
+            if (fields := line.split()) and fields[0].startswith(("libm.so.", "libc.so."))
+            and len(fields) >= 3
+        }
+        if not runtimes:
+            raise ValueError("native math providers are unavailable")
+    else:
+        raise ValueError("native research selection requires a verified Windows or Linux math provider")
+    return constraint_digest({"target": target, "compiler": build["rustc"], "providers": runtimes}), env
 
 
 def check_execution(stats, env):

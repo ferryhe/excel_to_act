@@ -68,6 +68,13 @@ def _partition(steps, outputs, *, period_groups=()):
     return host, inputs, fixed_inputs, direct, links
 
 
+def native_partition(plan, constraints):
+    """Apply the Rust-host partition, keeping proven period groups together."""
+    periods = selector_period_bounds(plan, constraints) if constraints is not None else None
+    groups = [{slot for slot, _ in group["members"]} for group in (periods or {}).get("groups", ())]
+    return periods, _partition(plan[1], plan[2], period_groups=groups)
+
+
 def _route(plan, host, inputs, direct, constraints=None, *, reuse=None, groups=None):
     tables, steps, outputs = plan
     lines = ["def route(n):", f"    v = [0.0] * {max(host, default=-1) + 1}"]

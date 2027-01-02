@@ -18,7 +18,7 @@ impl Window {
     }
 }
 
-struct Schedule {
+pub(super) struct Schedule {
     window: Window,
     row_bytes: usize,
     fixed: usize,
@@ -26,6 +26,18 @@ struct Schedule {
 }
 
 impl Schedule {
+    pub(super) fn window_json(&self) -> String { self.window.json() }
+
+    pub(super) fn config(&self, capacity: usize) -> String {
+        format!("{}:{}:{}:{capacity}", self.window.rows, self.window.flights, self.window.workers)
+    }
+
+    pub(super) fn selected_window(&self, selection: &SelectionLimits) -> bool {
+        let window = self.window;
+        selection.window == [window.rows, window.flights, window.workers]
+            && selection.cache.contains(&(window.cache as u64))
+    }
+
     fn recheck(&mut self, options: &Options, stats: &mut Stats, origin: Instant,
                encoded: Option<&mut Vec<u8>>) -> Outcome<()> {
         self.observe(platform::snapshot(stats, options)?, options, stats, origin, encoded)
@@ -53,6 +65,7 @@ impl Schedule {
         }
         // One scheduling decision per window, even if releasing storage required a fresh sample.
         stats.add("resource_checks", 1);
+        stats.failure_phase = "resource_recheck";
         if decision.reason != "admitted" {
             stats.observation_missing = decision.reason == "measurement_unavailable";
             return Err(format!("live selector memory budget rejected: {}", decision.json).into());
@@ -66,6 +79,14 @@ impl Schedule {
         if options.cache_entries.is_none() && spare < w.cache {
             // Quantize contractions so small repeated drops cannot grow the receipt per row.
             w.cache = spare.checked_ilog2().map_or(0, |bits| 1usize << bits);
+        }
+        if let Some(selection) = &options.selection {
+            if selection.window != [w.rows, w.flights, w.workers]
+                || !selection.cache.contains(&(w.cache as u64))
+                || !selection.live_host.contains(&decision.effective_bytes)
+            {
+                return Err("live selector resource snapshot is outside the selected calibration".into());
+            }
         }
         if *w != before {
             let growth = snapshot.accounted.unwrap().saturating_sub(self.previous.accounted.unwrap());
@@ -141,6 +162,7 @@ impl Block {
         scope.throttle(self.cache);
         let start = Instant::now();
         self.attempt(|b| {
+            b.stats.failure_phase = "calculation";
             options.check_cancel()?;
             Session::rows(scope, &b.selectors, b.first, &mut b.rows,
                          &mut b.stats, options.segment_cut())
@@ -158,6 +180,7 @@ impl Block {
         let start = Instant::now();
         scope.throttle(self.cache);
         self.attempt(|b| {
+            b.stats.failure_phase = "calculation";
             options.check_cancel()?;
             b.prepared.prepare(scope, &b.selectors, b.first, &mut b.rows, &mut b.stats, options, warp, capacity)
         });
@@ -178,7 +201,10 @@ impl Block {
 
     fn encode(&mut self, origin: Instant) {
         let start = Instant::now();
-        self.attempt(|b| encode_rows(&b.rows, &mut b.encoded));
+        self.attempt(|b| {
+            b.stats.failure_phase = "encoding";
+            encode_rows(&b.rows, &mut b.encoded)
+        });
         self.encode = interval(origin, start);
         self.stats.time("encode_ns", start);
     }
@@ -233,9 +259,18 @@ impl Writer<'_> {
         stats.selector = b.stats.selector;
         if b.stats.device.is_some() { stats.device = b.stats.device; }
         for (key, value) in b.stats.values {
-            if key.contains("_peak_") || key == "device_total_bytes" { stats.peak(key, value); } else { stats.add(key, value); }
+            match key {
+                "device_live_effective_min_bytes" | "device_live_effective_max_bytes" => stats.record_live_device(value),
+                "device_total_bytes" => stats.peak(key, value),
+                _ if key.contains("_peak_") => stats.peak(key, value),
+                _ => stats.add(key, value),
+            }
         }
-        if let Some(fault) = b.fault { return Err(fault.into()); }
+        if let Some(fault) = b.fault {
+            stats.failure_phase = b.stats.failure_phase;
+            return Err(fault.into());
+        }
+        stats.failure_phase = "validation";
         if b.rows.len() != size || b.encoded.is_empty() { return Err("incomplete encoded selector block".into()); }
         if self.options.mode == "require-device" { stats.prepared_rows += size; }
         else { stats.compute_rows[b.worker] += size; }
@@ -243,6 +278,7 @@ impl Writer<'_> {
         // latest growth report from every active cache, including the GPU preparer.
         if let Some(growth) = stats.explicit_cache_growth.get_mut(b.worker) { *growth = b.cache; }
         stats.encoded_rows[b.encoder] += size;
+        stats.failure_phase = "publication";
         let used = stats.get("input_spool_bytes") + stats.get("output_bytes") + stats.get("timeline_bytes");
         if b.encoded.len() > self.options.temp_bytes - used {
             return Err("ordered result exceeds the temporary byte budget".into());
@@ -317,9 +353,12 @@ fn run_cpu(session: &mut Session, options: &Options, writer: &mut Writer, stats:
         if options.sample_threads() { stats.active_threads = platform::resources(true).threads; }
         stats.peak("worker_threads_peak", spawn + 1);
         let mut start = 0;
+        let mut encoded = Vec::new();
         while start < count {
             options.check_cancel()?;
-            if start > 0 { schedule.recheck(options, stats, origin, None)?; }
+            if start > 0 {
+                schedule.recheck(options, stats, origin, (spawn == 0).then_some(&mut encoded))?;
+            }
             let w = schedule.window;
             let jobs = w.flights.min((count - start).div_ceil(w.rows));
             let mut pending = Vec::with_capacity(jobs);
@@ -349,8 +388,13 @@ fn run_cpu(session: &mut Session, options: &Options, writer: &mut Writer, stats:
             if pipeline && start < count { stats.time("backpressure_ns", wait); }
             if !pipeline {
                 for mut block in pending.into_iter().flatten() {
+                    if spawn == 0 { block.encoded = std::mem::take(&mut encoded); }
                     block.encode(origin);
-                    writer.emit(block, stats)?;
+                    let bytes = writer.emit(block, stats)?;
+                    if spawn == 0 {
+                        encoded = bytes;
+                        encoded.clear();
+                    }
                 }
             }
         }
@@ -439,28 +483,44 @@ fn run_gpu(session: &mut Session, options: &Options, writer: &mut Writer, stats:
     })
 }
 
+// The largest finite binary64 Debug lexeme plus separators fits in 32 bytes.
+const ENCODED_CELL_BYTES: usize = 32;
+
+pub(super) fn temp_upper(options: &Options, count: usize, cpus: usize, budget_bytes: usize) -> (usize, usize) {
+    // One selector, encoded row and at most one timeline record and launch per row.
+    let per_row = 8 + 2 + ENCODED_CELL_BYTES * (std::mem::size_of::<Row>() / 8)
+        + if options.trace_schedule() { 640 } else { 0 };
+    // Rows, flights and workers only decrease. Cache contractions are quantized
+    // to powers of two. Charge at most one resource adjustment at each drain.
+    let adjustments = count.min(2 * TILE + 4 * cpus + usize::BITS as usize);
+    let receipt = 64 * 1024 + adjustments.saturating_mul(1024 + 2 * budget_bytes);
+    (count.saturating_mul(per_row).saturating_add(receipt), receipt)
+}
+
 pub(super) fn row_bytes(device: bool, image: Image) -> usize {
     // Includes a second vector allocation during growth and the longest f64 Debug representation.
-    8 + 2 * std::mem::size_of::<Row>() + 64 * std::mem::size_of::<Row>() / 8 + if device {
+    8 + 2 * std::mem::size_of::<Row>() + 2 * ENCODED_CELL_BYTES * std::mem::size_of::<Row>() / 8 + if device {
         128 + 2 * std::mem::size_of::<crate::Profile>() + 24 * (image.input + image.output)
     } else { 0 }
 }
 
-pub(super) fn process(session: &mut Session, options: &Options, staging: &Path, stats: &mut Stats,
-                      input: &mut BufReader<File>, output: &mut BufWriter<File>, origin: Instant,
-                      count: usize, capacity: usize, workspace: usize, row_bytes: usize) -> Outcome<()> {
-    let device = session.device.is_some();
-    let resources = platform::resources(false);
-    let cpus = if resources.hidden_job { 1 } else { resources.parallelism.unwrap_or(1) };
+pub(super) struct Admission {
+    pub budget: resource_budget::Budget,
+    pub schedule: Option<Schedule>,
+    cache_base: usize,
+    workers: usize,
+    limit: usize,
+}
+
+pub(super) fn admit(options: &Options, snapshot: resource_budget::Snapshot, device: bool, count: usize,
+                    capacity: usize, workspace: usize, row_bytes: usize, cpus: usize) -> Admission {
     let requested = options.workers.unwrap_or(if options.pipeline { cpus } else { 1 });
-    let snapshot = platform::snapshot(stats, options)?;
     let cache_base = Optimization::required_cache_bytes(&options.variant, None);
     let explicit = Optimization::required_cache_bytes(&options.variant, options.cache_entries) - cache_base;
     let decision = resource_budget::decide(&snapshot, options.memory, 0,
         (workspace + row_bytes + cache_base + explicit) as u64, 0);
     if decision.reason != "admitted" {
-        stats.observation_missing = decision.reason == "measurement_unavailable";
-        return Err(format!("selector memory budget rejected after initialization: {}", decision.json).into());
+        return Admission { budget: decision, schedule: None, cache_base, workers: 0, limit: 0 };
     }
     let room = decision.additional_bytes as usize - workspace - explicit;
     let mut limit = requested.min(cpus).min(count);
@@ -480,11 +540,58 @@ pub(super) fn process(session: &mut Session, options: &Options, staging: &Path, 
     let cache = if options.cache_entries.is_some() || cache_base == 0 { explicit } else {
         decision.additional_bytes as usize - pending
     };
-    stats.initial_budget = Some(decision.json);
-    let mut schedule = Schedule {
+    let schedule = Schedule {
         window: Window { rows, flights, workers: if device { limit } else { workers }, cache }, row_bytes, fixed: workspace,
         previous: snapshot,
     };
+
+    Admission { budget: decision, schedule: Some(schedule), cache_base, workers, limit }
+}
+
+impl Admission {
+    pub(super) fn scopes(&self, options: &Options, schedule: &mut Schedule) -> Outcome<Vec<Optimization>> {
+        let mut scopes = Vec::with_capacity(self.workers);
+        for i in 0..self.workers {
+            let entries = options.cache_entries.map(|n| n / self.workers + usize::from(i < n % self.workers));
+            let share = if entries.is_some() {
+                Optimization::required_cache_bytes(&options.variant, entries) - self.cache_base
+            } else { schedule.window.cache / self.workers };
+            let other = self.budget.additional_bytes - (share + self.cache_base) as u64;
+            scopes.push(Optimization::new(&options.variant, &schedule.previous, entries, options.memory, other)?);
+        }
+        if options.cache_entries.is_none() {
+            schedule.window.cache = scopes.iter().map(Optimization::cache_growth_bytes).sum();
+        }
+        Ok(scopes)
+    }
+}
+
+pub(super) fn process(session: &mut Session, options: &Options, staging: &Path, stats: &mut Stats,
+                      input: &mut BufReader<File>, output: &mut BufWriter<File>, origin: Instant,
+                      count: usize, capacity: usize, workspace: usize, row_bytes: usize) -> Outcome<()> {
+    let device = session.device.is_some();
+    let resources = platform::resources(false);
+    let cpus = if resources.hidden_job { 1 } else { resources.parallelism.unwrap_or(1) };
+    let snapshot = platform::snapshot(stats, options)?;
+    let mut admission = admit(options, snapshot, device, count, capacity, workspace, row_bytes, cpus);
+    let Some(mut schedule) = admission.schedule.take() else {
+        stats.observation_missing = admission.budget.reason == "measurement_unavailable";
+        return Err(format!("selector memory budget rejected after initialization: {}", admission.budget.json).into());
+    };
+    let mut scopes = admission.scopes(options, &mut schedule)?;
+    let Admission { budget, workers, limit, .. } = admission;
+    let actual_initial = budget.effective_bytes;
+    stats.initial_budget = Some(budget.json);
+    if let Some(selection) = &options.selection {
+        if selection.capacity != capacity || !schedule.selected_window(selection)
+            || !selection.initial_host.contains(&actual_initial)
+            || !selection.live_host.contains(&actual_initial)
+        {
+            stats.failure_phase = "selection_preflight";
+            return Err("initial selector resource snapshot is outside the selected calibration".into());
+        }
+    }
+    let rows = schedule.window.rows;
 
     stats.add("worker_limit", limit);
     stats.add("resource_checks", 1);
@@ -492,19 +599,8 @@ pub(super) fn process(session: &mut Session, options: &Options, staging: &Path, 
     if !device { stats.compute_rows.resize(workers, 0); }
     stats.encoded_rows.resize(if device { limit.saturating_sub(3).max(1) }
         else if options.pipeline { workers } else { 1 }, 0);
-    let mut scopes = Vec::with_capacity(workers);
-    for i in 0..workers {
-        let entries = options.cache_entries.map(|n| n / workers + usize::from(i < n % workers));
-        let share = if entries.is_some() {
-            Optimization::required_cache_bytes(&options.variant, entries) - cache_base
-        } else { cache / workers };
-        let other = decision.additional_bytes - (share + cache_base) as u64;
-        scopes.push(Optimization::new(&options.variant, &schedule.previous, entries, options.memory, other)?);
-    }
     if options.cache_entries.is_some() {
         stats.explicit_cache_growth = scopes.iter().map(Optimization::cache_growth_bytes).collect();
-    } else {
-        schedule.window.cache = scopes.iter().map(Optimization::cache_growth_bytes).sum();
     }
     stats.initial = Some(schedule.window.json());
     let mut writer = Writer { output, options, origin, timeline: if options.trace_schedule() {
@@ -572,6 +668,29 @@ mod tests {
         let mut fields = String::new();
         platform::Resources::default().record(&mut fields, None, true);
         assert!(fields.contains("\"peak_rss_bytes\":null") && fields.contains("platform observation unavailable"));
+    }
+
+    #[test]
+    fn selected_budget_rechecks_even_when_the_window_still_fits() {
+        let options = Options::parse([
+            "cpu", "full", "trial", "1", "100000", "requests",
+            "--selection-limits", "8:1:1:8:0:0:9000:11000:9000:11000:9000:11000:0:0:0:0",
+        ].into_iter().map(OsString::from)).unwrap();
+        let snapshot = |available| resource_budget::Snapshot {
+            accounting: "synthetic", available: Some(available), accounted: Some(100),
+            granularity: Some(100), background_drop: Some(0), limits: BTreeMap::new(), unknown: vec![],
+        };
+        let mut schedule = Schedule {
+            window: Window { rows: 8, flights: 1, workers: 1, cache: 0 },
+            previous: snapshot(10_000), fixed: 100, row_bytes: 10,
+        };
+        let origin = Instant::now();
+        let mut stats = Stats::default();
+        schedule.observe(snapshot(9_900), &options, &mut stats, origin, None).unwrap();
+        let error = schedule.observe(snapshot(8_900), &options, &mut stats, origin, None).unwrap_err();
+        assert!(error.to_string().contains("outside the selected calibration"));
+        assert_eq!(schedule.window.rows, 8);
+        assert_eq!(stats.failure_phase, "resource_recheck");
     }
 
     #[test]

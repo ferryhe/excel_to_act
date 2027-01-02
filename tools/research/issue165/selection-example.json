@@ -1,0 +1,285 @@
+{
+  "auto_without_confirmation": {
+    "basis": {
+      "host_budget": "selector.resource_budget.v1",
+      "policy": "ordered_session_v1"
+    },
+    "candidates": {
+      "9999999999999999999999999999999999999999999999999999999999999999": {
+        "basis_reason": "comparison_unavailable",
+        "estimated_cost_ns": null,
+        "id": "9999999999999999999999999999999999999999999999999999999999999999",
+        "layout": "original",
+        "mode": "cpu",
+        "options": {},
+        "package": "3333333333333333333333333333333333333333333333333333333333333333",
+        "reasons": [],
+        "resource": {
+          "effective_cpus": 1,
+          "initial_config": {
+            "block_rows": 4,
+            "cache_growth_bytes": 0,
+            "in_flight": 1,
+            "workers": 1
+          },
+          "reason": "admitted",
+          "resource_budget": {
+            "accounted_bytes": 8192,
+            "accounting": "synthetic",
+            "additional_bytes": 4190208,
+            "available_bytes": 4194304,
+            "background_drop_bytes": 0,
+            "basis": [
+              "system"
+            ],
+            "effective_bytes": 4198400,
+            "granularity_bytes": 4096,
+            "minimum_bytes": 66000,
+            "overhead_bytes": 0,
+            "pending_bytes": 0,
+            "reason": "admitted",
+            "remaining_by_scope": {
+              "system": 4190208
+            },
+            "reserved_bytes": 4096,
+            "scope_limits": {},
+            "shortfall_bytes": 0,
+            "system_remaining_bytes": 4190208,
+            "unit": "bytes",
+            "unknown": [],
+            "version": "selector.resource_budget.v1"
+          }
+        },
+        "status": "allow_execution",
+        "timing_evidence": [],
+        "variant": "full",
+        "verification": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+        "basis_reason": "device_selection_unqualified",
+        "estimated_cost_ns": null,
+        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "layout": "original",
+        "mode": "require-device",
+        "options": {},
+        "package": "3333333333333333333333333333333333333333333333333333333333333333",
+        "reasons": [
+          "device_selection_unqualified"
+        ],
+        "resource": {
+          "reason": "device_selection_unqualified"
+        },
+        "status": "blocked",
+        "timing_evidence": [],
+        "variant": "full",
+        "verification": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    "fallback": null,
+    "reason": "retain_incumbent",
+    "schema_version": "step5.selection_decision.v1",
+    "selected": "9999999999999999999999999999999999999999999999999999999999999999",
+    "stage": "runtime",
+    "status": "suggested",
+    "task": {
+      "batches": 1,
+      "binding": {
+        "binary": "4444444444444444444444444444444444444444444444444444444444444444",
+        "build": "5555555555555555555555555555555555555555555555555555555555555555",
+        "math": "6666666666666666666666666666666666666666666666666666666666666666",
+        "package": "3333333333333333333333333333333333333333333333333333333333333333",
+        "plan": "2222222222222222222222222222222222222222222222222222222222222222",
+        "source": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "build_state": "prebuilt",
+      "cache_state": "cold",
+      "constraints": {
+        "cpu_workers": 1,
+        "device_bytes": null,
+        "device_ordinal": null,
+        "memory_bytes": null,
+        "temp_bytes": 1048576
+      },
+      "evidence": "finite_numeric",
+      "features": {
+        "aggregation_barriers": null,
+        "effective_length_distribution": null,
+        "independent_axes": null,
+        "length_confidence": null,
+        "output_width": 6,
+        "repeat_ratio": null,
+        "rows": 4,
+        "selector_window": [
+          1,
+          4
+        ],
+        "sparsity": null
+      },
+      "frequencies": {},
+      "mode": "auto",
+      "objective": "typical_session",
+      "output": {
+        "contract": "8888888888888888888888888888888888888888888888888888888888888888",
+        "identifier_columns": 1,
+        "mode": "complete",
+        "precision": "binary64",
+        "tolerance": 1e-06,
+        "width": 6
+      },
+      "request_set_digest": "7777777777777777777777777777777777777777777777777777777777777777",
+      "requested_variant": null
+    },
+    "task_digest": "ca953fc3d6954d9da2f176a876a6bb3ea2b0753ca9179ed68c7c92b375d009a0",
+    "unknown": [
+      "aggregation_barriers",
+      "effective_length_distribution",
+      "independent_axes",
+      "length_confidence",
+      "repeat_ratio",
+      "sparsity"
+    ]
+  },
+  "evidence_kind": "synthetic_example",
+  "forced_device_unavailable": {
+    "basis": {
+      "host_budget": "selector.resource_budget.v1",
+      "policy": "ordered_session_v1"
+    },
+    "candidates": {
+      "9999999999999999999999999999999999999999999999999999999999999999": {
+        "basis_reason": "mode_conflict",
+        "estimated_cost_ns": null,
+        "id": "9999999999999999999999999999999999999999999999999999999999999999",
+        "layout": "original",
+        "mode": "cpu",
+        "options": {},
+        "package": "3333333333333333333333333333333333333333333333333333333333333333",
+        "reasons": [
+          "mode_conflict"
+        ],
+        "resource": {
+          "effective_cpus": 1,
+          "initial_config": {
+            "block_rows": 4,
+            "cache_growth_bytes": 0,
+            "in_flight": 1,
+            "workers": 1
+          },
+          "reason": "admitted",
+          "resource_budget": {
+            "accounted_bytes": 8192,
+            "accounting": "synthetic",
+            "additional_bytes": 4190208,
+            "available_bytes": 4194304,
+            "background_drop_bytes": 0,
+            "basis": [
+              "system"
+            ],
+            "effective_bytes": 4198400,
+            "granularity_bytes": 4096,
+            "minimum_bytes": 66000,
+            "overhead_bytes": 0,
+            "pending_bytes": 0,
+            "reason": "admitted",
+            "remaining_by_scope": {
+              "system": 4190208
+            },
+            "reserved_bytes": 4096,
+            "scope_limits": {},
+            "shortfall_bytes": 0,
+            "system_remaining_bytes": 4190208,
+            "unit": "bytes",
+            "unknown": [],
+            "version": "selector.resource_budget.v1"
+          }
+        },
+        "status": "blocked",
+        "timing_evidence": [],
+        "variant": "full",
+        "verification": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+        "basis_reason": "device_unavailable",
+        "estimated_cost_ns": null,
+        "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "layout": "original",
+        "mode": "require-device",
+        "options": {},
+        "package": "3333333333333333333333333333333333333333333333333333333333333333",
+        "reasons": [
+          "device_unavailable"
+        ],
+        "resource": {
+          "reason": "device_unavailable"
+        },
+        "status": "blocked",
+        "timing_evidence": [],
+        "variant": "full",
+        "verification": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    "fallback": null,
+    "reason": "no_eligible_candidate",
+    "schema_version": "step5.selection_decision.v1",
+    "selected": null,
+    "stage": "runtime",
+    "status": "blocked",
+    "task": {
+      "batches": 1,
+      "binding": {
+        "binary": "4444444444444444444444444444444444444444444444444444444444444444",
+        "build": "5555555555555555555555555555555555555555555555555555555555555555",
+        "math": "6666666666666666666666666666666666666666666666666666666666666666",
+        "package": "3333333333333333333333333333333333333333333333333333333333333333",
+        "plan": "2222222222222222222222222222222222222222222222222222222222222222",
+        "source": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "build_state": "prebuilt",
+      "cache_state": "cold",
+      "constraints": {
+        "cpu_workers": 1,
+        "device_bytes": null,
+        "device_ordinal": null,
+        "memory_bytes": null,
+        "temp_bytes": 1048576
+      },
+      "evidence": "finite_numeric",
+      "features": {
+        "aggregation_barriers": null,
+        "effective_length_distribution": null,
+        "independent_axes": null,
+        "length_confidence": null,
+        "output_width": 6,
+        "repeat_ratio": null,
+        "rows": 4,
+        "selector_window": [
+          1,
+          4
+        ],
+        "sparsity": null
+      },
+      "frequencies": {},
+      "mode": "require-device",
+      "objective": "typical_session",
+      "output": {
+        "contract": "8888888888888888888888888888888888888888888888888888888888888888",
+        "identifier_columns": 1,
+        "mode": "complete",
+        "precision": "binary64",
+        "tolerance": 1e-06,
+        "width": 6
+      },
+      "request_set_digest": "7777777777777777777777777777777777777777777777777777777777777777",
+      "requested_variant": null
+    },
+    "task_digest": "1804151d1ecaa47daea722cb137b7ae716dea29a2c953f0f65516d1af8fdd7fe",
+    "unknown": [
+      "aggregation_barriers",
+      "effective_length_distribution",
+      "independent_axes",
+      "length_confidence",
+      "repeat_ratio",
+      "sparsity"
+    ]
+  }
+}

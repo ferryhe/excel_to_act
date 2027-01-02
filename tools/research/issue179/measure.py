@@ -32,6 +32,7 @@ from tools.research.issue153.protocol import (
     write_rows,
 )
 from tools.research.issue165.measure import _expand_cpus
+from tools.research.issue165.math_build import math_implementation
 from tools.research.issue165.replay import (
     _check_execution,
     _check_requests,
@@ -631,6 +632,7 @@ def _artifacts(arm, base, manifest):
     binary_sha = file_sha(binary)
     if receipt["binary_sha256"].lower() != binary_sha:
         raise ValueError("binary differs from compilation receipt")
+    provider = None
     if arm["mode"] == "legacy":
         source = _resolve(base, arm["source"])
         plan_sha = file_sha(source)
@@ -653,7 +655,9 @@ def _artifacts(arm, base, manifest):
             manifest["contract"], plan, load(bundle / "binding.json").get("identity_keys")
         )
         plan_file = ("plan", bundle / "plan.json", plan_sha)
-        if "cpu_math" in plan:
+        if plan.get("selection_preflight"):
+            provider, _ = math_implementation(bundle, binary, plan, receipt)
+        elif "cpu_math" in plan:
             math_environment(bundle, binary)
     options = arm.get("options", {})
     if not set(options) <= {
@@ -676,6 +680,8 @@ def _artifacts(arm, base, manifest):
         "options": options,
         "combined": arm.get("combined", False),
     }
+    if provider is not None:
+        binding["math"] = provider
     paths = [
         ("binary", binary, binding["binary"]),
         ("receipt", receipt_path, binding["build"]),
@@ -698,7 +704,13 @@ def _artifacts(arm, base, manifest):
                         0, f"frozen artifact {name}", "launch-verified file", "file changed"
                     )
 
-        env = math_environment(bundle, binary) if plan is not None and "cpu_math" in plan else None
+        env = None
+        if provider is not None:
+            actual_provider, env = math_implementation(bundle, binary, plan, receipt)
+            if actual_provider != provider:
+                raise Difference(0, "frozen math provider", provider, actual_provider)
+        elif plan is not None and "cpu_math" in plan:
+            env = math_environment(bundle, binary)
         if env is not None and env["SELECTOR_MATH_RECEIPT"] != binding["build"]:
             raise Difference(
                 0, "frozen artifact math receipt", binding["build"], env["SELECTOR_MATH_RECEIPT"]

@@ -27,7 +27,7 @@ def fingerprint(value):
 
 
 def native_build(arm):
-    return {key: arm[key] for key in NATIVE_BUILD_FIELDS}
+    return {key: arm[key] for key in (*NATIVE_BUILD_FIELDS, "math") if key in arm}
 
 
 def _digest(value):
@@ -58,8 +58,10 @@ def freeze(spec):
     if set(spec["arms"]) != set(ARMS):
         raise ValueError("declare exactly one CPU and one candidate")
     for arm in spec["arms"].values():
-        if not all(_digest(arm.get(key)) for key in ("binary", "build", "plan")):
+        if not all(_digest(arm.get(key)) for key in NATIVE_BUILD_FIELDS):
             raise ValueError("bind each arm's binary, build and plan")
+        if "math" in arm and not _digest(arm["math"]):
+            raise ValueError("bind the measured math provider to its digest")
     if (
         spec["arms"]["cpu"].get("mode") not in ("cpu", "legacy")
         or purpose == "confirmation"

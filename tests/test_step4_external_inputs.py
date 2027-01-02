@@ -199,7 +199,10 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
         "schema_version": "step3.input_boundary.v1", "phase": "input_boundary", "status": "ready_for_review",
         "boundary_sha256": "e" * 64,
         "source": {"workbook_sha256": source_hash},
-        "target_selection": {"scenario": scenario},
+        "target_selection": {"scenario": scenario, "targets": [
+            {"target_id": f"T_{target_name}", "selector": target_name, "shape": [], "result_order": 0,
+             "start_cells": ["Premium!J1"]},
+        ]},
         "variables": catalog_variables,
         "axis_metadata": [{"axis_id": axis_id, "shape": [axis_max_row - axis_min_row + 1],
                             "source_extents": [{"sheet": axis_sheet, "range": axis_local}]}],
@@ -293,7 +296,8 @@ def _external_workflow(tmp_path: Path, extents: dict[str, str] | None = None,
             "semantic_check": {"path": str(check_path), "sha256": check_hash},
         }},
         "design": {"semantic_mapping_required": generation_ready, "scenarios": [scenario], "targets": [
-            {"target_id": f"T_{target_name}", "selector": target_name, "shape": [], "result_order": 0}],
+            {"target_id": f"T_{target_name}", "selector": target_name, "shape": [], "result_order": 0,
+             "start_cells": ["Premium!J1"]}],
         },
     }
     if use_rates:
@@ -509,6 +513,17 @@ def test_step4_generation_runs_only_through_current_modular_preflight(
     plan_record = json.loads(Path(preflight["artifact"]).read_text(encoding="utf-8"))
     assert (plan_record["external_capture"] is not None) is external
     assert (plan_record["model_scope"] is not None) is with_scope
+    from excel_to_act.steps.step4.selection import generation_selection
+
+    advice = generation_selection(workflow, targets=["Premium!$J$1"], backends=["python"])
+    assert advice["status"] == "suggested", advice
+    assert advice["candidates"]["modular_python"]["status"] == "allow_generation"
+    assert advice["candidates"]["modular_python"]["capability"] == "python_modular"
+    assert advice["task"]["binding"]["source"] == _sha(source)
+    assert advice["task"]["binding"]["plan"] == _sha(Path(preflight["artifact"]))
+    assert generation_selection(workflow, targets=["Rates!B1"])["reason"] == "unapproved_targets"
+    assert generation_selection(workflow, workflow="research_selector", targets=["Premium!J1"],
+                                selector="Inputs!A1", bounds=(1, 5))["reason"] == "unapproved_selector_domain"
 
     workflow_before_stale_trace = (workflow / "workflow.json").read_bytes()
     stale_generation = generate_model(workflow, older_trace_path)

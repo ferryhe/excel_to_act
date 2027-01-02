@@ -252,6 +252,8 @@ mod native {
         tile_threads: usize,
         pub warp: usize,
         reserved: usize,
+        device_limit: Option<usize>,
+        selection_live_limit: Option<std::ops::RangeInclusive<u64>>,
         image: Image,
     }
 
@@ -286,7 +288,8 @@ mod native {
                 let mut opened = Self {
                     cu, nv, ordinal, identity, architecture, context_current: false,
                     module: null_mut(), function: null_mut(), start: null_mut(), end: null_mut(),
-                    buffer: None, reserved: 0, capacity: 0, tile_threads: DEFAULT_THREADS, image, warp: warp as usize,
+                    buffer: None, reserved: 0, capacity: 0, tile_threads: DEFAULT_THREADS, device_limit: None,
+                    selection_live_limit: None, image, warp: warp as usize,
                 };
                 check((opened.cu.push)(context), "cuCtxPushCurrent")?;
                 opened.context_current = true;
@@ -300,11 +303,41 @@ mod native {
             &self.identity
         }
 
-        pub fn configure(&mut self, requested: usize, limit: Option<usize>, serial_full: bool, stats: &mut Stats) -> Outcome<usize> {
+        pub fn verification_identity(&self) -> Option<String> {
+            let (mut version, mut uuid) = (0, [0; 16]);
+            unsafe {
+                let driver_version: unsafe extern "system" fn(*mut c_int) -> Status =
+                    self.cu._library.symbol(c"cuDriverGetVersion").ok()?;
+                let device_uuid: unsafe extern "system" fn(*mut [u8; 16], c_int) -> Status =
+                    self.cu._library.symbol(c"cuDeviceGetUuid").ok()?;
+                check(driver_version(&mut version), "cuDriverGetVersion").ok()?;
+                check(device_uuid(&mut uuid, self.ordinal), "cuDeviceGetUuid").ok()?;
+            }
+            Some(format!("{version}:{uuid:02x?}"))
+        }
+
+        pub fn admit(&self, requested: usize, limit: Option<usize>, stats: &mut Stats)
+            -> Outcome<(usize, usize, usize, usize)>
+        {
             let free = self.sample(stats)?;
             let available = free.saturating_add(self.reserved).min(limit.unwrap_or(usize::MAX));
             let image = self.image;
             let capacity = requested.min(available.saturating_sub(image.fixed()) / image.per_row());
+            Ok((capacity, free, available, image.fixed() + capacity.max(1) * image.per_row()))
+        }
+
+        pub fn configure(&mut self, requested: usize, limit: Option<usize>, serial_full: bool,
+                         selection: Option<(std::ops::RangeInclusive<u64>, std::ops::RangeInclusive<u64>)>,
+                         stats: &mut Stats) -> Outcome<usize> {
+            let (capacity, free, effective, required) = self.admit(requested, limit, stats)?;
+            stats.record_device_budget(free, effective, required);
+            if selection.as_ref().is_some_and(|(range, _)| !range.contains(&(effective as u64))) {
+                stats.failure_phase = "selection_preflight";
+                return Err("selector device resources are outside the selected calibration".into());
+            }
+            self.device_limit = limit;
+            self.selection_live_limit = selection.map(|(_, range)| range);
+            let image = self.image;
             if capacity == 0 {
                 return Err("CUDA device budget cannot hold the minimum workspace and buffers".into());
             }
@@ -346,6 +379,16 @@ mod native {
             stats.peak("device_sampled_peak_used_bytes", total - free);
             stats.peak("device_total_bytes", total);
             Ok(free)
+        }
+
+        pub fn check_live_resources(&self, stats: &mut Stats) -> Outcome<()> {
+            let free = self.sample(stats)?;
+            let effective = free.saturating_add(self.reserved).min(self.device_limit.unwrap_or(usize::MAX));
+            stats.record_live_device(effective);
+            if self.selection_live_limit.as_ref().is_some_and(|range| !range.contains(&(effective as u64))) {
+                return Err("live device resources are outside the selected calibration".into());
+            }
+            Ok(())
         }
 
         fn load(&mut self, stats: &mut Stats) -> Outcome<()> {
@@ -395,6 +438,7 @@ mod native {
         pub fn execute(
             &mut self, packed: &[f64], capacity: usize, lanes: usize, generation: u64, stats: &mut Stats,
         ) -> Outcome<(u64, &[f64])> {
+            stats.failure_phase = "validation";
             let Image { constants, control, input, output: width, .. } = self.image;
             if TARGETS.is_empty() || lanes == 0 || lanes > capacity || capacity != self.capacity
                 || packed.len() != constants.len() + control + capacity * input
@@ -405,6 +449,7 @@ mod native {
             let input_bytes = size_of_val(packed);
             let output_bytes = capacity * width * size_of::<f64>();
             let bytes = input_bytes.checked_add(output_bytes).ok_or("CUDA buffer byte size overflow")?;
+            stats.failure_phase = "device_allocation";
             if self.buffer.is_none() {
                 let tick = Instant::now();
                 let mut address = 0;
@@ -414,7 +459,8 @@ mod native {
                 stats.time("allocation_ns", tick);
             }
             stats.peak("reserved_peak_bytes", self.reserved);
-            self.sample(stats)?;
+            stats.failure_phase = "resource_recheck";
+            self.check_live_resources(stats)?;
             let buffer = self.buffer.as_mut().unwrap();
             let (mut input, mut output) = (buffer.address, buffer.address + input_bytes as u64);
             let skip_values = if buffer.uploaded { constants.len() } else { 0 };
@@ -425,6 +471,7 @@ mod native {
             let threads = if lanes == TILE { self.tile_threads } else { DEFAULT_THREADS };
             let mut arguments = [(&mut input as *mut Address).cast(), (&mut output as *mut Address).cast()];
             unsafe {
+                stats.failure_phase = "transfer_to_device";
                 let tick = Instant::now();
                 check((self.cu.upload)(input + skip_bytes as u64, upload.as_ptr().cast(), upload_bytes),
                       "cuMemcpyHtoD")?;
@@ -440,6 +487,7 @@ mod native {
                 stats.add("device_buffer_reset_bytes", valid_bytes);
                 buffer.download[..lanes * width].fill(f64::NAN);
 
+                stats.failure_phase = "kernel";
                 let tick = Instant::now();
                 check((self.cu.event_record)(self.start, null_mut()), "cuEventRecord start")?;
                 check((self.cu.launch)(self.function, lanes.div_ceil(threads) as u32, 1, 1, threads as u32, 1, 1, 0,
@@ -457,6 +505,7 @@ mod native {
                 }
                 stats.cuda_event(tick, synchronized, (f64::from(milliseconds) * 1e6).round() as u64);
 
+                stats.failure_phase = "transfer_from_device";
                 let tick = Instant::now();
                 check((self.cu.download)(buffer.download.as_mut_ptr().cast(), output, output_bytes), "cuMemcpyDtoH")?;
                 stats.time("device_to_host_ns", tick);
@@ -499,7 +548,10 @@ pub struct Device { pub warp: usize }
 
 #[cfg(not(any(target_os = "linux", windows)))]
 impl Device {
-    pub fn configure(&mut self, _: usize, _: Option<usize>, _: bool, _: &mut crate::selector_runtime::Stats) -> crate::selector_runtime::Outcome<usize> { unreachable!() }
+    pub fn admit(&self, _: usize, _: Option<usize>, _: &mut crate::selector_runtime::Stats)
+        -> crate::selector_runtime::Outcome<(usize, usize, usize, usize)> { unreachable!() }
+    pub fn configure(&mut self, _: usize, _: Option<usize>, _: bool, _: Option<(std::ops::RangeInclusive<u64>, std::ops::RangeInclusive<u64>)>,
+                     _: &mut crate::selector_runtime::Stats) -> crate::selector_runtime::Outcome<usize> { unreachable!() }
     pub fn open(_: Image, _: i32) -> crate::selector_runtime::Outcome<Self> {
         Err("native selector CUDA requires Linux or Windows".into())
     }
@@ -507,6 +559,11 @@ impl Device {
     pub fn identity(&self) -> &str {
         unreachable!("CUDA could not be opened on this platform")
     }
+
+    pub fn verification_identity(&self) -> Option<String> { None }
+
+    pub fn check_live_resources(&self, _: &mut crate::selector_runtime::Stats)
+        -> crate::selector_runtime::Outcome<()> { unreachable!() }
 
     pub fn execute(
         &mut self, _: &[f64], _: usize, _: usize, _: u64, _: &mut crate::selector_runtime::Stats,

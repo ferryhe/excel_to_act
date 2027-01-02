@@ -126,6 +126,7 @@ impl Prepared {
 
     pub fn submit(&self, session: &mut Session, options: &Options, selectors: &[u64], first: usize,
                   capacity: usize, rows: &mut [Row], stats: &mut Stats) -> Outcome<()> {
+        stats.failure_phase = "validation";
         let image = options.image();
         let cut = options.segment_cut();
         let device = session.device.as_mut().ok_or("CUDA device disconnected")?;
@@ -180,6 +181,7 @@ impl Prepared {
             packed.resize(image.fixed() / 8 + capacity * image.input, 0.0);
             stats.time("gather_ns", tick);
             let (ticket, data) = device.execute(packed, capacity, part.len(), generation, stats)?;
+            stats.failure_phase = "validation";
             if ticket != generation || data.len() != capacity * image.output {
                 return Err("incomplete or stale CUDA execution".into());
             }
