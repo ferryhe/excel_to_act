@@ -1678,7 +1678,7 @@ def _require_formal_paths(manifest, records):
             raise ValueError(f"{case}: {gap}" if case else gap)
 
 
-def _execution_path_comparison(manifest, trace, model, _active_addresses):
+def _execution_path_comparison(manifest, trace, model, _active_addresses, *, include_gaps=False):
     if manifest.get("hybrid"):
         execution = model.get("hybrid", {})
         contribution = execution.get("direct_targets", 0) + execution.get("downstream_targets", 0)
@@ -1877,6 +1877,8 @@ def _execution_path_comparison(manifest, trace, model, _active_addresses):
                 }
             )
     if mismatches:
+        if include_gaps and unobserved:
+            counts["unobserved_count"] = len(unobserved)
         return {"status": "failed", **counts}, mismatches
     if unobserved:
         return {

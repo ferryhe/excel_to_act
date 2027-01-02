@@ -290,8 +290,17 @@ def _modular_oracle_ranges(manifest: dict[str, Any]) -> list[str]:
     return ranges
 
 
-def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
-                  revision_dir: Path, workflow_root: Path | None = None, *, plan=None, pointer=None, hybrid=False) -> dict[str, Any]:
+def _bundle_files(
+    stage3_payload: dict[str, Any],
+    trace_path: Path,
+    revision_dir: Path,
+    workflow_root: Path | None = None,
+    *,
+    plan=None,
+    pointer=None,
+    hybrid=False,
+    bundle_builder=None,
+) -> dict[str, Any]:
     if hybrid:
         design = stage3_payload["design"]
         if (any("partitions" in (owner.get("execution_plan") or {}) for owner in (stage3_payload, design))
@@ -529,19 +538,30 @@ def _bundle_files(stage3_payload: dict[str, Any], trace_path: Path,
             "implementation_input_sha256": implementation_record["implementation_input"]["sha256"],
             "trace_sha256": trace_hash,
         }
-    built = build_modular_bundle_files(
+    built = (bundle_builder or build_modular_bundle_files)(
         constraint_binding=constraint_binding,
-        calculation_plan=plan, hybrid=hybrid,
-        semantic_plan=semantic_plan, source_profile=source_profile, trace=trace,
-        raw_source_values=raw_values, source_path=source_path,
-        semantic_plan_path=semantic_plan_path, source_profile_path=source_profile_path,
-        semantic_map_path=semantic_map_path, revision_dir=revision_dir,
-        target_names=sorted(target_names), path_coverage=path_coverage,
-        source_sha256=source_hash, design_sha256=stage3_payload["_artifact_sha256"],
+        calculation_plan=plan,
+        hybrid=hybrid,
+        semantic_plan=semantic_plan,
+        source_profile=source_profile,
+        trace=trace,
+        raw_source_values=raw_values,
+        source_path=source_path,
+        semantic_plan_path=semantic_plan_path,
+        source_profile_path=source_profile_path,
+        semantic_map_path=semantic_map_path,
+        revision_dir=revision_dir,
+        target_names=sorted(target_names),
+        path_coverage=path_coverage,
+        source_sha256=source_hash,
+        design_sha256=stage3_payload["_artifact_sha256"],
         semantic_plan_sha256=hash_file(semantic_plan_path),
-        source_profile_sha256=hash_file(source_profile_path), trace_sha256=trace_hash,
-        trace_path=trace_path, trace_source=trace_source,
-        scenario_ids=scenario_ids, scenario_guard=scenario_guard,
+        source_profile_sha256=hash_file(source_profile_path),
+        trace_sha256=trace_hash,
+        trace_path=trace_path,
+        trace_source=trace_source,
+        scenario_ids=scenario_ids,
+        scenario_guard=scenario_guard,
         external_capture=external_capture,
         external_capture_artifact_sha256=external_capture_artifact_sha256,
         implementation_plan_record=implementation_record,
